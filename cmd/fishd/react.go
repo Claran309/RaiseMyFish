@@ -252,6 +252,7 @@ func runReact(ctx context.Context, runtime *reactRuntime, scope memory.Scope, ev
 		reactIn = reasoning.Input{
 			System:       prepared.Messages[0].Content,
 			Context:      prepared.Context,
+			Injection:    input.Injection,
 			Question:     prepared.Question,
 			Label:        reasoningLabel(ev.Channel),
 			PromptBudget: promptLimit,

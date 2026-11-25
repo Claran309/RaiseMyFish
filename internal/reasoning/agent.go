@@ -110,6 +110,9 @@ type Input struct {
 	// Context 是统一上下文快照（档案/双方对话/状态/长期设定/场景资料），
 	// 与单步 Brain 使用同一份快照；进入 user 段，不作为系统指令。
 	Context string
+	// Injection 是看板操作人本轮的临时设定（与单步 Brain 同一份）。
+	// 放在问题之前：模型注意力最高，避免被资料段淹没（历史问题）。
+	Injection string
 	// Question 是这次要回答的事件正文。
 	Question string
 	// Label 是回复对象称呼（弹幕/评论/私信）；空串等价于「弹幕」。
