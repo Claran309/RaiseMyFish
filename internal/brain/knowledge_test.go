@@ -39,11 +39,11 @@ func knowledgeAuditFromReply(t *testing.T, reply Reply) knowledgeBudgetAudit {
 	return *m.Knowledge
 }
 
-func TestKnowledgeDefaultDisabledAndTenPercentLimit(t *testing.T) {
-	if DefaultOptions().KnowledgeBudgetPercent != 10 {
+func TestKnowledgeDefaultDisabledAndBudgetLimit(t *testing.T) {
+	if DefaultOptions().KnowledgeBudgetPercent != 10 { // 默认值仍是10%，配置可到25%
 		t.Fatal("默认比例不是10%")
 	}
-	for _, pct := range []int{-1, 11, 15, 100} {
+	for _, pct := range []int{-1, 26, 50, 100} {
 		o := options()
 		o.KnowledgeBudgetPercent = pct
 		if _, err := New(&fakeProvider{}, &fakeUsage{}, o, zap.NewNop()); err == nil {

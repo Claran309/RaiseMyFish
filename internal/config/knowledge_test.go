@@ -19,7 +19,7 @@ func TestKnowledgeConfigDefaultsAndLimits(t *testing.T) {
 	if cfg.Knowledge.MemeLearn || cfg.Knowledge.MemeLearnMaxPerDay != 0 || cfg.Knowledge.MemeLearnHotLimit != 15 {
 		t.Fatal("梗白学习默认配置错误")
 	}
-	for _, content := range []string{"enabled=false\nbudget_percent=-1", "enabled=false\nbudget_percent=11", "enabled=true\ndir=''", "enabled=false\nbudget_percent=10.5", "enabled=false\nunknown='private-config-value'"} {
+	for _, content := range []string{"enabled=false\nbudget_percent=-1", "enabled=false\nbudget_percent=26", "enabled=true\ndir=''", "enabled=false\nbudget_percent=10.5", "enabled=false\nunknown='private-config-value'"} {
 		path := filepath.Join(t.TempDir(), "config.toml")
 		if err := os.WriteFile(path, []byte("[knowledge]\n"+content+"\n"), 0600); err != nil {
 			t.Fatal(err)
