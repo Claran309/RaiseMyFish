@@ -246,3 +246,31 @@ func TestNewPipelineRejectsMissingDependencies(t *testing.T) {
 		t.Fatal("接受非法秒数")
 	}
 }
+
+func TestPipelineVisionOnlyDoesNotReadAudio(t *testing.T) {
+	fixture := newPipelineFixture(t)
+	result, err := fixture.pipeline.RunVision(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Description != "主播在喝水" || result.Transcript != "" {
+		t.Fatalf("视觉-only 结果不符：%+v", result)
+	}
+	if fixture.audioStub.called || fixture.transcriber.called {
+		t.Fatal("watch_stream 不得顺带读取或转写音频")
+	}
+}
+
+func TestPipelineAudioOnlyDoesNotCallVision(t *testing.T) {
+	fixture := newPipelineFixture(t)
+	result, err := fixture.pipeline.RunAudio(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Transcript != "大家好" || result.Description != "" {
+		t.Fatalf("音频-only 结果不符：%+v", result)
+	}
+	if fixture.framer.called || fixture.describer.called {
+		t.Fatal("transcribe_audio 不得顺带抽帧或调用视觉")
+	}
+}

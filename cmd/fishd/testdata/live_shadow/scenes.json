@@ -1,0 +1,31 @@
+{
+  "room": "24680",
+  "self_uid": "90001",
+  "stages": {
+    "ordinary": [
+      {"msg_id": "a-open", "from_id": "501", "from_name": "甲", "text": "红色按钮亮了"}
+    ],
+    "direct": [
+      {"msg_id": "a-question", "from_id": "501", "from_name": "甲", "text": "@鱼 选左边吗"},
+      {"msg_id": "b-question", "from_id": "502", "from_name": "乙", "text": "@鱼 选右边吗"}
+    ],
+    "stale": [
+      {"msg_id": "a-balloon", "from_id": "501", "from_name": "甲", "text": "热气球快飘走了"},
+      {"msg_id": "b-balloon", "from_id": "502", "from_name": "乙", "text": "热气球今天真亮"}
+    ],
+    "fresh": [
+      {"msg_id": "a-crown", "from_id": "501", "from_name": "甲", "text": "这顶歪王冠要滑下来了"},
+      {"msg_id": "b-crown", "from_id": "502", "from_name": "乙", "text": "歪王冠今天有点忙"}
+    ],
+    "blocker": [
+      {"msg_id": "a-blocker", "from_id": "505", "from_name": "丙", "text": "@鱼 排队闸门"}
+    ],
+    "queued": [
+      {"msg_id": "b-queued", "from_id": "502", "from_name": "乙", "text": "纸箱王再上岗", "kind": "gift"}
+    ]
+  },
+  "visuals": {
+    "stale": {"id": "vision-balloon", "summary": "另一个镜头里的热气球", "age_seconds": 20},
+    "fresh": {"id": "vision-crown", "summary": "空纸箱扣成一顶歪王冠", "age_seconds": 0}
+  }
+}

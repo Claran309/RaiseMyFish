@@ -1,0 +1,613 @@
+// Package room 提供每线程单写者的场景 actor 与注意力 tick。
+package room
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"time"
+
+	"RaiseMyFish/internal/core/attention"
+	"RaiseMyFish/internal/core/event"
+	"RaiseMyFish/internal/core/memory"
+	"RaiseMyFish/internal/core/perception"
+	"RaiseMyFish/internal/core/scene"
+	"RaiseMyFish/internal/core/self"
+	"RaiseMyFish/internal/obs"
+	"go.uber.org/zap"
+)
+
+// Sink 接收注意力机会；实现不得在场景 actor 内阻塞长时间。
+type Sink interface {
+	Submit(context.Context, attention.Opportunity, scene.Scene) error
+}
+
+// Options 是房间管理器配置。
+type Options struct {
+	SelfID            string
+	SelfName          string
+	OwnerIDs          []string
+	ActorQueue        int
+	ActorIdleTTL      time.Duration
+	AttentionMax      int
+	LiveDirectOnly    bool
+	LiveRoomProactive bool
+	OverloadQueue     int
+}
+
+// WarmOptions 限制启动恢复的扫描范围，避免线程数 × 事件数无界增长。
+type WarmOptions struct {
+	Window           time.Duration
+	MaxThreads       int
+	ScanThreads      int
+	MaxCatchupEvents int
+}
+
+// WarmResult 是一次有界启动恢复的摘要。
+type WarmResult struct {
+	Scanned       int
+	Recovered     int
+	CatchupEvents int
+	Skipped       []string
+}
+
+// Deps 是房间管理器依赖。
+type Deps struct {
+	Events      event.Log
+	Scenes      scene.Store
+	Self        self.Repository
+	Memory      memory.Repository
+	Perception  perception.Store
+	State       *self.StateService
+	Attention   attention.Store
+	Sink        Sink
+	Metrics     *obs.Metrics
+	Logger      *zap.Logger
+	Clock       func() time.Time
+	Options     Options
+	ChannelGate func(event.Channel) (allowReply bool, autoReplySince time.Time, blockReason string)
+}
+
+// Manager 管理线程 actor 与注意力评估。
+type Manager struct {
+	deps                   Deps
+	mu                     sync.RWMutex
+	actors                 map[string]*actor
+	errCh                  chan error
+	closed                 chan struct{}
+	closeOnce              sync.Once
+	proactiveMu            sync.RWMutex
+	liveRoomProactive      bool
+	liveRoomProactiveSince time.Time
+}
+
+// NewManager 构造管理器。
+func NewManager(deps Deps) (*Manager, error) {
+	if deps.Events == nil || deps.Scenes == nil || deps.Attention == nil || deps.Sink == nil {
+		return nil, errors.New("房间管理器缺少事件/场景/注意力/下游依赖")
+	}
+	if deps.Clock == nil {
+		deps.Clock = time.Now
+	}
+	if deps.Metrics == nil {
+		deps.Metrics = obs.NewMetrics(0)
+	}
+	if deps.Logger == nil {
+		deps.Logger = zap.NewNop()
+	}
+	if deps.Options.ActorQueue <= 0 {
+		deps.Options.ActorQueue = 4096
+	}
+	if deps.Options.ActorIdleTTL <= 0 {
+		deps.Options.ActorIdleTTL = 30 * time.Minute
+	}
+	if deps.Options.AttentionMax <= 0 {
+		deps.Options.AttentionMax = 8
+	}
+	if deps.Options.OverloadQueue <= 0 {
+		deps.Options.OverloadQueue = 128
+	}
+	m := &Manager{
+		deps:              deps,
+		actors:            map[string]*actor{},
+		errCh:             make(chan error, 16),
+		closed:            make(chan struct{}),
+		liveRoomProactive: deps.Options.LiveRoomProactive,
+	}
+	return m, nil
+}
+
+// LiveRoomProactive 返回直播主动接话开关当前状态（默认关闭）。
+func (m *Manager) LiveRoomProactive() bool {
+	if m == nil {
+		return false
+	}
+	m.proactiveMu.RLock()
+	defer m.proactiveMu.RUnlock()
+	return m.liveRoomProactive
+}
+
+// LiveRoomProactiveState 返回直播主动接话开关状态及最近一次从关闭重新开启的防补发水位。
+func (m *Manager) LiveRoomProactiveState() (bool, time.Time) {
+	if m == nil {
+		return false, time.Time{}
+	}
+	m.proactiveMu.RLock()
+	defer m.proactiveMu.RUnlock()
+	return m.liveRoomProactive, m.liveRoomProactiveSince
+}
+
+// SetLiveRoomProactive 动态切换直播主动接话开关，不影响点名回复与房间专用私信禁用；
+// 从关闭切回开启时记录防补发水位，阻止关闭期间积压或旧排队主动接话被补发。
+func (m *Manager) SetLiveRoomProactive(enabled bool) {
+	if m == nil {
+		return
+	}
+	m.proactiveMu.Lock()
+	defer m.proactiveMu.Unlock()
+	if enabled && !m.liveRoomProactive {
+		m.liveRoomProactiveSince = m.deps.Clock().UTC()
+	}
+	m.liveRoomProactive = enabled
+}
+
+// Errors 返回 actor 致命错误。
+func (m *Manager) Errors() <-chan error { return m.errCh }
+
+// Ingest 幂等写入事件并分发给线程 actor。
+func (m *Manager) Ingest(ctx context.Context, e event.Event) (event.AppendResult, error) {
+	result, err := m.deps.Events.Append(ctx, e)
+	if err != nil {
+		return event.AppendResult{}, err
+	}
+	if !result.Inserted {
+		m.deps.Metrics.IncDeduped()
+		return result, nil
+	}
+	if err := m.DispatchPersisted(ctx, result.Event); err != nil {
+		return result, err
+	}
+	return result, nil
+}
+
+// DispatchPersisted 将已经持久化到事件日志的事件分发给对应线程 actor。
+// 供调用方在完成事件落库与回复处理账本登记之后再暴露给场景与注意力评估。
+func (m *Manager) DispatchPersisted(ctx context.Context, e event.Event) error {
+	m.deps.Metrics.IncEventsIn()
+	a, err := m.actorFor(e) //nolint:contextcheck // actor 生命周期独立于单次请求 context
+	if err != nil {
+		return err
+	}
+	defer m.release(a)
+	msg := message{event: &e}
+	a.pending.Add(1)
+	select {
+	case <-ctx.Done():
+		a.pending.Add(-1)
+		return ctx.Err()
+	case <-m.closed:
+		a.pending.Add(-1)
+		return errors.New("房间管理器已关闭")
+	case a.queue <- msg:
+		return nil
+	}
+}
+
+func (m *Manager) actorFor(e event.Event) (*actor, error) {
+	thread := scene.Thread{
+		ID: e.ThreadID, Kind: kindFor(e), Channel: e.Channel, Private: e.Private(),
+		CreatedAt: e.ReceivedAt, UpdatedAt: e.ReceivedAt,
+	}
+	return m.acquireOrCreate(thread)
+}
+
+func (m *Manager) acquireOrCreate(thread scene.Thread) (*actor, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	select {
+	case <-m.closed:
+		return nil, errors.New("房间管理器已关闭")
+	default:
+	}
+	a := m.actors[thread.ID]
+	if a == nil {
+		if err := m.deps.Scenes.EnsureThread(context.Background(), thread); err != nil {
+			return nil, err
+		}
+		now := m.deps.Clock().UTC()
+		a = &actor{
+			manager: m, thread: thread, queue: make(chan message, m.deps.Options.ActorQueue),
+			lastOpportunity: map[string]time.Time{}, lastRoomTopics: map[string]time.Time{},
+			lastRoomObs: map[string]time.Time{}, lastUsed: now, stopCh: make(chan struct{}),
+		}
+		m.actors[thread.ID] = a
+		go a.run()
+	}
+	a.refs++
+	a.lastUsed = m.deps.Clock().UTC()
+	return a, nil
+}
+
+func (m *Manager) acquire(threadID string) *actor {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	a := m.actors[threadID]
+	if a == nil {
+		return nil
+	}
+	a.refs++
+	a.lastUsed = m.deps.Clock().UTC()
+	return a
+}
+
+func (m *Manager) release(a *actor) {
+	if a == nil {
+		return
+	}
+	m.mu.Lock()
+	a.refs--
+	a.lastUsed = m.deps.Clock().UTC()
+	m.mu.Unlock()
+}
+
+func kindFor(e event.Event) scene.Kind {
+	switch e.Channel {
+	case event.ChannelLive:
+		return scene.KindRoom
+	case event.ChannelDM:
+		return scene.KindDM
+	case event.ChannelQQ:
+		if e.Private() {
+			return scene.KindDM
+		}
+		return scene.KindQQ
+	default:
+		return scene.KindThread
+	}
+}
+
+// Wait 等待某个线程此前入队事件全部应用到场景。
+func (m *Manager) Wait(ctx context.Context, threadID string) error {
+	a := m.acquire(threadID)
+	if a == nil {
+		return nil
+	}
+	defer m.release(a)
+	done := make(chan error, 1)
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-m.closed:
+		return errors.New("房间管理器已关闭")
+	case a.queue <- message{barrier: done}:
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case err := <-done:
+		return err
+	}
+}
+
+// Snapshot 返回线程最近场景；未入队事件可能尚未应用。
+func (m *Manager) Snapshot(ctx context.Context, threadID string) (scene.Scene, error) {
+	a := m.acquire(threadID)
+	if a != nil {
+		defer m.release(a)
+		return a.snapshot(), nil
+	}
+	return m.deps.Scenes.Load(ctx, threadID)
+}
+
+// ActorCount 返回当前驻留的线程 actor 数量。
+func (m *Manager) ActorCount() int {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return len(m.actors)
+}
+
+// TickResult 是一次注意力评估汇总。
+type TickResult struct {
+	Threads       int
+	Opportunities int
+	Examined      int
+	Merged        int
+	Deferred      int
+	Dropped       int
+	Busy          int
+}
+
+// Evaluate 对所有活跃线程做一次注意力评估。
+func (m *Manager) Evaluate(ctx context.Context, now time.Time) (TickResult, error) {
+	if now.IsZero() {
+		now = m.deps.Clock().UTC()
+	}
+	m.sweepIdle(now)
+	m.mu.Lock()
+	actors := make([]*actor, 0, len(m.actors))
+	for _, a := range m.actors {
+		a.refs++
+		a.lastUsed = now
+		actors = append(actors, a)
+	}
+	m.mu.Unlock()
+	defer func() {
+		for _, a := range actors {
+			m.release(a)
+		}
+	}()
+	var out TickResult
+	for _, a := range actors {
+		select {
+		case <-ctx.Done():
+			return out, ctx.Err()
+		default:
+		}
+		sc := a.snapshot()
+		if sc.ThreadID == "" {
+			continue
+		}
+		out.Threads++
+		allowReply := true
+		var autoReplySince time.Time
+		blockReason := ""
+		if m.deps.ChannelGate != nil {
+			allowReply, autoReplySince, blockReason = m.deps.ChannelGate(sc.Channel)
+		}
+		existing, err := m.deps.Attention.EventIDs(ctx, sc.ThreadID)
+		if err != nil {
+			return out, err
+		}
+		active, err := m.deps.Attention.OpenOpportunities(ctx, sc.ThreadID, 200)
+		if err != nil {
+			return out, err
+		}
+		if !allowReply {
+			reason := blockReason
+			if reason == "" {
+				reason = "channel_mode_blocked"
+			}
+			for _, op := range active {
+				if op.Status == attention.StatusOpen || op.Status == attention.StatusRetryWait {
+					if _, ok, err := m.deps.Attention.ClaimOpportunity(ctx, op.ID, now); err == nil && ok {
+						_ = m.deps.Attention.MarkOpportunity(ctx, op.ID, attention.StatusExpired, reason)
+					}
+				}
+			}
+			continue
+		}
+		proactiveOn, proactiveSince := m.LiveRoomProactiveState()
+		for _, op := range active {
+			for _, eventID := range op.EventIDs {
+				existing[eventID] = struct{}{}
+			}
+			if op.Kind == attention.KindLiveRoom {
+				if !proactiveOn {
+					if op.Status == attention.StatusOpen || op.Status == attention.StatusRetryWait {
+						if _, ok, err := m.deps.Attention.ClaimOpportunity(ctx, op.ID, now); err == nil && ok {
+							_ = m.deps.Attention.MarkOpportunity(ctx, op.ID, attention.StatusExpired, "live_room_proactive_disabled")
+						}
+					}
+					continue
+				}
+				if !proactiveSince.IsZero() && (op.CreatedAt.IsZero() || op.CreatedAt.Before(proactiveSince)) {
+					if op.Status == attention.StatusOpen || op.Status == attention.StatusRetryWait {
+						if _, ok, err := m.deps.Attention.ClaimOpportunity(ctx, op.ID, now); err == nil && ok {
+							_ = m.deps.Attention.MarkOpportunity(ctx, op.ID, attention.StatusExpired, "live_room_proactive_backlog_before_enable")
+						}
+					}
+					continue
+				}
+			}
+			if op.ExpiredAt(now) {
+				if op.Status == attention.StatusOpen || op.Status == attention.StatusRetryWait {
+					if _, ok, err := m.deps.Attention.ClaimOpportunity(ctx, op.ID, now); err == nil && ok {
+						_ = m.deps.Attention.MarkOpportunity(ctx, op.ID, attention.StatusExpired, attention.ExpiredBeforeContext)
+					}
+				}
+				continue
+			}
+			if !autoReplySince.IsZero() && opportunityPredates(op, autoReplySince) {
+				if op.Status == attention.StatusOpen || op.Status == attention.StatusRetryWait {
+					if _, ok, err := m.deps.Attention.ClaimOpportunity(ctx, op.ID, now); err == nil && ok {
+						_ = m.deps.Attention.MarkOpportunity(ctx, op.ID, attention.StatusExpired, "channel_backlog_before_enable")
+					}
+				}
+				continue
+			}
+			shouldSubmit := op.Status == attention.StatusOpen
+			if op.Status == attention.StatusRetryWait {
+				shouldSubmit = op.NextRetryAt == nil || !op.NextRetryAt.After(now)
+			}
+			if !shouldSubmit {
+				continue
+			}
+			submitted, err := m.submitClaimed(ctx, op, sc, now)
+			if err != nil {
+				out.Busy++
+				m.deps.Metrics.IncRetry()
+				continue
+			}
+			if submitted {
+				out.Opportunities++
+			}
+		}
+		overloaded := len(a.queue) >= m.deps.Options.OverloadQueue
+		proactiveRoom := sc.Channel == event.ChannelLive && proactiveOn
+		var visuals []perception.Observation
+		var recentRoomTopics map[string]struct{}
+		var recentRoomObs map[string]struct{}
+		if proactiveRoom && !overloaded {
+			if m.deps.Perception != nil {
+				visuals, err = m.deps.Perception.PublicVisualObservations(ctx, perception.VisualQuery{
+					ThreadID: sc.ThreadID, Since: now.Add(-attention.LiveEvidenceWindow), Until: now, Limit: 16,
+				})
+				if err != nil {
+					m.deps.Logger.Warn("读取房间视觉证据失败", zap.String("thread_id", sc.ThreadID), zap.Error(err))
+				}
+			}
+			recentRoomTopics, recentRoomObs = a.recentRoomEvidence(now, attention.LiveRoomTopicCooldown)
+			recentRoomTopics, recentRoomObs = m.mergePersistedRoomEvidence(ctx, sc.ThreadID, active, now, attention.LiveRoomTopicCooldown, recentRoomTopics, recentRoomObs)
+		}
+		result := attention.Evaluate(attention.Request{
+			Scene: sc, Visuals: visuals, SelfID: m.deps.Options.SelfID, SelfNames: names(m.deps.Options.SelfName),
+			LiveDirectOnly:         m.deps.Options.LiveDirectOnly,
+			LiveRoomProactive:      proactiveRoom,
+			AutoReplySince:         autoReplySince,
+			ProactiveSince:         proactiveSince,
+			RecentRoomTopics:       recentRoomTopics,
+			RecentRoomObservations: recentRoomObs,
+			OwnerIDs:               m.deps.Options.OwnerIDs, Now: now, Max: m.deps.Options.AttentionMax,
+			Overloaded: overloaded, ExistingEventIDs: existing,
+			LastOpportunityAt: a.lastOpportunitySnapshot(),
+		})
+		out.Examined += result.Examined
+		out.Merged += result.Merged
+		out.Deferred += result.Deferred
+		out.Dropped += result.Dropped
+		for _, op := range result.Opportunities {
+			if err := m.deps.Attention.SaveOpportunity(ctx, op); err != nil {
+				return out, err
+			}
+			claimed, ok, err := m.deps.Attention.ClaimOpportunity(ctx, op.ID, now)
+			if err != nil {
+				return out, err
+			}
+			if !ok {
+				continue
+			}
+			op = claimed
+			if err := m.submitOpportunity(ctx, op, sc, now); err != nil {
+				out.Busy++
+				m.deps.Metrics.IncRetry()
+				continue
+			}
+			a.markOpportunity(op)
+			out.Opportunities++
+		}
+		m.deps.Metrics.IncOpportunities(len(result.Opportunities))
+		if result.Dropped > 0 {
+			m.deps.Metrics.IncDropped(result.Dropped)
+		}
+	}
+	return out, nil
+}
+
+func (m *Manager) submitClaimed(ctx context.Context, op attention.Opportunity, sc scene.Scene, now time.Time) (bool, error) {
+	claimed, ok, err := m.deps.Attention.ClaimOpportunity(ctx, op.ID, now)
+	if err != nil {
+		return false, err
+	}
+	if !ok {
+		return false, nil
+	}
+	if err := m.submitOpportunity(ctx, claimed, sc, now); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (m *Manager) submitOpportunity(ctx context.Context, op attention.Opportunity, sc scene.Scene, now time.Time) error {
+	if err := m.deps.Sink.Submit(ctx, op, sc); err != nil {
+		next := now.Add(retryBackoff(op.Attempts + 1))
+		_, _ = m.deps.Attention.RetryOpportunity(context.WithoutCancel(ctx), op.ID, "worker_unavailable", next)
+		return err
+	}
+	return nil
+}
+
+func retryBackoff(attempt int) time.Duration {
+	if attempt < 1 {
+		attempt = 1
+	}
+	delay := time.Second * time.Duration(1<<min(attempt-1, 6))
+	if delay > 2*time.Minute {
+		delay = 2 * time.Minute
+	}
+	return delay
+}
+
+func opportunityPredates(op attention.Opportunity, since time.Time) bool {
+	if since.IsZero() {
+		return false
+	}
+	if len(op.Triggers) == 0 {
+		return op.CreatedAt.IsZero() || op.CreatedAt.Before(since)
+	}
+	for _, trigger := range op.Triggers {
+		if !trigger.OccurredAt.IsZero() && !trigger.OccurredAt.Before(since) {
+			return false
+		}
+	}
+	return true
+}
+
+func (m *Manager) mergePersistedRoomEvidence(
+	ctx context.Context,
+	threadID string,
+	active []attention.Opportunity,
+	now time.Time,
+	cooldown time.Duration,
+	topics map[string]struct{},
+	obs map[string]struct{},
+) (map[string]struct{}, map[string]struct{}) {
+	cutoff := now.Add(-cooldown)
+	record := func(list []attention.Opportunity) {
+		for _, op := range list {
+			if op.ThreadID != threadID || op.Kind != attention.KindLiveRoom {
+				continue
+			}
+			at := op.CreatedAt
+			if at.IsZero() {
+				at = op.UpdatedAt
+			}
+			if !at.IsZero() && at.Before(cutoff) {
+				continue
+			}
+			if op.Topic != "" {
+				if topics == nil {
+					topics = map[string]struct{}{}
+				}
+				topics[op.Topic] = struct{}{}
+			}
+			if op.ObservationID != "" {
+				if obs == nil {
+					obs = map[string]struct{}{}
+				}
+				obs[op.ObservationID] = struct{}{}
+			}
+		}
+	}
+	record(active)
+	for _, status := range []attention.Status{attention.StatusClaimed, attention.StatusCompleted, attention.StatusExpired} {
+		if rows, err := m.deps.Attention.ListOpportunities(ctx, status, 50); err == nil {
+			record(rows)
+		}
+	}
+	return topics, obs
+}
+
+func names(value string) []string {
+	if value == "" {
+		return nil
+	}
+	return []string{value}
+}
+
+// Close 停止所有 actor。
+func (m *Manager) Close() {
+	m.closeOnce.Do(func() {
+		close(m.closed)
+		m.mu.RLock()
+		actors := make([]*actor, 0, len(m.actors))
+		for _, a := range m.actors {
+			actors = append(actors, a)
+		}
+		m.mu.RUnlock()
+		for _, a := range actors {
+			a.stop()
+		}
+	})
+}
+
+var _ event.Ingestor = (*Manager)(nil)

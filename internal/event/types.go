@@ -1,4 +1,5 @@
-// Package event 定义事件契约类型；总线与状态迁移尚未实现。
+// Package event 只保留B站/评论/私信平台采集与发送共用的协议 DTO。
+// 新认知层使用 internal/core/event；本包不承载调度、租约或状态机语义。
 package event
 
 import (

@@ -1,0 +1,355 @@
+// Package qq 实现 OneBot 11 HTTP 发送与 webhook 入站的最小 QQ 通道。
+package qq
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"RaiseMyFish/internal/core/action"
+	"RaiseMyFish/internal/core/channel"
+	"RaiseMyFish/internal/core/event"
+)
+
+// Options 是 OneBot 通道配置。
+type Options struct {
+	Endpoint    string
+	TokenEnv    string
+	WebhookAddr string
+	SelfID      string
+	SelfName    string
+	Timeout     time.Duration
+}
+
+// Channel 实现 OneBot 11 通道。
+type Channel struct {
+	endpoint string
+	token    string
+	addr     string
+	selfID   string
+	selfName string
+	client   *http.Client
+	server   *http.Server
+	mu       sync.RWMutex
+	running  bool
+	lastErr  string
+	closed   bool
+}
+
+// New 构造 OneBot 通道。
+func New(opts Options) (*Channel, error) {
+	endpoint := strings.TrimRight(strings.TrimSpace(opts.Endpoint), "/")
+	if endpoint == "" {
+		return nil, errors.New("OneBot endpoint 不能为空")
+	}
+	selfID := strings.TrimSpace(opts.SelfID)
+	if selfID == "" {
+		return nil, errors.New("OneBot self_id 不能为空")
+	}
+	addr := strings.TrimSpace(opts.WebhookAddr)
+	if addr == "" {
+		addr = "127.0.0.1:8088"
+	}
+	if opts.Timeout <= 0 {
+		opts.Timeout = 10 * time.Second
+	}
+	token := ""
+	if env := strings.TrimSpace(opts.TokenEnv); env != "" {
+		token = strings.TrimSpace(os.Getenv(env))
+	}
+	return &Channel{
+		endpoint: endpoint, token: token, addr: addr, selfID: selfID, selfName: strings.TrimSpace(opts.SelfName),
+		client: &http.Client{Timeout: opts.Timeout},
+	}, nil
+}
+
+// Name 返回通道名。
+func (c *Channel) Name() event.Channel { return event.ChannelQQ }
+
+// Start 启动 OneBot webhook 入站。
+func (c *Channel) Start(ctx context.Context, sink event.Ingestor) error {
+	if sink == nil {
+		return errors.New("QQ sink 不能为空")
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/onebot/event", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || !c.authorized(r) {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		var p oneBotEvent
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+		decoder.UseNumber()
+		if err := decoder.Decode(&p); err != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		next, keep, err := c.mapEvent(p)
+		if err != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		if keep {
+			if _, err := sink.Ingest(r.Context(), next); err != nil {
+				http.Error(w, "ingest failed", http.StatusServiceUnavailable)
+				return
+			}
+		}
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	})
+	listener, err := net.Listen("tcp", c.addr)
+	if err != nil {
+		return err
+	}
+	c.server = &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	c.setRunning(true)
+	defer c.setRunning(false)
+	errCh := make(chan error, 1)
+	go func() { errCh <- c.server.Serve(listener) }()
+	select {
+	case <-ctx.Done():
+		shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		return c.server.Shutdown(shutdown)
+	case err := <-errCh:
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
+	}
+}
+
+func (c *Channel) authorized(r *http.Request) bool {
+	if c.token == "" {
+		host, _, err := net.SplitHostPort(r.RemoteAddr)
+		if err != nil {
+			host = r.RemoteAddr
+		}
+		ip := net.ParseIP(host)
+		return ip != nil && ip.IsLoopback()
+	}
+	provided := strings.TrimSpace(r.Header.Get("Authorization"))
+	if strings.HasPrefix(strings.ToLower(provided), "bearer ") {
+		provided = strings.TrimSpace(provided[7:])
+	}
+	if provided == "" {
+		provided = strings.TrimSpace(r.URL.Query().Get("access_token"))
+	}
+	return provided == c.token
+}
+
+type oneBotEvent struct {
+	PostType    string `json:"post_type"`
+	MessageType string `json:"message_type"`
+	SelfID      any    `json:"self_id"`
+	UserID      any    `json:"user_id"`
+	GroupID     any    `json:"group_id"`
+	MessageID   any    `json:"message_id"`
+	RawMessage  string `json:"raw_message"`
+	Time        int64  `json:"time"`
+	Sender      struct {
+		Nickname string `json:"nickname"`
+		Card     string `json:"card"`
+	} `json:"sender"`
+}
+
+func (c *Channel) mapEvent(p oneBotEvent) (event.Event, bool, error) {
+	if p.PostType != "message" {
+		return event.Event{}, false, nil
+	}
+	self := idString(p.SelfID)
+	if self == "" {
+		self = c.selfID
+	}
+	if self != c.selfID {
+		return event.Event{}, false, nil
+	}
+	userID := idString(p.UserID)
+	messageID := idString(p.MessageID)
+	if userID == "" || messageID == "" {
+		return event.Event{}, false, errors.New("QQ 事件缺少 user_id/message_id")
+	}
+	text := strings.TrimSpace(p.RawMessage)
+	if text == "" || !utf8.ValidString(text) || strings.ContainsRune(text, 0) || len([]rune(text)) > 4000 {
+		return event.Event{}, false, errors.New("QQ 消息正文无效")
+	}
+	scope := event.ScopeRoom
+	threadID := "qq:" + self + ":group:" + idString(p.GroupID)
+	metadata := map[string]string{"message_type": "group", "group_id": idString(p.GroupID)}
+	if p.MessageType == "private" {
+		scope = event.ScopeUserPrivate
+		threadID = "qq:" + self + ":private:" + userID
+		metadata = map[string]string{"message_type": "private", "user_id": userID}
+	}
+	if p.MessageType != "private" && p.MessageType != "group" {
+		return event.Event{}, false, nil
+	}
+	direct := p.MessageType == "private" || strings.Contains(text, "[CQ:at,qq="+self) ||
+		strings.Contains(text, "[CQ:at,qq=\""+self)
+	hints := event.ClassifyMessage(text, self, c.selfName, direct)
+	if direct {
+		hints.AddresseeID = self
+	}
+	at := time.Now().UTC()
+	if p.Time > 0 {
+		at = time.Unix(p.Time, 0).UTC()
+	}
+	payload, _ := json.Marshal(metadata)
+	name := strings.TrimSpace(p.Sender.Card)
+	if name == "" {
+		name = strings.TrimSpace(p.Sender.Nickname)
+	}
+	return event.Event{
+		ID: "qq:" + self + ":" + messageID, DedupeKey: "qq:" + self + ":" + messageID,
+		Source: "onebot", Channel: event.ChannelQQ, ThreadID: threadID,
+		ActorID: userID, ActorName: name, Kind: event.KindMessage, Text: text,
+		AddresseeID: hints.AddresseeID, Scope: scope, Salience: hints.Salience, Tags: hints.Tags,
+		Payload: payload, OccurredAt: at, ReceivedAt: time.Now().UTC(),
+	}, true, nil
+}
+
+func idString(value any) string {
+	switch v := value.(type) {
+	case string:
+		return strings.TrimSpace(v)
+	case json.Number:
+		return v.String()
+	case float64:
+		return strconv.FormatInt(int64(v), 10)
+	default:
+		return ""
+	}
+}
+
+// Send 通过 OneBot HTTP API 发送消息。
+func (c *Channel) Send(ctx context.Context, act action.Action) (action.Receipt, error) {
+	if c == nil || c.closed {
+		return action.Receipt{}, &deliveryError{Code: "disabled", Cause: channel.ErrDisabled}
+	}
+	kind, target := qqTarget(act)
+	if target == "" {
+		return action.Receipt{}, &deliveryError{Code: "input"}
+	}
+	body := map[string]any{"message": act.Text, "auto_escape": true}
+	endpoint := c.endpoint + "/send_private_msg"
+	if kind == "group" {
+		endpoint = c.endpoint + "/send_group_msg"
+		body["group_id"] = target
+	} else {
+		body["user_id"] = target
+	}
+	raw, _ := json.Marshal(body)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(string(raw)))
+	if err != nil {
+		return action.Receipt{}, &deliveryError{Code: "input", Cause: err}
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return action.Receipt{}, &deliveryError{Code: "network", Cause: err}
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if resp.StatusCode == http.StatusTooManyRequests {
+			return action.Receipt{}, &deliveryError{Code: "rate_limit"}
+		}
+		return action.Receipt{}, &deliveryError{Code: "platform"}
+	}
+	var out struct {
+		Status  string `json:"status"`
+		Retcode int    `json:"retcode"`
+		Data    struct {
+			MessageID any `json:"message_id"`
+		} `json:"data"`
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil || json.Unmarshal(data, &out) != nil || out.Retcode != 0 {
+		return action.Receipt{}, &deliveryError{Code: "unconfirmed"}
+	}
+	msgID := idString(out.Data.MessageID)
+	if msgID == "" {
+		return action.Receipt{}, &deliveryError{Code: "unconfirmed"}
+	}
+	return action.Receipt{
+		ActionID: act.ID, PlatformMsgID: msgID, Verified: true,
+		Evidence: "platform_ack", ReceivedAt: time.Now().UTC(),
+	}, nil
+}
+
+func qqTarget(act action.Action) (string, string) {
+	var metadata struct {
+		MessageType string `json:"message_type"`
+		GroupID     string `json:"group_id"`
+		UserID      string `json:"user_id"`
+	}
+	_ = json.Unmarshal(act.Metadata, &metadata)
+	if metadata.MessageType == "group" && metadata.GroupID != "" {
+		return "group", metadata.GroupID
+	}
+	if metadata.MessageType == "private" && metadata.UserID != "" {
+		return "private", metadata.UserID
+	}
+	parts := strings.Split(act.ThreadID, ":")
+	if len(parts) == 4 && parts[0] == "qq" && (parts[2] == "group" || parts[2] == "private") {
+		return parts[2], parts[3]
+	}
+	if act.AddresseeID != "" {
+		return "private", act.AddresseeID
+	}
+	return "", ""
+}
+
+// Verify OneBot HTTP 无安全只读回读。
+func (c *Channel) Verify(context.Context, action.Action) (action.Receipt, error) {
+	return action.Receipt{Verified: false, Evidence: "not_supported"}, nil
+}
+
+// Health 返回健康。
+func (c *Channel) Health() channel.Health {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return channel.Health{OK: c.running, Running: c.running, LastError: c.lastErr}
+}
+
+func (c *Channel) setRunning(value bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.running = value
+}
+
+// Close 标记关闭。
+func (c *Channel) Close() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.closed = true
+	if c.server != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return c.server.Shutdown(ctx)
+	}
+	return nil
+}
+
+type deliveryError struct {
+	Code  string
+	Cause error
+}
+
+func (e *deliveryError) Error() string     { return fmt.Sprintf("QQ 投递失败（%s）", e.Code) }
+func (e *deliveryError) Unwrap() error     { return e.Cause }
+func (e *deliveryError) ErrorCode() string { return e.Code }
+
+var _ channel.Channel = (*Channel)(nil)

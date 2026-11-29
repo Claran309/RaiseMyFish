@@ -1,0 +1,628 @@
+// Package contextproviders 把各领域端口投影为统一 ContextSnapshot 段。
+package contextproviders
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	corecontext "RaiseMyFish/internal/core/context"
+	"RaiseMyFish/internal/core/event"
+	"RaiseMyFish/internal/core/memory"
+	"RaiseMyFish/internal/core/perception"
+	"RaiseMyFish/internal/core/persona"
+	"RaiseMyFish/internal/core/policy"
+	"RaiseMyFish/internal/core/scene"
+	"RaiseMyFish/internal/core/self"
+	"RaiseMyFish/internal/core/social"
+	"RaiseMyFish/internal/core/viewer"
+)
+
+// KnowledgeProvider 是可选的静态知识 brief。
+type KnowledgeProvider interface {
+	Brief(context.Context, corecontext.Request) (string, []corecontext.ItemRef, error)
+}
+
+// Deps 是 provider 装配依赖。
+type Deps struct {
+	Persona       persona.Pack
+	SelfID        string
+	Self          self.Repository
+	Memory        memory.Repository
+	Embedder      memory.Embedder
+	Profiles      viewer.Store
+	Perception    perception.Store
+	PerceptionTTL time.Duration
+	Knowledge     KnowledgeProvider
+	Injections    corecontext.InjectionStore
+	ToolEvidence  []corecontext.ToolEvidence
+	FactGuard     self.FactGuard
+	Now           func() time.Time
+}
+
+// All 返回固定顺序的上下文 provider。
+func All(d Deps) []corecontext.Provider {
+	if d.Now == nil {
+		d.Now = time.Now
+	}
+	return []corecontext.Provider{
+		safetyProvider{},
+		personaProvider{pack: d.Persona},
+		selfProvider{dep: d},
+		sceneProvider{},
+		injectionProvider{dep: d},
+		pinnedProvider{dep: d},
+		triggerProvider{},
+		participantProvider{dep: d},
+		perceptionProvider{dep: d},
+		memoryProvider{dep: d},
+		knowledgeProvider{dep: d},
+		recentProvider{dep: d},
+		toolProvider{dep: d},
+		policyProvider{dep: d},
+	}
+}
+
+type injectionProvider struct{ dep Deps }
+
+func (injectionProvider) Section() corecontext.Section { return corecontext.SectionInjection }
+
+func (p injectionProvider) Provide(ctx context.Context, req corecontext.Request) (corecontext.SectionData, error) {
+	if p.dep.Injections == nil || strings.TrimSpace(req.ThreadID) == "" {
+		return corecontext.SectionData{Section: corecontext.SectionInjection}, nil
+	}
+	now := req.Now
+	if now.IsZero() {
+		now = p.dep.Now().UTC()
+	}
+	list, err := p.dep.Injections.ListActiveInjections(ctx, req.ThreadID, now)
+	if err != nil {
+		return corecontext.SectionData{}, err
+	}
+	if len(list) == 0 {
+		return corecontext.SectionData{Section: corecontext.SectionInjection}, nil
+	}
+	lines := make([]string, 0, len(list))
+	items := make([]corecontext.ItemRef, 0, len(list))
+	active := make([]corecontext.TemporaryInjection, 0, len(list))
+	for _, inj := range list {
+		if inj.ThreadID != req.ThreadID || !inj.ActiveAt(now) {
+			continue
+		}
+		active = append(active, inj)
+		lines = append(lines, fmt.Sprintf("- [%s] %s（有效期至 %s）",
+			inj.Kind.Label(), strings.TrimSpace(inj.Content), inj.ExpiresAt.UTC().Format("01-02 15:04Z")))
+		items = append(items, corecontext.ItemRef{
+			Kind:  "temporary_injection",
+			ID:    inj.ID,
+			Label: string(inj.Kind),
+		})
+	}
+	if len(active) == 0 {
+		return corecontext.SectionData{Section: corecontext.SectionInjection}, nil
+	}
+	return corecontext.SectionData{
+		Section: corecontext.SectionInjection,
+		Text:    strings.Join(lines, "\n"),
+		Payload: active,
+		Items:   items,
+	}, nil
+}
+
+type triggerProvider struct{}
+
+func (triggerProvider) Section() corecontext.Section { return corecontext.SectionTrigger }
+
+func (triggerProvider) Provide(_ context.Context, req corecontext.Request) (corecontext.SectionData, error) {
+	if req.Opportunity == nil {
+		return corecontext.SectionData{Section: corecontext.SectionTrigger}, nil
+	}
+	triggers := append([]corecontext.Trigger(nil), req.Opportunity.Triggers...)
+	if len(triggers) == 0 {
+		for _, eventID := range req.Opportunity.EventIDs {
+			for _, ref := range req.Scene.Recent {
+				if ref.ID != eventID {
+					continue
+				}
+				triggers = append(triggers, corecontext.Trigger{
+					EventID: ref.ID, Text: ref.Text, ActorID: ref.ActorID,
+					ActorName: ref.ActorName, OccurredAt: ref.At,
+				})
+			}
+		}
+	}
+	if len(triggers) == 0 {
+		return corecontext.SectionData{Section: corecontext.SectionTrigger}, nil
+	}
+	lines := make([]string, 0, len(triggers)+1)
+	items := make([]corecontext.ItemRef, 0, len(triggers))
+	for i, trigger := range triggers {
+		name := trigger.ActorName
+		if name == "" {
+			name = trigger.ActorID
+		}
+		lines = append(lines, fmt.Sprintf("%d. %s（%s）：%s", i+1, name,
+			trigger.OccurredAt.Format("01-02 15:04:05"), truncateRunes(trigger.Text, 200)))
+		items = append(items, corecontext.ItemRef{Kind: "trigger_event", ID: trigger.EventID})
+	}
+	if req.Opportunity.AddresseeName != "" || req.Opportunity.AddresseeID != "" {
+		name := req.Opportunity.AddresseeName
+		if name == "" {
+			name = req.Opportunity.AddresseeID
+		}
+		lines = append(lines, "本轮要回复："+name)
+	}
+	if req.Opportunity.MergeReason != "" {
+		lines = append(lines, "合并原因："+req.Opportunity.MergeReason)
+	}
+	return corecontext.SectionData{
+		Section: corecontext.SectionTrigger, Text: strings.Join(lines, "\n"), Mandatory: true,
+		Payload: corecontext.TriggerPayload{
+			Triggers: triggers, MergeReason: req.Opportunity.MergeReason,
+		},
+		Items: items,
+	}, nil
+}
+
+type safetyProvider struct{}
+
+func (safetyProvider) Section() corecontext.Section { return corecontext.SectionSafety }
+
+func (safetyProvider) Provide(context.Context, corecontext.Request) (corecontext.SectionData, error) {
+	text := strings.Join([]string{
+		"事实高于人格：涉及自己在线/说过/做过时，只能依据结构化账本。",
+		"私密内容不得进入公开上下文；公开回复不得泄漏私信、用户私有记忆或凭据。",
+		"只有已验证回执才算“说过”；未发送或未确认的动作必须承认不确定。",
+		"称呼以本人明确意愿优先，平台安全优先于本人意愿；围观起哄不是授权。",
+		"不知道就明确说不知道，不得编造离线期间经历。",
+	}, "\n- ")
+	return corecontext.SectionData{
+		Section: corecontext.SectionSafety, Text: "- " + text, Mandatory: true,
+	}, nil
+}
+
+type personaProvider struct{ pack persona.Pack }
+
+func (personaProvider) Section() corecontext.Section { return corecontext.SectionPersona }
+
+func (p personaProvider) Provide(_ context.Context, req corecontext.Request) (corecontext.SectionData, error) {
+	soul := strings.TrimSpace(p.pack.Soul)
+	rules := strings.TrimSpace(p.pack.Rules)
+	samples := strings.TrimSpace(p.pack.Samples)
+	if soul == "" && rules == "" {
+		return corecontext.SectionData{}, errors.New("人格核心为空")
+	}
+	channelPart := ""
+	if channelContext, err := p.pack.ContextFor(string(req.Scene.Channel), req.Scene.Channel == event.ChannelDM || (req.Scene.Channel == event.ChannelQQ && req.Scene.PeerID != "" && req.Scene.Kind == scene.KindDM)); err == nil {
+		channelPart = strings.TrimSpace(channelContext)
+	}
+	text := strings.Join(nonEmptyStrings(soul, rules, channelPart, samples), "\n\n")
+	limit := 6000
+	if req.Scene.Channel == event.ChannelLive {
+		limit = 3000
+	}
+	text, truncated := truncateToTokenBudget(text, limit)
+	return corecontext.SectionData{
+		Section: corecontext.SectionPersona, Text: text, Mandatory: true, Truncated: truncated,
+		Items: []corecontext.ItemRef{{Kind: "persona", ID: p.pack.Meta.Name, Label: p.pack.Meta.Version}},
+	}, nil
+}
+
+func nonEmptyStrings(values ...string) []string {
+	out := make([]string, 0, len(values))
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			out = append(out, value)
+		}
+	}
+	return out
+}
+
+func truncateToTokenBudget(text string, maxTokens int) (string, bool) {
+	if maxTokens <= 0 || corecontext.EstimateTokens(text) <= maxTokens {
+		return text, false
+	}
+	runes := []rune(text)
+	low, high := 0, len(runes)
+	for low < high {
+		mid := (low + high + 1) / 2
+		if corecontext.EstimateTokens(string(runes[:mid])) <= maxTokens {
+			low = mid
+		} else {
+			high = mid - 1
+		}
+	}
+	if low <= 0 {
+		return "", true
+	}
+	return string(runes[:low]), true
+}
+
+type sceneProvider struct{}
+
+func (sceneProvider) Section() corecontext.Section { return corecontext.SectionScene }
+
+func (sceneProvider) Provide(_ context.Context, req corecontext.Request) (corecontext.SectionData, error) {
+	now := req.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+	return corecontext.SectionData{
+		Section: corecontext.SectionScene, Text: scene.Digest(req.Scene, now),
+		Payload:   corecontext.ScenePayload{Social: append([]social.Observation(nil), req.Scene.Social...)},
+		Mandatory: true,
+		Items:     []corecontext.ItemRef{{Kind: "scene", ID: req.Scene.ThreadID, Label: fmt.Sprint(req.Scene.Version)}},
+	}, nil
+}
+
+type pinnedProvider struct{ dep Deps }
+
+func (pinnedProvider) Section() corecontext.Section { return corecontext.SectionPinned }
+
+func (p pinnedProvider) Provide(ctx context.Context, req corecontext.Request) (corecontext.SectionData, error) {
+	if p.dep.Self == nil {
+		return corecontext.SectionData{}, errors.New("自我仓储未装配")
+	}
+	now := req.Now
+	if now.IsZero() {
+		now = p.dep.Now().UTC()
+	}
+	aliases, err := p.dep.Self.ActiveAliases(ctx, req.ThreadID, now)
+	if err != nil {
+		return corecontext.SectionData{}, err
+	}
+	boundaries, err := p.dep.Self.ActiveBoundaries(ctx, req.ThreadID)
+	if err != nil {
+		return corecontext.SectionData{}, err
+	}
+	commitments, err := p.dep.Self.OpenCommitments(ctx, req.ThreadID)
+	if err != nil {
+		return corecontext.SectionData{}, err
+	}
+	activeAliases := self.ActiveFor(aliases, req.ThreadID, now)
+	var pins []memory.PinnedFact
+	lines := make([]string, 0, len(activeAliases)+len(boundaries)+len(commitments))
+	for _, a := range activeAliases {
+		text := fmt.Sprintf("%s 希望被叫「%s」", a.OwnerID, a.Alias)
+		pins = append(pins, memory.PinnedFact{
+			Kind: "alias", OwnerID: a.OwnerID, Text: text, SourceID: a.SourceEventID,
+			Authority: memory.AuthoritySelfLedger, Scope: event.ScopeRoom,
+		})
+		lines = append(lines, text)
+	}
+	for _, b := range boundaries {
+		text := fmt.Sprintf("%s 的边界：%s", b.OwnerID, b.Text)
+		pins = append(pins, memory.PinnedFact{
+			Kind: "boundary", OwnerID: b.OwnerID, Text: text, SourceID: b.SourceEventID,
+			Authority: memory.AuthoritySelfLedger, Scope: event.ScopeRoom,
+		})
+		lines = append(lines, text)
+	}
+	for _, c := range commitments {
+		text := fmt.Sprintf("承诺：%s", c.Text)
+		pins = append(pins, memory.PinnedFact{
+			Kind: "commitment", OwnerID: c.RecipientID, Text: text, SourceID: c.SourceEventID,
+			Authority: memory.AuthoritySelfLedger, Scope: event.ScopeRoom,
+		})
+		lines = append(lines, text)
+	}
+	if len(lines) == 0 {
+		lines = append(lines, "当前没有称呼授权、边界或未结清承诺。")
+	}
+	return corecontext.SectionData{
+		Section: corecontext.SectionPinned, Text: strings.Join(lines, "\n"), Payload: pins, Mandatory: true,
+	}, nil
+}
+
+type participantProvider struct{ dep Deps }
+
+func (participantProvider) Section() corecontext.Section { return corecontext.SectionParticipants }
+
+func (p participantProvider) Provide(ctx context.Context, req corecontext.Request) (corecontext.SectionData, error) {
+	if p.dep.Self == nil {
+		return corecontext.SectionData{}, errors.New("自我仓储未装配")
+	}
+	targets := []string{}
+	if req.Opportunity != nil && req.Opportunity.AddresseeID != "" {
+		targets = append(targets, req.Opportunity.AddresseeID)
+	}
+	if req.Audience.ActorID != "" && !contains(targets, req.Audience.ActorID) {
+		targets = append(targets, req.Audience.ActorID)
+	}
+	for i := len(req.Scene.Participants) - 1; i >= 0 && len(targets) < 5; i-- {
+		if req.Scene.Participants[i].ID != "" && !contains(targets, req.Scene.Participants[i].ID) {
+			targets = append(targets, req.Scene.Participants[i].ID)
+		}
+	}
+	cards := make([]corecontext.ParticipantCard, 0, len(targets))
+	lines := make([]string, 0, len(targets))
+	items := make([]corecontext.ItemRef, 0, len(targets))
+	var targetName, triggerName string
+	targetID := req.Audience.ActorID
+	if req.Audience.Channel == event.ChannelLive && targetID != "" {
+		targetName, _ = participantName(req, targetID)
+		if req.Opportunity != nil && req.Opportunity.AddresseeID == targetID {
+			triggerName = req.Opportunity.AddresseeName
+		}
+	}
+	for _, id := range targets {
+		name, alias := participantName(req, id)
+		// 渲染段按展示名称列档案。用 UID 保留目标，跳过会与目标混淆的同名旁观者档案。
+		if targetName != "" && id != targetID && (name == targetName || name == triggerName) {
+			continue
+		}
+		relationship, err := p.dep.Self.GetRelationship(ctx, req.ThreadID, id)
+		if err != nil && !errors.Is(err, self.ErrNotFound) {
+			return corecontext.SectionData{}, err
+		}
+		if errors.Is(err, self.ErrNotFound) {
+			relationship = self.Relationship{ThreadID: req.ThreadID, ActorID: id, DisplayName: name}
+		}
+		facts := make([]string, 0, 6)
+		profile, profileErr := p.participantProfile(ctx, req, id)
+		if profileErr == nil {
+			facts = append(facts, profile.StableFacts...)
+			if relationship.Summary == "" {
+				relationship.Summary = profile.Summary
+			}
+			items = append(items, corecontext.ItemRef{Kind: "viewer_profile", ID: id})
+		} else if !errors.Is(profileErr, viewer.ErrNotFound) {
+			return corecontext.SectionData{}, profileErr
+		}
+		if p.dep.Memory != nil {
+			queryText := latestParticipantText(req.Scene, id)
+			if queryText == "" && req.Opportunity != nil {
+				queryText = req.Opportunity.Topic
+			}
+			if queryText != "" {
+				matches, searchErr := p.dep.Memory.Search(ctx, memory.Query{
+					Audience: req.Audience, OwnerID: id, ThreadID: req.ThreadID,
+					Kinds: []memory.Kind{memory.KindPreference, memory.KindFact, memory.KindRelationship, memory.KindEpisode},
+					Text:  queryText, Limit: 5, Now: req.Now,
+				})
+				if searchErr == nil {
+					for _, match := range matches {
+						if match.Item.OwnerID != id {
+							continue
+						}
+						facts = append(facts, match.Item.Content)
+						items = append(items, corecontext.ItemRef{Kind: string(match.Item.Kind), ID: match.Item.ID})
+					}
+				}
+			}
+		}
+		facts = uniqueLimitedStrings(facts, 6)
+		cards = append(cards, corecontext.ParticipantCard{
+			ActorID: id, DisplayName: name, Alias: alias, Relationship: relationship, Facts: facts,
+		})
+		line := fmt.Sprintf("%s（熟悉度%.2f，信任%.2f）", name, relationship.Familiarity, relationship.Trust)
+		if relationship.Summary != "" {
+			line += " 档案：" + relationship.Summary
+		}
+		if len(facts) > 0 {
+			line += " 事实：" + strings.Join(facts, "；")
+		}
+		lines = append(lines, line)
+	}
+	if len(lines) == 0 {
+		return corecontext.SectionData{Section: corecontext.SectionParticipants}, nil
+	}
+	return corecontext.SectionData{
+		Section: corecontext.SectionParticipants, Text: strings.Join(lines, "\n"), Payload: cards, Items: items,
+	}, nil
+}
+
+func participantName(req corecontext.Request, id string) (name, alias string) {
+	if binding, ok := self.Current(req.Scene.Aliases, req.ThreadID, id, req.Now); ok {
+		return binding.Alias, binding.Alias
+	}
+	for _, participant := range req.Scene.Participants {
+		if participant.ID == id && participant.Name != "" {
+			return participant.Name, ""
+		}
+	}
+	return id, ""
+}
+
+func (p participantProvider) participantProfile(ctx context.Context, req corecontext.Request, ownerID string) (viewer.Profile, error) {
+	if p.dep.Profiles == nil {
+		return viewer.Profile{}, viewer.ErrNotFound
+	}
+	scope := event.ScopeRoom
+	if req.Audience.Private {
+		scope = event.ScopeUserPrivate
+	}
+	return p.dep.Profiles.GetProfile(ctx, scope, req.ThreadID, ownerID)
+}
+
+func latestParticipantText(s scene.Scene, actorID string) string {
+	for i := len(s.Recent) - 1; i >= 0; i-- {
+		if s.Recent[i].ActorID == actorID && s.Recent[i].Kind == event.KindMessage {
+			return s.Recent[i].Text
+		}
+	}
+	return ""
+}
+
+func uniqueLimitedStrings(values []string, limit int) []string {
+	out := make([]string, 0, limit)
+	seen := map[string]struct{}{}
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		if _, ok := seen[value]; ok {
+			continue
+		}
+		seen[value] = struct{}{}
+		out = append(out, value)
+		if len(out) >= limit {
+			break
+		}
+	}
+	return out
+}
+
+type knowledgeProvider struct{ dep Deps }
+
+func (knowledgeProvider) Section() corecontext.Section { return corecontext.SectionKnowledge }
+
+func (p knowledgeProvider) Provide(ctx context.Context, req corecontext.Request) (corecontext.SectionData, error) {
+	if p.dep.Knowledge == nil {
+		return corecontext.SectionData{Section: corecontext.SectionKnowledge}, nil
+	}
+	text, items, err := p.dep.Knowledge.Brief(ctx, req)
+	if err != nil {
+		return corecontext.SectionData{Section: corecontext.SectionKnowledge, Text: "知识检索不可用"}, nil //nolint:nilerr // 知识失败只降级该段
+	}
+	return corecontext.SectionData{Section: corecontext.SectionKnowledge, Text: text, Items: items}, nil
+}
+
+type recentProvider struct{ dep Deps }
+
+func (recentProvider) Section() corecontext.Section { return corecontext.SectionRecent }
+
+func (p recentProvider) Provide(_ context.Context, req corecontext.Request) (corecontext.SectionData, error) {
+	start := 0
+	if len(req.Scene.Recent) > 14 {
+		start = len(req.Scene.Recent) - 14
+	}
+	turns := make([]corecontext.RecentTurn, 0, len(req.Scene.Recent)-start)
+	lines := make([]string, 0, len(turns))
+	items := make([]corecontext.ItemRef, 0, len(turns))
+	for _, ref := range req.Scene.Recent[start:] {
+		if !event.Visible(ref.Scope, ref.ActorID, req.Audience) {
+			continue
+		}
+		name := ref.ActorName
+		if name == "" {
+			name = ref.ActorID
+		}
+		turns = append(turns, corecontext.RecentTurn{
+			EventID: ref.ID, ActorID: ref.ActorID, ActorName: name,
+			Text: ref.Text, At: ref.At, Self: ref.ActorID == p.dep.SelfID,
+		})
+		lines = append(lines, fmt.Sprintf("%s：%s", name, truncateRunes(ref.Text, 120)))
+		items = append(items, corecontext.ItemRef{Kind: "event", ID: ref.ID})
+	}
+	return corecontext.SectionData{
+		Section: corecontext.SectionRecent, Text: strings.Join(lines, "\n"), Payload: turns, Items: items,
+	}, nil
+}
+
+type toolProvider struct{ dep Deps }
+
+func (toolProvider) Section() corecontext.Section { return corecontext.SectionTools }
+
+func (p toolProvider) Provide(_ context.Context, req corecontext.Request) (corecontext.SectionData, error) {
+	evidence := req.ToolEvidence
+	if len(evidence) == 0 {
+		evidence = p.dep.ToolEvidence
+	}
+	if len(evidence) == 0 {
+		return corecontext.SectionData{Section: corecontext.SectionTools}, nil
+	}
+	lines := make([]string, 0, len(evidence))
+	items := make([]corecontext.ItemRef, 0, len(evidence))
+	for _, e := range evidence {
+		lines = append(lines, fmt.Sprintf("%s：%s", e.Tool, e.Summary))
+		if e.SourceID != "" {
+			items = append(items, corecontext.ItemRef{Kind: "tool", ID: e.SourceID})
+		}
+	}
+	return corecontext.SectionData{
+		Section: corecontext.SectionTools, Text: strings.Join(lines, "\n"), Payload: evidence, Items: items,
+	}, nil
+}
+
+type policyProvider struct{ dep Deps }
+
+func (policyProvider) Section() corecontext.Section { return corecontext.SectionPolicy }
+
+func (p policyProvider) Provide(ctx context.Context, req corecontext.Request) (corecontext.SectionData, error) {
+	hints := []string{
+		"公开回复只可使用 public/room 范围内的证据。",
+		"涉及“我说过/我做过/我在线”必须查账本；不知道就说不知道。",
+	}
+	if req.Audience.Private {
+		hints = append(hints, "当前是私密会话，不得把私密内容原样带到公开场景。")
+	}
+	if p.dep.FactGuard != nil {
+		if text, ok := triggerOrLatestText(req, p.dep.SelfID); ok {
+			if shouldCheckFact(text) {
+				result, err := p.dep.FactGuard.Check(ctx, policy.ClaimFromText(text))
+				if err != nil {
+					hints = append(hints, "事实检测不可用；必须明确承认不确定，不得编造。")
+				} else {
+					hints = append(hints, fmt.Sprintf("账本事实：%s。%s", result.Verdict, result.Summary))
+					if len(result.Evidence) > 0 {
+						hints = append(hints, "事实证据："+result.Evidence[0].Summary)
+					}
+				}
+			} else if policy.DetectFrame(text) == policy.FrameHumor {
+				hints = append(hints, "当前更像玩梗；先接梗，但不要把自己的玩笑写成长期事实。")
+			}
+		}
+	}
+	sort.Strings(hints)
+	return corecontext.SectionData{
+		Section: corecontext.SectionPolicy, Text: strings.Join(hints, "\n"), Payload: hints,
+	}, nil
+}
+
+func triggerOrLatestText(req corecontext.Request, selfID string) (string, bool) {
+	if req.Opportunity != nil && len(req.Opportunity.Triggers) > 0 {
+		parts := make([]string, 0, len(req.Opportunity.Triggers))
+		for _, trigger := range req.Opportunity.Triggers {
+			if text := strings.TrimSpace(trigger.Text); text != "" {
+				parts = append(parts, text)
+			}
+		}
+		if len(parts) > 0 {
+			return strings.Join(parts, "；"), true
+		}
+	}
+	return latestUserText(req.Scene, selfID)
+}
+
+func latestUserText(s scene.Scene, selfID string) (string, bool) {
+	for i := len(s.Recent) - 1; i >= 0; i-- {
+		ref := s.Recent[i]
+		if ref.Kind != event.KindMessage || ref.ActorID == selfID {
+			continue
+		}
+		return ref.Text, true
+	}
+	return "", false
+}
+
+func shouldCheckFact(text string) bool {
+	for _, marker := range []string{"上线", "在线", "直播", "你说", "说过", "做过"} {
+		if strings.Contains(text, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func truncateRunes(s string, n int) string {
+	s = strings.TrimSpace(s)
+	if n <= 0 || utf8.RuneCountInString(s) <= n {
+		return s
+	}
+	return string([]rune(s)[:n])
+}
+
+func contains(values []string, target string) bool {
+	for _, v := range values {
+		if v == target {
+			return true
+		}
+	}
+	return false
+}

@@ -1,35 +1,34 @@
-# 设计文档索引
+# 文档索引（v2）
 
-| 编号 | 文档 | 内容 | 状态 |
-|---|---|---|---|
-| 01 | [vision.md](01-vision.md) | 愿景、范围、非目标 | ✅ |
-| 02 | [architecture.md](02-architecture.md) | 分层架构、数据流、模块边界 | ✅ |
-| 03 | [events.md](03-events.md) | 事件模型、幂等、事件总线 | ✅ |
-| 04 | [scheduler.md](04-scheduler.md) | 调度器：冷却、频控、优先级、锁 | ✅ |
-| 05 | [brain.md](05-brain.md) | 大脑接口、实现策略、上下文预算 | ✅ |
-| 06 | [memory.md](06-memory.md) | 记忆：双表、提炼、召回、版本化 | ✅ |
-| 07 | [channels.md](07-channels.md) | 通道适配：B站直播/评论/私信、QQ | ✅ |
-| 08 | [persona.md](08-persona.md) | 人格系统、包化、回归测试 | ✅ |
-| 09 | [data-model.md](09-data-model.md) | 数据库 schema 与索引 | ✅ |
-| 10 | [observability-cost.md](10-observability-cost.md) | 可观测、静默失败、成本工程 | ✅ |
-| 11 | [mcp.md](11-mcp.md) | MCP 边界、对外工具设计 | ✅ |
-| 12 | [security-compliance.md](12-security-compliance.md) | 安全、隐私、平台合规 | ✅ |
-| 13 | [deployment.md](13-deployment.md) | 开发期运行、交付部署 | ✅ |
-| 14 | [decisions.md](14-decisions.md) | 关键决策记录（ADR 汇总） | ✅ |
-| 15 | [testing.md](testing.md) | 测试策略与质量门禁 | ✅ |
-| 16 | [glossary.md](glossary.md) | 项目术语表 | ✅ |
-| 17 | [runbook.md](runbook.md) | 故障排查手册 | ✅ |
-| 18 | [reference-projects.md](reference-projects.md) | 既有项目参考（lanmei-dream / ClaranAIM / ClaranCloudDisk） | ✅ |
-| 19 | [knowledge.md](knowledge.md) | 知识库与 RAG：人格/知识/记忆分层、K0/K1/K2 阶段 | ✅ |
-| 20 | [presence.md](presence.md) | Presence 三心二意状态表：主体/会话分离、状态注册表、租约 | ✅ |
-| 25 | [skills.md](skills.md) | 本地技能包系统：目录格式、ReAct 三工具、配置、安全边界 | ✅ MVP |
+## 当前架构
 
-> 21–24 号审查、`docs/reviews/` 与 `docs/reports/` 中的个人测试记录属于本地私有材料，
-> 不随公开仓库发布；需要时只在维护者本机查看。
+| 文档 | 内容 |
+|---|---|
+| [02-architecture.md](02-architecture.md) | 事件→场景→注意力→上下文→动作→回执 |
+| [05-context.md](05-context.md) | ContextSnapshot、预算、manifest |
+| [06-memory.md](06-memory.md) | 权威、检索、摘要、遗忘 |
+| [presence.md](presence.md) | 在场、自我、关系、承诺、事实检测 |
+| [operator.md](operator.md) | 主人 API/CLI、审批、审计 |
+| [config.md](config.md) | 配置 v2 |
+| [runbook.md](runbook.md) | 启动、故障、恢复 |
+| [testing.md](testing.md) | 验收场景与证据 |
+| [design/refactor-adr.md](design/refactor-adr.md) | 重构决策 |
+| [design/refactor-log.md](design/refactor-log.md) | 重构日志与阻塞 |
+| [design/acceptance-gap-fix-report.md](design/acceptance-gap-fix-report.md) | 验收缺口逐项修复证据 |
+| [design/context-injection-fix-report.md](design/context-injection-fix-report.md) | 上下文/ReAct/看播/迁移修复证据 |
+| [design/legacy-import-dry-run-report.md](design/legacy-import-dry-run-report.md) | 旧数据迁移 synthetic dry-run 样本 |
+| [design/final-hardening-report.md](design/final-hardening-report.md) | 最终硬化：生命周期/看播/ReAct/记忆与未验证项 |
 
-契约文档：`../contracts/`（event / collector / sender / brain）
+## 保留的长期资产
 
-计划文档：`../plans/`（本地阶段计划，默认不随公开仓库发布）
+- [01-vision.md](01-vision.md)：产品愿景。
+- [08-persona.md](08-persona.md)：人格包。
+- [12-security-compliance.md](12-security-compliance.md)：安全边界。
+- [14-decisions.md](14-decisions.md)：既有 ADR（不原地改写）。
+- [glossary.md](glossary.md)：术语。
+- [reference-projects.md](reference-projects.md)：参考项目。
+- `eval/`、`reports/`、`reviews/`、`releases/`：历史证据，不代表当前实现。
 
-> 阅读顺序建议：02 → 03 → 04 → 05 → 06 → 07 → 08 → 09 → 10 → 11 → 12 → 13。
-> 写码前必读：当前 Phase 计划 + 对应契约 + AGENTS.md。
+## 契约
+
+- [contracts/README.md](../contracts/README.md)

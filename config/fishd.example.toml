@@ -1,0 +1,158 @@
+# 新架构示例配置（脱敏）。不要提交真实 config/fishd.toml。
+config_version = 2
+
+[db]
+dsn_env = "FISH_REFACTOR_DSN"
+timeout_seconds = 5
+max_open = 20
+max_idle = 10
+conn_max_lifetime_seconds = 1800
+migrate_on_start = true
+
+[log]
+level = "info"
+dir = "logs"
+
+[identity]
+self_id = "fish"
+self_name = "鱼"
+owner_ids = ["owner"]
+
+[persona]
+dir = "personas/dafeiyu"
+
+[runtime]
+attention_tick_ms = 1000
+heartbeat_seconds = 15
+shutdown_timeout_seconds = 15
+
+[attention]
+live_direct_only = false # true 时直播普通问答/接梗仅回复明确指向鱼的弹幕
+live_room_proactive = false # 独立开关，默认关闭；true 时允许基于同房间新鲜画面+两位不同观众同题弹幕主动接一句
+max_per_tick = 8
+overload_queue = 128
+fast_deadline_ms = 2000
+deep_deadline_ms = 30000
+
+[worker]
+count = 4
+queue = 256
+fast_max_runes = 40
+deep_max_runes = 500
+
+[context]
+max_prompt_tokens = 12000
+
+[action]
+dry_run = true
+auto_approve_live = true
+auto_approve_comment = false
+auto_approve_dm = false
+
+[policy]
+blocked_words = []
+tool_whitelist = []
+
+[llm]
+enabled = false
+base_url = "https://api.openai.com/v1"
+model = "gpt-4o-mini"
+api_key_env = "FISH_LLM_KEY"
+timeout_seconds = 60
+max_tokens = 300
+temperature = 0.8
+
+[billing]
+currency = "CNY"
+# 按实际供应商报价配置，仅用于面板估算金额（实际扣费以供应商账单为准）：
+# [[billing.prices]]
+# model = "gpt-4o-mini"
+# input_per_1m = 1.08
+# cached_input_per_1m = 0.54
+# output_per_1m = 4.32
+
+[memory]
+embedding_enabled = false
+embedding_dimension = 1024
+top_k = 8
+embedding_base_url = "https://api.openai.com/v1"
+embedding_model = "text-embedding-3-small"
+embedding_api_key_env = "FISH_EMBED_KEY"
+embedding_timeout_seconds = 30
+embedding_batch_size = 32
+embedding_backfill_seconds = 60
+
+[knowledge]
+enabled = false
+dir = "personas/dafeiyu/knowledge"
+
+[operator]
+token_env = "FISH_OPERATOR_TOKEN"
+
+[web]
+enabled = true
+addr = "127.0.0.1:8090"
+
+[watch]
+enabled = true
+auto_start = true
+vision_enabled = true
+audio_enabled = true
+room_id = ""
+cookie_env = "FISH_BILI_COOKIE"
+cookie_file_env = "FISH_BILI_COOKIE_FILE"
+quality = "high"
+ffmpeg_path = "ffmpeg"
+ffprobe_path = "ffprobe"
+temp_dir = "tmp"
+seconds = 12
+frames = 3
+interval_seconds = 60
+observation_ttl_seconds = 7200
+http_timeout_seconds = 10
+vision_base_url = "https://api.openai.com/v1"
+vision_model = "gpt-4o-mini"
+vision_api_key_env = "FISH_LLM_KEY"
+vision_timeout_seconds = 30
+asr_endpoint = "http://127.0.0.1:9000/v1/audio/transcriptions"
+asr_timeout_seconds = 30
+
+[legacy]
+dsn_env = "FISH_LEGACY_DSN"
+
+[tools]
+web_search_url = ""
+web_search_protocol = "generic"
+web_search_key_env = "FISH_WEB_SEARCH_KEY"
+web_search_timeout_seconds = 10
+
+[channels.live]
+enabled = false
+room_id = ""
+self_id = ""
+cookie_env = "FISH_BILI_COOKIE"
+cookie_file_env = "FISH_BILI_COOKIE_FILE"
+node_path = "node"
+script_path = "tools/bili-whale/danmaku-await.mjs"
+send_script_path = "tools/bili-whale/danmaku.mjs"
+[channels.comment]
+enabled = false
+self_id = ""
+cookie_env = "FISH_BILI_COOKIE"
+cookie_file_env = "FISH_BILI_COOKIE_FILE"
+interval_seconds = 60
+api_root = "https://api.bilibili.com"
+cursor_path = "state/comment-cursor.json"
+[channels.dm]
+enabled = false
+self_id = ""
+cookie_env = "FISH_BILI_COOKIE"
+cookie_file_env = "FISH_BILI_COOKIE_FILE"
+interval_seconds = 120
+cursor_path = "state/dm-cursor.json"
+[channels.qq]
+enabled = false
+self_id = ""
+endpoint = ""
+token_env = "FISH_QQ_TOKEN"
+webhook_addr = "127.0.0.1:8088"

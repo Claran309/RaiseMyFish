@@ -74,10 +74,14 @@ type Options struct {
 // 真实返回时非 nil，不从输入文本长度推算。
 type Usage struct {
 	At                time.Time
+	Model             string
+	Endpoint          string
+	RequestID         string
 	InputTokens       *int
 	CachedInputTokens *int
 	Milliseconds      int
 	OK                bool
+	ErrorCode         string
 }
 
 // UsageSink 接收 embedding 调用事实；ctx 携带调用用途与安全关联标识。
@@ -150,11 +154,14 @@ type requestBody struct {
 }
 
 type responseBody struct {
-	Data []struct {
+	ID    string `json:"id"`
+	Model string `json:"model"`
+	Data  []struct {
 		Embedding []float64 `json:"embedding"`
 	} `json:"data"`
 	Usage struct {
-		Prompt *int `json:"prompt_tokens"`
+		Prompt               *int `json:"prompt_tokens"`
+		PromptCacheHitTokens *int `json:"prompt_cache_hit_tokens"`
 		// 缓存命中只在服务端明确返回时记录。
 		PromptDetails *struct {
 			Cached *int `json:"cached_tokens"`
@@ -164,10 +171,10 @@ type responseBody struct {
 
 // cached 返回服务端声明的缓存命中 token；没有该字段时保持 nil（unknown）。
 func (r responseBody) cached() *int {
-	if r.Usage.PromptDetails == nil {
-		return nil
+	if r.Usage.PromptDetails != nil && r.Usage.PromptDetails.Cached != nil {
+		return r.Usage.PromptDetails.Cached
 	}
-	return r.Usage.PromptDetails.Cached
+	return r.Usage.PromptCacheHitTokens
 }
 
 // Embed 按 batch_size 分批调用，返回与 inputs 顺序一致的向量。
@@ -214,7 +221,7 @@ func (c *Client) embedBatch(ctx context.Context, inputs []string) (vectors [][]f
 	}
 	// 每次真实 HTTP 尝试记一行（含失败）；本地编码/构造错误不算外部尝试。
 	started := time.Now()
-	usage := Usage{}
+	usage := Usage{Model: c.model, Endpoint: c.url}
 	defer func() {
 		if c.onUsage == nil {
 			return
@@ -222,6 +229,17 @@ func (c *Client) embedBatch(ctx context.Context, inputs []string) (vectors [][]f
 		usage.At = started.UTC()
 		usage.Milliseconds = int(time.Since(started).Milliseconds())
 		usage.OK = result == nil
+		if result != nil && usage.ErrorCode == "" {
+			if kind := KindOf(result); kind != "" {
+				usage.ErrorCode = string(kind)
+			} else if errors.Is(result, context.DeadlineExceeded) {
+				usage.ErrorCode = "timeout"
+			} else if errors.Is(result, context.Canceled) {
+				usage.ErrorCode = "cancelled"
+			} else {
+				usage.ErrorCode = "embed_error"
+			}
+		}
 		c.onUsage(ctx, usage)
 	}()
 	resp, err := c.httpClient.Do(req)
@@ -232,8 +250,28 @@ func (c *Client) embedBatch(ctx context.Context, inputs []string) (vectors [][]f
 		return nil, &Error{Kind: KindNetwork, Message: "调用embedding服务失败", cause: err}
 	}
 	defer resp.Body.Close()
+	if reqID := strings.TrimSpace(resp.Header.Get("X-Request-Id")); reqID != "" {
+		usage.RequestID = reqID
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		if errBody, readErr := io.ReadAll(io.LimitReader(resp.Body, 64<<10)); readErr == nil && len(errBody) > 0 {
+			var parsed responseBody
+			if json.Unmarshal(errBody, &parsed) == nil {
+				if id := strings.TrimSpace(parsed.ID); id != "" {
+					usage.RequestID = id
+				}
+				if model := strings.TrimSpace(parsed.Model); model != "" {
+					usage.Model = model
+				}
+				if p := sanitizeEmbedToken(parsed.Usage.Prompt); p != nil {
+					usage.InputTokens = p
+				}
+				if cached := sanitizeEmbedToken(parsed.cached()); cached != nil && (usage.InputTokens == nil || *cached <= *usage.InputTokens) {
+					usage.CachedInputTokens = cached
+				}
+			}
+		}
+		usage.ErrorCode = fmt.Sprintf("http_%d", resp.StatusCode)
 		kind := KindProtocol
 		switch {
 		case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
@@ -248,7 +286,14 @@ func (c *Client) embedBatch(ctx context.Context, inputs []string) (vectors [][]f
 	decoder := json.NewDecoder(io.LimitReader(resp.Body, maxResponseBytes))
 	var parsed responseBody
 	if err := decoder.Decode(&parsed); err != nil {
+		usage.ErrorCode = "parse_response"
 		return nil, &Error{Kind: KindProtocol, Message: "解析embedding响应失败", cause: err}
+	}
+	if id := strings.TrimSpace(parsed.ID); id != "" {
+		usage.RequestID = id
+	}
+	if model := strings.TrimSpace(parsed.Model); model != "" {
+		usage.Model = model
 	}
 	// 先落账服务端声明的用量，再做向量结构校验：结构异常不能把已知费用变成未知。
 	for _, n := range []*int{parsed.Usage.Prompt, parsed.cached()} {
@@ -274,4 +319,12 @@ func (c *Client) embedBatch(ctx context.Context, inputs []string) (vectors [][]f
 		vectors = append(vectors, append([]float64(nil), item.Embedding...))
 	}
 	return vectors, nil
+}
+
+func sanitizeEmbedToken(n *int) *int {
+	if n == nil || *n < 0 || int64(*n) > 2147483647 {
+		return nil
+	}
+	cp := *n
+	return &cp
 }

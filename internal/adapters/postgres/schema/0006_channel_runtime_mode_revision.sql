@@ -1,0 +1,2 @@
+ALTER TABLE channel_runtime_mode
+    ADD COLUMN IF NOT EXISTS revision BIGINT NOT NULL DEFAULT 0;

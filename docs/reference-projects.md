@@ -23,7 +23,7 @@
 - 目录：`cmd/lanmei`、`internal/{ai,bot,command,database,gateway,infra,model,plugin,manager,config}`、`docs/{architecture,data-flow,plans,specs}`
 - **可直接借鉴**：
   - `internal/gateway/`：OneBot 11/12 反向 WS 网关实现 → RaiseMyFish 的 QQ 通道参考
-  - `internal/infra/`：基础设施统一 Setup/Close → RaiseMyFish 的 infra 约定
+  - `internal/adapters/` + `internal/app`：外部连接与生命周期约定
   - LOD 记忆（L0 原始 → L1 EpisodeSummary → L2 TopicCluster+向量）→ RaiseMyFish 记忆分级参考
   - `CLAUDE.md` 的结构 → RaiseMyFish AGENTS.md 对齐
   - Makefile（docker compose 全栈 + dev-server）→ RaiseMyFish Makefile 对齐
@@ -61,7 +61,7 @@
 | 构造注入 `NewXxx` | ✅ |
 | `fmt.Errorf` + `%w` | ✅ |
 | 参数化查询 | ✅（GORM；幂等/状态机/锁用 Raw SQL） |
-| `internal/infra` 统一外部连接 | ✅ |
+| `internal/adapters` + `internal/app` 统一外部连接 | ✅ |
 | zap 日志 | ✅ |
 | 目录 cmd / internal / pkg / config / docs / scripts / deployment | ✅ |
 | docker compose 一键 | ✅ |

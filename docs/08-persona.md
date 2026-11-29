@@ -31,7 +31,7 @@ user content 末尾:
   <instructions> 008beb6的原简短说明及字数提示
 ```
 
-以上为P0-BRAIN-2-R1恢复后的活动装配。P0-BRAIN-2曾把scene移入instructions并加长说明，DSH复核13/35低于原20/35，已按主人要求撤回。原run与候选源码/契约归档保留，回滚未重新调用模型，也不宣称重新测得57.1%。详见 [Brain契约第9节](../contracts/brain.md)。
+以上为 v2 ContextSnapshot 的 persona provider 装配。旧 P0-BRAIN 的 prompt 装配已删除，历史评测结论只作归档，不代表当前实现。
 
 ## 2. 与现有资产的关系
 
@@ -75,7 +75,7 @@ user content 末尾:
 
 ### 4.2 执行方式
 
-- `fishctl persona eval --pack dafeiyu --brain openai`
+- 离线人格回归：`go test ./internal/personaeval`
 - 每条用例跑一次，用规则 + 可选 LLM 评分器判断 pass/fail
 - 输出报告：通过率、失败用例、token 消耗
 

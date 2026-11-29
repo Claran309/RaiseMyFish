@@ -37,6 +37,6 @@ RUN mkdir -p /app/config /app/logs /app/data /app/state \
 USER node
 EXPOSE 8090
 
-# 配置与 .env 由运行时挂载/注入；未提供 .env 时 godotenv 跳过缺失文件。
+# 配置由运行时挂载，凭据由容器环境变量注入；程序不读取 .env。
 ENTRYPOINT ["/app/fishd"]
-CMD ["--config", "config/fishd.toml", "--env-file", ".env"]
+CMD ["run", "-config", "config/fishd.toml"]

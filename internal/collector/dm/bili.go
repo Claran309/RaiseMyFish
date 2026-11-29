@@ -79,6 +79,8 @@ type BiliFetcher struct {
 	MaxMessagePages int
 	// Cursors 为空时水位只保存在进程内。
 	Cursors CursorStore
+	// Now 可注入时钟（用于建立账号基线时间，测试可控）。
+	Now func() time.Time
 	// Log 为空时丢弃日志。
 	Log *zap.Logger
 
@@ -87,6 +89,10 @@ type BiliFetcher struct {
 	lastKeys map[string]string
 	// cursors 是当前账号的水位快照，Commit 成功后替换。
 	cursors map[string]Cursor
+	// baselineReady 标记当前账号是否已完成首次基线同步；false 时本轮只建基线/写历史。
+	baselineReady bool
+	// baselineAt 记录当前账号建立基线的时刻（UTC），用于校验基线后新陌生会话入站。
+	baselineAt time.Time
 	// cursorsAccount/lastAccount 标记内存态属于哪个账号；切号后重新加载。
 	cursorsAccount string
 	lastAccount    string
@@ -126,7 +132,7 @@ func (f *BiliFetcher) Fetch(ctx context.Context) (Batch, error) {
 		release()
 		return Batch{}, &Error{Kind: KindAuth, Cause: bindErr}
 	}
-	current, err := f.snapshotCursors(selfID)
+	current, baselineReady, baselineAt, err := f.snapshotCursors(selfID)
 	if err != nil {
 		release()
 		return Batch{}, &Error{Kind: KindNetwork, Cause: err}
@@ -137,23 +143,68 @@ func (f *BiliFetcher) Fetch(ctx context.Context) (Batch, error) {
 		return Batch{}, err
 	}
 	next := cloneCursors(current)
-	dirty := false
+	dirty := !baselineReady || baselineAt.IsZero()
 	messages := make([]Message, 0, len(sessions))
+	readStates := make([]SessionReadState, 0, len(sessions))
+	var selfOutbounds []OutboundObservation
+	var maxObservedAt time.Time
 	for _, s := range sessions {
-		msgs, changed, fetchErr := f.fetchSession(ctx, client, selfID, s, current, next)
+		if ts := atFromUnix(s.Timestamp); ts.After(maxObservedAt) {
+			maxObservedAt = ts
+		}
+		if peer := strings.TrimSpace(s.TalkerID); peer != "" && (s.AckSeqno != "" || s.UnreadCount != nil) {
+			var uc *int
+			if s.UnreadCount != nil {
+				v := *s.UnreadCount
+				uc = &v
+			}
+			readStates = append(readStates, SessionReadState{
+				PeerID:      peer,
+				AckSeqno:    strings.TrimSpace(s.AckSeqno),
+				UnreadCount: uc,
+			})
+		}
+		msgs, outbounds, changed, fetchErr := f.fetchSession(ctx, client, selfID, s, current, next, baselineReady, baselineAt)
 		if fetchErr != nil {
 			release()
 			return Batch{}, fetchErr
 		}
+		for _, m := range msgs {
+			if m.At.After(maxObservedAt) {
+				maxObservedAt = m.At
+			}
+		}
 		messages = append(messages, msgs...)
+		selfOutbounds = append(selfOutbounds, outbounds...)
 		dirty = dirty || changed
 	}
-	batch := Batch{Messages: messages, Close: release, AccountID: actor.AccountID, SelfID: selfID}
+	batch := Batch{
+		Messages:      messages,
+		SelfOutbounds: selfOutbounds,
+		ReadStates:    readStates,
+		Close:         release,
+		AccountID:     actor.AccountID,
+		SelfID:        selfID,
+	}
 	if dirty {
 		account := selfID
-		batch.Commit = func() error { return f.commit(account, next) }
+		commitBaseline := baselineAt
+		if !baselineReady || commitBaseline.IsZero() {
+			commitBaseline = f.nowUTC()
+			if maxObservedAt.After(commitBaseline) {
+				commitBaseline = maxObservedAt.UTC()
+			}
+		}
+		batch.Commit = func() error { return f.commit(account, next, commitBaseline) }
 	}
 	return batch, nil
+}
+
+func (f *BiliFetcher) nowUTC() time.Time {
+	if f.Now != nil {
+		return f.Now().UTC()
+	}
+	return time.Now().UTC()
 }
 
 // begin 取得本轮采集的账号切换准入。
@@ -226,23 +277,41 @@ func (f *BiliFetcher) logf() *zap.Logger {
 	return zap.NewNop()
 }
 
-func (f *BiliFetcher) snapshotCursors(account string) (map[string]Cursor, error) {
+func (f *BiliFetcher) snapshotCursors(account string) (map[string]Cursor, bool, time.Time, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	// 切号后必须换用该账号自己的水位与 last_msg 去重表；
-	// 否则旧账号的水位会把新账号的历史误判成「已读」。
+	// 切号后必须换用该账号自己的水位、基线与 last_msg 去重表；
+	// 否则旧账号的水位会把新账号的历史误判成「已读」或基线后新入站。
 	if f.cursorsAccount != account {
+		f.baselineReady = false
+		f.baselineAt = time.Time{}
+		f.msgBlocked = nil
 		if f.Cursors == nil {
 			f.cursors = make(map[string]Cursor)
 		} else {
 			loaded, err := f.Cursors.Load(account)
 			if err != nil {
-				return nil, err
+				return nil, false, time.Time{}, err
 			}
 			if loaded == nil {
 				loaded = make(map[string]Cursor)
 			}
 			f.cursors = loaded
+			if bs, ok := f.Cursors.(BaselineCursorStore); ok {
+				bt, hasBase, berr := bs.LoadBaseline(account)
+				if berr != nil {
+					return nil, false, time.Time{}, berr
+				}
+				if hasBase {
+					f.baselineReady = true
+					f.baselineAt = bt.UTC()
+				} else if len(loaded) > 0 {
+					// 兼容升级前的既有水位文件：已有水位的旧会话可继续增量，新增会话先建基线。
+					f.baselineReady = true
+				}
+			} else if len(loaded) > 0 {
+				f.baselineReady = true
+			}
 		}
 		f.cursorsAccount = account
 	}
@@ -250,18 +319,26 @@ func (f *BiliFetcher) snapshotCursors(account string) (map[string]Cursor, error)
 		f.lastKeys = make(map[string]string)
 		f.lastAccount = account
 	}
-	return cloneCursors(f.cursors), nil
+	return cloneCursors(f.cursors), f.baselineReady, f.baselineAt, nil
 }
 
-func (f *BiliFetcher) commit(account string, next map[string]Cursor) error {
+func (f *BiliFetcher) commit(account string, next map[string]Cursor, baselineAt time.Time) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.Cursors != nil {
-		if err := f.Cursors.Save(account, next); err != nil {
+		if bs, ok := f.Cursors.(BaselineCursorStore); ok && !baselineAt.IsZero() {
+			if err := bs.SaveBaseline(account, next, baselineAt); err != nil {
+				return err
+			}
+		} else if err := f.Cursors.Save(account, next); err != nil {
 			return err
 		}
 	}
 	f.cursors = cloneCursors(next)
+	f.baselineReady = true
+	if !baselineAt.IsZero() {
+		f.baselineAt = baselineAt.UTC()
+	}
 	f.cursorsAccount = account
 	f.lastAccount = account
 	return nil
@@ -335,18 +412,21 @@ func (f *BiliFetcher) listSessions(ctx context.Context, client *bili.Client) ([]
 	return out, nil
 }
 
-// fetchSession 返回该会话应产出的事件，以及水位是否变化。
-func (f *BiliFetcher) fetchSession(ctx context.Context, client *bili.Client, selfID string, s bili.DMSession, current, next map[string]Cursor) ([]Message, bool, *Error) {
+// fetchSession 返回该会话应产出的入站事件、同账号出站观测，以及水位是否变化。
+func (f *BiliFetcher) fetchSession(ctx context.Context, client *bili.Client, selfID string, s bili.DMSession, current, next map[string]Cursor, accountBaselineReady bool, accountBaselineAt time.Time) ([]Message, []OutboundObservation, bool, *Error) {
 	peer := strings.TrimSpace(s.TalkerID)
 	if peer == "" {
-		return nil, false, nil
+		return nil, nil, false, nil
 	}
 	sessionSeq := maxDecimal(s.MaxSeqno, s.MsgSeqno)
 	if sessionSeq == "" {
-		return f.fetchWithoutSeqno(ctx, client, selfID, s)
+		msgs, changed, ferr := f.fetchWithoutSeqno(ctx, client, selfID, s)
+		return msgs, nil, changed, ferr
 	}
 
 	st := normalizeCursor(current[peer])
+	prevWatermark := st.Watermark
+	prevFrontier := st.Frontier
 	watermark := st.Watermark
 	frontier := st.Frontier
 	pending := st.PendingFrom
@@ -354,15 +434,39 @@ func (f *BiliFetcher) fetchSession(ctx context.Context, client *bili.Client, sel
 	// 注意：用严格小于。等于水位时也要拉一次——平台可能给新消息复用同一 seqno
 	// （如私信图片消息），此前「等于就跳过」会让这类消息永远采不到；重复由事件 ID 幂等兜底。
 	if !first && pending == "0" && compareDecimal(sessionSeq, watermark) < 0 {
-		return nil, false, nil
+		return nil, nil, false, nil
 	}
 
 	budget := f.maxMessagePages()
 	emitted := make(map[string]struct{})
+	seenOutbounds := make(map[string]struct{})
 	var out []Message
-	emit := func(items []bili.DMMessage, floor, mode string) {
+	var selfOutbounds []OutboundObservation
+	recordOutbound := func(msgKey, seqno string, ts int64) {
+		msgKey = strings.TrimSpace(msgKey)
+		seqno = strings.TrimSpace(seqno)
+		if msgKey == "" && seqno == "" {
+			return
+		}
+		k := msgKey + "|" + seqno
+		if _, ok := seenOutbounds[k]; ok {
+			return
+		}
+		seenOutbounds[k] = struct{}{}
+		selfOutbounds = append(selfOutbounds, OutboundObservation{
+			PeerID: peer,
+			MsgKey: msgKey,
+			Seqno:  seqno,
+			At:     atFromUnix(ts),
+		})
+	}
+	if selfID != "" && s.SenderUID == selfID && s.MsgKey != "" {
+		recordOutbound(s.MsgKey, maxDecimal(s.MsgSeqno, s.MaxSeqno), s.Timestamp)
+	}
+	emit := func(items []bili.DMMessage, floor, mode string, allowPostBaseline bool, newPeerCheck bool) {
 		for _, m := range items {
 			if selfID != "" && m.SenderUID == selfID {
+				recordOutbound(m.MsgKey, m.Seqno, m.Timestamp)
 				continue
 			}
 			if m.Seqno != "" && compareDecimal(m.Seqno, floor) <= 0 {
@@ -372,25 +476,59 @@ func (f *BiliFetcher) fetchSession(ctx context.Context, client *bili.Client, sel
 				continue
 			}
 			emitted[m.MsgKey] = struct{}{}
+			at := atFromUnix(m.Timestamp)
+			readStatus := classifyMessageReadStatus(s, m)
+			alreadyRead := readStatus == ReadStatusRead
+			msgMode := mode
+			postBaseline := false
+			if allowPostBaseline && !at.IsZero() && m.Seqno != "" {
+				if newPeerCheck {
+					// 账号已建立基线后出现的新会话：仅未读且严格晚于账号基线时刻才算基线后新入站。
+					postBaseline = readStatus == ReadStatusUnread && !accountBaselineAt.IsZero() && at.After(accountBaselineAt)
+				} else {
+					// 已有可信会话水位：未读或手机只读均先保留候选资格，稍后结合完整会话流中的同账号出站证据最终裁定。
+					postBaseline = (readStatus == ReadStatusUnread || readStatus == ReadStatusRead) && compareDecimal(m.Seqno, floor) > 0
+				}
+			}
+			if postBaseline {
+				msgMode = "poll"
+			} else if msgMode == "poll" {
+				// 无法证实属于基线后新入站（缺 seqno/缺时间/已读未知/早于基线）一律降为只记历史。
+				msgMode = "backfill"
+			}
+			var uc *int
+			if s.UnreadCount != nil {
+				v := *s.UnreadCount
+				uc = &v
+			}
 			out = append(out, Message{
-				ID:          m.MsgKey,
-				PeerID:      peer,
-				Text:        m.Content,
-				Images:      append([]string(nil), m.Images...),
-				At:          atFromUnix(m.Timestamp),
-				CollectMode: mode,
+				ID:           m.MsgKey,
+				PeerID:       peer,
+				Text:         m.Content,
+				Images:       append([]string(nil), m.Images...),
+				At:           at,
+				CollectMode:  msgMode,
+				SourceKind:   "session_msgs",
+				PostBaseline: postBaseline,
+				AlreadyRead:  alreadyRead,
+				ReadStatus:   readStatus,
+				Seqno:        m.Seqno,
+				AckSeqno:     strings.TrimSpace(s.AckSeqno),
+				UnreadCount:  uc,
 			})
 		}
 	}
 
 	changed := false
-	// 阶段 1：继续回填上次没追平的缺口。
+	newestReached := true
+	newestStoppedByError := false
+	// 阶段 1：继续回填上次没追平的缺口（历史补拉只记历史，不触发自动回复）。
 	if pending != "0" && budget > 0 {
 		oldest, reached, scanned, scanErr := f.scanOlder(ctx, client, peer, pending, watermark, &budget, func(items []bili.DMMessage) {
-			emit(items, watermark, "backfill")
+			emit(items, watermark, "backfill", false, false)
 		})
 		if scanErr != nil {
-			return nil, false, scanErr
+			return nil, nil, false, scanErr
 		}
 		if scanned {
 			changed = true
@@ -406,21 +544,28 @@ func (f *BiliFetcher) fetchSession(ctx context.Context, client *bili.Client, sel
 	// 阶段 2：从最新页追新；必要时探出新的缺口上沿。
 	if budget > 0 && (first || pending != "0" || compareDecimal(sessionSeq, frontier) > 0) {
 		oldest, reached, pageMax, scanned, stoppedByError, scanErr := f.scanNewest(ctx, client, peer, watermark, &budget, func(items []bili.DMMessage) {
-			if first {
-				emit(items, "0", "backfill")
-			} else {
-				emit(items, frontier, "poll")
+			switch {
+			case !accountBaselineReady:
+				// 账号首次同步、游标丢失或换号首轮：只记历史并建立基线。
+				emit(items, "0", "backfill", false, false)
+			case first:
+				// 账号已有基线后的首次出现会话：仅严格晚于 baselineAt 的未读新消息可标记为 post_baseline。
+				emit(items, "0", "backfill", true, true)
+			default:
+				emit(items, frontier, "poll", true, false)
 			}
 		})
 		if scanErr != nil {
-			return nil, false, scanErr
+			return nil, nil, false, scanErr
 		}
+		newestReached = reached
+		newestStoppedByError = stoppedByError
 		if !scanned {
-			// 最新页都没拿到：首次接入降级为 last_msg，不推进水位。
+			// 最新页都没拿到：首次接入降级为会话摘要（仅记历史，绝不标记为基线后可回复），不推进水位。
 			if first && len(out) == 0 && (selfID == "" || s.SenderUID != selfID) {
 				out = append(out, messageFromSession(s))
 			}
-			return out, false, nil
+			return out, selfOutbounds, false, nil
 		}
 		if pageMax != "" {
 			frontier = maxDecimal(frontier, pageMax)
@@ -429,7 +574,7 @@ func (f *BiliFetcher) fetchSession(ctx context.Context, client *bili.Client, sel
 		switch {
 		case first && stoppedByError:
 			// 分页中途失败不能当历史基线；不推进水位，下一轮重试。
-			return out, false, nil
+			return out, selfOutbounds, false, nil
 		case first:
 			if !reached {
 				f.logf().Warn("私信首次接入超过单轮页数上限，按当前窗口建立基线",
@@ -460,22 +605,75 @@ func (f *BiliFetcher) fetchSession(ctx context.Context, client *bili.Client, sel
 		}
 	}
 
-	if !changed {
-		return nil, false, nil
+	// 结合完整会话流中的同账号出站证据、分页缺口与水位快照，为每条入站消息补齐最终离线接续证明。
+	complete := newestReached && !newestStoppedByError && pending == "0"
+	cursorSnap := "peer=" + peer + ",watermark=" + prevWatermark + "->" + watermark + ",frontier=" + prevFrontier + "->" + frontier
+	if pending != "0" {
+		cursorSnap += ",pending_from=" + pending
 	}
-	nextState := Cursor{Watermark: watermark, Frontier: frontier, PendingFrom: pending}
+	for i := range out {
+		out[i].CursorSnapshot = cursorSnap
+		if out[i].SourceKind != "session_msgs" {
+			out[i].RemoteReplied = "unknown"
+			continue
+		}
+		var matchedOutbound *OutboundObservation
+		for j := range selfOutbounds {
+			ob := selfOutbounds[j]
+			if ob.Seqno != "" && out[i].Seqno != "" && compareDecimal(ob.Seqno, out[i].Seqno) > 0 {
+				if matchedOutbound == nil || compareDecimal(ob.Seqno, matchedOutbound.Seqno) > 0 {
+					copyOb := ob
+					matchedOutbound = &copyOb
+				}
+			}
+		}
+		if matchedOutbound != nil {
+			out[i].RemoteReplied = "true"
+			out[i].RemoteOutboundID = matchedOutbound.MsgKey
+			out[i].RemoteOutboundSeq = matchedOutbound.Seqno
+			out[i].PostBaseline = false
+			out[i].CollectMode = "backfill"
+			out[i].OfflineResumed = false
+			continue
+		}
+		if !complete {
+			out[i].HasGap = true
+			out[i].RemoteReplied = "unknown"
+			out[i].PostBaseline = false
+			out[i].CollectMode = "backfill"
+			out[i].OfflineResumed = false
+			continue
+		}
+		out[i].RemoteReplied = "false"
+		if out[i].PostBaseline && out[i].CollectMode == "poll" {
+			out[i].OfflineResumed = true
+		}
+	}
+
+	if !changed {
+		return nil, selfOutbounds, false, nil
+	}
+	gapReason := st.GapReason
+	if pending != "0" {
+		if strings.TrimSpace(gapReason) == "" {
+			gapReason = "dm_platform_no_backward_backfill"
+		}
+	} else {
+		gapReason = ""
+	}
+	nextState := Cursor{Watermark: watermark, Frontier: frontier, PendingFrom: pending, GapReason: gapReason}
 	if nextState == st {
-		return out, false, nil
+		return out, selfOutbounds, false, nil
 	}
 	next[peer] = nextState
-	return out, true, nil
+	return out, selfOutbounds, true, nil
 }
 
 // scanOlder 从 endSeqno 继续向历史翻页，直到追上 stopAt 或没有更多。
 func (f *BiliFetcher) scanOlder(ctx context.Context, client *bili.Client, peer, endSeqno, stopAt string, budget *int, emit func([]bili.DMMessage)) (oldest string, reached bool, scanned bool, err *Error) {
 	// 新版 fetch_session_msgs 的 begin_seqno 只能向新，无法向历史回填：
-	// 历史恢复（缺口补全）依赖水位与首连基线；这里直接返回「无更早」。
-	return "", true, false, nil
+	// 严禁把无法补拉的缺口当作已追平（reached 必须为 false），必须保留 pending_from 缺口并持久记录原因。
+	return endSeqno, false, false, nil
 }
 
 // scanNewest 从最新页向历史翻页，直到追上 watermark 或没有更多。
@@ -571,12 +769,19 @@ func (f *BiliFetcher) fetchWithoutSeqno(ctx context.Context, client *bili.Client
 		if selfID != "" && m.SenderUID == selfID {
 			continue
 		}
+		// 无 seqno 会话无法跨重启证明基线，仅写历史，不触发自动回复。
+		readStatus := classifyMessageReadStatus(s, m)
 		out = append(out, Message{
-			ID:     m.MsgKey,
-			PeerID: s.TalkerID,
-			Text:   m.Content,
-			Images: append([]string(nil), m.Images...),
-			At:     atFromUnix(m.Timestamp),
+			ID:           m.MsgKey,
+			PeerID:       s.TalkerID,
+			Text:         m.Content,
+			Images:       append([]string(nil), m.Images...),
+			At:           atFromUnix(m.Timestamp),
+			CollectMode:  "session_summary",
+			SourceKind:   "session_summary",
+			PostBaseline: false,
+			AlreadyRead:  readStatus == ReadStatusRead,
+			ReadStatus:   readStatus,
 		})
 	}
 	return out, false, nil
@@ -641,12 +846,48 @@ func classify(err error) Kind {
 
 func messageFromSession(s bili.DMSession) Message {
 	return Message{
-		ID:     s.MsgKey,
-		PeerID: s.TalkerID,
-		Text:   s.Content,
-		Images: append([]string(nil), s.Images...),
-		At:     atFromUnix(s.Timestamp),
+		ID:           s.MsgKey,
+		PeerID:       s.TalkerID,
+		Text:         s.Content,
+		Images:       append([]string(nil), s.Images...),
+		At:           atFromUnix(s.Timestamp),
+		CollectMode:  "session_summary",
+		SourceKind:   "session_summary",
+		PostBaseline: false,
+		AlreadyRead:  classifySessionReadStatus(s) == ReadStatusRead,
+		ReadStatus:   classifySessionReadStatus(s),
 	}
+}
+
+func classifySessionReadStatus(s bili.DMSession) string {
+	if s.UnreadCount != nil && *s.UnreadCount == 0 {
+		return ReadStatusRead
+	}
+	if s.AckSeqno != "" {
+		seq := maxDecimal(s.MsgSeqno, s.MaxSeqno)
+		if seq != "" && compareDecimal(seq, s.AckSeqno) <= 0 {
+			return ReadStatusRead
+		}
+	}
+	return ReadStatusUnknown
+}
+
+// classifyMessageReadStatus 严格区分已读、可确认未读与未知三态：
+// 仅当平台返回单条消息可核对的 ack_seqno 且 msg_seqno > ack_seqno（且未读计数不为 0）时才判为可确认未读；
+// 仅有会话级 unread_count 而缺 ack_seqno 时无法可靠绑定单条消息，返回 unknown 并禁止自动回复。
+func classifyMessageReadStatus(s bili.DMSession, m bili.DMMessage) string {
+	if s.UnreadCount != nil && *s.UnreadCount == 0 {
+		return ReadStatusRead
+	}
+	if s.AckSeqno != "" && m.Seqno != "" {
+		if compareDecimal(m.Seqno, s.AckSeqno) <= 0 {
+			return ReadStatusRead
+		}
+		if s.UnreadCount == nil || *s.UnreadCount > 0 {
+			return ReadStatusUnread
+		}
+	}
+	return ReadStatusUnknown
 }
 
 func normalizeCursor(cur Cursor) Cursor {
@@ -654,6 +895,7 @@ func normalizeCursor(cur Cursor) Cursor {
 		Watermark:   cursorValue(cur.Watermark),
 		Frontier:    cursorValue(cur.Frontier),
 		PendingFrom: cursorValue(cur.PendingFrom),
+		GapReason:   strings.TrimSpace(cur.GapReason),
 	}
 }
 

@@ -28,12 +28,16 @@ const defaultCursorPath = "state/msgfeed-cursors.json"
 // LastViewAt 是平台返回的「上次查看时间」，仅用于首次基线、顶号观测与日志，
 // 绝不拿来跳过消息——主人顶号把消息标已读时，游标仍按已处理水位继续拉。
 type Cursor struct {
-	Initialized bool   `json:"initialized"`
-	ReplyTime   int64  `json:"reply_time,omitempty"`
-	ReplyID     string `json:"reply_id,omitempty"`
-	AtTime      int64  `json:"at_time,omitempty"`
-	AtID        string `json:"at_id,omitempty"`
-	LastViewAt  int64  `json:"last_view_at,omitempty"`
+	Initialized    bool   `json:"initialized"`
+	ReplyTime      int64  `json:"reply_time,omitempty"`
+	ReplyID        string `json:"reply_id,omitempty"`
+	ReplyPendingID string `json:"reply_pending_id,omitempty"`
+	ReplyGapReason string `json:"reply_gap_reason,omitempty"`
+	AtTime         int64  `json:"at_time,omitempty"`
+	AtID           string `json:"at_id,omitempty"`
+	AtPendingID    string `json:"at_pending_id,omitempty"`
+	AtGapReason    string `json:"at_gap_reason,omitempty"`
+	LastViewAt     int64  `json:"last_view_at,omitempty"`
 }
 
 // CursorStore 按账号读写水位。

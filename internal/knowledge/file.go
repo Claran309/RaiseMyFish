@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
@@ -48,8 +49,9 @@ type snapshotState struct {
 
 // FileReader 持有原子快照：读路径无锁，Reload 原子替换。
 type FileReader struct {
-	dir   string
-	state atomic.Pointer[snapshotState]
+	dir     string
+	state   atomic.Pointer[snapshotState]
+	writeMu sync.Mutex
 }
 
 // Reload 重新扫描目录并原子替换快照；失败时保留旧快照并把错误返回给调用方。

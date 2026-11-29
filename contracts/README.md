@@ -1,36 +1,29 @@
-# 接口契约（Contracts）
+# 接口契约（v2）
 
-> 契约是模块之间的「法律」。实现必须符合契约；改契约必须先改文档并说明理由。
+> 契约是模块之间的法律。实现必须符合契约；改契约先改文档并说明理由。
 
 ## 原则
 
-1. **依赖接口，不依赖实现**：上层只 import 契约类型，不 import 具体实现包。
-2. **契约少而稳**：一个契约一个职责，不加「顺便」的方法。
-3. **失败显式**：错误必须返回，不允许吞掉。
-4. **上下文传递**：所有方法第一个参数是 `context.Context`。
-5. **幂等优先**：写操作必须说明幂等键。
+1. `core` 依赖接口，不依赖 adapter/GORM/HTTP/平台 SDK。
+2. 所有外部调用带 `context.Context` 与超时。
+3. 写操作必须说明幂等键。
+4. 错误显式返回，中文包装 `%w`，不吞错。
+5. 隐私过滤在 repository/SQL 层，不靠 prompt。
 
 ## 契约列表
 
-| 文件 | 契约 | 使用方 |
-|---|---|---|
-| [event.md](event.md) | Event 结构与事件总线 | 所有模块 |
-| [collector.md](collector.md) | 采集器接口 | 通道实现 |
-| [sender.md](sender.md) | 发送器接口 | 通道实现 |
-| [brain.md](brain.md) | 大脑接口 | P0 核心 |
-| [persona.md](persona.md) | Persona Pack静态数据、加载与场景映射（P0-PACK-1） | 0.7b、0.6 |
-| [memory.md](memory.md) | Memory最小上下文、Scope与读取边界（P0-MEMORY-1） | 0.6、0.9 |
-| [knowledge.md](knowledge.md) | 知识上下文、Scope隔离、文件召回与版本（P05-KNOWLEDGE-1） | P0.5 K0 |
+| 文件 | 契约 |
+|---|---|
+| [event.md](event.md) | Event、Scope、EventLog、Audience |
+| [collector.md](collector.md) | Channel、入站 ack、游标语义 |
+| [sender.md](sender.md) | ActionLedger、Sender、Receipt、重试/核验 |
+| [brain.md](brain.md) | Reasoner、ContextSnapshot、预算、事实帧 |
+| [memory.md](memory.md) | MemoryBrief、权威、检索、遗忘、隐私 |
+| [knowledge.md](knowledge.md) | KnowledgeBrief 与知识边界 |
+| [persona.md](persona.md) | 人格包静态数据与加载 |
+| [persona-eval.md](persona-eval.md) | 人格回归与评分 |
 
-## 变更流程
+## 破坏性变更
 
-1. 先改契约文档
-2. 更新受影响的实现与测试
-3. 在 Phase 计划里记录变更
-4. 破坏性变更需要同步更新调用方
-
-## 禁止
-
-- ❌ 在契约包里塞业务逻辑
-- ❌ 让契约依赖具体数据库/HTTP 客户端类型
-- ❌ 用 `interface{}` / `any` 逃避类型设计（确需用 JSONB 时写清 schema）
+新架构不保留旧 `Claim/Bus/Status`、旧 config key、旧 schema 或旧 API 兼容。
+平台协议 DTO、人格素材、知识素材和有效安全测试按重构 ADR 保留。

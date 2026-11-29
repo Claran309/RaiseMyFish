@@ -6,6 +6,7 @@ package watch
 import (
 	"context"
 	"errors"
+	"time"
 )
 
 // DefaultPrompt 是读帧的固定提示词。
@@ -65,10 +66,13 @@ func (f Failure) Error() string { return f.Stage + ": " + f.Err.Error() }
 
 // Result 是 Pipeline 的部分结果：失败只进 Failures，不阻断其它环节。
 type Result struct {
-	Description string
-	Transcript  string
-	Warnings    []string
-	Failures    []Failure
+	// 成功录制的起止时间，在抽帧、读图及转写前确定。
+	CaptureStartedAt time.Time
+	CaptureEndedAt   time.Time
+	Description      string
+	Transcript       string
+	Warnings         []string
+	Failures         []Failure
 }
 
 // Degraded 表示至少有一个环节失败。

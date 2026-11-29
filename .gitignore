@@ -69,7 +69,7 @@ tmp/
 /*.zip
 
 # ── Agent 本地规则与协作过程（只留本机，不上传）────────────────
-/AGENTS.md
+/HANDOFF.md
 /CLAUDE.md
 /plans/coordination.md
 /plans/assignment.md

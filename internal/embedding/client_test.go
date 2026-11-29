@@ -272,6 +272,31 @@ func TestEmbedUsageKeptOnMalformedVectors(t *testing.T) {
 	}
 }
 
+// TestEmbedHTTPErrorPreservesUsage 非 2xx 响应体若携带合法 JSON usage，应安全保留并维持原错误分类。
+func TestEmbedHTTPErrorPreservesUsage(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Request-Id", "emb-err-1")
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"error":"secret-embed-body","model":"embed-v2","usage":{"prompt_tokens":19,"prompt_tokens_details":{"cached_tokens":5}}}`))
+	}))
+	defer server.Close()
+
+	var got []Usage
+	client := newTestClient(t, server.URL, Options{
+		OnUsage: func(_ context.Context, u Usage) { got = append(got, u) },
+	})
+	_, err := client.Embed(context.Background(), []string{"a"})
+	if err == nil || KindOf(err) != KindNetwork || strings.Contains(err.Error(), "secret-embed-body") {
+		t.Fatalf("embedding 500 错误语义异常或泄露正文：%v", err)
+	}
+	if len(got) != 1 || got[0].OK || got[0].ErrorCode != "http_500" || got[0].RequestID != "emb-err-1" ||
+		got[0].Model != "embed-v2" || got[0].Endpoint == "" ||
+		got[0].InputTokens == nil || *got[0].InputTokens != 19 ||
+		got[0].CachedInputTokens == nil || *got[0].CachedInputTokens != 5 {
+		t.Fatalf("embedding HTTP 500 错误体中的已知用量丢失：%+v", got)
+	}
+}
+
 // TestNewRejectsUnsafeOptions 拒绝非本机 HTTP、空模型与非法维度/批量。
 func TestNewRejectsUnsafeOptions(t *testing.T) {
 	for _, opts := range []Options{

@@ -58,6 +58,15 @@ func (e *Error) Error() string {
 
 func (e *Error) Unwrap() error { return e.Cause }
 
+const (
+	// ReadStatusRead 表示平台已明确标明该条消息已读。
+	ReadStatusRead = "read"
+	// ReadStatusUnread 表示平台提供了单条消息级的可靠未读证据（如 msg_seqno > ack_seqno）。
+	ReadStatusUnread = "unread"
+	// ReadStatusUnknown 表示缺少单条消息级已读水位，仅凭会话级未读计数无法绑定单条消息。
+	ReadStatusUnknown = "unknown"
+)
+
 // Message 是一条规整后的私信。
 type Message struct {
 	// ID 是平台消息 id；进程内去重键还需拼上接收账号与对方，见 toEvent。
@@ -70,10 +79,50 @@ type Message struct {
 	Text string
 	// Images 是图片消息的图片 URL（已通过 http(s) 校验；空表示无图）。
 	Images []string
-	// At 是平台时间；为零时用采集时刻。
+	// At 是平台原始时间；为零表示平台未提供有效时间戳，严禁使用采集时刻替代。
 	At time.Time
-	// CollectMode 是采集方式：poll（增量）、backfill（首轮/缺口回填）。
+	// CollectMode 是采集方式：poll（基线后增量）、backfill（首轮建基线/缺口回填）、session_summary（摘要降级）。
 	CollectMode string
+	// SourceKind 标明消息来源：session_msgs（会话消息详情）、session_summary（会话摘要降级）。
+	SourceKind string
+	// PostBaseline 为 true 表示该条消息已严格证实属于账号/会话基线之后的新入站。
+	PostBaseline bool
+	// AlreadyRead 为 true 表示平台已标明该条消息或会话为已读状态。
+	AlreadyRead bool
+	// ReadStatus 保留三态已读证据：read / unread / unknown；缺省按 unknown（fail-closed）处理。
+	ReadStatus string
+	// Seqno 是平台会话内消息序号（msg_seqno）。
+	Seqno string
+	// AckSeqno 是平台返回的会话已读确认序号（ack_seqno）。
+	AckSeqno string
+	// UnreadCount 是平台返回的会话未读数（可为 nil）。
+	UnreadCount *int
+	// RemoteReplied 标明经完整会话流核对后的同账号出站回复状态：true（手机/网页已回）/ false（确认未回）/ unknown（有缺口或降级）。
+	RemoteReplied string
+	// RemoteOutboundID / RemoteOutboundSeq 记录检测到同账号已回时的平台出站消息标识与序号。
+	RemoteOutboundID  string
+	RemoteOutboundSeq string
+	// HasGap 为 true 表示本轮拉取存在分页缺口或中途失败，无法确认完整状态。
+	HasGap bool
+	// CursorSnapshot 记录本条消息采集时的会话水位快照（供面板追溯）。
+	CursorSnapshot string
+	// OfflineResumed 为 true 表示该条消息经可信平台游标增量恢复并完成同账号出站核对。
+	OfflineResumed bool
+}
+
+// OutboundObservation 记录同账号在平台发出的出站消息观测，用于核对手机/网页人工回复。
+type OutboundObservation struct {
+	PeerID string
+	MsgKey string
+	Seqno  string
+	At     time.Time
+}
+
+// SessionReadState 记录平台会话级已读状态，独立于采集水位与回复账本保存。
+type SessionReadState struct {
+	PeerID      string
+	AckSeqno    string
+	UnreadCount *int
 }
 
 // Batch 是一轮拉取结果。
@@ -85,11 +134,13 @@ type Message struct {
 // AccountID/SelfID 是本次批次绑定的账号快照，整批 list/detail 只使用它；
 // 有消息时 SelfID 必须非空，否则拒绝产出归属不明的事件（宁可不采集）。
 type Batch struct {
-	Messages  []Message
-	Commit    func() error
-	Close     func()
-	AccountID string
-	SelfID    string
+	Messages      []Message
+	SelfOutbounds []OutboundObservation
+	ReadStates    []SessionReadState
+	Commit        func() error
+	Close         func()
+	AccountID     string
+	SelfID        string
 }
 
 // Fetcher 拉取「未读/新」私信；真实实现走 HTTP，测试用假实现。
@@ -103,6 +154,8 @@ type Options struct {
 	Interval time.Duration
 	// Now 可注入时钟（测试用）。
 	Now func() time.Time
+	// OnBatchProcessed 在每轮批次拉取并完成事件持久化后回调（用于同步平台已读状态与同账号出站观测）。
+	OnBatchProcessed func(ctx context.Context, selfID string, readStates []SessionReadState, outbounds []OutboundObservation)
 	// Log 必须非 nil。
 	Log *zap.Logger
 }
@@ -171,6 +224,7 @@ func (c *Collector) start(ctx context.Context, events chan<- event.Event, acks <
 	if !c.started.CompareAndSwap(false, true) {
 		return &Error{Kind: KindInput, Cause: errors.New("私信采集已启动")}
 	}
+	defer c.started.Store(false)
 	ticker := time.NewTicker(c.opts.Interval)
 	defer ticker.Stop()
 
@@ -252,6 +306,9 @@ func (c *Collector) poll(ctx context.Context, events chan<- event.Event, acks <-
 		c.markSeen(seenKey)
 		c.recordEvent(now)
 	}
+	if c.opts.OnBatchProcessed != nil && (len(batch.ReadStates) > 0 || len(batch.SelfOutbounds) > 0) {
+		c.opts.OnBatchProcessed(ctx, self, batch.ReadStates, batch.SelfOutbounds)
+	}
 	if batch.Commit != nil {
 		if err := batch.Commit(); err != nil {
 			return fmt.Errorf("保存私信采集水位：%w", err)
@@ -287,25 +344,95 @@ func (c *Collector) toEvent(m Message, now time.Time, recvActor string) (event.E
 	if c.saw(eventID) {
 		return event.Event{}, "", false
 	}
+	// 保留原始平台时间；平台缺时间戳时保持零值，严禁用采集时刻冒充平台时间。
 	at := m.At
-	if at.IsZero() {
-		at = now
+	timeTrust := "missing"
+	platformAt := ""
+	if !at.IsZero() {
+		at = at.UTC()
+		timeTrust = "platform"
+		platformAt = at.Format(time.RFC3339)
 	}
 	name := strings.TrimSpace(m.PeerName)
 	if name == "" {
 		name = peer
 	}
-	metaFields := map[string]string{event.MetaRecvActor: recvActor}
+	mode := strings.TrimSpace(m.CollectMode)
+	if mode == "" {
+		mode = "unknown"
+	}
+	sourceKind := strings.TrimSpace(m.SourceKind)
+	if sourceKind == "" {
+		sourceKind = "unknown"
+	}
+	readStatus := strings.TrimSpace(m.ReadStatus)
+	switch {
+	case m.AlreadyRead || readStatus == ReadStatusRead:
+		readStatus = ReadStatusRead
+	case readStatus == ReadStatusUnread:
+		readStatus = ReadStatusUnread
+	default:
+		readStatus = ReadStatusUnknown
+	}
+	alreadyReadVal := "unknown"
+	switch readStatus {
+	case ReadStatusRead:
+		alreadyReadVal = "true"
+	case ReadStatusUnread:
+		alreadyReadVal = "false"
+	}
+	// 平台已读与回复处理分离：
+	// 未读消息，或已有会话游标且经完整会话流核对确认同账号之后无出站的「手机只读」消息，均可保持 post_baseline=true。
+	readEligible := readStatus == ReadStatusUnread || (readStatus == ReadStatusRead && m.RemoteReplied == "false")
+	postBaseline := m.PostBaseline && mode == "poll" && sourceKind == "session_msgs" && timeTrust == "platform" &&
+		readEligible && m.RemoteReplied != "true" && !m.HasGap
+	metaFields := map[string]string{
+		event.MetaRecvActor: recvActor,
+		"peer_id":           peer,
+		"msg_key":           id,
+		"collect_mode":      mode,
+		"collect_source":    sourceKind,
+		"time_trust":        timeTrust,
+		"read_status":       readStatus,
+		"already_read":      alreadyReadVal,
+		"post_baseline":     boolString(postBaseline),
+	}
+	if seq := strings.TrimSpace(m.Seqno); seq != "" {
+		metaFields["msg_seqno"] = seq
+	}
+	if ack := strings.TrimSpace(m.AckSeqno); ack != "" {
+		metaFields["ack_seqno"] = ack
+	}
+	if m.UnreadCount != nil {
+		metaFields["unread_count"] = fmt.Sprintf("%d", *m.UnreadCount)
+	}
+	if rr := strings.TrimSpace(m.RemoteReplied); rr != "" {
+		metaFields["remote_replied"] = rr
+	}
+	if oid := strings.TrimSpace(m.RemoteOutboundID); oid != "" {
+		metaFields["remote_outbound_id"] = oid
+	}
+	if oseq := strings.TrimSpace(m.RemoteOutboundSeq); oseq != "" {
+		metaFields["remote_outbound_seq"] = oseq
+	}
+	if m.HasGap {
+		metaFields["has_gap"] = "true"
+	}
+	if cs := strings.TrimSpace(m.CursorSnapshot); cs != "" {
+		metaFields["cursor_snapshot"] = cs
+	}
+	if m.OfflineResumed && postBaseline {
+		metaFields["offline_resumed"] = "true"
+	}
+	if platformAt != "" {
+		metaFields["platform_at"] = platformAt
+	}
 	if len(images) > 0 {
 		if encoded, err := json.Marshal(images); err == nil {
 			metaFields["images"] = string(encoded)
 		}
 	}
 	meta, _ := json.Marshal(metaFields)
-	mode := m.CollectMode
-	if mode == "" {
-		mode = "poll"
-	}
 	return event.Event{
 		ID:             eventID,
 		Channel:        event.ChDM,
@@ -318,10 +445,17 @@ func (c *Collector) toEvent(m Message, now time.Time, recvActor string) (event.E
 		At:             at,
 		Status:         event.StatusPending,
 		Meta:           meta,
-		CollectedAt:    time.Now().UTC(),
+		CollectedAt:    now.UTC(),
 		CollectMode:    mode,
 		ConversationID: conversation.Key(event.Event{Channel: event.ChDM, Session: event.DMSession(recvActor, peer), Private: true}),
 	}, eventID, true
+}
+
+func boolString(v bool) string {
+	if v {
+		return "true"
+	}
+	return "false"
 }
 
 // validMID 校验 B站 UID：纯数字且长度受限，才能安全拼进事件 ID/Session。
@@ -415,7 +549,15 @@ func ParseSessions(body []byte, selfID string) ([]Message, error) {
 		if s.LastMsg.Timestamp > 0 {
 			at = time.Unix(s.LastMsg.Timestamp, 0)
 		}
-		out = append(out, Message{ID: msgID, PeerID: peer, Text: text, At: at})
+		out = append(out, Message{
+			ID:           msgID,
+			PeerID:       peer,
+			Text:         text,
+			At:           at,
+			CollectMode:  "session_summary",
+			SourceKind:   "session_summary",
+			PostBaseline: false,
+		})
 	}
 	return out, nil
 }

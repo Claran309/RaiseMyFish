@@ -2,8 +2,8 @@
 package personaeval
 
 import (
+	"RaiseMyFish/internal/core/persona"
 	"RaiseMyFish/internal/event"
-	"RaiseMyFish/internal/persona"
 	"encoding/json"
 	"errors"
 	"fmt"

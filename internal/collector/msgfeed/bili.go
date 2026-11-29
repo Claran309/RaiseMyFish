@@ -55,9 +55,11 @@ type BiliSource struct {
 }
 
 type fetchedFeed struct {
-	items   []bili.MsgfeedItem
-	newest  bili.MsgfeedItem
-	hasTime bool
+	items     []bili.MsgfeedItem
+	newest    bili.MsgfeedItem
+	hasTime   bool
+	truncated bool
+	gapCursor string
 }
 
 // Fetch 实现 Fetcher；返回的 Batch.Commit 在整批事件落库确认后调用。
@@ -123,6 +125,9 @@ func (s *BiliSource) Fetch(ctx context.Context) (Batch, error) {
 	}
 
 	next := cursor
+	firstSync := !cursor.Initialized
+	prevReplyTime, prevReplyID := cursor.ReplyTime, cursor.ReplyID
+	prevAtTime, prevAtID := cursor.AtTime, cursor.AtID
 	viewAt := max(replyPage.LastViewAt, atPage.LastViewAt)
 	if !cursor.Initialized {
 		// 首次接入：两类消息各用自己的 last_view_at 建基线，互不连坐；
@@ -150,9 +155,11 @@ func (s *BiliSource) Fetch(ctx context.Context) (Batch, error) {
 	}
 	// 坏水位/旧版本水位可能 initialized 但时间为 0：按首次接入重建基线，避免重扫历史。
 	if next.ReplyTime <= 0 {
+		firstSync = true
 		next.ReplyTime, next.ReplyID = baselineFor(replyPage, now())
 	}
 	if next.AtTime <= 0 {
+		firstSync = true
 		next.AtTime, next.AtID = baselineFor(atPage, now())
 	}
 
@@ -164,25 +171,51 @@ func (s *BiliSource) Fetch(ctx context.Context) (Batch, error) {
 	if err != nil {
 		return Batch{}, err
 	}
-	if replyFeed.hasTime {
-		next.ReplyTime, next.ReplyID = advance(next.ReplyTime, next.ReplyID, replyFeed.newest.Time, replyFeed.newest.ID)
+	if replyFeed.truncated {
+		// 分页达到单轮上限：严禁推进连续水位 ReplyTime/ReplyID，保留真正连续水位与缺口游标，
+		// 以便后续轮次提高页数或继续拉取时补齐遗漏页（已入站的新页消息由事件 ID 幂等去重）。
+		next.ReplyPendingID = replyFeed.gapCursor
+		if next.ReplyPendingID == "" && replyFeed.hasTime {
+			next.ReplyPendingID = replyFeed.newest.ID
+		}
+		next.ReplyGapReason = "msgfeed_pagination_truncated"
+	} else {
+		if replyFeed.hasTime {
+			next.ReplyTime, next.ReplyID = advance(next.ReplyTime, next.ReplyID, replyFeed.newest.Time, replyFeed.newest.ID)
+		}
+		next.ReplyPendingID = ""
+		next.ReplyGapReason = ""
 	}
-	if atFeed.hasTime {
-		next.AtTime, next.AtID = advance(next.AtTime, next.AtID, atFeed.newest.Time, atFeed.newest.ID)
+	if atFeed.truncated {
+		next.AtPendingID = atFeed.gapCursor
+		if next.AtPendingID == "" && atFeed.hasTime {
+			next.AtPendingID = atFeed.newest.ID
+		}
+		next.AtGapReason = "msgfeed_pagination_truncated"
+	} else {
+		if atFeed.hasTime {
+			next.AtTime, next.AtID = advance(next.AtTime, next.AtID, atFeed.newest.Time, atFeed.newest.ID)
+		}
+		next.AtPendingID = ""
+		next.AtGapReason = ""
 	}
 
+	replySnap := fmt.Sprintf("reply:time=%d,id=%s->time=%d,id=%s", prevReplyTime, prevReplyID, next.ReplyTime, next.ReplyID)
+	atSnap := fmt.Sprintf("at:time=%d,id=%s->time=%d,id=%s", prevAtTime, prevAtID, next.AtTime, next.AtID)
 	messages := make([]Message, 0, len(replyFeed.items)+len(atFeed.items))
 	for _, item := range replyFeed.items {
-		if msg, ok := toMessage("reply", item); ok {
+		if msg, ok := toMessage("reply", item, replyPage.LastViewAt, firstSync, replyFeed.truncated, replySnap); ok {
 			messages = append(messages, msg)
 		}
 	}
 	for _, item := range atFeed.items {
-		if msg, ok := toMessage("at", item); ok {
+		if msg, ok := toMessage("at", item, atPage.LastViewAt, firstSync, atFeed.truncated, atSnap); ok {
 			messages = append(messages, msg)
 		}
 	}
-	return finish(messages, next), nil
+	b := finish(messages, next)
+	b.LastViewAt = viewAt
+	return b, nil
 }
 
 // begin 取得本轮采集的账号切换准入；未注入时为空操作。
@@ -274,6 +307,8 @@ func (s *BiliSource) collectFeed(ctx context.Context, client *bili.Client, feed 
 			break
 		}
 		if pages >= maxPages {
+			out.truncated = true
+			out.gapCursor = page.CursorID
 			if s.Log != nil {
 				s.Log.Warn("消息监听翻页达到上限，可能有更旧的新消息留待下一轮",
 					zap.String("action", "msgfeed_page_limit"),
@@ -298,7 +333,7 @@ func (s *BiliSource) collectFeed(ctx context.Context, client *bili.Client, feed 
 }
 
 // toMessage 把消息映射成评论回复目标；at 只接评论里的 @（item.type=reply）。
-func toMessage(feed string, item bili.MsgfeedItem) (Message, bool) {
+func toMessage(feed string, item bili.MsgfeedItem, lastViewAt int64, firstSync, truncated bool, cursorSnap string) (Message, bool) {
 	if feed == "at" && item.ItemType != "reply" {
 		return Message{}, false
 	}
@@ -306,16 +341,38 @@ func toMessage(feed string, item bili.MsgfeedItem) (Message, bool) {
 		strings.Trim(item.SubjectID, "0") == "" || strings.Trim(item.SourceID, "0") == "" {
 		return Message{}, false
 	}
+	collectMode := "poll"
+	if firstSync {
+		collectMode = "baseline"
+	} else if truncated {
+		collectMode = "backfill"
+	}
+	readStatus := "unknown"
+	if lastViewAt > 0 {
+		if item.Time <= lastViewAt {
+			readStatus = "read"
+		} else {
+			readStatus = "unread"
+		}
+	}
 	return Message{
-		Feed:       feed,
-		BusinessID: item.BusinessID,
-		OID:        item.SubjectID,
-		RPID:       item.SourceID,
-		Root:       item.RootID,
-		FromID:     item.UserMID,
-		FromName:   item.UserName,
-		Text:       item.Text,
-		At:         time.Unix(item.Time, 0),
+		Feed:           feed,
+		BusinessID:     item.BusinessID,
+		OID:            item.SubjectID,
+		RPID:           item.SourceID,
+		Root:           item.RootID,
+		FromID:         item.UserMID,
+		FromName:       item.UserName,
+		Text:           item.Text,
+		At:             time.Unix(item.Time, 0),
+		NotifyID:       item.ID,
+		CollectMode:    collectMode,
+		PostBaseline:   !firstSync && !truncated,
+		ReadStatus:     readStatus,
+		LastViewAt:     lastViewAt,
+		HasGap:         truncated,
+		RemoteReplied:  "unknown",
+		CursorSnapshot: cursorSnap,
 	}, true
 }
 

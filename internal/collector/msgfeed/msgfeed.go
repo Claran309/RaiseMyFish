@@ -82,6 +82,24 @@ type Message struct {
 	FromName string
 	Text     string
 	At       time.Time
+	// NotifyID 是 msgfeed 通知本身的 ID。
+	NotifyID string
+	// CollectMode 标明采集模式：poll（基线后增量）/ baseline（首次建基线或游标重建）/ backfill（存在分页缺口）。
+	CollectMode string
+	// PostBaseline 为 true 表示该评论来自已有可信游标且无分页缺口的增量拉取。
+	PostBaseline bool
+	// ReadStatus 记录平台查看水位状态：unread / read / unknown。
+	ReadStatus string
+	// LastViewAt 记录本轮接口返回的平台查看时间戳（秒）。
+	LastViewAt int64
+	// HasGap 为 true 表示翻页达到单轮上限，存在遗漏区间缺口。
+	HasGap bool
+	// RemoteReplied 标明远端人工出站核对结果：true / false / unknown（msgfeed 原生接口缺少人工出站绑定证据，默认为 unknown）。
+	RemoteReplied string
+	// RemoteOutboundID 若有外部证据证实同账号已回，记录出站评论 ID。
+	RemoteOutboundID string
+	// CursorSnapshot 记录采集时的游标快照（供面板追溯）。
+	CursorSnapshot string
 }
 
 // Batch 是一轮拉取结果。
@@ -89,10 +107,11 @@ type Message struct {
 // Commit 在本批消息全部获得持久化确认后调用，用于保存账号水位；
 // Close 释放账号切换准入，整批处理结束（成功/失败/取消）都必须调用一次。
 type Batch struct {
-	Messages []Message
-	SelfID   string
-	Commit   func() error
-	Close    func()
+	Messages   []Message
+	SelfID     string
+	LastViewAt int64
+	Commit     func() error
+	Close      func()
 }
 
 // Fetcher 拉取增量消息；真实实现走 B站 msgfeed，测试用假实现。
@@ -104,7 +123,9 @@ type Fetcher interface {
 type Options struct {
 	Interval time.Duration
 	Now      func() time.Time
-	Log      *zap.Logger
+	// OnBatchProcessed 在每轮批次完成入站持久化后回调（用于独立保存平台已读查看水位）。
+	OnBatchProcessed func(ctx context.Context, selfID string, lastViewAt int64)
+	Log              *zap.Logger
 }
 
 // Collector 实现 collector.Collector。
@@ -170,6 +191,7 @@ func (c *Collector) start(ctx context.Context, events chan<- event.Event, acks <
 	if !c.started.CompareAndSwap(false, true) {
 		return &Error{Kind: KindInput, Cause: errors.New("消息监听已启动")}
 	}
+	defer c.started.Store(false)
 	c.log.Info("消息监听已启动", zap.String("action", "msgfeed_start"), zap.Duration("interval", c.opts.Interval))
 	for {
 		if err := c.poll(ctx, events, acks); err != nil {
@@ -255,6 +277,9 @@ func (c *Collector) poll(ctx context.Context, events chan<- event.Event, acks <-
 		c.markSeen(ev.ID)
 		c.recordEvent(now)
 	}
+	if c.opts.OnBatchProcessed != nil && batch.LastViewAt > 0 {
+		c.opts.OnBatchProcessed(ctx, self, batch.LastViewAt)
+	}
 	if batch.Commit != nil {
 		if err := batch.Commit(); err != nil {
 			return fmt.Errorf("保存消息监听水位：%w", err)
@@ -303,19 +328,47 @@ func (c *Collector) toEvent(m Message, self string) (event.Event, bool) {
 	if !validMID(root) || strings.Trim(root, "0") == "" {
 		root = ""
 	}
-	meta, err := json.Marshal(struct {
-		Source      string `json:"source"`
-		Feed        string `json:"feed"`
-		CommentType int    `json:"comment_type"`
-		Root        string `json:"root,omitempty"`
-		Parent      string `json:"parent,omitempty"`
-	}{
-		Source:      "bili-msgfeed",
-		Feed:        m.Feed,
-		CommentType: m.BusinessID,
-		Root:        root,
-		Parent:      rpid,
-	})
+	metaMap := map[string]any{
+		"source":       "bili-msgfeed",
+		"recv_actor":   self,
+		"feed":         m.Feed,
+		"comment_type": m.BusinessID,
+		"oid":          oid,
+		"parent":       rpid,
+	}
+	if root != "" {
+		metaMap["root"] = root
+	}
+	if strings.TrimSpace(m.NotifyID) != "" {
+		metaMap["notify_id"] = strings.TrimSpace(m.NotifyID)
+	}
+	if strings.TrimSpace(m.CollectMode) != "" {
+		metaMap["collect_mode"] = strings.TrimSpace(m.CollectMode)
+		if m.PostBaseline {
+			metaMap["post_baseline"] = "true"
+		} else {
+			metaMap["post_baseline"] = "false"
+		}
+	}
+	if strings.TrimSpace(m.ReadStatus) != "" {
+		metaMap["read_status"] = strings.TrimSpace(m.ReadStatus)
+	}
+	if m.LastViewAt > 0 {
+		metaMap["last_view_at"] = time.Unix(m.LastViewAt, 0).UTC().Format(time.RFC3339)
+	}
+	if m.HasGap {
+		metaMap["has_gap"] = "true"
+	}
+	if strings.TrimSpace(m.RemoteReplied) != "" {
+		metaMap["remote_replied"] = strings.TrimSpace(m.RemoteReplied)
+	}
+	if strings.TrimSpace(m.RemoteOutboundID) != "" {
+		metaMap["remote_outbound_id"] = strings.TrimSpace(m.RemoteOutboundID)
+	}
+	if strings.TrimSpace(m.CursorSnapshot) != "" {
+		metaMap["cursor_snapshot"] = strings.TrimSpace(m.CursorSnapshot)
+	}
+	meta, err := json.Marshal(metaMap)
 	if err != nil {
 		return event.Event{}, false
 	}

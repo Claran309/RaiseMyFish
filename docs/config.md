@@ -1,0 +1,153 @@
+# 配置 v2
+
+> 新架构不兼容旧 config key。旧 key 由 `DisallowUnknownFields` 直接拒绝。
+
+示例：`config/fishd.example.toml`
+
+## 1. 环境变量
+
+| 变量 | 说明 |
+|---|---|
+| `FISH_REFACTOR_DSN` | 新 baseline PostgreSQL DSN；默认 `[db].dsn_env` |
+| `FISH_LOG_LEVEL` | 覆盖日志级别 |
+| `FISH_LOG_DIR` | 覆盖日志目录 |
+| `FISH_LLM_KEY` | LLM key（默认 `[llm].api_key_env`） |
+| `FISH_LLM_BASE_URL` | 覆盖兼容接口地址 |
+| `FISH_LLM_MODEL` | 覆盖模型 |
+| `FISH_EMBED_KEY` | embedding key（默认 `[memory].embedding_api_key_env`） |
+| `FISH_LEGACY_DSN` | 旧库只读导入 DSN（不含凭据日志） |
+| `FISH_OPERATOR_TOKEN` | 主人控制面 token |
+| `FISH_BILI_COOKIE` / `_FILE` | B站凭据 |
+| `FISH_QQ_TOKEN` | OneBot token |
+
+程序不自动读取 `.env`；凭据只从显式环境变量或环境变量指向的文件读取。
+
+## 2. 关键段
+
+```toml
+config_version = 2
+
+[db]
+dsn_env = "FISH_REFACTOR_DSN"
+migrate_on_start = true
+
+[identity]
+self_id = "fish"
+self_name = "鱼"
+owner_ids = ["owner"]
+
+[persona]
+dir = "personas/dafeiyu"
+
+[runtime]
+attention_tick_ms = 1000
+heartbeat_seconds = 15
+
+[attention]
+max_per_tick = 8
+overload_queue = 128
+
+[worker]
+count = 4
+queue = 256
+
+[context]
+max_prompt_tokens = 12000
+
+[memory]
+embedding_enabled = false
+embedding_dimension = 1024
+top_k = 8
+embedding_base_url = "https://api.openai.com/v1"
+embedding_model = "text-embedding-3-small"
+embedding_api_key_env = "FISH_EMBED_KEY"
+embedding_timeout_seconds = 30
+embedding_batch_size = 32
+embedding_backfill_seconds = 60
+
+[knowledge]
+enabled = false
+dir = "personas/dafeiyu/knowledge"
+
+[action]
+dry_run = true
+auto_approve_live = true
+auto_approve_comment = false
+auto_approve_dm = false
+
+[billing]
+currency = "CNY"
+# 可选：配置各模型每百万 token 单价以启用面板估算金额；不配置时显示「未配置报价」。
+# 供应商实际账单尚无数据源时继续显示「未接入」。
+# [[billing.prices]]
+# model = "gpt-4o-mini"
+# input_per_1m = 1.08
+# cached_input_per_1m = 0.54
+# output_per_1m = 4.32
+```
+
+```toml
+[watch]
+enabled = true
+auto_start = true
+vision_enabled = true
+audio_enabled = true
+room_id = ""
+cookie_env = "FISH_BILI_COOKIE"
+cookie_file_env = "FISH_BILI_COOKIE_FILE"
+quality = "high"
+ffmpeg_path = "ffmpeg"
+ffprobe_path = "ffprobe"
+temp_dir = "tmp"
+seconds = 12
+frames = 3
+interval_seconds = 60
+observation_ttl_seconds = 7200
+vision_base_url = "https://api.openai.com/v1"
+vision_model = "gpt-4o-mini"
+vision_api_key_env = "FISH_LLM_KEY"
+asr_endpoint = "http://127.0.0.1:9000/v1/audio/transcriptions"
+
+[legacy]
+dsn_env = "FISH_LEGACY_DSN"
+
+[tools]
+web_search_url = ""
+web_search_protocol = "generic" # generic/serper/bing/searxng
+web_search_key_env = "FISH_WEB_SEARCH_KEY"
+web_search_timeout_seconds = 10
+```
+
+`[watch]` 产品默认主动开启；`auto_start=true` 时进程启动即由后台 supervisor
+按 `interval_seconds` 观察。缺 room/cookie、ASR 或视觉端点时只把对应能力标为
+`degraded/unavailable`，不会让 App 启动失败。`asr_endpoint` 为空时允许视觉-only；
+`vision_enabled=false` 时允许音频-only；两者都不可用时文本/私信照常运行。
+`observation_ttl_seconds` 控制 Observation 进入普通上下文的最大年龄。
+默认 `asr_endpoint` 指向本机 `http://127.0.0.1:9000/v1/audio/transcriptions`；
+服务未启动时只会让音频模态进入 unavailable，视觉 Observation 与文本回复继续工作。
+`tools.web_search_url` 为空时 `web_search` 明确返回“未配置”，不会联网。
+
+工具超时按工具配置：普通只读工具默认 6 秒；`watch_stream` / `transcribe_audio`
+使用 `seconds + vision_timeout_seconds + asr_timeout_seconds` 的独立预算，
+不再被旧的全局 6 秒常量误杀。
+
+## 3. 异步任务与 embedding
+
+- `embedding_enabled=false` 时不会发起向量请求；记忆仍使用结构化 + 文本/trigram 检索。
+- 启用后，`memory.embedding` job 为待办记忆回填向量；失败按 job 退避重试，最终进死信。
+- 查询侧向量失败只降级该次语义召回，不阻断回复，也不影响称呼/边界/承诺。
+- 词元/凭据只从显式环境变量读取，不写入配置或日志。
+
+## 4. 通道
+
+- `[channels.live]`：room_id、self_id、cookie env、Node 脚本路径、发送脚本路径。
+- `[channels.comment]`：self_id、cookie env、轮询间隔、游标文件、API root。
+- `[channels.dm]`：self_id、cookie env、轮询间隔、游标文件。
+- `[channels.qq]`：OneBot endpoint、token env、webhook addr、self_id。
+
+`action.dry_run=true` 时通道仍可采集，但发送使用 dry-run sender，不触达平台。
+
+## 5. 数据库安全
+
+baseline migration 只允许数据库名包含 `_refactor` 或 `_test`。
+迁移账本为 `refactor_schema_migrations`，不读取旧 `schema_migrations`。

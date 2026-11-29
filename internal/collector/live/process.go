@@ -67,6 +67,7 @@ func (c *Collector) Start(ctx context.Context, out chan<- event.Event, errc chan
 	if ctx == nil || out == nil || errc == nil || !c.started.CompareAndSwap(false, true) {
 		return &Error{Kind: KindInput}
 	}
+	defer c.started.Store(false)
 	defer c.setOK(false)
 	defer c.setOffline(false)
 	failures := 0

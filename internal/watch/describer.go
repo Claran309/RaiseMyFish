@@ -18,17 +18,23 @@ import (
 )
 
 const (
-	maxFrameBytes     = 4 << 20
-	maxVisionBytes    = 2 << 20
-	visionMaxTokens   = 256
-	visionTemp        = 0.3
-	visionHTTPTimeout = 30 * time.Second
+	maxFrameBytes       = 4 << 20
+	maxVisionBytes      = 2 << 20
+	maxVisionErrorBytes = 64 << 10
+	visionMaxTokens     = 256
+	visionTemp          = 0.3
+	visionHTTPTimeout   = 30 * time.Second
 )
 
 // VisionUsage 是一次视觉调用的 token 用量；字段为 nil 表示服务端没给（未知），不是 0。
 type VisionUsage struct {
-	InputTokens  *int
-	OutputTokens *int
+	InputTokens       *int
+	OutputTokens      *int
+	CachedInputTokens *int
+	Model             string
+	Endpoint          string
+	RequestID         string
+	ErrorCode         string
 }
 
 // UsageSink 记录一次视觉调用；成功与失败都要记（与 Brain/ReAct 口径一致）。
@@ -44,6 +50,7 @@ type OpenAIDescriber struct {
 	key      string
 	model    string
 	client   *http.Client
+	thinking *visionThinking
 	// sink 可选：把每次调用的 token 用量写进账本（O08）。
 	sink UsageSink
 }
@@ -74,7 +81,12 @@ func NewOpenAIDescriber(baseURL, apiKey, model string, client *http.Client, time
 	copied.Timeout = timeout
 	copied.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	u.Path = strings.TrimRight(u.Path, "/") + "/chat/completions"
-	return &OpenAIDescriber{endpoint: u.String(), key: apiKey, model: model, client: &copied, sink: sink}, nil
+	d := &OpenAIDescriber{endpoint: u.String(), key: apiKey, model: model, client: &copied, sink: sink}
+	if strings.EqualFold(u.Hostname(), "api.deepseek.com") && strings.EqualFold(model, "deepseek-flash") {
+		// DeepSeek 默认启用推理，短摘要的输出预算应留给可见描述。
+		d.thinking = &visionThinking{Type: "disabled"}
+	}
+	return d, nil
 }
 
 type visionPart struct {
@@ -88,11 +100,16 @@ type visionLink struct {
 }
 
 type visionRequest struct {
-	Model       string      `json:"model"`
-	Messages    []visionMsg `json:"messages"`
-	MaxTokens   int         `json:"max_tokens"`
-	Temperature float64     `json:"temperature"`
-	Stream      bool        `json:"stream"`
+	Model       string          `json:"model"`
+	Messages    []visionMsg     `json:"messages"`
+	MaxTokens   int             `json:"max_tokens"`
+	Temperature float64         `json:"temperature"`
+	Stream      bool            `json:"stream"`
+	Thinking    *visionThinking `json:"thinking,omitempty"`
+}
+
+type visionThinking struct {
+	Type string `json:"type"`
 }
 
 type visionMsg struct {
@@ -102,11 +119,17 @@ type visionMsg struct {
 
 type visionUsage struct {
 	// 用指针区分「服务端没给」与「给了 0」：前者记 unknown，后者是真实的 0。
-	PromptTokens     *int `json:"prompt_tokens"`
-	CompletionTokens *int `json:"completion_tokens"`
+	PromptTokens         *int `json:"prompt_tokens"`
+	CompletionTokens     *int `json:"completion_tokens"`
+	PromptCacheHitTokens *int `json:"prompt_cache_hit_tokens"`
+	PromptTokensDetails  *struct {
+		CachedTokens *int `json:"cached_tokens"`
+	} `json:"prompt_tokens_details"`
 }
 
 type visionResponse struct {
+	ID      string `json:"id"`
+	Model   string `json:"model"`
 	Choices []struct {
 		Message struct {
 			Content *string `json:"content"`
@@ -121,7 +144,7 @@ type visionResponse struct {
 // 费用总览里完全看不到这部分开销。
 func (d *OpenAIDescriber) Describe(ctx context.Context, frames []string, prompt string) (text string, err error) {
 	start := time.Now()
-	var usage VisionUsage
+	usage := VisionUsage{Model: d.model, Endpoint: d.endpoint}
 	defer func() {
 		if d.sink == nil {
 			return
@@ -130,6 +153,7 @@ func (d *OpenAIDescriber) Describe(ctx context.Context, frames []string, prompt 
 		d.sink(ctx, usage, err == nil, time.Since(start))
 	}()
 	if strings.TrimSpace(prompt) == "" || len(frames) == 0 {
+		usage.ErrorCode = "invalid_input"
 		return "", errors.New("读帧缺少提示词或帧")
 	}
 	parts := make([]visionPart, 0, len(frames)+1)
@@ -137,6 +161,7 @@ func (d *OpenAIDescriber) Describe(ctx context.Context, frames []string, prompt 
 	for _, frame := range frames {
 		data, mime, err := readFrame(frame)
 		if err != nil {
+			usage.ErrorCode = "read_frame"
 			return "", err
 		}
 		parts = append(parts, visionPart{
@@ -149,12 +174,15 @@ func (d *OpenAIDescriber) Describe(ctx context.Context, frames []string, prompt 
 		Messages:    []visionMsg{{Role: "user", Content: parts}},
 		MaxTokens:   visionMaxTokens,
 		Temperature: visionTemp,
+		Thinking:    d.thinking,
 	})
 	if err != nil {
+		usage.ErrorCode = "marshal_request"
 		return "", errors.New("构造视觉模型请求失败")
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, d.endpoint, bytes.NewReader(payload))
 	if err != nil {
+		usage.ErrorCode = "build_request"
 		return "", errors.New("构造视觉模型请求失败")
 	}
 	req.Header.Set("Content-Type", "application/json")
@@ -164,38 +192,75 @@ func (d *OpenAIDescriber) Describe(ctx context.Context, frames []string, prompt 
 	res, err := d.client.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
+			usage.ErrorCode = "timeout"
 			return "", fmt.Errorf("视觉模型调用被中止：%w", ctx.Err())
 		}
+		usage.ErrorCode = "network"
 		return "", errors.New("视觉模型网络请求失败")
 	}
 	defer func() { _ = res.Body.Close() }()
+	if reqID := strings.TrimSpace(res.Header.Get("X-Request-Id")); reqID != "" {
+		usage.RequestID = reqID
+	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		usage.ErrorCode = fmt.Sprintf("http_%d", res.StatusCode)
+		if errBody, readErr := io.ReadAll(io.LimitReader(res.Body, maxVisionErrorBytes)); readErr == nil && len(errBody) > 0 {
+			var decoded visionResponse
+			if json.Unmarshal(errBody, &decoded) == nil {
+				applyDecodedVisionUsage(&usage, decoded)
+			}
+		}
 		return "", fmt.Errorf("视觉模型调用失败：HTTP %d", res.StatusCode)
 	}
 	body, err := io.ReadAll(io.LimitReader(res.Body, maxVisionBytes+1))
 	if err != nil {
+		usage.ErrorCode = "read_body"
 		return "", errors.New("读取视觉模型响应失败")
 	}
 	if len(body) > maxVisionBytes {
+		usage.ErrorCode = "response_too_large"
 		return "", errors.New("视觉模型响应过大")
 	}
 	var decoded visionResponse
 	if err := json.Unmarshal(body, &decoded); err != nil {
+		usage.ErrorCode = "parse_response"
 		return "", errors.New("视觉模型响应格式无法识别")
 	}
 	// 先记用量：即使后面发现 choices 异常，这次调用也已经产生了费用。
-	usage = VisionUsage{
-		InputTokens:  positiveTokens(decoded.Usage.PromptTokens),
-		OutputTokens: positiveTokens(decoded.Usage.CompletionTokens),
-	}
+	applyDecodedVisionUsage(&usage, decoded)
 	if len(decoded.Choices) != 1 || decoded.Choices[0].Message.Content == nil {
+		usage.ErrorCode = "no_choices"
 		return "", errors.New("视觉模型响应缺少描述")
 	}
 	text = strings.TrimSpace(*decoded.Choices[0].Message.Content)
 	if text == "" {
+		usage.ErrorCode = "empty_output"
 		return "", errors.New("视觉模型返回空描述")
 	}
 	return text, nil
+}
+
+func applyDecodedVisionUsage(usage *VisionUsage, decoded visionResponse) {
+	if id := strings.TrimSpace(decoded.ID); id != "" {
+		usage.RequestID = id
+	}
+	if model := strings.TrimSpace(decoded.Model); model != "" {
+		usage.Model = model
+	}
+	inputTokens := positiveTokens(decoded.Usage.PromptTokens)
+	outputTokens := positiveTokens(decoded.Usage.CompletionTokens)
+	var cachedTokens *int
+	if decoded.Usage.PromptTokensDetails != nil && decoded.Usage.PromptTokensDetails.CachedTokens != nil {
+		cachedTokens = positiveTokens(decoded.Usage.PromptTokensDetails.CachedTokens)
+	} else if decoded.Usage.PromptCacheHitTokens != nil {
+		cachedTokens = positiveTokens(decoded.Usage.PromptCacheHitTokens)
+	}
+	if inputTokens != nil && cachedTokens != nil && *cachedTokens > *inputTokens {
+		cachedTokens = nil
+	}
+	usage.InputTokens = inputTokens
+	usage.OutputTokens = outputTokens
+	usage.CachedInputTokens = cachedTokens
 }
 
 // positiveTokens 把负数/越界 token 当作未知（nil），不让脏数据进账本。

@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 )
 
 const defaultCursorPath = "state/dm-cursors.json"
@@ -27,6 +28,7 @@ type Cursor struct {
 	Watermark   string `json:"watermark,omitempty"`
 	Frontier    string `json:"frontier,omitempty"`
 	PendingFrom string `json:"pending_from,omitempty"`
+	GapReason   string `json:"gap_reason,omitempty"`
 }
 
 // CursorStore 按账号读写会话水位。
@@ -35,9 +37,20 @@ type CursorStore interface {
 	Save(account string, cursors map[string]Cursor) error
 }
 
+// BaselineCursorStore 在 CursorStore 基础上按账号持久化基线建立时间。
+//
+// 缺少该记录（首次同步、游标文件丢失/损坏或切换到未初始化账号）时，
+// 采集器必须先完成一轮只记历史的基线建立，禁止把既有消息当成基线后新入站。
+type BaselineCursorStore interface {
+	CursorStore
+	LoadBaseline(account string) (time.Time, bool, error)
+	SaveBaseline(account string, cursors map[string]Cursor, baselineAt time.Time) error
+}
+
 type cursorFile struct {
-	Version  int                          `json:"version"`
-	Accounts map[string]map[string]Cursor `json:"accounts"`
+	Version   int                          `json:"version"`
+	Accounts  map[string]map[string]Cursor `json:"accounts"`
+	Baselines map[string]string            `json:"baselines,omitempty"`
 }
 
 // FileCursorStore 是跨重启保留的水位存储。
@@ -91,8 +104,46 @@ func (s *FileCursorStore) loadLocked(account string) (map[string]Cursor, error) 
 	return out, nil
 }
 
+// LoadBaseline 读取指定账号的基线建立时间；文件缺失、损坏或该账号未建立基线时返回 false。
+func (s *FileCursorStore) LoadBaseline(account string) (time.Time, bool, error) {
+	if s == nil || s.path == "" {
+		return time.Time{}, false, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	data, err := os.ReadFile(s.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return time.Time{}, false, nil
+	}
+	if err != nil {
+		return time.Time{}, false, fmt.Errorf("读取私信基线：%w", err)
+	}
+	var file cursorFile
+	if err := json.Unmarshal(data, &file); err != nil {
+		return time.Time{}, false, nil
+	}
+	raw := strings.TrimSpace(file.Baselines[account])
+	if raw == "" {
+		return time.Time{}, false, nil
+	}
+	t, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return time.Time{}, false, nil
+	}
+	return t.UTC(), true, nil
+}
+
 // Save 原子写入指定账号的水位，保留其他账号的数据。
 func (s *FileCursorStore) Save(account string, cursors map[string]Cursor) error {
+	return s.saveWithBaseline(account, cursors, time.Time{}, false)
+}
+
+// SaveBaseline 原子写入指定账号的水位与基线时间。
+func (s *FileCursorStore) SaveBaseline(account string, cursors map[string]Cursor, baselineAt time.Time) error {
+	return s.saveWithBaseline(account, cursors, baselineAt, !baselineAt.IsZero())
+}
+
+func (s *FileCursorStore) saveWithBaseline(account string, cursors map[string]Cursor, baselineAt time.Time, setBaseline bool) error {
 	if s == nil || s.path == "" {
 		return errors.New("私信水位存储未初始化")
 	}
@@ -111,6 +162,12 @@ func (s *FileCursorStore) Save(account string, cursors map[string]Cursor) error 
 	}
 	file.Version = 1
 	file.Accounts[account] = cursors
+	if setBaseline {
+		if file.Baselines == nil {
+			file.Baselines = map[string]string{}
+		}
+		file.Baselines[account] = baselineAt.UTC().Format(time.RFC3339)
+	}
 
 	payload, err := json.Marshal(file)
 	if err != nil {
@@ -145,13 +202,17 @@ func (s *FileCursorStore) Save(account string, cursors map[string]Cursor) error 
 
 // MemoryCursorStore 是进程内实现，供测试与未配置文件路径的装配使用。
 type MemoryCursorStore struct {
-	mu       sync.Mutex
-	accounts map[string]map[string]Cursor
+	mu        sync.Mutex
+	accounts  map[string]map[string]Cursor
+	baselines map[string]time.Time
 }
 
 // NewMemoryCursorStore 构造空的内存水位存储。
 func NewMemoryCursorStore() *MemoryCursorStore {
-	return &MemoryCursorStore{accounts: make(map[string]map[string]Cursor)}
+	return &MemoryCursorStore{
+		accounts:  make(map[string]map[string]Cursor),
+		baselines: make(map[string]time.Time),
+	}
 }
 
 // Load 返回账号水位的副本。
@@ -161,11 +222,36 @@ func (s *MemoryCursorStore) Load(account string) (map[string]Cursor, error) {
 	return cloneCursors(s.accounts[account]), nil
 }
 
+// LoadBaseline 返回内存基线时间。
+func (s *MemoryCursorStore) LoadBaseline(account string) (time.Time, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t, ok := s.baselines[account]
+	if !ok || t.IsZero() {
+		return time.Time{}, false, nil
+	}
+	return t.UTC(), true, nil
+}
+
 // Save 覆盖账号水位。
 func (s *MemoryCursorStore) Save(account string, cursors map[string]Cursor) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.accounts[account] = cloneCursors(cursors)
+	return nil
+}
+
+// SaveBaseline 覆盖账号水位与基线时间。
+func (s *MemoryCursorStore) SaveBaseline(account string, cursors map[string]Cursor, baselineAt time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.accounts[account] = cloneCursors(cursors)
+	if !baselineAt.IsZero() {
+		if s.baselines == nil {
+			s.baselines = make(map[string]time.Time)
+		}
+		s.baselines[account] = baselineAt.UTC()
+	}
 	return nil
 }
 

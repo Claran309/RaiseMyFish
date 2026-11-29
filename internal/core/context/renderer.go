@@ -1,0 +1,71 @@
+package context
+
+import (
+	"sort"
+	"strings"
+)
+
+// Renderer 把快照渲染为模型输入；纯函数，不读外部状态。
+type Renderer interface {
+	Render(Snapshot, []SectionData) string
+}
+
+// DefaultRenderer 使用稳定段标题，便于 prefix cache 与人工审计。
+type DefaultRenderer struct{}
+
+// Render 实现 Renderer。
+func (DefaultRenderer) Render(s Snapshot, sections []SectionData) string {
+	ordered := append([]SectionData(nil), sections...)
+	sort.SliceStable(ordered, func(i, j int) bool {
+		return Priority(ordered[i].Section) < Priority(ordered[j].Section)
+	})
+	var b strings.Builder
+	for _, section := range ordered {
+		if strings.TrimSpace(section.Text) == "" {
+			continue
+		}
+		if b.Len() > 0 {
+			b.WriteString("\n\n")
+		}
+		b.WriteString("## ")
+		b.WriteString(sectionTitle(section.Section))
+		b.WriteByte('\n')
+		b.WriteString(strings.TrimSpace(section.Text))
+	}
+	return b.String()
+}
+
+func sectionTitle(s Section) string {
+	switch s {
+	case SectionSafety:
+		return "硬约束"
+	case SectionPersona:
+		return "人格核心"
+	case SectionSelf:
+		return "自我卡"
+	case SectionScene:
+		return "当前场景"
+	case SectionInjection:
+		return "主人临时注入（仅限当前场景，不进入长期记忆）"
+	case SectionPinned:
+		return "必须遵守的结构化事实"
+	case SectionTrigger:
+		return "本轮触发"
+	case SectionParticipants:
+		return "参与者"
+	case SectionPerception:
+		return "最近感知"
+	case SectionMemory:
+		return "记忆"
+	case SectionKnowledge:
+		return "知识"
+	case SectionRecent:
+		return "最近原文"
+	case SectionTools:
+		return "工具证据"
+	case SectionPolicy:
+		return "策略提示"
+	default:
+		return string(s)
+	}
+}

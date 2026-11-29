@@ -1,1024 +1,1145 @@
+// Package web 提供主人运维面板与解释 API；页面无编译期保护，必须有包含断言测试。
 package web
-
-// Package web 是运维面板：概览 / 记忆 / 活动流水 / B站账号。
-//
-// 边界：
-//   - 写操作（归档记忆、账号增删切换/测试）必须带 confirm=yes；
-//   - 账号接口只返回 cookie_masked，绝不回显 cookie/csrf 原值；
-//   - 只监听回环地址（127.0.0.1 / ::1 / localhost），拒绝 0.0.0.0；
-//   - 所有路由（含页面与 GET）都校验 Host，写请求另需同源 Origin 或本地令牌 + JSON 体；
-//   - 列表统一截断正文，响应里不出现任何凭据/完整 prompt。
 
 import (
 	"context"
-	"embed"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
-	"math"
-	"net"
 	"net/http"
-	"net/http/pprof"
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
-	"RaiseMyFish/internal/account"
-	"RaiseMyFish/internal/store"
-	"RaiseMyFish/internal/trace"
-	"go.uber.org/zap"
+	"RaiseMyFish/internal/core/action"
+	"RaiseMyFish/internal/core/attention"
+	"RaiseMyFish/internal/core/channel"
+	corecontext "RaiseMyFish/internal/core/context"
+	"RaiseMyFish/internal/core/event"
+	"RaiseMyFish/internal/core/memory"
+	"RaiseMyFish/internal/core/scene"
+	"RaiseMyFish/internal/core/self"
+	"RaiseMyFish/internal/core/viewer"
+	"RaiseMyFish/internal/obs"
+	"RaiseMyFish/internal/operator"
 )
 
-//go:embed static/*.html
-var staticFS embed.FS
-
-const (
-	// maxTextRunes 是列表里单条正文的展示上限。
-	maxTextRunes = 200
-	// defaultLimit 是未指定 limit 时的条数。
-	defaultLimit = 50
-)
-
-// KnowledgeInfo 返回知识库快照的条目数与 revision；知识未启用时可为 nil。
-type KnowledgeInfo func() (entries int, revision string)
-
-// AccountService 是面板账号管理依赖（*account.Service 实现）。
-type AccountService interface {
-	Load(ctx context.Context) ([]account.Account, error)
-	Add(ctx context.Context, cookie, note string) (account.Account, error)
-	Activate(ctx context.Context, id string) error
-	Delete(ctx context.Context, id string) error
-	Check(ctx context.Context, id string) (account.Account, error)
+// AccountLister 是账号健康页的可选端口。
+type AccountLister interface {
+	ListAccounts(context.Context, int) ([]Account, error)
 }
 
-// Options 是面板参数。
-type Options struct {
-	// Addr 形如 127.0.0.1:8090；只允许回环。
-	Addr string
-	// Repo 是数据访问口。
-	Repo store.WebRepo
-	// Log 必须非 nil。
-	Log *zap.Logger
-	// Now 可注入时钟（测试用）。
-	Now func() time.Time
-	// KnowledgeInfo 可选：注入当前知识快照的条目数与 revision。
-	KnowledgeInfo KnowledgeInfo
-	// Accounts 可选：账号管理服务；nil 时 /accounts 接口返回 503。
-	Accounts AccountService
-	// Control 可选：运行时控制面；nil 时控制类接口返回 503。
-	Control RuntimeController
-	// ViewerSummary 可选：观众侧写控制面；nil 时侧写接口返回 503。
-	ViewerSummary ViewerSummaryControl
-	// Shutdown 是关闭 fishd 的回调（面板按钮用，可空）。
-	Shutdown func()
-	// MemoryWriter 手动新增记忆（面板表单用；nil 时接口返回未启用）。
-	MemoryWriter MemoryWriter
-	// Logs 可选：日志读取口；nil 时日志接口返回 503。
-	Logs LogSource
-	// Injections 可选：看板注入读写口；nil 时注入接口返回 503。
-	Injections store.InjectionRepo
-	// Diary 可选：日报读写口；nil 时日报接口返回 503。
-	Diary store.DiaryRepo
-	// DiaryGenerator 可选：手动生成日报；nil 时生成接口返回 503。
-	DiaryGenerator DiaryGenerator
-	// Token 可选：写接口的本地令牌；为空时每次启动随机生成。
-	Token string
-	// Trace 可选：本地 per-event trace 查询；nil 时 trace 接口返回 503。
-	Trace *trace.Local
-	// Conversations 可选：会话观测聚合；nil 时 /api/conversations 返回 503。
-	Conversations store.ConversationStatsRepo
+// ChannelModeController 是「账号与通道」页独立运行开关的可选端口。
+type ChannelModeController interface {
+	SetChannelMode(ctx context.Context, ch event.Channel, mode channel.RunMode, actor, reason string) (Account, error)
 }
 
-// Server 是面板本体。
+// WatchController 是运维面板启停后台看播的可选端口。
+type WatchController interface {
+	StartWatch(ctx context.Context, actor, reason string) (any, error)
+	StopWatch(ctx context.Context, actor, reason string) (any, error)
+}
+
+// ShutdownController 是运维面板优雅关闭 fishd 进程的可选端口。
+type ShutdownController interface {
+	RequestShutdown(ctx context.Context, actor, reason string) error
+}
+
+// LiveRoomProactiveController 是运维面板控制直播主动接话独立开关的可选端口。
+type LiveRoomProactiveController interface {
+	LiveRoomProactive() bool
+	SetLiveRoomProactive(ctx context.Context, enabled bool, actor, reason string) (bool, error)
+}
+
+// AccountCapabilities 标明账号管理能力接线状态，未接通流程在界面明确标注。
+type AccountCapabilities struct {
+	QRLogin bool   `json:"qr_login"`
+	Renew   bool   `json:"renew"`
+	Switch  bool   `json:"switch"`
+	Note    string `json:"note"`
+}
+
+// Account 是面板展示的脱敏账号与通道健康摘要；绝不包含 cookie/token 等凭据原文。
+type Account struct {
+	ID                 string              `json:"id"`
+	Channel            string              `json:"channel,omitempty"`
+	Platform           string              `json:"platform"`
+	DisplayName        string              `json:"display_name"`
+	Configured         bool                `json:"configured"`
+	CanControl         bool                `json:"can_control"`
+	RunMode            string              `json:"run_mode,omitempty"`
+	AutoReplySince     *time.Time          `json:"auto_reply_since,omitempty"`
+	GlobalPaused       bool                `json:"global_paused"`
+	UnconfiguredReason string              `json:"unconfigured_reason,omitempty"`
+	ModeLockedReason   string              `json:"mode_locked_reason,omitempty"`
+	ModeUpdatedAt      *time.Time          `json:"mode_updated_at,omitempty"`
+	ModeUpdatedBy      string              `json:"mode_updated_by,omitempty"`
+	Status             string              `json:"status"`
+	ChannelStatus      string              `json:"channel_status,omitempty"`
+	LoginStatus        string              `json:"login_status,omitempty"`
+	CredentialSource   string              `json:"credential_source,omitempty"`
+	RoomID             string              `json:"room_id,omitempty"`
+	HealthNote         string              `json:"health_note"`
+	LastCheckedAt      *time.Time          `json:"last_checked_at,omitempty"`
+	LastEventAt        *time.Time          `json:"last_event_at,omitempty"`
+	Reconnects         int                 `json:"reconnects"`
+	Capabilities       AccountCapabilities `json:"capabilities"`
+}
+
+// Deps 是 Web 服务依赖。
+type Deps struct {
+	Addr              string
+	Token             string
+	DryRun            bool
+	Operator          *operator.Service
+	Events            event.Log
+	Scenes            scene.Store
+	Contexts          corecontext.Store
+	Actions           action.Ledger
+	Attention         attention.Store
+	Self              self.Repository
+	Memory            memory.Repository
+	Viewer            viewer.Store
+	Knowledge         KnowledgeManager
+	KnowledgeLive     bool
+	Approvals         operator.Store
+	Audit             obs.AuditStore
+	Usage             obs.UsageStore
+	Billing           obs.PricingCatalog
+	Metrics           *obs.Metrics
+	Accounts          AccountLister
+	ChannelControl    ChannelModeController
+	Continuity        channel.ContinuityStore
+	ContinuityControl ContinuityController
+	Ready             func(context.Context) error
+	Now               func() time.Time
+	StartedAt         time.Time
+	WatchStatus       func() any
+	WatchControl      WatchController
+	Shutdown          ShutdownController
+	LiveDirectOnly    bool
+	LiveRoomProactive LiveRoomProactiveController
+}
+
+// Server 是 net/http 运维面板。
 type Server struct {
-	addr          string
-	repo          store.WebRepo
-	log           *zap.Logger
-	now           func() time.Time
-	knowledgeInfo KnowledgeInfo
-	accounts      AccountService
-	control       RuntimeController
-	viewerSummary ViewerSummaryControl
-	logs          LogSource
-	injections    store.InjectionRepo
-	diary         store.DiaryRepo
-	diaryGen      DiaryGenerator
-	// token 是本地写接口令牌（O04）：页面从 HTML 读、CLI 从 /api/token 取。
-	token string
-	// port 是面板端口，Host/Origin 校验必须与它一致。
-	port string
-	// shutdown 是面板「关闭 fishd」入口（main 注入：cancel 根 ctx 优雅退出）。
-	shutdown func()
-	// memoryWriter 是面板手动新增记忆的写入口（区别于只读 WebRepo）。
-	memoryWriter MemoryWriter
-	trace        *trace.Local
-	// conversations 是会话观测聚合（C8）；nil 表示未装配。
-	conversations store.ConversationStatsRepo
+	deps          Deps
+	startedAt     time.Time
+	sessionSecret []byte
+	mux           *http.ServeMux
+	http          *http.Server
 }
 
-// New 校验地址与依赖；非回环地址直接拒绝。
-func New(o Options) (*Server, error) {
-	if o.Repo == nil {
-		return nil, errors.New("面板数据源不能为 nil")
+// New 构造 Web 服务。
+func New(deps Deps) (*Server, error) {
+	if deps.Operator == nil || deps.Events == nil || deps.Scenes == nil ||
+		deps.Contexts == nil || deps.Actions == nil || deps.Approvals == nil {
+		return nil, errors.New("web 依赖不完整")
 	}
-	if o.Log == nil {
-		return nil, errors.New("日志器不能为 nil")
+	if strings.TrimSpace(deps.Addr) == "" {
+		deps.Addr = "127.0.0.1:8090"
 	}
-	addr := strings.TrimSpace(o.Addr)
-	if addr == "" {
-		addr = "127.0.0.1:8090"
+	if deps.Now == nil {
+		deps.Now = time.Now
 	}
-	if err := ValidateAddr(addr); err != nil {
-		return nil, err
+	started := deps.StartedAt
+	if started.IsZero() {
+		started = deps.Now().UTC()
 	}
-	_, port, err := net.SplitHostPort(addr)
-	if err != nil {
-		return nil, errors.New("面板地址必须形如 127.0.0.1:8090")
-	}
-	token := strings.TrimSpace(o.Token)
-	if token == "" {
-		token, err = newPanelToken()
-		if err != nil {
-			return nil, err
-		}
-	}
-	now := o.Now
-	if now == nil {
-		now = time.Now
-	}
-	return &Server{
-		addr: addr, repo: o.Repo, log: o.Log, now: now,
-		knowledgeInfo: o.KnowledgeInfo, accounts: o.Accounts, control: o.Control, viewerSummary: o.ViewerSummary, logs: o.Logs,
-		shutdown: o.Shutdown, memoryWriter: o.MemoryWriter,
-		trace:         o.Trace,
-		conversations: o.Conversations,
-		injections:    o.Injections, diary: o.Diary, diaryGen: o.DiaryGenerator,
-		token: token, port: port,
-	}, nil
+	secret := make([]byte, 32)
+	_, _ = rand.Read(secret)
+	s := &Server{deps: deps, startedAt: started.UTC(), sessionSecret: secret, mux: http.NewServeMux()}
+	s.routes()
+	s.http = &http.Server{Addr: deps.Addr, Handler: s.auth(s.mux), ReadHeaderTimeout: 5 * time.Second}
+	return s, nil
 }
 
-// ValidateAddr 只允许回环监听，避免把运维面板暴露到公网。
-func ValidateAddr(addr string) error {
-	host, port, err := net.SplitHostPort(addr)
-	if err != nil {
-		return errors.New("面板地址必须形如 127.0.0.1:8090")
-	}
-	if _, err := strconv.Atoi(port); err != nil {
-		return errors.New("面板端口必须是数字")
-	}
-	host = strings.TrimSpace(strings.Trim(host, "[]"))
-	if host == "" {
-		return errors.New("面板地址缺少主机（禁止监听全部网卡）")
-	}
-	if strings.EqualFold(host, "localhost") {
-		return nil
-	}
-	ip := net.ParseIP(host)
-	if ip == nil || !ip.IsLoopback() {
-		return errors.New("面板只允许监听回环地址（127.0.0.1 或 ::1）")
-	}
-	return nil
-}
+// Handler 返回测试/嵌入用 handler。
+func (s *Server) Handler() http.Handler { return s.auth(s.mux) }
 
-// Handler 返回挂好路由的 http.Handler（测试直接用它）。
-//
-// 所有路由（含页面）都套 guard：读写都要过 Host 校验，写请求还要过来源/令牌/Content-Type。
-func (s *Server) Handler() http.Handler {
-	mux := http.NewServeMux()
-	// 诊断：pprof 端点（仅回环监听；GET 要求 Host 合法）。
-	mux.HandleFunc("/debug/pprof/goroutine", s.guard(func(w http.ResponseWriter, r *http.Request) {
-		pprof.Handler("goroutine").ServeHTTP(w, r)
-	}))
-	mux.HandleFunc("/debug/pprof/heap", s.guard(func(w http.ResponseWriter, r *http.Request) {
-		pprof.Handler("heap").ServeHTTP(w, r)
-	}))
-	mux.HandleFunc("/api/token", s.guard(s.handleToken))
-	mux.HandleFunc("/api/status", s.guard(s.handleStatus))
-	mux.HandleFunc("/api/embedding/status", s.guard(s.handleEmbeddingStatus))
-	mux.HandleFunc("/api/conversations", s.guard(s.handleConversations))
-	mux.HandleFunc("/api/inject", s.guard(s.handleInject))
-	mux.HandleFunc("/api/shutdown", s.guard(s.handleShutdown))
-	mux.HandleFunc("/api/inject/", s.guard(s.handleInjectItem))
-	mux.HandleFunc("/api/diary", s.guard(s.handleDiary))
-	mux.HandleFunc("/api/diary/", s.guard(s.handleDiaryItem))
-	mux.HandleFunc("/api/memory", s.guard(s.handleMemory))
-	mux.HandleFunc("/api/memory/", s.guard(s.handleMemoryDelete))
-	mux.HandleFunc("/api/events", s.guard(s.handleEvents))
-	mux.HandleFunc("/api/events/", s.guard(s.handleEventDetail))
-	mux.HandleFunc("/api/comment/recent", s.guard(s.handleCommentRecent))
-	mux.HandleFunc("/api/dm/recent", s.guard(s.handleDMRecent))
-	mux.HandleFunc("/api/errors", s.guard(s.handleErrors))
-	mux.HandleFunc("/api/traces", s.guard(s.handleTracesRecent))
-	mux.HandleFunc("/api/traces/recent", s.guard(s.handleTracesRecent))
-	mux.HandleFunc("/api/traces/", s.guard(s.handleTraceDetail))
-	mux.HandleFunc("/api/errors/clear", s.guard(s.handleErrorsClear))
-	mux.HandleFunc("/api/errors/", s.guard(s.handleErrorItem))
-	mux.HandleFunc("/api/send_log", s.guard(s.handleSendLog))
-	mux.HandleFunc("/api/accounts", s.guard(s.handleAccounts))
-	mux.HandleFunc("/api/accounts/", s.guard(s.handleAccountAction))
-	mux.HandleFunc("/api/live", s.guard(s.handleLive))
-	mux.HandleFunc("/api/message", s.guard(s.handleMessage))
-	mux.HandleFunc("/api/config", s.guard(s.handleConfig))
-	mux.HandleFunc("/api/watchdog", s.guard(s.handleWatchdog))
-	mux.HandleFunc("/api/viewer/summary", s.guard(s.handleViewerSummary))
-	mux.HandleFunc("/api/logs/stream", s.guard(s.handleLogsStream))
-	mux.HandleFunc("/api/gift/log", s.guard(s.handleGiftLog))
-	mux.HandleFunc("/api/gift/quota", s.guard(s.handleGiftQuota))
-	mux.HandleFunc("/api/proactive/log", s.guard(s.handleProactiveLog))
-	mux.HandleFunc("/api/like/log", s.guard(s.handleLikeLog))
-	mux.HandleFunc("/", s.guard(s.handlePage))
-	return mux
-}
-
-// handleToken 返回面板令牌，供本地 CLI 取用（GET /api/token）。
-//
-// 跨站页面拿不到响应体：这里不返回 CORS 头，浏览器的同源策略会拦住读取。
-// 因此「任何网页都能请求到」不等于「任何网页都能读到令牌」。
-func (s *Server) handleToken(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeError(w, http.StatusMethodNotAllowed, "只支持 GET")
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"token": s.token})
-}
-
-// Run 启动服务并在 ctx 取消时优雅关闭。
-//
-//nolint:contextcheck // 关闭超时必须用独立 context，不能继承已取消的父 ctx
+// Run 启动 HTTP 服务；ctx 取消时优雅关闭。
 func (s *Server) Run(ctx context.Context) error {
-	srv := &http.Server{
-		Addr:              s.addr,
-		Handler:           s.Handler(),
-		ReadHeaderTimeout: 5 * time.Second,
-	}
-	errc := make(chan error, 1)
+	errCh := make(chan error, 1)
 	go func() {
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			errc <- err
-		}
+		errCh <- s.http.ListenAndServe()
 	}()
-	s.log.Info("Web 面板已启动", zap.String("action", "web_start"), zap.String("addr", s.addr))
 	select {
 	case <-ctx.Done():
-		// 关闭时必须脱离已取消的父 ctx，否则 Shutdown 立刻返回
-		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second) //nolint:contextcheck
+		shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		return srv.Shutdown(shutdown)
-	case err := <-errc:
-		return fmt.Errorf("面板服务异常：%w", err)
+		return s.http.Shutdown(shutdown)
+	case err := <-errCh:
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
 	}
 }
 
-// handlePage 输出内嵌静态页。
-func (s *Server) handlePage(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		writeError(w, http.StatusMethodNotAllowed, "只支持 GET")
-		return
-	}
-	var name string
-	switch r.URL.Path {
-	case "/", "/index.html":
-		name = "static/index.html"
-	case "/memory":
-		name = "static/memory.html"
-	case "/knowledge":
-		name = "static/knowledge.html"
-	case "/activity":
-		name = "static/activity.html"
-	case "/accounts":
-		name = "static/accounts.html"
-	case "/live":
-		name = "static/live.html"
-	case "/message":
-		name = "static/message.html"
-	case "/config":
-		name = "static/config.html"
-	case "/logs":
-		name = "static/logs.html"
-	case "/diary":
-		name = "static/diary.html"
-	default:
-		http.NotFound(w, r)
-		return
-	}
-	data, err := fs.ReadFile(staticFS, name)
-	if err != nil {
-		http.Error(w, "页面缺失", http.StatusInternalServerError)
-		return
-	}
-	// 把令牌注入页面：页面里的写操作要带 X-Panel-Token，跨站页面读不到这份 HTML。
-	body := strings.ReplaceAll(string(data), pageTokenPlaceholder, s.token)
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	_, _ = w.Write([]byte(body))
-}
-
-// handleStatus 返回概览数字。
-//
-// 费用拆成 known_cost / unknown_calls / total_calls / coverage：
-// known_cost 为 null 表示没有任何已计价调用，不能用 0 代替；
-// 混合账本里的 known_cost 只是已知部分，不能当成累计费用展示。
-func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeError(w, http.StatusMethodNotAllowed, "只支持 GET")
-		return
-	}
-	st, err := s.repo.Status(r.Context())
-	if err != nil {
-		s.fail(w, "读取概览失败", err)
-		return
-	}
-	// 延迟按通道转成 snake_case；空 map 序列化为 {}，页面据此显示「无样本」。
-	latency := make(map[string]map[string]any, len(st.Latency))
-	for channel, stat := range st.Latency {
-		latency[channel] = map[string]any{
-			"count": stat.Count, "p50_ms": stat.P50MS, "p90_ms": stat.P90MS,
-			"avg_ms": stat.AvgMS, "max_ms": stat.MaxMS,
-		}
-	}
-	latencyDetail := make(map[string]map[string]any, len(st.LatencyDetail))
-	for channel, d := range st.LatencyDetail {
-		latencyDetail[channel] = map[string]any{
-			"all":   webWindowJSON(d.All),
-			"fresh": webWindowJSON(d.Fresh),
-			"segments": map[string]any{
-				"collect": webWindowJSON(d.Segments.Collect), "queue": webWindowJSON(d.Segments.Queue),
-				"generate": webWindowJSON(d.Segments.Generate), "send": webWindowJSON(d.Segments.Send),
-				"e2e_user": webWindowJSON(d.Segments.E2EUser), "e2e_platform": webWindowJSON(d.Segments.E2EPlatform),
-			},
-		}
-	}
-	deadTop := make([]map[string]any, 0, len(st.DeadTop))
-	for _, item := range st.DeadTop {
-		deadTop = append(deadTop, map[string]any{
-			"channel": item.Channel, "stage": item.Stage, "error_kind": item.ErrorKind, "count": item.Count,
-		})
-	}
-	replyCost := map[string]any{
-		"replies": st.ReplyCost.Replies, "cost_per_reply_usd": st.ReplyCost.CostPerReplyUSD,
-		"cost_per_reply_cny": st.ReplyCost.CostPerReplyCNY, "cache_hit_rate": st.ReplyCost.CacheHitRate,
-		"cached_input_tokens": st.ReplyCost.CachedInputTokens, "input_tokens": st.ReplyCost.InputTokens,
-	}
-	var pool any
-	if st.Pool != nil {
-		pool = map[string]any{
-			"open": st.Pool.Open, "in_use": st.Pool.InUse, "idle": st.Pool.Idle,
-			"max_open": st.Pool.MaxOpen, "wait_count": st.Pool.WaitCount,
-			"wait_duration_ms": st.Pool.WaitDurationMS,
-		}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"events_total":   st.EventsTotal,
-		"events_pending": st.EventsPending,
-		"memory_total":   st.MemoryTotal,
-		"memory_by_kind": st.MemoryByKind,
-		"send_total":     st.SendTotal,
-		"send_failed":    st.SendFailed,
-		"known_cost":     st.KnownCostUSD,
-		"unknown_calls":  st.UnknownCalls,
-		"total_calls":    st.TotalCalls,
-		"coverage":       st.Coverage,
-		"latency":        latency,
-		"latency_detail": latencyDetail,
-		"dead_top":       deadTop,
-		"reply_cost":     replyCost,
-		"db_pool":        pool,
-		"generated_at":   st.GeneratedAt.UTC().Format(time.RFC3339),
+func (s *Server) routes() {
+	s.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
 	})
+	s.mux.HandleFunc("GET /readyz", s.handleReady)
+	s.mux.HandleFunc("GET /metrics", s.handleMetrics)
+
+	// 鉴权与登录入口
+	s.mux.HandleFunc("GET /login", s.handleLoginPage)
+	s.mux.HandleFunc("GET /api/auth/status", s.handleAuthStatus)
+	s.mux.HandleFunc("POST /api/auth/login", s.handleAuthLogin)
+	s.mux.HandleFunc("POST /api/auth/logout", s.handleAuthLogout)
+
+	// 页面路由
+	s.mux.HandleFunc("GET /", s.handlePage(pageOverview))
+	s.mux.HandleFunc("GET /scenes", s.handlePage(pageScenes))
+	s.mux.HandleFunc("GET /messages", s.handlePage(pageMessages))
+	s.mux.HandleFunc("GET /self", s.handlePage(pageSelf))
+	s.mux.HandleFunc("GET /actions", s.handlePage(pageActions))
+	s.mux.HandleFunc("GET /approvals", s.handlePage(pageApprovals))
+	s.mux.HandleFunc("GET /growth", s.handlePage(pageGrowth))
+	s.mux.HandleFunc("GET /memory", s.handlePage(pageMemory))
+	s.mux.HandleFunc("GET /knowledge", s.handlePage(pageKnowledge))
+	s.mux.HandleFunc("GET /logs", s.handlePage(pageLogs))
+	s.mux.HandleFunc("GET /accounts", s.handlePage(pageAccounts))
+	s.mux.HandleFunc("GET /why", s.handlePage(pageWhy))
+	s.mux.HandleFunc("GET /operator", s.handlePage(pageOperator))
+
+	// 运行与观测 API
+	s.mux.HandleFunc("GET /api/overview", s.handleOverview)
+	s.mux.HandleFunc("GET /api/status", s.handleStatus)
+	s.mux.HandleFunc("GET /api/usage", s.handleUsage)
+	s.mux.HandleFunc("GET /api/scenes", s.handleScenes)
+	s.mux.HandleFunc("GET /api/messages", s.handleMessages)
+	s.mux.HandleFunc("GET /api/self", s.handleSelf)
+	s.mux.HandleFunc("GET /api/actions", s.handleActions)
+	s.mux.HandleFunc("GET /api/approvals", s.handleApprovals)
+	s.mux.HandleFunc("POST /api/approvals/{id}/approve", s.handleApprove)
+	s.mux.HandleFunc("POST /api/approvals/{id}/reject", s.handleReject)
+	s.mux.HandleFunc("GET /api/growth/pending", s.handlePendingGrowth)
+	s.mux.HandleFunc("POST /api/growth/{id}/approve", s.handleApproveGrowth)
+	s.mux.HandleFunc("POST /api/growth/{id}/reject", s.handleRejectGrowth)
+	s.mux.HandleFunc("GET /api/logs", s.handleLogs)
+	s.mux.HandleFunc("GET /api/accounts", s.handleAccounts)
+	s.mux.HandleFunc("POST /api/accounts/{channel}/mode", s.handleAccountChannelMode)
+	s.mux.HandleFunc("GET /api/continuity", s.handleContinuity)
+	s.mux.HandleFunc("POST /api/continuity/{id}/resolve", s.handleContinuityResolve)
+	s.mux.HandleFunc("GET /api/explain", s.handleExplain)
+	s.mux.HandleFunc("GET /api/snapshots", s.handleSnapshots)
+
+	// 长期记忆与观众档案 API
+	s.mux.HandleFunc("GET /api/memory", s.handleMemoryList)
+	s.mux.HandleFunc("GET /api/memory/{id}", s.handleMemoryDetail)
+	s.mux.HandleFunc("POST /api/memory/{id}/archive", s.handleMemoryArchive)
+	s.mux.HandleFunc("GET /api/viewers", s.handleViewerList)
+
+	// 梗库 / 知识库 API
+	s.mux.HandleFunc("GET /api/knowledge", s.handleKnowledgeList)
+	s.mux.HandleFunc("GET /api/knowledge/{id}", s.handleKnowledgeDetail)
+	s.mux.HandleFunc("POST /api/knowledge", s.handleKnowledgeCreate)
+	s.mux.HandleFunc("PUT /api/knowledge/{id}", s.handleKnowledgeUpdate)
+	s.mux.HandleFunc("POST /api/knowledge/reload", s.handleKnowledgeReload)
+
+	// 主人控制与临时注入 API
+	s.mux.HandleFunc("POST /api/operator/ask", s.handleOperatorAsk)
+	s.mux.HandleFunc("GET /api/operator/messages", s.handleOperatorMessages)
+	s.mux.HandleFunc("POST /api/operator/pause", s.handlePause)
+	s.mux.HandleFunc("POST /api/operator/resume", s.handleResume)
+	s.mux.HandleFunc("POST /api/operator/watch/start", s.handleWatchStart)
+	s.mux.HandleFunc("POST /api/operator/watch/stop", s.handleWatchStop)
+	s.mux.HandleFunc("POST /api/operator/live_room_proactive", s.handleLiveRoomProactive)
+	s.mux.HandleFunc("POST /api/operator/shutdown", s.handleShutdown)
+	s.mux.HandleFunc("POST /api/operator/inject_presence", s.handleInjectPresence)
+	s.mux.HandleFunc("POST /api/operator/mode", s.handleMode)
+	s.mux.HandleFunc("GET /api/operator/injections", s.handleInjectionList)
+	s.mux.HandleFunc("POST /api/operator/injections", s.handleInjectionCreate)
+	s.mux.HandleFunc("PUT /api/operator/injections/{id}", s.handleInjectionUpdate)
+	s.mux.HandleFunc("POST /api/operator/injections/{id}/revoke", s.handleInjectionRevoke)
 }
 
-func webWindowJSON(w store.WebLatencyWindow) map[string]any {
-	return map[string]any{
-		"count": w.Count, "p50_ms": w.P50MS, "p90_ms": w.P90MS, "p99_ms": w.P99MS,
-		"avg_ms": w.AvgMS, "max_ms": w.MaxMS, "sample_sufficient": w.SampleSufficient,
+type pageKind string
+
+const (
+	pageOverview  pageKind = "overview"
+	pageScenes    pageKind = "scenes"
+	pageMessages  pageKind = "messages"
+	pageSelf      pageKind = "self"
+	pageActions   pageKind = "actions"
+	pageApprovals pageKind = "approvals"
+	pageGrowth    pageKind = "growth"
+	pageMemory    pageKind = "memory"
+	pageKnowledge pageKind = "knowledge"
+	pageLogs      pageKind = "logs"
+	pageAccounts  pageKind = "accounts"
+	pageWhy       pageKind = "why"
+	pageOperator  pageKind = "operator"
+)
+
+func (s *Server) handlePage(page pageKind) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(renderPage(page, strings.TrimSpace(s.deps.Token) != "")))
 	}
 }
 
-// handleEmbeddingStatus 返回知识/记忆/档案的向量入库进度。
-//
-// 知识条目总数来自文件快照（数据库只知道已入库的向量），因此在这里用
-// KnowledgeInfo 覆盖 repo 给出的近似值；知识未启用时 knowledgeInfo 为 nil，
-// 此时总数按已入库数量展示，待嵌入为 0。
-func (s *Server) handleEmbeddingStatus(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeError(w, http.StatusMethodNotAllowed, "只支持 GET")
-		return
-	}
-	st, err := s.repo.EmbeddingStatus(r.Context())
-	if err != nil {
-		s.fail(w, "读取向量入库状态失败", err)
-		return
-	}
-	if s.knowledgeInfo != nil {
-		entries, revision := s.knowledgeInfo()
-		st.Knowledge.Total = int64(entries)
-		st.Knowledge.Revision = revision
-		st.Knowledge.Pending = st.Knowledge.Total - st.Knowledge.Embedded
-	}
-	if st.Knowledge.Pending < 0 {
-		st.Knowledge.Pending = 0
-	}
-	if st.GeneratedAt.IsZero() {
-		st.GeneratedAt = s.now()
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"knowledge":    embeddingSectionJSON(st.Knowledge),
-		"memory":       embeddingSectionJSON(st.Memory),
-		"viewer":       embeddingSectionJSON(st.Viewer),
-		"generated_at": st.GeneratedAt.UTC().Format(time.RFC3339),
-	})
-}
-
-// embeddingSectionJSON 统一字段；最后同步时间未知时返回空字符串。
-func embeddingSectionJSON(s store.WebEmbeddingSection) map[string]any {
-	last := ""
-	if !s.LastUpdated.IsZero() {
-		last = s.LastUpdated.UTC().Format(time.RFC3339)
-	}
-	return map[string]any{
-		"total":        s.Total,
-		"embedded":     s.Embedded,
-		"pending":      s.Pending,
-		"last_updated": last,
-		"revision":     s.Revision,
-	}
-}
-
-// handleConversations 返回会话状态观测（C8）。
-//
-// 口径与 database.Stats 一致：窗口默认最近 24 小时，可用 ?hours= 覆盖（1..168）。
-func (s *Server) handleConversations(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeError(w, http.StatusMethodNotAllowed, "只支持 GET")
-		return
-	}
-	if s.conversations == nil {
-		writeError(w, http.StatusServiceUnavailable, "会话观测未启用")
-		return
-	}
-	hours := 24
-	if raw := strings.TrimSpace(r.URL.Query().Get("hours")); raw != "" {
-		value, err := strconv.Atoi(raw)
-		if err != nil || value < 1 || value > 168 {
-			writeError(w, http.StatusBadRequest, "hours 需在1至168")
+func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Ready != nil {
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		if err := s.deps.Ready(ctx); err != nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "not_ready"})
 			return
 		}
-		hours = value
 	}
-	now := s.now()
-	to := now
-	from := to.Add(-time.Duration(hours) * time.Hour)
-	stats, err := s.conversations.ConversationStats(r.Context(), from, to, now)
-	if err != nil {
-		s.fail(w, "读取会话观测失败", err)
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ready"})
+}
+
+func (s *Server) handleMetrics(w http.ResponseWriter, _ *http.Request) {
+	if s.deps.Metrics == nil {
+		_, _ = w.Write([]byte("# metrics disabled\n"))
 		return
 	}
-	channels := make([]map[string]any, 0, len(stats.Channels))
-	for _, item := range stats.Channels {
-		row := map[string]any{
-			"channel":             item.Channel,
-			"active":              item.Active,
-			"expired":             item.Expired,
-			"with_summary":        item.WithSummary,
-			"summary_coverage":    round3(item.SummaryCoverage),
-			"turns_avg":           round3(item.TurnsAvg),
-			"summary_age_seconds": round1(item.SummaryAgeSeconds),
-			"events":              item.Events,
-			"with_conversation":   item.WithConversation,
-			"hit_rate":            round3(item.HitRate),
-			"conv_input_tokens":   round1(item.ConvInputTokens),
-			"plain_input_tokens":  round1(item.PlainInputTokens),
-			"token_samples":       item.TokenSamples,
-			"conv_p95_ms":         round1(item.ConvP95MS),
-			"plain_p95_ms":        round1(item.PlainP95MS),
-			"out_events":          item.OutEvents,
-			"repeated_out":        item.RepeatedOut,
-			"repetition_rate":     round3(item.RepetitionRate),
+	snap := s.deps.Metrics.Snapshot()
+	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+	_, _ = fmt.Fprintf(w, "fish_events_in_total %d\n", snap.EventsIn)
+	_, _ = fmt.Fprintf(w, "fish_events_deduped_total %d\n", snap.EventsDeduped)
+	_, _ = fmt.Fprintf(w, "fish_opportunities_total %d\n", snap.Opportunities)
+	_, _ = fmt.Fprintf(w, "fish_actions_acked_total %d\n", snap.ActionsAcked)
+	_, _ = fmt.Fprintf(w, "fish_actions_failed_total %d\n", snap.ActionsFailed)
+	_, _ = fmt.Fprintf(w, "fish_actions_resumed_total %d\n", snap.ActionsResumed)
+	_, _ = fmt.Fprintf(w, "fish_opportunity_retries_total %d\n", snap.Retries)
+	_, _ = fmt.Fprintf(w, "fish_opportunity_dead_total %d\n", snap.Dead)
+	_, _ = fmt.Fprintf(w, "fish_watch_failures_total %d\n", snap.WatchFailures)
+	_, _ = fmt.Fprintf(w, "fish_memory_extracted_total %d\n", snap.MemoryExtracted)
+	_, _ = fmt.Fprintf(w, "fish_memory_budgeted_total %d\n", snap.MemoryBudgeted)
+	_, _ = fmt.Fprintf(w, "fish_memory_skipped_total %d\n", snap.MemorySkipped)
+	_, _ = fmt.Fprintf(w, "fish_memory_episodes_total %d\n", snap.MemoryEpisodes)
+	_, _ = fmt.Fprintf(w, "fish_queue_depth %d\n", snap.QueueDepth)
+	for name, latency := range snap.Latency {
+		_, _ = fmt.Fprintf(w, "fish_latency_p50_ms{stage=%q} %.3f\n", name, latency.P50.Seconds()*1000)
+		_, _ = fmt.Fprintf(w, "fish_latency_p95_ms{stage=%q} %.3f\n", name, latency.P95.Seconds()*1000)
+	}
+	for purpose, usage := range snap.LLMTokens {
+		_, _ = fmt.Fprintf(w, "fish_llm_calls_total{purpose=%q} %d\n", purpose, usage.Calls)
+		_, _ = fmt.Fprintf(w, "fish_llm_prompt_tokens_total{purpose=%q} %d\n", purpose, usage.Prompt)
+		_, _ = fmt.Fprintf(w, "fish_llm_cached_prompt_tokens_total{purpose=%q} %d\n", purpose, usage.CachedPrompt)
+		_, _ = fmt.Fprintf(w, "fish_llm_completion_tokens_total{purpose=%q} %d\n", purpose, usage.Completion)
+		_, _ = fmt.Fprintf(w, "fish_llm_unknown_usage_calls_total{purpose=%q} %d\n", purpose, usage.UnknownCalls)
+	}
+}
+
+func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
+	status, err := s.deps.Operator.Status(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "status_unavailable"})
+		return
+	}
+	report, _ := s.usageReport(r.Context(), obs.UsageQuery{})
+	pendingCurrent, pendingHistorical := s.pendingApprovalCounts(r.Context())
+	activeInjections := 0
+	if list, err := s.deps.Operator.ListInjections(r.Context(), "", 100); err == nil {
+		now := s.deps.Now().UTC()
+		for _, inj := range list {
+			if inj.ActiveAt(now) {
+				activeInjections++
+			}
 		}
-		// 无基线时保持 null：页面显示「无对照样本」，而不是 0。
-		if item.PromptTokenDeltaPct != nil {
-			row["prompt_token_delta_pct"] = round1(*item.PromptTokenDeltaPct)
-		} else {
-			row["prompt_token_delta_pct"] = nil
-		}
-		if item.P95LatencyDeltaMS != nil {
-			row["p95_latency_delta_ms"] = round1(*item.P95LatencyDeltaMS)
-		} else {
-			row["p95_latency_delta_ms"] = nil
-		}
-		channels = append(channels, row)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"from":         stats.From.UTC().Format(time.RFC3339),
-		"to":           stats.To.UTC().Format(time.RFC3339),
-		"hours":        hours,
-		"channels":     channels,
-		"generated_at": stats.GeneratedAt.UTC().Format(time.RFC3339),
+		"mode":                        status.Mode,
+		"paused":                      status.Paused,
+		"presence":                    status.Presence,
+		"self_state":                  status.State,
+		"metrics":                     status.Metrics,
+		"usage":                       report,
+		"pending_approvals":           status.PendingApprovals,
+		"pending_current":             pendingCurrent,
+		"pending_historical":          pendingHistorical,
+		"active_injections":           activeInjections,
+		"retry_dead":                  s.retryDead(r),
+		"watch":                       s.watchStatus(),
+		"watch_control_available":     s.deps.WatchControl != nil,
+		"shutdown_available":          s.deps.Shutdown != nil,
+		"dry_run":                     s.deps.DryRun,
+		"started_at":                  s.startedAt,
+		"recent_confirmed_by_channel": s.recentConfirmedByChannel(r.Context()),
+		"recent_receipts_summary":     s.recentReceiptsSummary(r.Context()),
 	})
 }
 
-// round1 / round3 只做展示精度收敛，不改变存储口径。
-func round1(v float64) float64 {
-	if math.IsNaN(v) || math.IsInf(v, 0) {
-		return 0
+func (s *Server) recentConfirmedByChannel(ctx context.Context) map[event.Channel]int {
+	lister, ok := s.deps.Actions.(action.Lister)
+	if !ok {
+		return nil
 	}
-	return math.Round(v*10) / 10
-}
-
-func round3(v float64) float64 {
-	if math.IsNaN(v) || math.IsInf(v, 0) {
-		return 0
-	}
-	return math.Round(v*1000) / 1000
-}
-
-// validToText 统一「当前有效 / 已失效」的展示口径：空串表示仍有效。
-func validToText(t *time.Time) string {
-	if t == nil || t.IsZero() {
-		return ""
-	}
-	return t.UTC().Format(time.RFC3339)
-}
-
-// handleMemory 列出记忆。
-func (s *Server) handleMemory(w http.ResponseWriter, r *http.Request) {
-	if r.Method == http.MethodPost {
-		s.createMemory(w, r)
-		return
-	}
-	if r.Method != http.MethodGet {
-		writeError(w, http.StatusMethodNotAllowed, "只支持 GET")
-		return
-	}
-	// 排序只接受白名单值，未知参数直接拒绝，避免把 SQL 排序交给用户输入。
-	order := strings.TrimSpace(r.URL.Query().Get("sort"))
-	switch order {
-	case "":
-		order = "time"
-	case "time", "importance":
-	default:
-		writeError(w, http.StatusBadRequest, "排序仅支持 time 或 importance")
-		return
-	}
-	limit := limitParam(r, defaultLimit)
-	includeInvalid := r.URL.Query().Get("all") == "1"
-	rows, err := s.repo.Memory(r.Context(), r.URL.Query().Get("kind"), r.URL.Query().Get("q"), order, includeInvalid, limit)
+	actions, err := lister.ListActions(ctx, action.StatusAcked, 100)
 	if err != nil {
-		s.fail(w, "读取记忆失败", err)
+		return nil
+	}
+	counts := make(map[event.Channel]int)
+	for _, act := range actions {
+		counts[act.Channel]++
+	}
+	return counts
+}
+
+func (s *Server) recentReceiptsSummary(ctx context.Context) map[string]int {
+	out := map[string]int{"real": 0, "dry_run": 0, "unverified": 0}
+	lister, ok := s.deps.Actions.(action.Lister)
+	if !ok {
+		return out
+	}
+	actions, err := lister.ListActions(ctx, action.StatusAcked, 100)
+	if err != nil {
+		return out
+	}
+	for _, act := range actions {
+		view := s.enrichAction(ctx, act)
+		switch view.ReceiptKind {
+		case "real":
+			out["real"]++
+		case "dry_run":
+			out["dry_run"]++
+		default:
+			out["unverified"]++
+		}
+	}
+	return out
+}
+
+func (s *Server) handleScenes(w http.ResponseWriter, r *http.Request) {
+	limit := intQuery(r, 50)
+	q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
+	channelFilter := strings.TrimSpace(r.URL.Query().Get("channel"))
+	threads, err := s.deps.Scenes.ListThreads(r.Context(), limit)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "scenes_unavailable"})
 		return
 	}
-	items := make([]map[string]any, 0, len(rows))
-	for _, m := range rows {
-		items = append(items, map[string]any{
-			"id":              m.ID,
-			"kind":            m.Kind,
-			"title":           clip(m.Title),
-			"summary":         clip(m.Summary),
-			"importance":      math.Round(m.Importance*100) / 100,
-			"importance_text": strconv.FormatFloat(m.Importance, 'f', 2, 64),
-			"confidence":      math.Round(m.Confidence*100) / 100,
-			"source":          m.Source,
-			"source_event_id": m.SourceEventID,
-			"ref_count":       m.RefCount,
-			"valid_from":      m.ValidFrom.UTC().Format(time.RFC3339),
-			"valid_to":        validToText(m.ValidTo),
-			"created_at":      m.CreatedAt.UTC().Format(time.RFC3339),
+	now := s.deps.Now().UTC()
+	activeInjByThread := map[string]int{}
+	if injs, err := s.deps.Operator.ListInjections(r.Context(), "", 200); err == nil {
+		for _, inj := range injs {
+			if inj.ActiveAt(now) {
+				activeInjByThread[inj.ThreadID]++
+			}
+		}
+	}
+	out := make([]map[string]any, 0, len(threads))
+	for _, thread := range threads {
+		if channelFilter != "" && string(thread.Channel) != channelFilter {
+			continue
+		}
+		sc, err := s.deps.Scenes.Load(r.Context(), thread.ID)
+		if err != nil {
+			continue
+		}
+		digest := scene.Digest(sc, now)
+		if q != "" {
+			hay := strings.ToLower(thread.ID + " " + thread.Title + " " + thread.RoomID + " " + thread.PeerID + " " + digest)
+			if !strings.Contains(hay, q) {
+				continue
+			}
+		}
+		out = append(out, map[string]any{
+			"thread":            thread,
+			"version":           sc.Version,
+			"digest":            digest,
+			"participants":      len(sc.Participants),
+			"open_questions":    len(scene.OpenQuestionsFor(sc)),
+			"active_injections": activeInjByThread[thread.ID],
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items, "count": len(items), "sort": order})
+	writeJSON(w, http.StatusOK, map[string]any{"scenes": out})
 }
 
-// handleMemoryDelete 处理 DELETE /api/memory/{id}?confirm=yes。
-func (s *Server) handleMemoryDelete(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodDelete {
-		writeError(w, http.StatusMethodNotAllowed, "只支持 DELETE")
+func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
+	threadID := strings.TrimSpace(r.URL.Query().Get("thread_id"))
+	channelFilter := strings.TrimSpace(r.URL.Query().Get("channel"))
+	scopeFilter := strings.TrimSpace(r.URL.Query().Get("scope"))
+	kindFilter := strings.TrimSpace(r.URL.Query().Get("kind"))
+	actorFilter := strings.TrimSpace(r.URL.Query().Get("actor_id"))
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	includePrivate := boolQuery(r, "include_private")
+	limit := intQuery(r, 80)
+
+	evQuery := event.Query{ThreadIDs: nonEmpty(threadID), Limit: max(limit*3, 200)}
+	if channelFilter != "" {
+		evQuery.Channels = []event.Channel{event.Channel(channelFilter)}
+	}
+	if kindFilter != "" {
+		evQuery.Kinds = []event.Kind{event.Kind(kindFilter)}
+	}
+	if actorFilter != "" {
+		evQuery.ActorIDs = []string{actorFilter}
+	}
+	events, err := s.deps.Events.List(r.Context(), evQuery)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "events_unavailable"})
 		return
 	}
-	id := strings.TrimPrefix(r.URL.Path, "/api/memory/")
-	id = strings.TrimSpace(id)
-	if id == "" || strings.Contains(id, "/") {
-		writeError(w, http.StatusBadRequest, "缺少记忆 id")
-		return
-	}
-	if r.URL.Query().Get("confirm") != "yes" {
-		writeError(w, http.StatusBadRequest, "删除需要 confirm=yes")
-		return
-	}
-	if err := s.repo.ArchiveMemory(r.Context(), id); err != nil {
-		if errors.Is(err, store.ErrWebNotFound) {
-			writeError(w, http.StatusNotFound, "记忆不存在或已删除")
-			return
+	relatedByEvent := s.relatedActionsByEvent(r.Context(), threadID)
+	// 按最新倒序展示，便于运营优先看到最近消息。
+	out := make([]map[string]any, 0, min(len(events), limit))
+	for i := len(events) - 1; i >= 0; i-- {
+		e := events[i]
+		if !matchMessageFilter(e, channelFilter, scopeFilter, kindFilter, actorFilter, q, includePrivate) {
+			continue
 		}
-		s.fail(w, "删除记忆失败", err)
-		return
+		related := relatedByEvent[e.ID]
+		if related == nil {
+			related = []RelatedActionLink{}
+		}
+		item := map[string]any{
+			"id":              e.ID,
+			"seq":             e.Seq,
+			"thread_id":       e.ThreadID,
+			"channel":         e.Channel,
+			"actor_id":        e.ActorID,
+			"actor_name":      e.ActorName,
+			"addressee_id":    e.AddresseeID,
+			"reply_to":        e.ReplyTo,
+			"kind":            e.Kind,
+			"text":            e.Text,
+			"at":              e.OccurredAt,
+			"scope":           e.Scope,
+			"related_actions": related,
+		}
+		if s.deps.Continuity != nil && (e.Channel == event.ChannelDM || e.Channel == event.ChannelComment) {
+			if rec, cerr := s.deps.Continuity.GetInboundReply(r.Context(), e.ID); cerr == nil {
+				item["continuity"] = map[string]any{
+					"status":              rec.Status,
+					"status_label":        inboundStatusLabel(rec.Status),
+					"read_status":         rec.ReadStatus,
+					"read_status_label":   readStatusLabel(rec.ReadStatus),
+					"reason_code":         rec.ReasonCode,
+					"reason_detail":       rec.ReasonDetail,
+					"cursor_snapshot":     rec.CursorSnapshot,
+					"remote_outbound_id":  rec.RemoteOutboundID,
+					"remote_outbound_seq": rec.RemoteOutboundSeq,
+					"action_id":           rec.ActionID,
+				}
+			}
+		}
+		out = append(out, item)
+		if len(out) >= limit {
+			break
+		}
 	}
-	s.log.Info("面板删除记忆", zap.String("action", "web_memory_delete"), zap.String("id", id))
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id})
+	writeJSON(w, http.StatusOK, map[string]any{"messages": out})
 }
 
-// handleAccounts 处理账号列表与添加。
+func (s *Server) handleSelf(w http.ResponseWriter, r *http.Request) {
+	status, err := s.deps.Operator.Status(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "self_unavailable"})
+		return
+	}
+	resp := map[string]any{
+		"mode":     status.Mode,
+		"paused":   status.Paused,
+		"presence": status.Presence,
+		"state":    status.State,
+	}
+	if s.deps.Self != nil {
+		now := s.deps.Now().UTC()
+		if intervals, err := s.deps.Self.ListPresence(r.Context(), now.Add(-14*24*time.Hour), now.Add(time.Minute), 20); err == nil {
+			resp["presence_history"] = intervals
+		}
+		if narrative, err := s.deps.Self.LatestNarrative(r.Context(), "day"); err == nil {
+			resp["latest_narrative"] = narrative
+		} else if reflection, err := s.deps.Self.LatestNarrative(r.Context(), "reflection"); err == nil {
+			resp["latest_narrative"] = reflection
+		}
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleActions(w http.ResponseWriter, r *http.Request) {
+	lister, ok := s.deps.Actions.(action.Lister)
+	if !ok {
+		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "actions_listing_unavailable"})
+		return
+	}
+	status := action.Status(strings.TrimSpace(r.URL.Query().Get("status")))
+	threadID := strings.TrimSpace(r.URL.Query().Get("thread_id"))
+	channelFilter := strings.TrimSpace(r.URL.Query().Get("channel"))
+	eventID := strings.TrimSpace(r.URL.Query().Get("event_id"))
+	receiptFilter := strings.TrimSpace(r.URL.Query().Get("receipt_kind"))
+	q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
+	limit := intQuery(r, 50)
+
+	fetchLimit := limit
+	if threadID != "" || channelFilter != "" || eventID != "" || receiptFilter != "" || q != "" {
+		fetchLimit = max(limit*4, 200)
+	}
+	actions, err := lister.ListActions(r.Context(), status, fetchLimit)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "actions_unavailable"})
+		return
+	}
+	out := make([]ActionView, 0, min(len(actions), limit))
+	for _, act := range actions {
+		if threadID != "" && act.ThreadID != threadID {
+			continue
+		}
+		if channelFilter != "" && string(act.Channel) != channelFilter {
+			continue
+		}
+		if !matchActionEvent(act, eventID) {
+			continue
+		}
+		view := s.enrichAction(r.Context(), act)
+		if receiptFilter != "" && view.ReceiptKind != receiptFilter {
+			continue
+		}
+		if q != "" {
+			hay := strings.ToLower(act.ID + " " + act.ThreadID + " " + act.Text + " " + act.AddresseeID + " " + act.FailureCode + " " + act.PolicyReason)
+			if !strings.Contains(hay, q) {
+				continue
+			}
+		}
+		out = append(out, view)
+		if len(out) >= limit {
+			break
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"actions": out, "dry_run": s.deps.DryRun})
+}
+
+func (s *Server) handleApprovals(w http.ResponseWriter, r *http.Request) {
+	lister, ok := s.deps.Actions.(action.Lister)
+	if !ok {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"actions":    []any{},
+			"current":    []any{},
+			"historical": []any{},
+			"history":    []any{},
+			"dry_run":    s.deps.DryRun,
+		})
+		return
+	}
+	actions, err := lister.ListActions(r.Context(), action.StatusWaitingApproval, intQuery(r, 50))
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "approvals_unavailable"})
+		return
+	}
+	enriched := make([]ActionView, 0, len(actions))
+	current := make([]ActionView, 0)
+	historical := make([]ActionView, 0)
+	for _, act := range actions {
+		view := s.enrichAction(r.Context(), act)
+		enriched = append(enriched, view)
+		if view.ApprovalBucket == "historical" {
+			historical = append(historical, view)
+		} else {
+			current = append(current, view)
+		}
+	}
+	history, _ := s.deps.Approvals.ListApprovals(r.Context(), "", 30)
+	if history == nil {
+		history = []operator.Approval{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"actions":    enriched,
+		"current":    current,
+		"historical": historical,
+		"history":    history,
+		"dry_run":    s.deps.DryRun,
+	})
+}
+
+func (s *Server) handleApprove(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var body struct {
+		Reason string `json:"reason"`
+	}
+	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body)
+	act, _, err := s.deps.Operator.Approve(r.Context(), id, "operator", body.Reason)
+	if err != nil {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "approve_failed", "message": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"action": s.enrichAction(r.Context(), act)})
+}
+
+func (s *Server) handleReject(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var body struct {
+		Reason string `json:"reason"`
+	}
+	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body)
+	act, _, err := s.deps.Operator.Reject(r.Context(), id, "operator", body.Reason)
+	if err != nil {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "reject_failed", "message": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"action": s.enrichAction(r.Context(), act)})
+}
+
+func (s *Server) handlePendingGrowth(w http.ResponseWriter, r *http.Request) {
+	logs, err := s.deps.Operator.PendingGrowth(r.Context(), intQuery(r, 50))
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "growth_unavailable"})
+		return
+	}
+	history := []self.GrowthLog{}
+	if s.deps.Self != nil {
+		if all, err := s.deps.Self.ListGrowth(r.Context(), 50); err == nil {
+			for _, g := range all {
+				if g.Status != "pending" {
+					history = append(history, g)
+				}
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"growth": logs, "history": history})
+}
+
+func (s *Server) handleApproveGrowth(w http.ResponseWriter, r *http.Request) {
+	s.handleGrowthDecision(w, r, true)
+}
+
+func (s *Server) handleRejectGrowth(w http.ResponseWriter, r *http.Request) {
+	s.handleGrowthDecision(w, r, false)
+}
+
+func (s *Server) handleGrowthDecision(w http.ResponseWriter, r *http.Request, approve bool) {
+	var body struct {
+		Reason string `json:"reason"`
+	}
+	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body)
+	id := r.PathValue("id")
+	var (
+		entry self.GrowthLog
+		err   error
+	)
+	if approve {
+		entry, err = s.deps.Operator.ApproveGrowth(r.Context(), id, "operator", body.Reason)
+	} else {
+		entry, err = s.deps.Operator.RejectGrowth(r.Context(), id, "operator", body.Reason)
+	}
+	if err != nil {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "growth_decision_failed", "message": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"growth": entry})
+}
+
+func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Audit == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"audit": []any{}})
+		return
+	}
+	actorFilter := strings.TrimSpace(r.URL.Query().Get("actor"))
+	actionFilter := strings.TrimSpace(r.URL.Query().Get("action"))
+	q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
+	limit := intQuery(r, 100)
+	entries, err := s.deps.Audit.ListAudit(r.Context(), max(limit*2, 200))
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "audit_unavailable"})
+		return
+	}
+	out := make([]obs.AuditEntry, 0, min(len(entries), limit))
+	for _, entry := range entries {
+		if actorFilter != "" && entry.Actor != actorFilter {
+			continue
+		}
+		if actionFilter != "" && entry.Action != actionFilter {
+			continue
+		}
+		if q != "" {
+			hay := strings.ToLower(entry.Actor + " " + entry.Action + " " + entry.Subject + " " + entry.Decision + " " + entry.Detail)
+			if !strings.Contains(hay, q) {
+				continue
+			}
+		}
+		out = append(out, entry)
+		if len(out) >= limit {
+			break
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"audit": out})
+}
+
 func (s *Server) handleAccounts(w http.ResponseWriter, r *http.Request) {
-	switch r.Method {
-	case http.MethodGet:
-		s.listAccounts(w, r)
-	case http.MethodPost:
-		s.addAccount(w, r)
-	default:
-		writeError(w, http.StatusMethodNotAllowed, "只支持 GET/POST")
+	globalPaused := s.deps.Operator != nil && !s.deps.Operator.AllowReply()
+	globalMode := ""
+	if s.deps.Operator != nil {
+		globalMode = string(s.deps.Operator.Mode())
 	}
-}
-
-// listAccounts 只返回脱敏凭据，绝不回显 cookie/csrf 原值。
-func (s *Server) listAccounts(w http.ResponseWriter, r *http.Request) {
-	if s.accounts == nil {
-		writeError(w, http.StatusServiceUnavailable, "账号服务未启用")
-		return
-	}
-	rows, err := s.accounts.Load(r.Context())
-	if err != nil {
-		s.fail(w, "读取账号列表失败", err)
-		return
-	}
-	items := make([]map[string]any, 0, len(rows))
-	for _, row := range rows {
-		items = append(items, accountView(row))
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items, "count": len(items)})
-}
-
-// addAccount 接收粘贴的 cookie，验证身份后落库；写操作必须 confirm=yes。
-func (s *Server) addAccount(w http.ResponseWriter, r *http.Request) {
-	if s.accounts == nil {
-		writeError(w, http.StatusServiceUnavailable, "账号服务未启用")
-		return
-	}
-	if !confirmYes(w, r, "添加账号") {
-		return
-	}
-	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
-	var req struct {
-		Cookie string `json:"cookie"`
-		Note   string `json:"note"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "请求体必须是 JSON（cookie/note）")
-		return
-	}
-	if strings.TrimSpace(req.Cookie) == "" {
-		writeError(w, http.StatusBadRequest, "缺少 cookie")
-		return
-	}
-	stored, err := s.accounts.Add(r.Context(), req.Cookie, req.Note)
-	if err != nil {
-		s.accountFailure(w, "添加账号失败", err)
-		return
-	}
-	s.log.Info("面板添加B站账号",
-		zap.String("action", "web_account_add"),
-		zap.String("id", stored.ID),
-		zap.String("mid", stored.MID),
-		zap.Bool("active", stored.IsActive),
-	)
-	writeJSON(w, http.StatusCreated, map[string]any{"ok": true, "account": accountView(stored)})
-}
-
-// handleAccountAction 处理 /api/accounts/{id}[/activate|/check]。
-func (s *Server) handleAccountAction(w http.ResponseWriter, r *http.Request) {
-	if s.accounts == nil {
-		writeError(w, http.StatusServiceUnavailable, "账号服务未启用")
-		return
-	}
-	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/accounts/"), "/")
-	parts := strings.Split(rest, "/")
-	id := strings.TrimSpace(parts[0])
-	if id == "" || len(id) > 64 {
-		writeError(w, http.StatusNotFound, "缺少账号 id")
-		return
-	}
-	if len(parts) == 1 {
-		if r.Method != http.MethodDelete {
-			writeError(w, http.StatusMethodNotAllowed, "只支持 DELETE")
-			return
-		}
-		s.deleteAccount(w, r, id)
-		return
-	}
-	if len(parts) != 2 {
-		writeError(w, http.StatusNotFound, "未知的账号操作")
-		return
-	}
-	switch parts[1] {
-	case "activate":
-		if r.Method != http.MethodPut {
-			writeError(w, http.StatusMethodNotAllowed, "只支持 PUT")
-			return
-		}
-		s.activateAccount(w, r, id)
-	case "check":
-		if r.Method != http.MethodPost {
-			writeError(w, http.StatusMethodNotAllowed, "只支持 POST")
-			return
-		}
-		s.checkAccount(w, r, id)
-	default:
-		writeError(w, http.StatusNotFound, "未知的账号操作")
-	}
-}
-
-func (s *Server) activateAccount(w http.ResponseWriter, r *http.Request, id string) {
-	if !confirmYes(w, r, "切换活跃账号") {
-		return
-	}
-	if err := s.accounts.Activate(r.Context(), id); err != nil {
-		s.accountFailure(w, "切换活跃账号失败", err)
-		return
-	}
-	s.log.Info("面板切换B站活跃账号", zap.String("action", "web_account_activate"), zap.String("id", id))
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id, "active": true})
-}
-
-func (s *Server) deleteAccount(w http.ResponseWriter, r *http.Request, id string) {
-	if !confirmYes(w, r, "删除账号") {
-		return
-	}
-	if err := s.accounts.Delete(r.Context(), id); err != nil {
-		s.accountFailure(w, "删除账号失败", err)
-		return
-	}
-	s.log.Info("面板删除B站账号", zap.String("action", "web_account_delete"), zap.String("id", id))
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id})
-}
-
-// checkAccount 重新验证凭据；验证失败也返回 200 + verified=false，
-// 让前端能看到最新状态（invalid 或保持原状态），而不是只能看到一个错误。
-func (s *Server) checkAccount(w http.ResponseWriter, r *http.Request, id string) {
-	if !confirmYes(w, r, "测试连接") {
-		return
-	}
-	stored, err := s.accounts.Check(r.Context(), id)
-	if err != nil {
-		if errors.Is(err, account.ErrVerify) {
-			s.log.Info("面板账号测试未通过",
-				zap.String("action", "web_account_check"),
-				zap.String("id", stored.ID),
-				zap.String("status", stored.Status),
-			)
-			writeJSON(w, http.StatusOK, map[string]any{
-				"ok": true, "verified": false, "account": accountView(stored),
-				"message": "验证失败，账号状态已更新",
-			})
-			return
-		}
-		s.accountFailure(w, "测试连接失败", err)
-		return
-	}
-	s.log.Info("面板账号测试通过",
-		zap.String("action", "web_account_check"),
-		zap.String("id", stored.ID),
-		zap.String("status", stored.Status),
-	)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "verified": true, "account": accountView(stored)})
-}
-
-// accountFailure 把账号领域错误映射成合适的 HTTP 状态；不输出凭据。
-func (s *Server) accountFailure(w http.ResponseWriter, message string, err error) {
-	switch {
-	case errors.Is(err, account.ErrInvalidCookie):
-		writeError(w, http.StatusBadRequest, "cookie 格式无效（需包含 SESSDATA）")
-	case errors.Is(err, account.ErrVerify):
-		writeError(w, http.StatusBadGateway, "B站账号验证失败，请检查 cookie 是否过期")
-	case errors.Is(err, account.ErrNotFound):
-		writeError(w, http.StatusNotFound, "账号不存在")
-	case errors.Is(err, account.ErrActiveAccount):
-		writeError(w, http.StatusConflict, "不能删除当前活跃账号，请先切换")
-	case errors.Is(err, account.ErrSwitchInProgress):
-		writeError(w, http.StatusConflict, "账号切换正在进行，请稍后重试")
-	default:
-		s.fail(w, message, err)
-	}
-}
-
-// accountView 是账号的对外展示结构：只含脱敏凭据。
-func accountView(a account.Account) map[string]any {
-	last := ""
-	if !a.LastCheck.IsZero() {
-		last = a.LastCheck.UTC().Format(time.RFC3339)
-	}
-	return map[string]any{
-		"id":            a.ID,
-		"mid":           a.MID,
-		"name":          a.Name,
-		"status":        a.Status,
-		"last_check":    last,
-		"note":          a.Note,
-		"is_active":     a.IsActive,
-		"cookie_masked": account.MaskCookie(a.Cookie),
-	}
-}
-
-func confirmYes(w http.ResponseWriter, r *http.Request, action string) bool {
-	if r.URL.Query().Get("confirm") != "yes" {
-		writeError(w, http.StatusBadRequest, action+"需要 confirm=yes")
-		return false
-	}
-	return true
-}
-
-// handleEvents 返回活动流水。
-func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeError(w, http.StatusMethodNotAllowed, "只支持 GET")
-		return
-	}
-	limit := limitParam(r, defaultLimit)
-	rows, err := s.repo.Events(r.Context(), r.URL.Query().Get("dir"), limit)
-	if err != nil {
-		if errors.Is(err, store.ErrInvalid) {
-			writeError(w, http.StatusBadRequest, "参数不合法（dir 只支持 in/out）")
-			return
-		}
-		s.fail(w, "读取活动流水失败", err)
-		return
-	}
-	items := make([]map[string]any, 0, len(rows))
-	for _, e := range rows {
-		items = append(items, map[string]any{
-			"id":        e.ID,
-			"channel":   e.Channel,
-			"dir":       e.Dir,
-			"session":   e.Session,
-			"from_name": clip(e.FromName),
-			"text":      clip(e.Text),
-			"at":        e.At.UTC().Format(time.RFC3339),
-			"status":    e.Status,
+	if s.deps.Accounts == nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"accounts":                []any{},
+			"global_paused":           globalPaused,
+			"global_mode":             globalMode,
+			"channel_control_enabled": s.deps.ChannelControl != nil,
+			"capabilities": AccountCapabilities{
+				QRLogin: false, Renew: false, Switch: false,
+				Note: "扫码登录、凭据续期与多账号切换尚未接通，当前请在环境变量或凭据文件中更新后重启。",
+			},
 		})
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items, "count": len(items)})
-}
-
-// handleErrors 返回最近异常事件（dead/retry）。
-func (s *Server) handleErrors(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeError(w, http.StatusMethodNotAllowed, "只支持 GET")
 		return
 	}
-	limit := limitParam(r, 5)
-	if limit > 50 {
-		limit = 50
-	}
-	rows, err := s.repo.Errors(r.Context(), limit)
+	accounts, err := s.deps.Accounts.ListAccounts(r.Context(), intQuery(r, 50))
 	if err != nil {
-		s.fail(w, "读取异常事件失败", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "accounts_unavailable"})
 		return
 	}
-	items := make([]map[string]any, 0, len(rows))
-	for _, e := range rows {
-		items = append(items, map[string]any{
-			"id":        e.ID,
-			"channel":   e.Channel,
-			"session":   clip(e.Session),
-			"from_name": clip(e.FromName),
-			"text":      clip(e.Text),
-			"at":        e.At.UTC().Format(time.RFC3339),
-			"status":    e.Status,
-		})
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items, "count": len(items)})
-}
-
-// handleErrorItem 处理 DELETE /api/errors/{id}?confirm=yes：单条标记已清理。
-func (s *Server) handleErrorItem(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodDelete {
-		writeError(w, http.StatusMethodNotAllowed, "只支持 DELETE")
-		return
-	}
-	id := strings.TrimSpace(strings.TrimPrefix(r.URL.Path, "/api/errors/"))
-	if id == "" || strings.Contains(id, "/") {
-		writeError(w, http.StatusBadRequest, "缺少异常事件 id")
-		return
-	}
-	if !confirmYes(w, r, "清理异常") {
-		return
-	}
-	if err := s.repo.ClearError(r.Context(), id); err != nil {
-		if errors.Is(err, store.ErrWebNotFound) {
-			writeError(w, http.StatusNotFound, "异常不存在或已清理")
-			return
+	// 兜底填充脱敏字段，兼容只填了基础字段的测试 AccountLister。
+	for i := range accounts {
+		if accounts[i].Channel == "" {
+			accounts[i].Channel = accounts[i].ID
 		}
-		s.fail(w, "清理异常失败", err)
-		return
+		if accounts[i].ChannelStatus == "" {
+			accounts[i].ChannelStatus = accounts[i].Status
+		}
+		if accounts[i].LoginStatus == "" {
+			accounts[i].LoginStatus = "unknown"
+		}
+		if accounts[i].RunMode == "" {
+			if accounts[i].Configured || accounts[i].CanControl {
+				accounts[i].RunMode = string(channel.ModeAutoReply)
+			} else {
+				accounts[i].RunMode = string(channel.ModeOff)
+			}
+		}
+		accounts[i].GlobalPaused = globalPaused
+		if accounts[i].Capabilities.Note == "" {
+			accounts[i].Capabilities.Note = "扫码登录、凭据续期与多账号切换尚未接通，当前请在环境变量或凭据文件中更新后重启。"
+		}
 	}
-	s.log.Info("面板清理异常事件", zap.String("action", "web_error_clear"), zap.String("id", id))
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"accounts":                accounts,
+		"global_paused":           globalPaused,
+		"global_mode":             globalMode,
+		"channel_control_enabled": s.deps.ChannelControl != nil,
+	})
 }
 
-// handleErrorsClear 处理 POST /api/errors/clear?confirm=yes：清理 N 天前的异常。
-func (s *Server) handleErrorsClear(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeError(w, http.StatusMethodNotAllowed, "只支持 POST")
+func (s *Server) handleAccountChannelMode(w http.ResponseWriter, r *http.Request) {
+	if s.deps.ChannelControl == nil {
+		writeJSON(w, http.StatusNotImplemented, map[string]string{
+			"error":   "channel_control_unavailable",
+			"message": "当前运行模式未装配通道运行开关控制器。",
+		})
 		return
 	}
-	if !confirmYes(w, r, "批量清理异常") {
+	ch := event.Channel(strings.ToLower(strings.TrimSpace(r.PathValue("channel"))))
+	if !channel.IsManagedChannel(ch) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error":   "invalid_channel",
+			"message": "仅支持调整 live（弹幕）、dm（私信）、comment（评论）通道开关。",
+		})
 		return
 	}
 	var body struct {
-		Days int `json:"days"`
+		Mode   string `json:"mode"`
+		Reason string `json:"reason"`
 	}
-	if !decodeJSON(w, r, &body) {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error":   "invalid_body",
+			"message": "请求格式无效。",
+		})
 		return
 	}
-	if body.Days == 0 {
-		body.Days = 7
-	}
-	if body.Days < 1 || body.Days > 365 {
-		writeError(w, http.StatusBadRequest, "清理天数需在 1 至 365 之间")
-		return
-	}
-	before := s.now().AddDate(0, 0, -body.Days)
-	cleared, err := s.repo.ClearErrorsBefore(r.Context(), before)
+	mode, err := channel.ParseRunMode(body.Mode)
 	if err != nil {
-		if errors.Is(err, store.ErrInvalid) {
-			writeError(w, http.StatusBadRequest, "清理时间无效")
-			return
-		}
-		s.fail(w, "批量清理异常失败", err)
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error":   "invalid_mode",
+			"message": err.Error(),
+		})
 		return
 	}
-	s.log.Info("面板批量清理异常事件",
-		zap.String("action", "web_error_clear"),
-		zap.Int("days", body.Days),
-		zap.Int64("cleared", cleared),
-	)
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "days": body.Days, "cleared": cleared})
+	account, err := s.deps.ChannelControl.SetChannelMode(r.Context(), ch, mode, "operator", body.Reason)
+	if err != nil {
+		switch {
+		case errors.Is(err, channel.ErrModeLocked):
+			writeJSON(w, http.StatusForbidden, map[string]string{
+				"error":   "channel_mode_locked",
+				"message": err.Error(),
+			})
+		case errors.Is(err, channel.ErrInvalidChannel), errors.Is(err, channel.ErrInvalidMode):
+			writeJSON(w, http.StatusBadRequest, map[string]string{
+				"error":   "invalid_channel_mode",
+				"message": err.Error(),
+			})
+		default:
+			writeJSON(w, http.StatusInternalServerError, map[string]string{
+				"error":   "channel_mode_update_failed",
+				"message": err.Error(),
+			})
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":        "ok",
+		"account":       account,
+		"global_paused": s.deps.Operator != nil && !s.deps.Operator.AllowReply(),
+	})
 }
 
-// handleSendLog 返回发送记录。
-func (s *Server) handleSendLog(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeError(w, http.StatusMethodNotAllowed, "只支持 GET")
+func (s *Server) handleExplain(w http.ResponseWriter, r *http.Request) {
+	snapshotID := strings.TrimSpace(r.URL.Query().Get("snapshot_id"))
+	actionID := strings.TrimSpace(r.URL.Query().Get("action_id"))
+	if snapshotID == "" && actionID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "snapshot_id_or_action_id_required"})
 		return
 	}
-	limit := limitParam(r, defaultLimit)
-	rows, err := s.repo.SendLogs(r.Context(), limit)
+	explanation, err := s.deps.Operator.Explain(r.Context(), snapshotID, actionID)
 	if err != nil {
-		s.fail(w, "读取发送记录失败", err)
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "explanation_not_found"})
 		return
 	}
-	items := make([]map[string]any, 0, len(rows))
-	for _, e := range rows {
-		items = append(items, map[string]any{
-			"event_id": e.EventID,
-			"channel":  e.Channel,
-			"ok":       e.OK,
-			"verified": e.Verified,
-			"msg_id":   clip(e.MsgID),
-			"error":    clip(e.Error),
-			"at":       e.At.UTC().Format(time.RFC3339),
+	receiptKind := "none"
+	deliveryStage := ""
+	if explanation.Action != nil {
+		if explanation.Receipt != nil && explanation.Receipt.Verified {
+			if explanation.Receipt.IsDryRun() {
+				receiptKind = "dry_run"
+			} else {
+				receiptKind = "real"
+			}
+		}
+		deliveryStage = deliveryStageFor(*explanation.Action, explanation.Receipt, receiptKind)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"snapshot":           explanation.Snapshot,
+		"action":             explanation.Action,
+		"receipt":            explanation.Receipt,
+		"attempts":           explanation.Attempts,
+		"opportunity":        explanation.Opportunity,
+		"injection_applied":  explanation.InjectionApplied,
+		"applied_injections": explanation.AppliedInjections,
+		"receipt_kind":       receiptKind,
+		"delivery_stage":     deliveryStage,
+	})
+}
+
+func (s *Server) handleSnapshots(w http.ResponseWriter, r *http.Request) {
+	threadID := strings.TrimSpace(r.URL.Query().Get("thread_id"))
+	limit := intQuery(r, 30)
+	snaps, err := s.deps.Contexts.ListSnapshots(r.Context(), threadID, limit)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "snapshots_unavailable"})
+		return
+	}
+	out := make([]map[string]any, 0, len(snaps))
+	for _, snap := range snaps {
+		triggerText := ""
+		if len(snap.Triggers) > 0 {
+			triggerText = snap.Triggers[0].Text
+		}
+		out = append(out, map[string]any{
+			"id":                snap.ID,
+			"thread_id":         snap.ThreadID,
+			"created_at":        snap.CreatedAt,
+			"opportunity_id":    snap.Manifest.Opportunity,
+			"trigger_preview":   triggerText,
+			"used_tokens":       snap.Budget.UsedTokens,
+			"max_tokens":        snap.Budget.MaxTokens,
+			"injection_applied": len(snap.Manifest.AppliedInjections) > 0 || len(snap.AppliedInjections) > 0,
+			"injection_count":   max(len(snap.Manifest.AppliedInjections), len(snap.AppliedInjections)),
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items, "count": len(items)})
+	writeJSON(w, http.StatusOK, map[string]any{"snapshots": out})
 }
 
-// fail 统一错误出口：日志记详情，响应只给简短文案。
-func (s *Server) fail(w http.ResponseWriter, message string, err error) {
-	s.log.Warn("面板请求失败", zap.String("action", "web_error"), zap.String("reason", message), zap.Error(err))
-	writeError(w, http.StatusInternalServerError, message)
+func (s *Server) handleOperatorAsk(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Question string `json:"question"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_body"})
+		return
+	}
+	msg, err := s.deps.Operator.Ask(r.Context(), body.Question, "operator")
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "ask_failed", "message": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, msg)
 }
 
-func writeJSON(w http.ResponseWriter, status int, payload any) {
+func (s *Server) handleOperatorMessages(w http.ResponseWriter, r *http.Request) {
+	messages, err := s.deps.Approvals.ListMessages(r.Context(), intQuery(r, 50))
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "messages_unavailable"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"messages": messages})
+}
+
+func (s *Server) handlePause(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Reason string `json:"reason"`
+	}
+	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body)
+	if err := s.deps.Operator.Pause(r.Context(), "operator", body.Reason); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "pause_failed"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "paused"})
+}
+
+func (s *Server) handleResume(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Reason string `json:"reason"`
+	}
+	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body)
+	if err := s.deps.Operator.Resume(r.Context(), "operator", body.Reason); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "resume_failed"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "running"})
+}
+
+func (s *Server) handleLiveRoomProactive(w http.ResponseWriter, r *http.Request) {
+	if s.deps.LiveRoomProactive == nil {
+		writeJSON(w, http.StatusNotImplemented, map[string]string{
+			"error":   "live_room_proactive_unavailable",
+			"message": "当前运行模式未装配直播主动接话开关控制器。",
+		})
+		return
+	}
+	var body struct {
+		Enabled *bool  `json:"enabled"`
+		Reason  string `json:"reason"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil || body.Enabled == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error":   "invalid_body",
+			"message": "请提供有效的 enabled 布尔值。",
+		})
+		return
+	}
+	enabled, err := s.deps.LiveRoomProactive.SetLiveRoomProactive(r.Context(), *body.Enabled, "operator", body.Reason)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{
+			"error":   "live_room_proactive_update_failed",
+			"message": err.Error(),
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":              "ok",
+		"live_room_proactive": enabled,
+		"live_direct_only":    s.deps.LiveDirectOnly,
+	})
+}
+
+func (s *Server) handleWatchStart(w http.ResponseWriter, r *http.Request) {
+	if s.deps.WatchControl == nil {
+		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "watch_control_unavailable", "message": "当前运行模式未装配看播开关控制。"})
+		return
+	}
+	var body struct {
+		Reason string `json:"reason"`
+	}
+	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body)
+	status, err := s.deps.WatchControl.StartWatch(r.Context(), "operator", body.Reason)
+	if err != nil {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "watch_start_failed", "message": err.Error(), "watch": status})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": "running", "watch": status})
+}
+
+func (s *Server) handleWatchStop(w http.ResponseWriter, r *http.Request) {
+	if s.deps.WatchControl == nil {
+		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "watch_control_unavailable", "message": "当前运行模式未装配看播开关控制。"})
+		return
+	}
+	var body struct {
+		Reason string `json:"reason"`
+	}
+	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body)
+	status, err := s.deps.WatchControl.StopWatch(r.Context(), "operator", body.Reason)
+	if err != nil {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "watch_stop_failed", "message": err.Error(), "watch": status})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": "stopped", "watch": status})
+}
+
+func (s *Server) handleShutdown(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Shutdown == nil {
+		writeJSON(w, http.StatusNotImplemented, map[string]string{"error": "shutdown_unavailable", "message": "当前运行模式未装配一键关闭控制器。"})
+		return
+	}
+	var body struct {
+		Confirmed bool   `json:"confirmed"`
+		Reason    string `json:"reason"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_body", "message": "请求体格式无效。"})
+		return
+	}
+	if !body.Confirmed {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "shutdown_confirmation_required", "message": "关闭 fishd 必须显式确认（confirmed=true）。"})
+		return
+	}
+	if err := s.deps.Shutdown.RequestShutdown(r.Context(), "operator", body.Reason); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "shutdown_failed", "message": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":  "shutting_down",
+		"message": "已触发 fishd 优雅停机：正在暂停新回复、排空任务并释放端口。",
+	})
+}
+
+func (s *Server) handleInjectPresence(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		IntervalID int64  `json:"interval_id"`
+		Internal   string `json:"internal"`
+		Public     string `json:"public"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_body"})
+		return
+	}
+	msg, err := s.deps.Operator.InjectPresenceReason(r.Context(), body.IntervalID, body.Internal, body.Public, "operator")
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "inject_failed", "message": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, msg)
+}
+
+func (s *Server) handleMode(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Mode string `json:"mode"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_body"})
+		return
+	}
+	if err := s.deps.Operator.SetMode(r.Context(), "operator", operator.Mode(body.Mode)); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_mode", "message": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "mode": body.Mode})
+}
+
+func writeJSON(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(payload)
+	_ = json.NewEncoder(w).Encode(value)
 }
 
-func writeError(w http.ResponseWriter, status int, message string) {
-	writeJSON(w, status, map[string]any{"error": message})
-}
-
-// limitParam 解析 limit，越界夹到 1..200。
-func limitParam(r *http.Request, fallback int) int {
-	raw := r.URL.Query().Get("limit")
-	if raw == "" {
+func intQuery(r *http.Request, fallback int) int {
+	value, err := strconv.Atoi(r.URL.Query().Get("limit"))
+	if err != nil || value <= 0 || value > 1000 {
 		return fallback
 	}
-	n, err := strconv.Atoi(raw)
-	if err != nil || n < 1 {
-		return fallback
-	}
-	if n > 200 {
-		return 200
-	}
-	return n
+	return value
 }
 
-// clip 截断正文，避免列表里出现整段长文本（也可能是敏感内容）。
-func clip(s string) string {
-	s = strings.TrimSpace(s)
-	if utf8.RuneCountInString(s) <= maxTextRunes {
-		return s
+func nonEmpty(value string) []string {
+	if value == "" {
+		return nil
 	}
-	return string([]rune(s)[:maxTextRunes]) + "…"
+	return []string{value}
 }

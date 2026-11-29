@@ -1,0 +1,81 @@
+package bilibili
+
+import (
+	"testing"
+	"time"
+
+	"RaiseMyFish/internal/core/event"
+	oldevent "RaiseMyFish/internal/event"
+)
+
+func TestAdaptersMapMentionAndSalience(t *testing.T) {
+	now := time.Now().UTC()
+	live := mapLiveEvent(oldevent.Event{
+		ID: "live-1", Session: "1", FromID: "2", FromName: "甲",
+		Text: "@鱼 你好", At: now, CollectedAt: now,
+	}, "fish", "鱼")
+	if live.AddresseeID != "fish" || live.Salience < 1 || !hasTag(live.Tags, "direct") {
+		t.Fatalf("直播直呼映射错误：%+v", live)
+	}
+	reply := mapLiveEvent(oldevent.Event{
+		ID: "live-2", Session: "1", FromID: "2", FromName: "甲",
+		Text: "你好", Meta: []byte(`{"reply_to_name":"鱼"}`),
+		At: now, CollectedAt: now,
+	}, "fish", "鱼")
+	if reply.AddresseeID != "fish" || reply.Salience < 1 {
+		t.Fatalf("回复鱼的消息应映射为直接指向：%+v", reply)
+	}
+	for _, item := range []struct {
+		meta string
+		want string
+	}{
+		{`{"reply_to_id":"123","reply_to_name":"旧昵称"}`, "123"},
+		{`{"reply_to_id":"456","reply_to_name":"鱼"}`, ""},
+	} {
+		got := mapLiveEvent(oldevent.Event{Text: "你好", Meta: []byte(item.meta)}, "123", "鱼")
+		if got.AddresseeID != item.want {
+			t.Fatalf("平台目标 ID 必须优先于昵称：收到 %q，期望 %q", got.AddresseeID, item.want)
+		}
+	}
+	gift := mapLiveEvent(oldevent.Event{
+		ID: "live-3", Session: "1", FromID: "3", FromName: "乙",
+		Text: "送出礼物", Meta: []byte(`{"kind":"gift"}`), At: now, CollectedAt: now,
+	}, "fish", "鱼")
+	if gift.Salience < 0.85 || !hasTag(gift.Tags, "gift") {
+		t.Fatalf("礼物事件显著度/tag 错误：%+v", gift)
+	}
+	comment := mapCommentEvent(oldevent.Event{
+		ID: "comment-1", Session: "99", FromID: "2", FromName: "甲",
+		Text: "鱼你好", At: now, CollectedAt: now,
+	}, "fish", "鱼")
+	if comment.AddresseeID != "fish" || comment.Salience < 0.9 {
+		t.Fatalf("评论直呼映射错误：%+v", comment)
+	}
+	dm, keep := mapDMEvent(oldevent.Event{
+		ID: "dm:100:42:9001", Session: "100:42", FromID: "42", FromName: "甲",
+		Text: "随便聊聊", CollectMode: "poll",
+		Meta: []byte(`{"recv_actor":"100","peer_id":"42","msg_key":"9001","collect_mode":"poll","collect_source":"session_msgs","time_trust":"platform","already_read":"false","post_baseline":"true"}`),
+		At:   now, CollectedAt: now,
+	})
+	if !keep || dm.AddresseeID != "100:42" || dm.Salience < 1 || dm.Scope != event.ScopeUserPrivate || !hasTag(dm.Tags, event.TagDMReplyEligible) {
+		t.Fatalf("基线后合法 DM 映射错误：%+v", dm)
+	}
+	backfillDM, keep := mapDMEvent(oldevent.Event{
+		ID: "dm:100:42:9000", Session: "100:42", FromID: "42", FromName: "甲",
+		Text: "历史补拉", CollectMode: "backfill",
+		Meta: []byte(`{"recv_actor":"100","peer_id":"42","msg_key":"9000","collect_mode":"backfill","collect_source":"session_msgs","time_trust":"platform","already_read":"false","post_baseline":"false"}`),
+		At:   now, CollectedAt: now,
+	})
+	if !keep || backfillDM.Salience != 0 || !hasTag(backfillDM.Tags, event.TagDMHistoryOnly) {
+		t.Fatalf("backfill 历史 DM 必须只记历史且不具回复资格：%+v", backfillDM)
+	}
+}
+
+func hasTag(values []string, target string) bool {
+	for _, value := range values {
+		if value == target {
+			return true
+		}
+	}
+	return false
+}

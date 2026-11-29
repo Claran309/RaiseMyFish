@@ -1,138 +1,115 @@
-# 02 · 架构总览
+# 认知核心 v2 架构
 
-## 1. 分层
+> 状态：当前实现（2026-11-26）
+> 真源：`docs/design/goal-refactor.md`、`docs/design/refactor-adr.md`
 
-```
-┌─────────────────────────────────────────────────────────┐
-│ 通道适配层（Collector / Sender）                          │
-│  bili-live │ bili-comment │ bili-dm │ qq                 │
-└──────────┬──────────────────────────────▲───────────────┘
-           │ Event                        │ Reply
-           ▼                              │
-┌──────────────────────────────────────────┴───────────────┐
-│ 事件总线（Event Bus）                                     │
-│  PG events 表 + 进程内 channel；幂等键；状态机             │
-└──────────┬───────────────────────────────────────────────┘
-           ▼
-┌──────────────────────────────────────────────────────────┐
-│ 调度器（Scheduler）                                       │
-│  规则：冷却 / 令牌桶 / 优先级 / 会话锁 / 生物钟             │
-│  产出 Task（决定「回不回、何时回、谁来拼」）               │
-└──────────┬───────────────────────────────────────────────┘
-           ▼
-┌──────────────────┐    ┌──────────────────────────────────┐
-│ 记忆层 Memory     │◄──►│ 大脑 Brain                       │
-│ 原始事件/提炼/召回 │    │ OpenAI兼容 / 外部 agent           │
-└──────────────────┘    └──────────┬───────────────────────┘
-                                   ▼ Reply
-┌──────────────────────────────────────────────────────────┐
-│ 发送器（Sender）→ 核验 → 记账 → 写 memory_event            │
-└──────────────────────────────────────────────────────────┘
-           ▼
-┌──────────────────────────────────────────────────────────┐
-│ 可观测：结构化日志 / 日报 / 心跳 / 告警                    │
-└──────────────────────────────────────────────────────────┘
+## 1. 一句话
+
+一个主体，多个通道；事件先进入场景，注意力决定是否发言，统一上下文驱动模型，
+所有外发经过动作账本与回执。
+
+## 2. 运行链
+
+```text
+Channel Adapter
+  → event_log（幂等、全局 seq）
+  → Thread/Room Actor（串行更新 Scene）
+  → Attention（周期评估，产出 0..N 个 ReplyOpportunity）
+  → Opportunity 持久化（触发投影/attempts/next_retry_at）
+  → WorkerPool（同用户串行、跨用户并行）
+  → ContextCompiler（统一 ContextSnapshot）
+  → Reasoner（fast 单步 / native ReAct 多轮 / JSON fallback）
+  → ActionProposal
+  → Policy / Operator Approval
+  → ActionLedger（幂等键 + 状态机）
+  → Channel Sender
+  → Receipt（verified 才记为 acked）
+  → 场景动作事件 / Memory / Self Narrative
 ```
 
-## 2. 模块职责与依赖方向
+## 3. 分层
 
-依赖方向：**上层依赖下层接口，下层不知道上层**。
+```text
+core/event      事件、Scope、Audience、EventLog 端口
+core/scene      线程场景、参与者、称呼/边界/承诺、OpenQuestion、SocialObservation
+core/attention  场景级机会生成与过载取舍
+core/context    ContextSnapshot、provider 端口、预算、渲染
+core/action     ActionProposal、Ledger、DeliveryAttempt、Receipt、Dispatcher
+core/policy     称呼仲裁、隐私、事实帧、动作/工具权限
+core/self       Presence、SelfState、Narrative、Relationship、Growth、FactGuard 端口
+core/memory     MemoryItem、Summary、Link、Evidence、MemoryBrief、MMR、遗忘
+core/persona    人格包加载
+core/channel    统一 Channel 端口
+core/reasoner   模型端口
+core/account    本地账号状态机（不执行真实登录）
 
-| 模块 | 职责 | 不做什么 | 依赖 |
-|---|---|---|---|
-| `collector` | 轮询/长连拉消息 → 标准化 Event → 入总线 | 不调 LLM、不拼 prompt | event、channel client |
-| `event` | 事件结构、幂等、状态机、总线读写 | 不包含业务规则 | store |
-| `scheduler` | 规则决策：回不回、何时回、用哪个 brain | 不拼 prompt、不发送 | event、memory（读状态）、brain 接口 |
-| `memory` | 原始事件、提炼记录、召回、版本化 | 不做决策 | store |
-| `brain` | 组装上下文 → 调 LLM/外部 agent → 返回 Reply | 不做发送、不做调度 | memory、persona、llm client |
-| `sender` | 发送 → 核验 → 记账 → 回写事件 | 不做决策 | channel client、event、store |
-| `persona` | 人设包加载、注入、回归测试 | 不做别的事 | 文件 |
-| `skills` | 本地技能包加载、热重载、脚本执行 | 不调LLM、不发送、不做决策 | 文件系统 |
-| `store` | repository 接口（事件/任务/记忆/用量） | 不写业务逻辑 | `database` |
-| `database` | GORM 连接、迁移、repository 实现 | 不写业务逻辑 | pgx/GORM |
-| `infra` | 外部连接统一管理（PG、协议端），Setup/Close | 不写业务逻辑 | — |
-| `config` | 配置加载与校验 | 不热加载业务 | — |
+runtime/room      每线程 actor、场景写入、注意力 tick
+runtime/worker    治理后的并发生成与动作提交
+runtime/jobs      持久任务领取、重试、死信；embedding/summary/reflection/cleanup
+runtime/toolruntime 受预算的 native/JSON ReAct 工具循环
+runtime/contextproviders 统一上下文投影（含 Perception）
+core/viewer       观众动态档案与 scope
+core/perception   OCR/ASR/视觉 Observation 摘要端口
 
-## 3. 进程模型（单机多进程 / 单进程内多 goroutine）
-
-P0 采用**单进程 `fishd` + 多个 goroutine**：
-
-```
-cmd/fishd
-├─ collector goroutines（每通道一个，可配置开关）
-├─ scheduler goroutine（消费事件，产出任务）
-├─ brain worker pool（并发处理任务，同一会话串行）
-├─ sender goroutines（每通道一个）
-└─ observability（日志/日报/心跳）
-```
-
-后续可按需拆进程（同机）：
-- `fishd-collect` / `fishd-core` / `fishd-send`，通过 PG 事件表协调（**不引入 MQ**）
-- 拆进程是「隔离与重启便利」，不是分布式
-
-## 4. 数据流（一条弹幕的完整生命周期）
-
-```
-1. collector: 弹幕到达 → 标准化 Event → INSERT events（幂等键去重）→ 发内存通知
-2. scheduler: 收到事件 → 查规则（冷却/频控/优先级）→ 通过则创建 Task
-3. brain: 组装上下文（人格包 + 召回记忆 + 共享状态 + 本事件）→ 调 LLM → Reply
-4. sender: 发送弹幕 → 核验（查回执/回读）→ 记账 → 标记事件 handled
-5. memory: 写 memory_event；异步 worker 判断是否提炼为 memory_record
-6. observability: 记录日志、更新日报、检查心跳
+adapters/postgres  GORM/pgx repository 与 baseline migration
+adapters/inmem     场景回放/单测内存实现
+adapters/llm       OpenAI 兼容客户端与 fake
+adapters/bilibili  直播/评论/私信协议适配
+adapters/qq        OneBot 11 HTTP + webhook
+adapters/dryrun    不触网的发送器
+adapters/perception 接 internal/watch 的看播/ASR Source
+adapters/legacy   旧记忆/观众档案 dry-run/import
 ```
 
-## 5. 技术选型理由（摘要）
+## 4. 边界规则
 
-| 选择 | 理由 |
-|---|---|
-| Go 1.25+ | 并发模型适配事件驱动；单二进制；用户熟悉 |
-| PostgreSQL 17+ + GORM（pgx 驱动） | 事件+任务+记忆+版本化一个库；GORM 主用，幂等/状态机/锁用 Raw SQL |
-| zap | 与主人既有项目一致；结构化 JSON（纯码风，零成本） |
-| 不用 Redis/MQ | 单机、低量、进程内 channel 足够；复杂度是敌人 |
-| 不用分布式 | 单账号单机，天然单点；拆进程即可满足隔离 |
-| 内部 interface + 对外 MCP | 解耦靠接口，MCP 管生态 |
+1. `internal/core/*` 不 import `adapters`、GORM、HTTP、平台 SDK。
+2. `internal/adapters/*` 实现 core 端口，不写认知决策。
+3. `cmd/fishd` 只调用 `internal/app`。
+4. 新 Go 文件软上限 500 行；超出按所有权拆分。
+5. 任何调用方都不直接写 SQL，统一走 repository。
 
-**按需再引入（不提前锁）**：
-- WS 库（QQ 通道，P3 选型）
-- eino（多步工具编排，按需，见 ADR-0016）
+## 5. 一致性
 
-参考资料：`docs/reference-projects.md`（三个既有项目的**码风**参考，选型按本项目需求判断）。
+- 事件幂等键唯一；插入成功才处理。
+- 直接 @/回复 fish 进入 Scene.Mention，Attention 生成 mustReply 候选；普通噪音不生成。
+- 同一直播线程内，12 秒内的公开视觉和两位不同观众的近期弹幕有可复核的共同词片段时，可以生成一次房间机会。账本保留观察 ID、原始弹幕和理由，并按同组证据幂等保存。
+- Worker 出队后、编译前按持久化类型检查直播普通接梗和房间机会的截止时间。到期机会以 `deadline_expired_before_context` 收口。直接点名和缺少类型的旧记录沿用原有重试语义。
+- Opportunity 先落库再提交 worker；`open/claimed/retry_wait/completed/dead/expired|rejected`
+  是完整生命周期，临时失败在原机会退避，不重复创建同事件机会。
+- 每个 Opportunity 持久化触发事件顺序、文本、发送者、目标用户与合并原因；
+  ContextSnapshot 固定渲染“本轮触发”，位于最近原文之前。
+- 每线程只有一个 Scene 写者；场景保存使用版本乐观并发。
+- 生成并行，动作提交串行；动作幂等键唯一。
+- `proposed → validated → committed → sending → acked`；可重试失败进入
+  `retry_wait`，结果未知进入 `unknown`，超限/永久错误进入 `dead`。
+  只有 verified receipt 才 acked；启动时 Resume 只核验不盲目重发。
+- 场景可从事件日志重建；重启后已 acked 动作不重发。
+- `App.Run` 先做有界 warm，再开 attention；损坏单线程跳过，DB 顶层错误 fail fast。
+- 线程 actor 与用户锁都有空闲 TTL；有引用/排队/处理中时不淘汰。
+- 单通道启动失败由独立 supervisor 退避重连并标 degraded，不杀其他通道。
+- ContextSnapshot 保存 `event_seq`、`scene_version`、manifest、预算与来源。
+- 简单直播短句单步；复杂问题/DM/评论/事实核验/看播走 ReAct，工具 Evidence 进入最终快照。
+  native 协议保留 assistant tool_calls 与 tool_call_id；多 tool call 全部执行后继续下一轮。
+- 看播/ASR 只注入最近 Observation 摘要，详细内容由工具按需取。
+- 看播默认 `enabled/auto_start=true`，后台 supervisor 不阻塞回复；视觉/音频分路、
+  独立超时、失败退避与观察 TTL 由配置控制。
 
-## 6. 关键边界（实现时必须遵守）
+## 6. 记忆与档案
 
-1. handler/scheduler 不直接碰 SQL，走 `store` 接口
-2. 具体实现不跨包 import，`cmd/fishd` 统一装配
-3. 事件消费先查幂等
-4. 发送走「投递→确认→记账」
-5. 私密/公开隔离在查询层（memory/store 层过滤）
-6. 不做提前抽象：Phase 0 不写 Phase 2 的空实现
+- `memory.extract` 从事件窗口提炼 preference/fact/episode/claim；稳定信号、证据、scope、去重与预算在写入前检查。
+- `viewer_profile` 保存观众稳定事实/最近话题；live 读取 room，DM 读取 user_private，SQL/仓储层隔离。
+- 稳定公开偏好/事实使用主体级 `thread_id=''`；线程 episode 保持线程级；
+  alias 支持全局公开绑定 + 线程/私密覆盖，优先级为本人授权 > 围观建议。
+- B 站回复按目标 UID 检索偏好，私信继续按会话与 UID 读取。直播回复的参与者档案跳过与目标同名的旁观者档案。
+- `memory_summary` 通过 `MemoryBrief.Summaries` 回注上下文。
+- `relationship.Summary`、Memory Search relationship 分、Scene.Topics 与 SelfCard.RecentActions 都有生产者。
 
-## 7. 故障模型与恢复
+## 7. 当前通道
 
-| 故障 | 恢复 |
-|---|---|
-| 采集长连断开 | 指数退避重连；从最后事件 id 补拉 |
-| 进程崩溃 | 重启后从 events 表恢复未处理事件（status=pending） |
-| LLM 超时/失败 | 任务重试（幂等）；超限进死信表 |
-| 发送失败/核验不通过 | 进重试队列；三次失败进死信，日志告警 |
-| 数据库不可用 | 进程健康检查失败 → 退出并告警（避免静默失败） |
-| QQ 协议端掉线 | 降级：QQ 通道挂起，其他通道继续；恢复后补拉 |
+- 直播：Node 子进程采集 + NodeTransport 发送，保留 prepare → permit → commit → result。
+- 评论：B站消息中心增量采集，`StartAck` 后提交游标；发送 POST 评论接口并记录平台 rpid。
+- 私信：B站私信会话轮询，逐条 ack 后推进水位；发送 `SendMessage` 并记录平台 msg_key。
+- QQ：OneBot 11 webhook 入站 + HTTP API 出站；私聊/群聊分区。
 
-## 8. 与现有资产的关系
-
-| 现有资产 | 用法 |
-|---|---|
-| `bili-cli`（Python） | P0 通过 subprocess 调用，包成 collector/sender 的 B站客户端 |
-| `danmaku-await` / `patrol` / `dm-await` | 采集逻辑参考，逐步用 Go 重写或继续 subprocess |
-| `meme-ctx.mjs` / 梗库 | subprocess 调用，作为 brain 的工具 |
-| 人设 md | 迁移为 persona 包 |
-| `shared/memory.mjs` 的事件模型 | 参考，正式版落 PG |
-
-## 9. 与 Super-agent 的关系（2026-10-31 主人要求对照）
-
-- **目标形态**：养鱼是 super-agent 的**单主体实例**——一个「肥鱼」通过多通道连续交互、并行处理多项任务、持续在线。
-- **当前形态**：事件驱动的单会话多通道 Agent（Collector → Event Bus → Scheduler → Brain → Sender），每事件独立处理，无全局编排层。
-- **四特征现状**：连续 ✅、持久 ✅、高效 ⏳、主动 ⏳（评论巡逻 P1）。
-- **缺口与阶段**：全局上下文（Presence，P0.6）、Thread 归组（P1）、引用链召回（P2）、Watchdog（P0.10 雏形/P4 加强）、异步工具（P6.5）、Router/Worker 双层（P6.5，规模够再拆）。
-- **原则**：按项目节奏演进，不因文章一次性堆架构；详细对照见 [plans/superagent-alignment.md](../plans/superagent-alignment.md)。
-- 参考：[DeepSeek Super-agent 设计探索](https://m.ithome.com/html/1020615.htm)（外部资料，仅作参考）。
+真实外发没有被自动化测试调用；测试使用 fake/dry-run 与本地 httptest。

@@ -1,137 +1,176 @@
-# 运行手册（Runbook）
+# 运行手册 v2
 
-> 出问题时按这里排查。先看 `fishctl status`，再看日志。
+## 1. 前置
 
-## 停止 fishd（必须彻底，2026-11-02 主人要求）
+- Go 1.25+
+- PostgreSQL 17 + pgvector + pg_trgm
+- Node（仅直播通道）
+- 一个名字包含 `_refactor` / `_test` 的数据库
 
-「关 fishd」= **杀全部 + 验证**，不能只杀单个 PID：
-
-```powershell
-# 1. 杀所有 fishd.exe
-Get-Process fishd -ErrorAction SilentlyContinue | Stop-Process -Force
-# 2. 杀所有采集 node 子进程
-Get-CimInstance Win32_Process -Filter "Name='node.exe'" |
-  Where-Object { $_.CommandLine -like '*danmaku-await*' } |
-  ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
-# 3. 验证
-tasklist | findstr /i fishd        # 应为空
-```
-
-⚠️ 注意：`Get-Process fishd` 可能漏掉某些实例（用户遇到过 32988 残留）——验证时同时用 `Get-CimInstance` 查命令行含 fishd 的进程（DeepSeek Harness 本体除外）。
-
-## 装配诊断（不调用模型）
+## 2. 初始化
 
 ```powershell
-go run ./cmd/fishd check
-go run ./cmd/fishd --config config.local.knowledge-diagnostic.toml check
+$env:FISH_REFACTOR_DSN = "postgres://user@127.0.0.1:5432/fish_refactor?sslmode=disable"
+go run ./cmd/fishd migrate -config config/fishd.toml
 ```
 
-`check`会连接PG确认ready，并按配置装配Brain/知识Reader；不调用Brain.Reply、不写LLM用量、不拿服务单例锁、不写运行状态。默认`[knowledge].enabled=false`；需要本地检查时另建被忽略的config.local.*配置启用，默认文件不要打开。
+## 3. 启动
 
-知识启用后输出`assembled`、Revision、条数与budget_percent（0–10）；加载失败明确报错，空库加载成功与缺/坏目录不是同一状态。`provider_called=false`、`pipeline_connected=false`表示只有装配/诊断，没有宣称事件worker已消费知识。Reader加载成功也不保证每个实际事件都能在总预算内生成，仍须K0-5逐请求预算。
-
-离线检索开发验证入口为`go run ./cmd/knowledgeeval --output <不存在的新目录>`，不会加载.env或真实模型。现有100条首轮结果相关率82.14%，但正例43/60低于48/60，质量门禁尚未通过；不要据此启用真实模型对照或扩量。旧输出目录不可覆盖。
-
-## 1. 服务起不来
-
-| 检查 | 命令/动作 |
-|---|---|
-| 端口被占 | `netstat -ano | findstr 8080` |
-| 数据库连不上 | 检查 `FISH_DB_DSN`；`psql` 手连 |
-| 迁移未执行 | `make migrate-up` |
-| 配置错误 | 看启动日志的校验错误 |
-| 依赖缺失 | `go mod download` |
-
-## 2. 鱼不回消息（静默失败）
-
-按顺序查：
-
-1. `fishctl status` — 各通道健康、最近事件时间
-2. 采集是否在进事件：`fishctl events --ch live --n 5`
-3. 调度是否在出任务：查 `tasks` 表 `queued` 数
-4. brain 是否报错：日志搜 `brain` `error`
-5. 发送是否失败：`fishctl dlq list`
-6. 预算是否熔断：`fishctl cost --today`
-
-## 3. 弹幕采集断线
-
-- 看 collector 日志 `reconnect`
-- 确认账号 cookie 未失效
-- 重启 collector（或整个 fishd）
-- 持续失败：切协议端/换方案
-
-## 4. 发送失败
-
-| 错误 | 处理 |
-|---|---|
-| 限流（code 类） | 等待，降低频率 |
-| 内容违规（state 17 / 12006） | 不重发，记录 |
-| 评论区关闭（12002） | 跳过 |
-| 鉴权失效 | 刷新 cookie |
-
-死信查看与重放：
-
-```bash
-fishctl dlq list --limit 20          # 只看未重放
-fishctl dlq list --limit 50 --all    # 含已重放
-fishctl dlq replay --id 123          # 幂等保护：有 send_log/armed 尝试会拒绝
+```powershell
+$env:FISH_OPERATOR_TOKEN = "change-me"
+go run ./cmd/fishd run -config config/fishd.toml
 ```
 
-重放只允许 `dead` 且从未碰过平台的事件；有投递证据时必须人工核验，不能重复回复。
+面板：`http://127.0.0.1:8090`
 
-## 5. QQ 协议端掉线
+健康：
 
-- 检查协议端进程与登录态
-- 重连协议端
-- QQ 通道挂起期间，B站 通道应继续（确认降级生效）
-- 恢复后确认补拉/补回
-
-## 6. 数据库问题
-
-| 现象 | 处理 |
-|---|---|
-| 连接池耗尽 | 调小并发 / 查长事务 |
-| 磁盘满 | 清理归档 / 扩容 |
-| 迁移失败 | 恢复备份，回滚迁移 |
-| 数据损坏 | 从 `data/backup` 恢复 |
-
-## 7. 成本失控
-
-- `fishctl cost --today` 看分布
-- 检查是否有循环重试
-- 检查 prompt 是否缓存失效（system 是否被动态内容污染）
-- 临时降级：切便宜模型 / 调低配额
-
-## 8. 进程崩溃循环
-
-- 看崩溃日志与退出码
-- 连续失败 N 次后应停止自动重启（防风暴）
-- 修复后再启动
-
-## 9. 紧急停止
-
-```bash
-# 优雅停止
-kill -TERM <pid>   # Windows: taskkill /PID <pid>
-# 或停止服务
-nssm stop fishd    # Windows
-systemctl stop fishd  # Linux
+```powershell
+Invoke-WebRequest http://127.0.0.1:8090/healthz
+Invoke-WebRequest http://127.0.0.1:8090/readyz
 ```
 
-## 10. 日常检查（每天）
+启动顺序：
 
-- [ ] 日报是否生成
-- [ ] 各通道最近事件时间是否正常
-- [ ] 死信是否堆积
-- [ ] 花费是否在预算内
+1. 打开 PG 并执行 readiness；
+2. `Room.WarmRecent` 恢复活跃场景；
+3. 开启 presence、job runner、通道监督器与 Web；
+4. 最后进入 attention tick。
 
-## 11. 评论/私信延迟排查（2026-11-23 补充）
+启动时还会：
 
-1. 先看 `fishctl status` 的 `latency.fresh` 与 `latency.all`：`fresh` 才是用户体验口径，`all` 混入 backfill，不能直接当优化目标。
-2. 看 `n`：`n < 30` 时不要解读 P50/P90；先查采集窗口是否太窄。
-3. 拆阶段：`collected_at → enqueued_at → claimed_at → generated_at → sent_at → verified_at`，哪一段最长就查哪一段，不要一上来怪模型。
-4. 评论 P90 异常大：先确认是否有首轮 24h 补采/旧评论回复；`collect_mode=backfill` 的事件不进入 fresh SLO。
-5. 评论 dead 多：先看 `event_errors` 的 `stage × error_kind` 分布；`generate` 阶段的 `provider/timeout/budget/prompt_too_long` 优先处理，再看 `send` 阶段。
-6. 死信处置：先 `fishctl dlq list` 看 Top 原因，再决定重放/人工核验；`event_errors` 只存分类与安全摘要，不含正文。
-7. 私信 skipped 多：看跳过原因（ACL/噪音/幂等/节流/会话锁/过期），不要把所有 skipped 都当漏回。
-8. 调整轮询前先记录基线：`comment feed 60s / dm 120s` 下的 fresh P50/P90、412/429 率、LLM 成本；一次只改一个通道。
+5. `Attention.RecoverPending` 把崩溃遗留的 open/claimed 机会放回 retry_wait；
+6. `Dispatcher.Resume` 核验 sending/unknown 动作并处理到期 retry_wait；
+7. 若 `[watch].auto_start=true`，后台感知 supervisor 立即跑一次，再按间隔运行。
+
+warm 默认只扫描最近 72 小时/最多 32 个优先线程，单线程最多补 500 个快照后事件；
+带未结问题/承诺的线程优先。单个损坏快照只记录并跳过，数据库顶层错误则启动失败。
+
+## 4. 日常操作
+
+```powershell
+fishctl status
+fishctl pause "维护"
+fishctl resume
+fishctl ask "你昨天为什么没上线"
+fishctl explain <snapshot-id>
+fishctl growth
+fishctl growth-approve <growth-id> "证据充分"
+```
+
+### 旧数据导入
+
+```powershell
+$env:FISH_LEGACY_DSN = "postgres://readonly@legacy/raisemyfish"
+go run ./cmd/fishd -config config/fishd.toml import-legacy -dry-run -report state/legacy-import-report.json
+# 审核报告后去掉 -dry-run 执行正式导入
+```
+
+低质量/一次性/玩笑/无证据条目只记 quarantine；不把 JSON 原文、完整私信或凭据写入公开表。
+
+## 5. 故障
+
+### DB 断开
+
+主循环 `ready` 默认每 30 秒 Ping。失败时进程返回错误退出；`deployment/docker-compose.yml`
+使用 `restart: unless-stopped`，非 Docker 部署必须由 systemd/Windows Service/`fishwatchdog`
+等外部 supervisor 拉起。不要声称进程内自愈。重启后：
+
+- 事件日志仍在；
+- 场景可从事件重建；
+- 已 acked 动作不重发；
+- 停留在 sending 的动作只核验，不盲目重发。
+
+### LLM 超时
+
+单次机会进入原机会的 `retry_wait`，按指数退避重试；达到上限进 `dead`。
+错误计数与日志只记安全错误码，不记 prompt。直接 @ 的 mustReply 不应被一次失败吞掉。
+
+### 平台 429/500
+
+可确认未发送的发送失败进入 action retry_wait；结果未知进入 action unknown，
+只核验/人工处理，不会因为“可能已发”而盲目重投。面板 `/api/actions?status=unknown`
+与 `/api/status` 可见。
+
+### 单通道持续失败
+
+每个通道有独立监督器：`Start` 失败只把该通道标为 `degraded`，指数退避（1s → 30s）
+重连，并写 `channel_failed` 审计；恢复后写 `channel_recovered`。其他通道与主进程继续运行。
+
+### 向量不可用
+
+Memory search 降级，ContextSnapshot 带 `degraded=true`；
+称呼、边界、承诺仍从 self ledger 直出。
+
+### 凭据失效
+
+通道健康变为 degraded/offline；凭据永不写日志。重新注入环境变量或文件后重启。
+
+账号状态机支持本地 `logged_out → logging_in → active → expired/risk_control → reauth`
+与有界健康事件，但真实扫码、验证码、token 刷新尚未联调；不得把 fake 测试当成真实登录。
+
+### 异步任务积压
+
+- `memory.embedding` 失败可重试，最终进死信；
+- `memory.summary` 的模型失败保留确定性日摘要；
+- `self.reflection` 失败保留旧叙事；
+- `memory.cleanup` 只做有界 sweep；
+- 不保留无消费者的 outbox；外发一致性由 ActionLedger + job/dead_letter 承担。
+
+### ReAct 工具失败
+
+- 工具失败不终止回复；保留已成功 Evidence，降级单步生成。
+- 工具循环最多 3 步、15 秒；超限/解析失败降级。
+- 写/外发工具不能在只读循环内执行，必须走 Operator 审批。
+- Reflection 失败保留原稿；延迟与 token 写 metrics。
+
+### 看播/ASR
+
+`[watch]` 默认 `enabled=true`、`auto_start=true`。不想看播时显式关闭。启用后：
+
+- 后台 supervisor 按 `interval_seconds` 主动录制/抽帧/视觉/ASR；
+- `Observation.StreamID` 保留数字房间号，`Observation.ThreadID` 固定映射为
+  `live:<room>`；`/api/status` 与 `/api/overview` 会同时返回两者；
+- 视觉和音频分别产出 Observation；未配置 ASR 时允许视觉-only，视觉关闭时允许音频-only；
+- Context 只注入最近摘要，原始帧不进 prompt；
+- 视觉/ASR 都失败时不声称看到/听到，文本回复照常；
+- 失败有退避、指标和 `/api/status` 的 running/degraded/disabled 状态；
+- room/cookie 缺失只使 watch degraded，不阻断私信/评论/QQ；
+- 凭据只来自显式环境变量或文件。
+
+`watch_stream` 只看画面，`transcribe_audio` 只听音频；工具预算覆盖
+`watch.seconds + vision_timeout + asr_timeout`，不使用旧 6 秒常量。
+
+### 机会/动作死信
+
+```powershell
+# 状态概览（含 retry/dead/unknown/watch）
+Invoke-WebRequest http://127.0.0.1:8090/api/status
+
+# 只看动作未知
+Invoke-WebRequest "http://127.0.0.1:8090/api/actions?status=unknown"
+```
+
+dead/unknown 不能静默删除；先核对平台回执与账本，再决定人工补发或关闭。
+
+### 长期运行内存
+
+线程 actor 默认空闲 30 分钟后安全淘汰；用户锁默认空闲 15 分钟后回收。
+有引用、排队中或正在处理的 actor/锁不会被删除，重新进入会从持久化场景恢复。
+
+## 6. 备份/恢复
+
+- 备份 PG；
+- pgvector 索引可从文本与 embedding 重建；
+- 恢复后先跑 `migrate` 再起服务；
+- 不做跨旧 schema 的自动迁移。
+
+## 7. 关闭
+
+发送 SIGINT。进程：
+
+1. 停止接收新机会；
+2. 等待 worker 有界排空；
+3. 关闭通道与 Web；
+4. 写 presence shutdown 区间；
+5. 释放数据库连接。

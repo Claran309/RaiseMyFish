@@ -1,7 +1,7 @@
 package personaeval
 
 import (
-	"RaiseMyFish/internal/persona"
+	"RaiseMyFish/internal/core/persona"
 	"bufio"
 	"bytes"
 	"context"

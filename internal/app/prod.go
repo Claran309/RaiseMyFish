@@ -1,0 +1,576 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"RaiseMyFish/internal/adapters/bilibili"
+	"RaiseMyFish/internal/adapters/dryrun"
+	embeddingadapter "RaiseMyFish/internal/adapters/embedding"
+	"RaiseMyFish/internal/adapters/knowledgefile"
+	"RaiseMyFish/internal/adapters/llm"
+	"RaiseMyFish/internal/adapters/postgres"
+	adapterqq "RaiseMyFish/internal/adapters/qq"
+	collectordm "RaiseMyFish/internal/collector/dm"
+	configv2 "RaiseMyFish/internal/config"
+	"RaiseMyFish/internal/core/action"
+	"RaiseMyFish/internal/core/channel"
+	corecontext "RaiseMyFish/internal/core/context"
+	"RaiseMyFish/internal/core/event"
+	"RaiseMyFish/internal/core/id"
+	"RaiseMyFish/internal/core/memory"
+	"RaiseMyFish/internal/core/persona"
+	"RaiseMyFish/internal/core/policy"
+	"RaiseMyFish/internal/core/reasoner"
+	"RaiseMyFish/internal/core/self"
+	coreembedding "RaiseMyFish/internal/embedding"
+	"RaiseMyFish/internal/knowledge"
+	"RaiseMyFish/internal/obs"
+	"RaiseMyFish/internal/operator"
+	"RaiseMyFish/internal/runtime/contextproviders"
+	"RaiseMyFish/internal/runtime/room"
+	"RaiseMyFish/internal/runtime/worker"
+	webv2 "RaiseMyFish/internal/web"
+	"RaiseMyFish/internal/webtools"
+	"go.uber.org/zap"
+)
+
+// New 从 v2 配置装配生产运行实例。
+func New(ctx context.Context, cfg configv2.Config) (*App, error) {
+	dsn, err := cfg.DSN()
+	if err != nil {
+		return nil, err
+	}
+	timeout := time.Duration(cfg.DB.TimeoutSeconds) * time.Second
+	store, err := postgres.Open(ctx, dsn, timeout, postgres.PoolOptions{
+		MaxOpen: cfg.DB.MaxOpen, MaxIdle: cfg.DB.MaxIdle,
+		MaxLifetime: time.Duration(cfg.DB.ConnMaxLifetimeSeconds) * time.Second,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if cfg.DB.MigrateOnStart {
+		if err := postgres.Migrate(ctx, store.DB); err != nil {
+			_ = store.Close()
+			return nil, fmt.Errorf("应用 baseline 迁移：%w", err)
+		}
+	}
+	if err := postgres.Ready(ctx, store.DB); err != nil {
+		_ = store.Close()
+		return nil, err
+	}
+	return newWithStores(ctx, cfg, Stores{
+		Events: store.Events, Scenes: store.Scenes, Self: store.Self, Memory: store.Memory,
+		Actions: store.Actions, Attention: store.Attention, Contexts: store.Contexts,
+		Injections: store.Injections,
+		Operator:   store.Operator, Audit: store.Audit, Usage: store.Usage, Social: store.Social, Jobs: store.Jobs,
+		Viewer:       store.Viewer,
+		Perception:   store.Perception,
+		ChannelModes: store.ChannelModes,
+		Continuity:   store.Continuity,
+	}, store.Close, store.Ping)
+}
+
+func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, closer func() error, ready func(context.Context) error) (*App, error) {
+	if closer == nil {
+		closer = func() error { return nil }
+	}
+	pack, err := persona.Load(ctx, cfg.Persona.Dir)
+	if err != nil {
+		_ = closer()
+		return nil, fmt.Errorf("加载人格包：%w", err)
+	}
+	metrics := obs.NewMetrics(4096)
+	now := time.Now
+	usageRecorder := &obs.UsageRecorder{Store: stores.Usage, Metrics: metrics, Now: now}
+	stateService, err := self.NewStateService(stores.Self, now)
+	if err != nil {
+		_ = closer()
+		return nil, err
+	}
+	heartbeat := time.Duration(cfg.Runtime.HeartbeatSeconds) * time.Second
+	if heartbeat <= 0 {
+		heartbeat = 15 * time.Second
+	}
+	presenceService, err := self.NewPresenceService(stores.Self, now, "fishd", heartbeat*3)
+	if err != nil {
+		_ = closer()
+		return nil, err
+	}
+	var appRef atomic.Pointer[App]
+	onSelfOutbounds := func(ctx context.Context, selfID string, outbounds []collectordm.OutboundObservation) {
+		if cur := appRef.Load(); cur != nil {
+			cur.RecordPlatformOutbounds(ctx, selfID, outbounds)
+		}
+	}
+	channels, err := buildChannels(cfg, stores.Continuity, onSelfOutbounds)
+	if err != nil {
+		_ = closer()
+		return nil, err
+	}
+	closeChannels := func() {
+		for _, ch := range channels {
+			_ = ch.Close()
+		}
+	}
+	cleanupChannels := true
+	defer func() {
+		if cleanupChannels {
+			closeChannels()
+		}
+	}()
+	expectedDMSelfID := strings.TrimSpace(cfg.Channels.DM.SelfID)
+	if expectedDMSelfID == "" {
+		expectedDMSelfID = strings.TrimSpace(cfg.Identity.SelfID)
+	}
+	channelModes, err := newChannelModeController(ctx, cfg, channels, stores.ChannelModes, now, false)
+	if err != nil {
+		_ = closer()
+		return nil, err
+	}
+	channelModes.continuity = stores.Continuity
+	var opRef atomic.Pointer[operator.Service]
+	var roomRef atomic.Pointer[room.Manager]
+	allowGlobal := func() bool {
+		if svc := opRef.Load(); svc != nil {
+			return svc.AllowReply()
+		}
+		return true
+	}
+	checkLiveProactiveAct := makeLiveProactiveActionCheck(&roomRef)
+	checkLiveProactiveOpp := makeLiveProactiveOpportunityCheck(&roomRef)
+	var sender action.Sender
+	if cfg.Action.DryRun {
+		sender = dryrun.New()
+	} else {
+		if len(channels) == 0 {
+			closeChannels()
+			_ = closer()
+			return nil, errors.New("未启用任何通道，无法装配真实发送器")
+		}
+		router := newChannelRouterWithLedger(channels, stores.Events, stores.Actions, expectedDMSelfID, now)
+		router.guard.allowGlobal = allowGlobal
+		router.guard.channelModes = channelModes
+		router.guard.continuity = stores.Continuity
+		router.guard.checkLiveProactive = checkLiveProactiveAct
+		sender = router
+	}
+	sendGuard := newDMSendGuard(sender, stores.Events, stores.Actions, expectedDMSelfID, now)
+	sendGuard.allowGlobal = allowGlobal
+	sendGuard.channelModes = channelModes
+	sendGuard.continuity = stores.Continuity
+	sendGuard.checkLiveProactive = checkLiveProactiveAct
+	guardedSender := action.Sender(sendGuard)
+	actionPolicy := policy.DefaultActionPolicy()
+	actionPolicy.AutoApproveLive = cfg.Action.AutoApproveLive
+	actionPolicy.AutoApproveComment = cfg.Action.AutoApproveComment
+	actionPolicy.AutoApproveDM = cfg.Action.AutoApproveDM
+	actionPolicy.BlockedWords = append([]string(nil), cfg.Policy.BlockedWords...)
+	dispatcher, err := action.NewDispatcher(stores.Actions, guardedSender, actionPolicy, now)
+	if err != nil {
+		_ = closer()
+		return nil, err
+	}
+	factGuard := &operator.FactGuard{SelfID: cfg.Identity.SelfID, Presence: stores.Self, Events: stores.Events, Now: now}
+	var knowledgeProvider contextproviders.KnowledgeProvider
+	var knowledgeManager webv2.KnowledgeManager
+	knowledgeLive := false
+	if cfg.Knowledge.Enabled {
+		kp, kerr := knowledgefile.New(ctx, cfg.Knowledge.Dir)
+		if kerr != nil {
+			_ = closer()
+			return nil, fmt.Errorf("加载知识包：%w", kerr)
+		}
+		knowledgeProvider = kp
+		knowledgeManager = kp.Reader()
+		knowledgeLive = true
+	} else if dir := strings.TrimSpace(cfg.Knowledge.Dir); dir != "" {
+		if fr, kerr := knowledge.NewFileReader(ctx, dir); kerr == nil {
+			knowledgeManager = fr
+		}
+	}
+	var embedder memory.Embedder
+	if cfg.Memory.EmbeddingEnabled {
+		endpoint := strings.TrimRight(strings.TrimSpace(cfg.Memory.EmbeddingBaseURL), "/")
+		if !strings.HasSuffix(endpoint, "/embeddings") {
+			endpoint += "/embeddings"
+		}
+		embedder, err = embeddingadapter.New(coreembedding.Options{
+			URL: endpoint, Model: cfg.Memory.EmbeddingModel, APIKey: cfg.EmbeddingKey(),
+			Dimension: cfg.Memory.EmbeddingDimension, BatchSize: cfg.Memory.EmbeddingBatchSize,
+			Timeout: time.Duration(cfg.Memory.EmbeddingTimeoutSeconds) * time.Second,
+			OnUsage: embeddingUsageSink(usageRecorder, cfg.Memory.EmbeddingModel, endpoint),
+		})
+		if err != nil {
+			_ = closer()
+			return nil, fmt.Errorf("装配记忆向量客户端：%w", err)
+		}
+	}
+	providers := contextproviders.All(contextproviders.Deps{
+		Persona: pack, SelfID: cfg.Identity.SelfID, Self: stores.Self, Memory: stores.Memory,
+		Embedder: embedder, Profiles: stores.Viewer, Perception: stores.Perception,
+		PerceptionTTL: time.Duration(cfg.Watch.ObservationTTLSeconds) * time.Second,
+		Knowledge:     knowledgeProvider, Injections: stores.Injections, FactGuard: factGuard, Now: now,
+	})
+	compiler, err := corecontext.NewCompiler(providers, nil, cfg.Context.MaxPromptTokens, now)
+	if err != nil {
+		_ = closer()
+		return nil, err
+	}
+	var model reasoner.Reasoner
+	if cfg.LLM.Enabled {
+		openai, err := llm.NewOpenAI(llm.OpenAIOptions{
+			BaseURL: cfg.LLM.BaseURL, APIKey: cfg.LLMKey(), Model: cfg.LLM.Model,
+			Timeout: time.Duration(cfg.LLM.TimeoutSeconds) * time.Second,
+		})
+		if err != nil {
+			_ = closer()
+			return nil, err
+		}
+		model = openai
+	} else {
+		model = llm.NewFake(llm.RuleReplier(nil, "嗯，我在。"))
+	}
+	webSearch, err := webtools.NewHTTP(webtools.Options{
+		URL: cfg.Tools.WebSearchURL, Fallbacks: cfg.Tools.WebSearchFallbacks,
+		Key: os.Getenv(cfg.Tools.WebSearchKeyEnv), Protocol: cfg.Tools.WebSearchProtocol,
+		AllowedDomains: cfg.Tools.WebSearchAllowedDomains,
+		Timeout:        time.Duration(cfg.Tools.WebSearchTimeoutSeconds) * time.Second,
+	})
+	if err != nil {
+		_ = closer()
+		return nil, err
+	}
+	watchSource, watchModalities := buildWatchSourceWithUsage(cfg, zap.NewNop(), usageRecorder)
+	watchInitState := "starting"
+	if !cfg.Watch.Enabled {
+		watchInitState = "disabled"
+	} else if watchSource == nil {
+		watchInitState = "degraded"
+	} else if !cfg.Watch.AutoStart {
+		watchInitState = "stopped"
+	}
+	watchState := newWatchRuntime(WatchStatus{
+		RoomID:    watchStreamID(cfg),
+		Enabled:   cfg.Watch.Enabled,
+		CanStart:  watchSource != nil,
+		AutoStart: cfg.Watch.AutoStart,
+		State:     watchInitState, Modalities: watchModalities,
+		LastError: func() string {
+			if watchSource == nil {
+				return watchModalities
+			}
+			return ""
+		}(),
+	})
+	defaultModel := "fake"
+	if cfg.LLM.Enabled && strings.TrimSpace(cfg.LLM.Model) != "" {
+		defaultModel = strings.TrimSpace(cfg.LLM.Model)
+	}
+	llmProviderScope := reasonerProviderScope(model, cfg.LLM.BaseURL)
+	watchToolTimeout := time.Duration(cfg.Watch.Seconds+cfg.Watch.VisionTimeoutSeconds+
+		cfg.Watch.ASRTimeoutSeconds+15) * time.Second
+	toolLoop, err := buildToolLoop(toolDeps{
+		Model: model, Stores: stores, Knowledge: knowledgeProvider,
+		Watch: watchSource, WatchStreamID: watchStreamID(cfg),
+		WatchTimeout: watchToolTimeout, WebSearch: webSearch,
+		SelfID: cfg.Identity.SelfID, Now: now,
+		Usage: usageRecorder, DefaultModel: defaultModel, ProviderScope: llmProviderScope,
+	})
+	if err != nil {
+		_ = closer()
+		return nil, fmt.Errorf("装配工具循环：%w", err)
+	}
+	sink := &lateSink{}
+	manager, err := room.NewManager(room.Deps{
+		Events: stores.Events, Scenes: stores.Scenes, Self: stores.Self, Memory: stores.Memory, State: stateService,
+		Perception: stores.Perception,
+		Attention:  stores.Attention, Sink: sink, Metrics: metrics, Logger: zap.NewNop(), Clock: now,
+		Options: room.Options{
+			SelfID: cfg.Identity.SelfID, SelfName: cfg.Identity.SelfName, OwnerIDs: cfg.Identity.OwnerIDs,
+			AttentionMax: cfg.Attention.MaxPerTick, OverloadQueue: cfg.Attention.OverloadQueue,
+			LiveDirectOnly:    cfg.Attention.LiveDirectOnly,
+			LiveRoomProactive: cfg.Attention.LiveRoomProactive,
+		},
+		ChannelGate: channelModes.roomGate,
+	})
+	if err != nil {
+		_ = closer()
+		return nil, err
+	}
+	roomRef.Store(manager)
+	ingestor := &lateIngestor{manager: manager}
+	pool, err := worker.New(ctx, worker.Deps{
+		Persona: pack, Compiler: compiler, Contexts: stores.Contexts, Events: stores.Events,
+		Perception: stores.Perception,
+		Attention:  stores.Attention, Dispatcher: dispatcher, Ingest: ingestor, Reasoner: model,
+		SelfID: cfg.Identity.SelfID, SelfName: cfg.Identity.SelfName, Workers: cfg.Worker.Count,
+		Queue: cfg.Worker.Queue, MaxLiveRunes: cfg.Worker.FastMaxRunes,
+		MaxDeepRunes: cfg.Worker.DeepMaxRunes, Metrics: metrics, Usage: usageRecorder,
+		MaxReplyTokens: cfg.LLM.MaxTokens,
+		DefaultModel:   defaultModel, ProviderScope: llmProviderScope, Logger: zap.NewNop(), Now: now,
+		ToolLoop:           toolLoop,
+		AllowReply:         allowGlobal,
+		CheckChannelReply:  channelModes.checkOpportunity,
+		CheckLiveProactive: checkLiveProactiveOpp,
+		ClaimInboundReply: func(ctx context.Context, eventID string, now time.Time) (bool, error) {
+			if cur := appRef.Load(); cur != nil {
+				return cur.claimInboundForWorker(ctx, eventID, now)
+			}
+			return true, nil
+		},
+		ReleaseInboundReply: func(ctx context.Context, eventID, nextStatus, reasonCode, reasonDetail string, now time.Time) {
+			if cur := appRef.Load(); cur != nil {
+				cur.releaseInboundForWorker(ctx, eventID, nextStatus, reasonCode, reasonDetail, now)
+			}
+		},
+		OnInboundReplied: func(ctx context.Context, eventID, actionID string, now time.Time) {
+			if cur := appRef.Load(); cur != nil {
+				cur.markInboundRepliedForWorker(ctx, eventID, actionID, now)
+			}
+		},
+		OnInboundUnknown: func(ctx context.Context, eventID, actionID, reasonDetail string, now time.Time) {
+			if cur := appRef.Load(); cur != nil {
+				cur.markInboundUnknownForWorker(ctx, eventID, actionID, reasonDetail, now)
+			}
+		},
+	})
+	if err != nil {
+		_ = closer()
+		return nil, err
+	}
+	sink.set(pool)
+	operatorService, err := operator.New(operator.Deps{
+		SelfID: cfg.Identity.SelfID, Token: cfg.OperatorToken(), Store: stores.Operator,
+		Presence: presenceService, Self: stores.Self, Growth: growthDecisionStore(stores.Self), Actions: stores.Actions,
+		Attention: stores.Attention, Dispatcher: dispatcher, Contexts: stores.Contexts,
+		Injections: stores.Injections, FactGuard: factGuard,
+		Audit: stores.Audit, Metrics: metrics, Now: now,
+		OnAcked: func(ctx context.Context, act action.Action) error {
+			return recordActionEvent(ctx, ingestor, cfg.Identity.SelfID, cfg.Identity.SelfName, act, now().UTC())
+		},
+	})
+	if err != nil {
+		_ = closer()
+		return nil, err
+	}
+	opRef.Store(operatorService)
+	toolPolicy := policy.DefaultToolPolicy()
+	for _, name := range cfg.Policy.ToolWhitelist {
+		toolPolicy.Whitelist[strings.TrimSpace(name)] = true
+	}
+	tools := operator.NewToolGateway(toolPolicy, stores.Operator, stores.Audit, now)
+	channelRT := newChannelRuntime(channels)
+	runtimeCtrl := &lateRuntimeControls{}
+	var webServer *webv2.Server
+	if cfg.Web.Enabled {
+		webServer, err = webv2.New(webv2.Deps{
+			Addr: cfg.Web.Addr, Token: cfg.OperatorToken(), Operator: operatorService,
+			DryRun: cfg.Action.DryRun,
+			Events: stores.Events, Scenes: stores.Scenes, Contexts: stores.Contexts,
+			Actions: stores.Actions, Attention: stores.Attention,
+			Self: stores.Self, Memory: stores.Memory, Viewer: stores.Viewer,
+			Knowledge: knowledgeManager, KnowledgeLive: knowledgeLive,
+			Approvals: stores.Operator, Audit: stores.Audit, Usage: stores.Usage,
+			Billing: pricingCatalogFromConfig(cfg.Billing),
+			Metrics: metrics, Accounts: channelAccounts{channels: channels, runtime: channelRT, modes: channelModes, operator: operatorService, cfg: cfg},
+			ChannelControl:    runtimeCtrl,
+			Continuity:        stores.Continuity,
+			ContinuityControl: runtimeCtrl,
+			Ready:             ready, Now: now, StartedAt: now().UTC(),
+			WatchStatus:       func() any { return watchState.snapshot() },
+			WatchControl:      runtimeCtrl,
+			Shutdown:          runtimeCtrl,
+			LiveDirectOnly:    cfg.Attention.LiveDirectOnly,
+			LiveRoomProactive: runtimeCtrl,
+		})
+		if err != nil {
+			_ = closer()
+			return nil, err
+		}
+	}
+	a := &App{
+		Stores: stores, Persona: pack, State: stateService, Presence: presenceService,
+		Room: manager, Workers: pool, Dispatcher: dispatcher, Sender: sender, Reasoner: model,
+		Operator: operatorService, Tools: tools, FactGuard: factGuard, Metrics: metrics, Usage: usageRecorder,
+		Config: cfg, Web: webServer, Ready: ready, Now: now, Channels: channels,
+		Embedder: embedder, LLMEnabled: cfg.LLM.Enabled,
+		ToolLoop:       toolLoop,
+		WatchSource:    watchSource,
+		watch:          watchState,
+		channelRuntime: channelRT,
+		channelModes:   channelModes,
+		instanceID:     id.New("inst"),
+		warmDone:       make(chan struct{}),
+		startedDone:    make(chan struct{}),
+		closers:        []func() error{closer},
+	}
+	appRef.Store(a)
+	runtimeCtrl.set(a)
+	if err := a.initJobs(); err != nil {
+		_ = closer()
+		return nil, err
+	}
+	cleanupChannels = false
+	return a, nil
+}
+
+func growthDecisionStore(repo self.Repository) self.GrowthDecisionStore {
+	store, _ := repo.(self.GrowthDecisionStore)
+	return store
+}
+
+type lateRuntimeControls struct {
+	mu  sync.RWMutex
+	app *App
+}
+
+func (l *lateRuntimeControls) set(a *App) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.app = a
+}
+
+func (l *lateRuntimeControls) StartWatch(ctx context.Context, actor, reason string) (any, error) {
+	l.mu.RLock()
+	a := l.app
+	l.mu.RUnlock()
+	if a == nil {
+		return nil, errors.New("运行实例尚未初始化")
+	}
+	return a.StartWatch(ctx, actor, reason)
+}
+
+func (l *lateRuntimeControls) StopWatch(ctx context.Context, actor, reason string) (any, error) {
+	l.mu.RLock()
+	a := l.app
+	l.mu.RUnlock()
+	if a == nil {
+		return nil, errors.New("运行实例尚未初始化")
+	}
+	return a.StopWatch(ctx, actor, reason)
+}
+
+func (l *lateRuntimeControls) RequestShutdown(ctx context.Context, actor, reason string) error {
+	l.mu.RLock()
+	a := l.app
+	l.mu.RUnlock()
+	if a == nil {
+		return errors.New("运行实例尚未初始化")
+	}
+	return a.RequestShutdown(ctx, actor, reason)
+}
+
+func (l *lateRuntimeControls) SetChannelMode(ctx context.Context, ch event.Channel, mode channel.RunMode, actor, reason string) (webv2.Account, error) {
+	l.mu.RLock()
+	a := l.app
+	l.mu.RUnlock()
+	if a == nil {
+		return webv2.Account{}, errors.New("运行实例尚未初始化")
+	}
+	return a.SetChannelMode(ctx, ch, mode, actor, reason)
+}
+
+func (l *lateRuntimeControls) LiveRoomProactive() bool {
+	l.mu.RLock()
+	a := l.app
+	l.mu.RUnlock()
+	if a == nil {
+		return false
+	}
+	return a.LiveRoomProactive()
+}
+
+func (l *lateRuntimeControls) SetLiveRoomProactive(ctx context.Context, enabled bool, actor, reason string) (bool, error) {
+	l.mu.RLock()
+	a := l.app
+	l.mu.RUnlock()
+	if a == nil {
+		return false, errors.New("运行实例尚未初始化")
+	}
+	return a.SetLiveRoomProactive(ctx, enabled, actor, reason)
+}
+
+func (l *lateRuntimeControls) ResolveInboundReply(ctx context.Context, eventID string, decision channel.InboundResolveDecision, actor, reason string) (channel.InboundReplyRecord, error) {
+	l.mu.RLock()
+	a := l.app
+	l.mu.RUnlock()
+	if a == nil {
+		return channel.InboundReplyRecord{}, errors.New("运行实例尚未初始化")
+	}
+	return a.ResolveInboundReply(ctx, eventID, decision, actor, reason)
+}
+
+func buildChannels(cfg configv2.Config, continuity channel.ContinuityStore, onSelfOutbounds func(context.Context, string, []collectordm.OutboundObservation)) ([]channel.Channel, error) {
+	var out []channel.Channel
+	if cfg.Channels.Live.Enabled {
+		ch, err := bilibili.NewLive(bilibili.LiveOptions{
+			RoomID: cfg.Channels.Live.RoomID, SelfID: cfg.Channels.Live.SelfID,
+			SelfName:  cfg.Identity.SelfName,
+			CookieEnv: cfg.Channels.Live.CookieEnv, CookieFileEnv: cfg.Channels.Live.CookieFileEnv,
+			NodePath: cfg.Channels.Live.NodePath, AwaitScript: cfg.Channels.Live.ScriptPath,
+			SendScript: cfg.Channels.Live.SendScriptPath,
+		}, zap.NewNop())
+		if err != nil {
+			return nil, fmt.Errorf("装配直播通道：%w", err)
+		}
+		out = append(out, ch)
+	}
+	if cfg.Channels.Comment.Enabled {
+		ch, err := bilibili.NewComment(bilibili.CommentOptions{
+			SelfID: cfg.Channels.Comment.SelfID, SelfName: cfg.Identity.SelfName,
+			CookieEnv:     cfg.Channels.Comment.CookieEnv,
+			CookieFileEnv: cfg.Channels.Comment.CookieFileEnv,
+			Interval:      time.Duration(cfg.Channels.Comment.IntervalSeconds) * time.Second,
+			CursorPath:    cfg.Channels.Comment.CursorPath, APIRoot: cfg.Channels.Comment.APIRoot,
+			Continuity: continuity,
+		}, zap.NewNop())
+		if err != nil {
+			closeChannels(out)
+			return nil, fmt.Errorf("装配评论通道：%w", err)
+		}
+		out = append(out, ch)
+	}
+	if cfg.Channels.DM.Enabled {
+		ch, err := bilibili.NewDM(bilibili.DMOptions{
+			SelfID: cfg.Channels.DM.SelfID, CookieEnv: cfg.Channels.DM.CookieEnv,
+			CookieFileEnv:   cfg.Channels.DM.CookieFileEnv,
+			Interval:        time.Duration(cfg.Channels.DM.IntervalSeconds) * time.Second,
+			CursorPath:      cfg.Channels.DM.CursorPath,
+			Continuity:      continuity,
+			OnSelfOutbounds: onSelfOutbounds,
+		}, zap.NewNop())
+		if err != nil {
+			closeChannels(out)
+			return nil, fmt.Errorf("装配私信通道：%w", err)
+		}
+		out = append(out, ch)
+	}
+	if cfg.Channels.QQ.Enabled {
+		ch, err := adapterqq.New(adapterqq.Options{
+			Endpoint: cfg.Channels.QQ.Endpoint, TokenEnv: cfg.Channels.QQ.TokenEnv,
+			WebhookAddr: cfg.Channels.QQ.WebhookAddr, SelfID: cfg.Channels.QQ.SelfID,
+			SelfName: cfg.Identity.SelfName,
+		})
+		if err != nil {
+			closeChannels(out)
+			return nil, fmt.Errorf("装配 QQ 通道：%w", err)
+		}
+		out = append(out, ch)
+	}
+	return out, nil
+}
+
+func closeChannels(channels []channel.Channel) {
+	for _, ch := range channels {
+		if ch != nil {
+			_ = ch.Close()
+		}
+	}
+}

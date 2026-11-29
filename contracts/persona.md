@@ -1,7 +1,8 @@
 # 契约 · Persona Pack（基线 P0-PACK-1）
 
 > 2026-10-31，Codex 技术裁决，主人授权确认基线并放行0.7b。
-> 仅定义P0静态人格数据与文件加载；与 brain.md 的 `ContextInput.Persona persona.Pack` 对齐。
+> 定义静态人格数据与文件加载；v2 由 `internal/core/persona` 加载，
+> 作为 ContextSnapshot 的 persona provider 输入。
 > 基线由包含本文件的Git提交定位；修改导出符号/错误/映射需先走契约变更流程。
 
 ## 1. Go 数据类型与API
@@ -82,7 +83,7 @@ SystemPrompt仅按以下方式连接三段，重复调用结果必须稳定：
 TrimSpace(Soul) + "\n\n" + TrimSpace(Rules) + "\n\n" + TrimSpace(Samples)
 ```
 
-不添加动态状态、口径、当前消息、时间、记忆或额外标题。ContextFor只返回选中的静态场景正文；Brain在0.6自行按brain契约组织user的context/event/instructions并做预算裁剪。
+不添加动态状态、口径、当前消息、时间、记忆或额外标题。ContextFor只返回选中的静态场景正文；ContextCompiler负责预算裁剪。
 
 P0-BRAIN-2-R1撤回澄清：ContextFor接口/返回正文和SystemPrompt精确拼接始终不变；活动Brain恢复008beb6，将选中的正文放在user.context的scene字段。曾将scene移入instructions的P0-BRAIN-2仅为已撤回实验，原源码与契约已归档；不增加加载器装配/身份/评分职责。
 

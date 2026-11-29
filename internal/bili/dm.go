@@ -36,6 +36,10 @@ type DMSession struct {
 	MsgSeqno string
 	// MaxSeqno 是会话内最大序列号；平台未返回时为空。
 	MaxSeqno string
+	// UnreadCount 是平台返回的会话未读数；nil 表示平台未提供该字段。
+	UnreadCount *int
+	// AckSeqno 是平台返回的已读确认序列号；空表示平台未提供。
+	AckSeqno string
 }
 
 // DMSessionPage 是一页会话列表。
@@ -64,9 +68,11 @@ func (c *Client) DMSessionsPage(ctx context.Context, size int, endTS int64) (DMS
 	endpoint := c.vc + "/session_svr/v1/session_svr/get_sessions?" + params.Encode()
 	var data struct {
 		SessionList []struct {
-			TalkerID json.RawMessage `json:"talker_id"`
-			MaxSeqno json.RawMessage `json:"max_seqno"`
-			LastMsg  struct {
+			TalkerID    json.RawMessage `json:"talker_id"`
+			MaxSeqno    json.RawMessage `json:"max_seqno"`
+			AckSeqno    json.RawMessage `json:"ack_seqno"`
+			UnreadCount *int            `json:"unread_count"`
+			LastMsg     struct {
 				MsgKey    json.RawMessage `json:"msg_key"`
 				MsgSeqno  json.RawMessage `json:"msg_seqno"`
 				MsgType   json.RawMessage `json:"msg_type"`
@@ -87,15 +93,22 @@ func (c *Client) DMSessionsPage(ctx context.Context, size int, endTS int64) (DMS
 		if lastText == "" && len(lastImages) > 0 {
 			lastText = "[图片]"
 		}
+		var unreadCopy *int
+		if s.UnreadCount != nil {
+			v := *s.UnreadCount
+			unreadCopy = &v
+		}
 		item := DMSession{
-			TalkerID:  rawJSONID(s.TalkerID),
-			MsgKey:    rawJSONID(s.LastMsg.MsgKey),
-			SenderUID: rawJSONID(s.LastMsg.SenderUID),
-			Content:   lastText,
-			Images:    lastImages,
-			Timestamp: s.LastMsg.Timestamp,
-			MsgSeqno:  rawJSONID(s.LastMsg.MsgSeqno),
-			MaxSeqno:  rawJSONID(s.MaxSeqno),
+			TalkerID:    rawJSONID(s.TalkerID),
+			MsgKey:      rawJSONID(s.LastMsg.MsgKey),
+			SenderUID:   rawJSONID(s.LastMsg.SenderUID),
+			Content:     lastText,
+			Images:      lastImages,
+			Timestamp:   s.LastMsg.Timestamp,
+			MsgSeqno:    rawJSONID(s.LastMsg.MsgSeqno),
+			MaxSeqno:    rawJSONID(s.MaxSeqno),
+			UnreadCount: unreadCopy,
+			AckSeqno:    rawJSONID(s.AckSeqno),
 		}
 		if item.TalkerID == "" || item.MsgKey == "" || item.Content == "" {
 			continue

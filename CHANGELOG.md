@@ -2,6 +2,36 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与语义化版本。
 
+## [2.0.0] - 2026-11-26
+
+### Changed
+- 全量重构为「事件 → 场景 → 注意力 → 统一上下文 → 动作账本 → 回执」认知脊柱。
+- 新 `cmd/fishd` 只依赖 `internal/app`；旧逐事件 scheduler/brain/context/presence 删除。
+- 场景、称呼、边界、承诺、关系、在场、自我叙事、记忆与动作全部结构化。
+- 新 PostgreSQL baseline；不迁移旧表，不做旧配置/旧 API 兼容。
+- 隐私过滤下移到 repository/SQL：DM 不进公开上下文。
+- 发送改为 proposal→policy→send→receipt；只有 verified receipt 才 acked。
+- 新增主人控制面：问答、注入离线原因、审批、暂停、解释。
+- 新增最小 Web 面板：“为什么这样回复”由 ContextManifest 回答。
+
+### Added
+- `ContextSnapshot` 固定 11 段与预算 manifest。
+- `MemoryBrief` 权威/scope/provenance、pgvector 混合检索、MMR、遗忘。
+- `presence_interval`、`self_state`、`self_narrative`、关系/承诺/边界一等对象。
+- 事实检测 supported/contradicted/unknown。
+- B站 live/comment/DM、QQ OneBot 新 Channel 适配。
+- ToolGateway：风险等级、审批、白名单、幂等、审计。
+- 场景回放、600/min、向量故障、重启不重发、工具审批等验收测试。
+
+### Removed
+- 旧 scheduler、brain、reasoning、presence、proactive、viewer、store、database、
+  旧 conversation window、旧 9 页面板、旧 config、旧 migrations 与旧入口。
+- 旧协作过程文件、临时产物和根目录测试垃圾。
+
+---
+
+## 历史版本（旧架构，仅作记录）
+
 ## [Unreleased]
 
 ### Added

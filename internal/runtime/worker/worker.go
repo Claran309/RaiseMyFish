@@ -1,0 +1,707 @@
+// Package worker 按回复机会并发生成，提交动作账本；同用户串行、跨用户并行。
+package worker
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"RaiseMyFish/internal/core/action"
+	"RaiseMyFish/internal/core/attention"
+	corecontext "RaiseMyFish/internal/core/context"
+	"RaiseMyFish/internal/core/event"
+	"RaiseMyFish/internal/core/perception"
+	"RaiseMyFish/internal/core/persona"
+	"RaiseMyFish/internal/core/reasoner"
+	"RaiseMyFish/internal/core/scene"
+	"RaiseMyFish/internal/obs"
+	"RaiseMyFish/internal/runtime/toolruntime"
+	"go.uber.org/zap"
+)
+
+// Deps 是 worker pool 依赖。
+type Deps struct {
+	Persona             persona.Pack
+	Compiler            *corecontext.Compiler
+	Contexts            corecontext.Store
+	Events              event.Log
+	Perception          perception.Store
+	Attention           attention.Store
+	Dispatcher          *action.Dispatcher
+	Ingest              event.Ingestor
+	Reasoner            reasoner.Reasoner
+	SelfID              string
+	SelfName            string
+	Workers             int
+	Queue               int
+	MaxLiveRunes        int
+	MaxDeepRunes        int
+	MaxReplyTokens      int
+	LockIdleTTL         time.Duration
+	MaxAttempts         int
+	RetryBase           time.Duration
+	Metrics             *obs.Metrics
+	Usage               *obs.UsageRecorder
+	DefaultModel        string
+	ProviderScope       string
+	Logger              *zap.Logger
+	Now                 func() time.Time
+	ToolLoop            *toolruntime.Loop
+	AllowReply          func() bool
+	CheckChannelReply   func(ctx context.Context, op attention.Opportunity, source *event.Event, now time.Time) (bool, string)
+	CheckLiveProactive  func(op attention.Opportunity) (bool, string)
+	ClaimInboundReply   func(ctx context.Context, eventID string, now time.Time) (bool, error)
+	ReleaseInboundReply func(ctx context.Context, eventID, nextStatus, reasonCode, reasonDetail string, now time.Time)
+	OnInboundReplied    func(ctx context.Context, eventID, actionID string, now time.Time)
+	OnInboundUnknown    func(ctx context.Context, eventID, actionID, reasonDetail string, now time.Time)
+}
+
+// ErrBusy 表示有界生成队列已满，机会应留待下一 tick。
+var ErrBusy = errors.New("生成队列已满")
+
+// Pool 是生成 worker 池。
+type Pool struct {
+	deps      Deps
+	jobs      chan job
+	mu        sync.Mutex
+	locks     map[string]*userLock
+	lockTTL   time.Duration
+	inflight  atomic.Int64
+	pending   atomic.Int64
+	closed    chan struct{}
+	closeOnce sync.Once
+	wg        sync.WaitGroup
+}
+
+type job struct {
+	opportunity attention.Opportunity
+	scene       scene.Scene
+	barrier     chan error
+	submittedAt time.Time
+}
+
+type userLock struct {
+	mu        sync.Mutex
+	refs      int
+	idleSince time.Time
+}
+
+// New 构造并启动 worker pool。
+func New(ctx context.Context, deps Deps) (*Pool, error) {
+	if deps.Compiler == nil || deps.Contexts == nil || deps.Events == nil || deps.Attention == nil ||
+		deps.Dispatcher == nil || deps.Ingest == nil || deps.Reasoner == nil {
+		return nil, errors.New("worker 依赖不完整")
+	}
+	if deps.Workers <= 0 {
+		deps.Workers = 4
+	}
+	if deps.Queue <= 0 {
+		deps.Queue = 256
+	}
+	if deps.MaxLiveRunes <= 0 {
+		deps.MaxLiveRunes = 40
+	}
+	if deps.MaxDeepRunes <= 0 {
+		deps.MaxDeepRunes = 500
+	}
+	if deps.MaxReplyTokens <= 0 {
+		deps.MaxReplyTokens = 300
+	}
+	if deps.Metrics == nil {
+		deps.Metrics = obs.NewMetrics(0)
+	}
+	if deps.Logger == nil {
+		deps.Logger = zap.NewNop()
+	}
+	if deps.Now == nil {
+		deps.Now = time.Now
+	}
+	if deps.LockIdleTTL <= 0 {
+		deps.LockIdleTTL = 15 * time.Minute
+	}
+	if deps.MaxAttempts <= 0 {
+		deps.MaxAttempts = 6
+	}
+	if deps.RetryBase <= 0 {
+		deps.RetryBase = 2 * time.Second
+	}
+	p := &Pool{
+		deps: deps, jobs: make(chan job, deps.Queue), locks: map[string]*userLock{},
+		lockTTL: deps.LockIdleTTL, closed: make(chan struct{}),
+	}
+	for i := 0; i < deps.Workers; i++ {
+		p.wg.Add(1)
+		go p.run(ctx)
+	}
+	p.wg.Add(1)
+	go p.janitor(ctx)
+	return p, nil
+}
+
+// Submit 提交一个机会；队列满时明确返回 ErrBusy。
+func (p *Pool) Submit(ctx context.Context, op attention.Opportunity, sc scene.Scene) error {
+	if ctx == nil {
+		return errors.New("ctx 不能为 nil")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case <-p.closed:
+		return errors.New("worker pool 已关闭")
+	default:
+	}
+	p.pending.Add(1)
+	select {
+	case p.jobs <- job{opportunity: op, scene: sc, submittedAt: p.deps.Now()}:
+		p.deps.Metrics.SetQueueDepth(len(p.jobs))
+		return nil
+	default:
+		p.pending.Add(-1)
+		return ErrBusy
+	}
+}
+
+// Wait 等待此前提交的任务全部处理完；用于测试与优雅退出。
+func (p *Pool) Wait(ctx context.Context) error {
+	ticker := time.NewTicker(2 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if p.pending.Load() == 0 {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-p.closed:
+			return errors.New("worker pool 已关闭")
+		case <-ticker.C:
+		}
+	}
+}
+
+// Close 停止接收新任务并等待 worker 退出。
+func (p *Pool) Close() {
+	p.closeOnce.Do(func() {
+		close(p.closed)
+		p.wg.Wait()
+	})
+}
+
+// Inflight 返回正在生成的任务数。
+func (p *Pool) Inflight() int64 { return p.inflight.Load() }
+
+// QueueDepth 返回队列深度。
+func (p *Pool) QueueDepth() int { return len(p.jobs) }
+
+func (p *Pool) run(ctx context.Context) {
+	defer p.wg.Done()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-p.closed:
+			return
+		case j := <-p.jobs:
+			if j.barrier != nil {
+				j.barrier <- nil
+				continue
+			}
+			p.processSafely(ctx, j)
+			p.deps.Metrics.SetQueueDepth(len(p.jobs))
+		}
+	}
+}
+
+func (p *Pool) processSafely(ctx context.Context, j job) {
+	defer p.pending.Add(-1)
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			p.deps.Metrics.IncFailed()
+			p.retry(context.WithoutCancel(ctx), j.opportunity, "panic", time.Time{})
+			p.deps.Logger.Error("生成任务 panic，已隔离", zap.String("opportunity_id", j.opportunity.ID))
+		}
+	}()
+	p.process(ctx, j)
+}
+
+func (p *Pool) process(ctx context.Context, j job) {
+	p.inflight.Add(1)
+	defer p.inflight.Add(-1)
+	defer func() {
+		if !j.submittedAt.IsZero() {
+			if elapsed := p.deps.Now().Sub(j.submittedAt); elapsed >= 0 {
+				p.deps.Metrics.Observe("reply_end_to_end", elapsed)
+			}
+		}
+	}()
+	key := j.opportunity.AddresseeID
+	if key == "" {
+		key = j.opportunity.ThreadID
+	}
+	lock := p.acquireUserLock(key)
+	lock.mu.Lock()
+	defer func() {
+		lock.mu.Unlock()
+		p.releaseUserLock(lock)
+	}()
+
+	start := p.deps.Now().UTC()
+	expiration := ""
+	var boundSource *event.Event
+	if len(j.opportunity.EventIDs) > 0 && p.deps.Events != nil {
+		boundID := j.opportunity.EventIDs[len(j.opportunity.EventIDs)-1]
+		source, err := p.deps.Events.Get(ctx, boundID)
+		if err == nil {
+			boundSource = &source
+		} else if !errors.Is(err, event.ErrNotFound) && j.opportunity.Channel == event.ChannelDM {
+			p.fail(ctx, j, "dm_source_lookup_failed", true, time.Time{})
+			return
+		}
+	}
+	if p.deps.AllowReply != nil && !p.deps.AllowReply() {
+		expiration = "global_paused_before_context"
+	} else if j.opportunity.Kind == attention.KindLiveRoom && p.deps.CheckLiveProactive != nil {
+		if ok, reason := p.deps.CheckLiveProactive(j.opportunity); !ok {
+			expiration = reason
+			if expiration == "" {
+				expiration = "live_room_proactive_disabled"
+			}
+		}
+	}
+	if expiration == "" && p.deps.CheckChannelReply != nil {
+		if ok, reason := p.deps.CheckChannelReply(ctx, j.opportunity, boundSource, start); !ok {
+			expiration = reason
+			if expiration == "" {
+				expiration = "channel_mode_blocked"
+			}
+		}
+	}
+	isOfflineResumedDM := false
+	if j.opportunity.Channel == event.ChannelDM && boundSource != nil {
+		if prov, ok := event.ParseDMProvenance(*boundSource); ok && prov.OfflineResumed == "true" && prov.RemoteReplied == "false" {
+			isOfflineResumedDM = true
+		}
+	}
+	if expiration != "" {
+		// 已由全局暂停或通道模式门禁拦截
+	} else if j.opportunity.ExpiredAt(start) {
+		expiration = attention.ExpiredBeforeContext
+	} else if !isOfflineResumedDM && j.opportunity.StaleDMAt(start) {
+		expiration = attention.StaleDMBeforeContext
+	} else if j.opportunity.Channel == event.ChannelDM {
+		if len(j.opportunity.EventIDs) == 0 {
+			expiration = "dm_ineligible_before_context:dm_missing_reply_to"
+		} else if boundSource == nil {
+			expiration = "dm_ineligible_before_context:dm_source_unavailable"
+		} else if ok, reason := event.CheckDMReplyEligibility(*boundSource, start, attention.DMReplyWindow); !ok {
+			if reason == "stale_dm" {
+				expiration = attention.StaleDMBeforeContext
+			} else {
+				expiration = "dm_ineligible_before_context:" + reason
+			}
+		}
+	}
+	if expiration != "" {
+		if err := p.deps.Attention.MarkOpportunity(ctx, j.opportunity.ID, attention.StatusExpired, expiration); err != nil {
+			p.deps.Logger.Error("保存机会过期状态失败", zap.String("opportunity_id", j.opportunity.ID), zap.Error(err))
+			p.retry(ctx, j.opportunity, "opportunity_expire_failed", time.Time{})
+		}
+		return
+	}
+	// 多端共享同一处理账本时，生成前原子抢占入站租约，防止两端为同一条私信或评论同时生成或发送。
+	claimedEventID := ""
+	claimSettled := false
+	if boundSource != nil && (j.opportunity.Channel == event.ChannelDM || j.opportunity.Channel == event.ChannelComment) && p.deps.ClaimInboundReply != nil {
+		claimed, err := p.deps.ClaimInboundReply(ctx, boundSource.ID, start)
+		if err != nil {
+			p.fail(ctx, j, "inbound_claim_failed", true, time.Time{})
+			return
+		}
+		if !claimed {
+			_ = p.deps.Attention.MarkOpportunity(ctx, j.opportunity.ID, attention.StatusCompleted, "inbound_already_claimed_or_handled")
+			return
+		}
+		claimedEventID = boundSource.ID
+		defer func() {
+			if claimedEventID != "" && !claimSettled && p.deps.ReleaseInboundReply != nil {
+				p.deps.ReleaseInboundReply(context.WithoutCancel(ctx), claimedEventID, "pending_reply", "", "", p.deps.Now().UTC())
+			}
+		}()
+	}
+	_ = p.deps.Attention.MarkOpportunity(ctx, j.opportunity.ID, attention.StatusClaimed)
+	snapshotID := "ctx-" + j.opportunity.ID
+	sc := j.scene
+	audience := event.Audience{
+		Channel: j.opportunity.Channel, ThreadID: j.opportunity.ThreadID,
+		ActorID: j.opportunity.AddresseeID, Private: j.opportunity.Channel == event.ChannelDM || sc.Kind == scene.KindDM,
+	}
+	req := corecontext.Request{
+		SnapshotID: snapshotID, ThreadID: j.opportunity.ThreadID, EventSeq: sc.LastSeq,
+		Scene: sc, Audience: audience, SelfID: p.deps.SelfID, SelfNames: []string{p.deps.SelfName},
+		Opportunity: &corecontext.Opportunity{
+			ID: j.opportunity.ID, AddresseeID: j.opportunity.AddresseeID,
+			AddresseeName: j.opportunity.AddresseeName, Topic: j.opportunity.Topic,
+			EventIDs: j.opportunity.EventIDs, Salience: j.opportunity.Salience,
+			Mode: j.opportunity.Mode, Reason: j.opportunity.Reason, Deadline: j.opportunity.Deadline,
+			MergeReason: j.opportunity.MergeReason, Triggers: triggerProjection(j.opportunity.Triggers),
+		},
+		Now: start,
+	}
+	compileCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	if j.opportunity.Kind == attention.KindLiveRoom {
+		var evidence []perception.Observation
+		var err error
+		if p.deps.Perception != nil && j.opportunity.ObservationID != "" {
+			evidence, err = p.deps.Perception.PublicVisualObservations(compileCtx, perception.VisualQuery{
+				ThreadID: j.opportunity.ThreadID, ID: j.opportunity.ObservationID, Limit: 1,
+				Since: j.opportunity.CreatedAt.Add(-attention.LiveEvidenceWindow), Until: j.opportunity.CreatedAt,
+			})
+		}
+		if err != nil || len(evidence) == 0 {
+			cancel()
+			p.fail(ctx, j, "visual_evidence_unavailable", true, time.Time{})
+			return
+		}
+		req.Perception = evidence
+	}
+	snapshot, err := p.deps.Compiler.Compile(compileCtx, req)
+	cancel()
+	p.deps.Metrics.Observe("context_compile", p.deps.Now().UTC().Sub(start))
+	if err != nil {
+		p.fail(ctx, j, "context_failed", true, time.Time{})
+		p.deps.Logger.Error("上下文编译失败", zap.String("action", "context_failed"), zap.String("thread_id", j.opportunity.ThreadID))
+		return
+	}
+	if j.opportunity.Kind == attention.KindLiveRoom &&
+		(len(snapshot.Perception) != 1 || snapshot.Perception[0].ID != j.opportunity.ObservationID) {
+		p.fail(ctx, j, "visual_evidence_not_compiled", true, time.Time{})
+		return
+	}
+	if err := p.deps.Contexts.SaveSnapshot(ctx, snapshot); err != nil {
+		p.fail(ctx, j, "snapshot_save_failed", true, time.Time{})
+		return
+	}
+	var evidence []corecontext.ToolEvidence
+	text := ""
+	if p.useTools(j.opportunity) && p.deps.ToolLoop != nil {
+		toolStart := p.deps.Now().UTC()
+		toolResult := p.deps.ToolLoop.Run(ctx, toolruntime.Request{
+			System: p.deps.Persona.SystemPrompt(), Context: snapshot.Rendered,
+			Question: triggerText(j.opportunity), TraceID: j.opportunity.ID, ContextID: snapshot.ID,
+			Scope: toolruntime.Scope{
+				ContextRequest: req, ThreadID: j.opportunity.ThreadID,
+				ActorID: j.opportunity.AddresseeID, SelfID: p.deps.SelfID, Topic: j.opportunity.Topic,
+			},
+		})
+		p.deps.Metrics.Observe("tool_loop", p.deps.Now().UTC().Sub(toolStart))
+		if !p.deps.ToolLoop.HasUsageCallback() {
+			p.recordToolSteps(ctx, toolResult.StepUsages)
+		}
+		if j.opportunity.Channel != event.ChannelLive || !toolResult.TextTruncated {
+			text = toolResult.Text
+		}
+		evidence = toolEvidence(toolResult.Evidence)
+		if len(evidence) > 0 {
+			finalReq := req
+			finalReq.SnapshotID = snapshotID + "-final"
+			finalReq.ToolEvidence = evidence
+			finalCtx, finalCancel := context.WithTimeout(ctx, 10*time.Second)
+			finalSnapshot, compileErr := p.deps.Compiler.Compile(finalCtx, finalReq)
+			finalCancel()
+			if compileErr == nil {
+				if saveErr := p.deps.Contexts.SaveSnapshot(ctx, finalSnapshot); saveErr == nil {
+					snapshot = finalSnapshot
+				} else {
+					p.deps.Logger.Warn("最终工具上下文快照保存失败",
+						zap.String("opportunity_id", j.opportunity.ID), zap.Error(saveErr))
+				}
+			} else {
+				p.deps.Logger.Warn("最终工具上下文编译失败",
+					zap.String("opportunity_id", j.opportunity.ID), zap.Error(compileErr))
+			}
+		}
+	}
+	if strings.TrimSpace(text) == "" {
+		userPrompt := buildUserPrompt(snapshot.Rendered, j.opportunity)
+		maxTokens := p.deps.MaxReplyTokens
+		generateStart := p.deps.Now().UTC()
+		generateCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+		resp, err := p.deps.Reasoner.Generate(generateCtx, reasoner.Request{
+			System: p.deps.Persona.SystemPrompt(), User: userPrompt, Purpose: "reply",
+			TraceID: j.opportunity.ID, ContextID: snapshot.ID, MaxTokens: maxTokens, Temperature: 0.8,
+		})
+		cancel()
+		nowAfter := p.deps.Now().UTC()
+		p.deps.Metrics.Observe("generate", nowAfter.Sub(start))
+		p.recordReasonerUsage(ctx, "reply", j.opportunity.ID, snapshot.ID, resp, err, nowAfter.Sub(generateStart))
+		if err != nil {
+			code, retryable := classifyReasonerFailure(err)
+			p.fail(ctx, j, code, retryable, time.Time{})
+			p.deps.Logger.Error("模型生成失败", zap.String("action", "generate_failed"), zap.String("opportunity_id", j.opportunity.ID))
+			return
+		}
+		if j.opportunity.Channel == event.ChannelLive && reasoner.OutputTruncated(resp.FinishReason, resp.EffectiveUsage(), maxTokens) {
+			p.fail(ctx, j, "live_reply_truncated", j.opportunity.Attempts == 0, time.Time{})
+			return
+		}
+		text = resp.Text
+	}
+	if j.opportunity.Channel == event.ChannelLive {
+		text = fitLiveReply(text, p.deps.MaxLiveRunes)
+	} else {
+		text = sanitizeReply(text, p.deps.MaxDeepRunes)
+	}
+	if text == "" {
+		p.fail(ctx, j, "empty_reply", true, time.Time{})
+		return
+	}
+	roomReply := j.opportunity.Kind == attention.KindLiveRoom
+	if roomReply && p.deps.CheckLiveProactive != nil {
+		if ok, reason := p.deps.CheckLiveProactive(j.opportunity); !ok {
+			if reason == "" {
+				reason = "live_room_proactive_disabled"
+			}
+			if err := p.deps.Attention.MarkOpportunity(ctx, j.opportunity.ID, attention.StatusExpired, reason); err != nil {
+				p.deps.Logger.Error("保存主动接话关闭过期状态失败", zap.String("opportunity_id", j.opportunity.ID), zap.Error(err))
+			}
+			return
+		}
+	}
+	text = p.reflectReply(ctx, snapshot, j.opportunity, text, len(evidence) > 0 || (!roomReply && len(j.opportunity.EventIDs) > 1))
+	replyTo := ""
+	actionKey := "reply:" + j.opportunity.ThreadID + ":" + strings.Join(j.opportunity.EventIDs, ",")
+	var metadata json.RawMessage
+	if roomReply {
+		actionKey = "reply:" + j.opportunity.ID
+		var err error
+		metadata, err = json.Marshal(action.LiveRoomReplyMetadata{OpportunityCreatedAt: j.opportunity.CreatedAt})
+		if err != nil {
+			p.fail(ctx, j, "live_room_proactive_metadata_invalid", false, time.Time{})
+			return
+		}
+	} else if len(j.opportunity.EventIDs) > 0 {
+		replyTo = j.opportunity.EventIDs[len(j.opportunity.EventIDs)-1]
+	}
+	if replyTo != "" {
+		if source, err := p.deps.Events.Get(ctx, replyTo); err == nil {
+			if len(source.Payload) > 0 {
+				metadata = append(json.RawMessage(nil), source.Payload...)
+			}
+			if j.opportunity.Channel == event.ChannelDM {
+				if dmKey, ok := event.DMReplyIdempotencyKey(source); ok {
+					actionKey = dmKey
+				}
+			} else if j.opportunity.Channel == event.ChannelComment {
+				if commentKey, ok := event.CommentReplyIdempotencyKey(source, p.deps.SelfID); ok {
+					actionKey = commentKey
+				}
+			}
+		}
+	}
+	proposal := action.Proposal{
+		IdempotencyKey: actionKey,
+		ThreadID:       j.opportunity.ThreadID,
+		Channel:        j.opportunity.Channel, OpportunityID: j.opportunity.ID, ActorID: p.deps.SelfID,
+		AddresseeID: j.opportunity.AddresseeID, ReplyToEventID: replyTo, Text: text,
+		Mode: j.opportunity.Mode, ContextSnapshotID: snapshot.ID,
+		EvidenceEventIDs: append([]string(nil), j.opportunity.EventIDs...), Metadata: metadata,
+	}
+	p.deps.Metrics.IncProposed()
+	act, err := p.deps.Dispatcher.Submit(ctx, proposal)
+	if err != nil {
+		p.fail(ctx, j, "action_failed", true, time.Time{})
+		p.deps.Logger.Error("动作提交失败", zap.String("action", "action_failed"), zap.String("opportunity_id", j.opportunity.ID))
+		return
+	}
+	switch act.Status {
+	case action.StatusAcked:
+		p.deps.Metrics.IncAcked()
+		if err := p.recordAcked(ctx, act); err != nil {
+			p.fail(ctx, j, "ack_record_failed", true, time.Time{})
+			return
+		}
+		if claimedEventID != "" && p.deps.OnInboundReplied != nil {
+			p.deps.OnInboundReplied(ctx, claimedEventID, act.ID, p.deps.Now().UTC())
+			claimSettled = true
+		}
+		_ = p.deps.Attention.MarkOpportunity(ctx, j.opportunity.ID, attention.StatusCompleted)
+	case action.StatusWaitingApproval:
+		p.deps.Metrics.IncApproval()
+		if claimedEventID != "" && p.deps.ReleaseInboundReply != nil {
+			p.deps.ReleaseInboundReply(ctx, claimedEventID, "pending_reply", "waiting_approval", "已生成草稿等待审批（action="+act.ID+"）", p.deps.Now().UTC())
+			claimSettled = true
+		}
+		_ = p.deps.Attention.MarkOpportunity(ctx, j.opportunity.ID, attention.StatusClaimed)
+	case action.StatusRetryWait:
+		next := time.Time{}
+		if act.NextRetryAt != nil {
+			next = *act.NextRetryAt
+		}
+		if claimedEventID != "" && p.deps.ReleaseInboundReply != nil {
+			p.deps.ReleaseInboundReply(ctx, claimedEventID, "pending_reply", safeFailureCode(act), "发送失败等待重试（"+safeFailureCode(act)+"）", p.deps.Now().UTC())
+			claimSettled = true
+		}
+		p.fail(ctx, j, safeFailureCode(act), true, next)
+	case action.StatusUnknown:
+		p.deps.Metrics.IncFailed()
+		if claimedEventID != "" && p.deps.OnInboundUnknown != nil {
+			p.deps.OnInboundUnknown(ctx, claimedEventID, act.ID, "发送结果未知，禁止自动重试，已转入待核对（action="+act.ID+"）", p.deps.Now().UTC())
+			claimSettled = true
+		}
+		_ = p.deps.Attention.MarkOpportunity(ctx, j.opportunity.ID, attention.StatusDead)
+		p.deps.Metrics.IncDead()
+		p.deps.Logger.Warn("发送结果未知，机会进入人工核验", zap.String("opportunity_id", j.opportunity.ID), zap.String("action_id", act.ID))
+	case action.StatusDead, action.StatusRejected:
+		p.deps.Metrics.IncFailed()
+		if claimedEventID != "" && p.deps.ReleaseInboundReply != nil {
+			code := safeFailureCode(act)
+			if code != "dm_already_replied" && code != "comment_already_replied" && code != "inbound_manual_replied" && code != "inbound_already_replied" {
+				p.deps.ReleaseInboundReply(ctx, claimedEventID, "needs_review", code, "动作终止未发出（"+code+"），留在面板待核对", p.deps.Now().UTC())
+			}
+			claimSettled = true
+		}
+		_ = p.deps.Attention.MarkOpportunity(ctx, j.opportunity.ID, attention.StatusDead)
+		p.deps.Metrics.IncDead()
+	}
+}
+
+func (p *Pool) fail(ctx context.Context, j job, code string, retryable bool, next time.Time) {
+	p.deps.Metrics.IncFailed()
+	if retryable {
+		p.retry(ctx, j.opportunity, code, next)
+	} else {
+		_ = p.deps.Attention.MarkOpportunity(ctx, j.opportunity.ID, attention.StatusDead)
+		p.deps.Metrics.IncDead()
+	}
+	p.deps.Logger.Warn("机会处理失败", zap.String("action", code), zap.String("opportunity_id", j.opportunity.ID))
+}
+
+func (p *Pool) retry(ctx context.Context, op attention.Opportunity, code string, next time.Time) {
+	if op.Attempts+1 >= p.deps.MaxAttempts {
+		_ = p.deps.Attention.MarkOpportunity(ctx, op.ID, attention.StatusDead)
+		p.deps.Metrics.IncDead()
+		return
+	}
+	if next.IsZero() {
+		next = p.deps.Now().UTC().Add(retryDelay(p.deps.RetryBase, op.Attempts+1))
+	}
+	_, _ = p.deps.Attention.RetryOpportunity(ctx, op.ID, code, next)
+	p.deps.Metrics.IncRetry()
+}
+
+func retryDelay(base time.Duration, attempt int) time.Duration {
+	if attempt < 1 {
+		attempt = 1
+	}
+	delay := base * time.Duration(1<<min(attempt-1, 6))
+	if delay > 5*time.Minute {
+		delay = 5 * time.Minute
+	}
+	return delay
+}
+
+func classifyReasonerFailure(err error) (string, bool) {
+	var modelErr *reasoner.Error
+	if errors.As(err, &modelErr) {
+		if modelErr.Retryable {
+			return "llm_retryable", true
+		}
+		return "llm_permanent", false
+	}
+	return "generate_failed", true
+}
+
+func safeFailureCode(act action.Action) string {
+	if code := strings.TrimSpace(act.LastError); code != "" {
+		return code
+	}
+	if code := strings.TrimSpace(act.FailureCode); code != "" {
+		return code
+	}
+	return "action_retry"
+}
+
+func (p *Pool) recordAcked(ctx context.Context, act action.Action) error {
+	payload, _ := json.Marshal(map[string]string{"action_id": act.ID})
+	e := event.Event{
+		DedupeKey: "action-acked:" + act.ID, Source: "action_ledger",
+		Channel: act.Channel, ThreadID: act.ThreadID, ActorID: p.deps.SelfID,
+		ActorName: p.deps.SelfName, AddresseeID: act.AddresseeID, ReplyTo: act.ReplyToEventID,
+		Kind: event.KindActionSent, Text: act.Text, Scope: act.EventScope(),
+		Payload: payload, OccurredAt: p.deps.Now().UTC(),
+	}
+	_, err := p.deps.Ingest.Ingest(ctx, e)
+	return err
+}
+
+func (p *Pool) acquireUserLock(key string) *userLock {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	lock := p.locks[key]
+	if lock == nil {
+		lock = &userLock{}
+		p.locks[key] = lock
+	}
+	lock.refs++
+	lock.idleSince = p.deps.Now().UTC()
+	return lock
+}
+
+func (p *Pool) releaseUserLock(lock *userLock) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if lock.refs > 0 {
+		lock.refs--
+	}
+	lock.idleSince = p.deps.Now().UTC()
+	p.sweepLocksLocked(lock.idleSince)
+}
+
+func (p *Pool) janitor(ctx context.Context) {
+	defer p.wg.Done()
+	interval := p.lockTTL / 2
+	if interval < 10*time.Millisecond {
+		interval = 10 * time.Millisecond
+	}
+	if interval > time.Minute {
+		interval = time.Minute
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-p.closed:
+			return
+		case <-ticker.C:
+			p.mu.Lock()
+			p.sweepLocksLocked(p.deps.Now().UTC())
+			p.mu.Unlock()
+		}
+	}
+}
+
+func (p *Pool) sweepLocksLocked(now time.Time) {
+	for key, lock := range p.locks {
+		if lock.refs != 0 {
+			continue
+		}
+		if now.Sub(lock.idleSince) < p.lockTTL {
+			continue
+		}
+		delete(p.locks, key)
+	}
+}
+
+// LockCount 返回当前驻留的用户锁数量，用于验证长期运行时有界。
+func (p *Pool) LockCount() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.locks)
+}
