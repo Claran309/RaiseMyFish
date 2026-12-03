@@ -428,8 +428,8 @@ func (s *Service) Status(ctx context.Context) (Status, error) {
 	if err != nil && !errors.Is(err, self.ErrNotFound) {
 		return Status{}, err
 	}
-	state, err := s.deps.Self.LoadState(ctx)
-	if err != nil && !errors.Is(err, self.ErrNotFound) {
+	state, err := self.ReadStateAt(ctx, s.deps.Self, s.deps.Now().UTC())
+	if err != nil {
 		return Status{}, err
 	}
 	var snapshot obs.Snapshot

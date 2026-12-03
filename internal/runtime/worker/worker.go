@@ -12,6 +12,7 @@ import (
 
 	"RaiseMyFish/internal/core/action"
 	"RaiseMyFish/internal/core/attention"
+	"RaiseMyFish/internal/core/channel"
 	corecontext "RaiseMyFish/internal/core/context"
 	"RaiseMyFish/internal/core/event"
 	"RaiseMyFish/internal/core/perception"
@@ -30,6 +31,7 @@ type Deps struct {
 	Contexts            corecontext.Store
 	Events              event.Log
 	Perception          perception.Store
+	MessageImages       MessageImageReader
 	Attention           attention.Store
 	Dispatcher          *action.Dispatcher
 	Ingest              event.Ingestor
@@ -319,7 +321,12 @@ func (p *Pool) process(ctx context.Context, j job) {
 	if boundSource != nil && (j.opportunity.Channel == event.ChannelDM || j.opportunity.Channel == event.ChannelComment) && p.deps.ClaimInboundReply != nil {
 		claimed, err := p.deps.ClaimInboundReply(ctx, boundSource.ID, start)
 		if err != nil {
-			p.fail(ctx, j, "inbound_claim_failed", true, time.Time{})
+			var busy *channel.InboundClaimBusy
+			if errors.As(err, &busy) {
+				p.retry(ctx, j.opportunity, "inbound_claim_busy", busy.RetryAt)
+			} else {
+				p.fail(ctx, j, "inbound_claim_failed", true, time.Time{})
+			}
 			return
 		}
 		if !claimed {
@@ -352,6 +359,7 @@ func (p *Pool) process(ctx context.Context, j job) {
 		},
 		Now: start,
 	}
+	req.MessageImages = p.describeBoundImages(ctx, boundSource, audience, j.opportunity.ID)
 	compileCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	if j.opportunity.Kind == attention.KindLiveRoom {
 		var evidence []perception.Observation
@@ -503,13 +511,17 @@ func (p *Pool) process(ctx context.Context, j job) {
 			}
 		}
 	}
+	evidenceEvents := j.opportunity.EventIDs
+	if len(evidenceEvents) > action.MaxEvidenceEvents {
+		evidenceEvents = evidenceEvents[len(evidenceEvents)-action.MaxEvidenceEvents:]
+	}
 	proposal := action.Proposal{
 		IdempotencyKey: actionKey,
 		ThreadID:       j.opportunity.ThreadID,
 		Channel:        j.opportunity.Channel, OpportunityID: j.opportunity.ID, ActorID: p.deps.SelfID,
 		AddresseeID: j.opportunity.AddresseeID, ReplyToEventID: replyTo, Text: text,
 		Mode: j.opportunity.Mode, ContextSnapshotID: snapshot.ID,
-		EvidenceEventIDs: append([]string(nil), j.opportunity.EventIDs...), Metadata: metadata,
+		EvidenceEventIDs: append([]string(nil), evidenceEvents...), Metadata: metadata,
 	}
 	p.deps.Metrics.IncProposed()
 	act, err := p.deps.Dispatcher.Submit(ctx, proposal)

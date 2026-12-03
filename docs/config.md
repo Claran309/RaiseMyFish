@@ -123,8 +123,11 @@ web_search_timeout_seconds = 10
 `degraded/unavailable`，不会让 App 启动失败。`asr_endpoint` 为空时允许视觉-only；
 `vision_enabled=false` 时允许音频-only；两者都不可用时文本/私信照常运行。
 `observation_ttl_seconds` 控制 Observation 进入普通上下文的最大年龄。
+运维面板的「看播」可以独立调整视觉与 ASR，选择保存在数据库中并在重启时恢复。
+启动配置仍决定某一路是否可用。运行时关闭会取消该路在途任务，重新开启后使用新采集的观察。
 默认 `asr_endpoint` 指向本机 `http://127.0.0.1:9000/v1/audio/transcriptions`；
 服务未启动时只会让音频模态进入 unavailable，视觉 Observation 与文本回复继续工作。
+启用文本模型和 `watch.vision_enabled` 后，B 站私信和自有作品评论的附图也使用此视觉模型。面板看播开关控制直播采集，暂停看播仍可读取本轮消息附图。每条回复最多读取四张图，获取或识别失败时在上下文标明未读到图。
 `tools.web_search_url` 为空时 `web_search` 明确返回“未配置”，不会联网。
 
 工具超时按工具配置：普通只读工具默认 6 秒；`watch_stream` / `transcribe_audio`

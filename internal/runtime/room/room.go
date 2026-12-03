@@ -337,6 +337,7 @@ func (m *Manager) Evaluate(ctx context.Context, now time.Time) (TickResult, erro
 		}
 	}()
 	var out TickResult
+	var stateChecked, liveOptionalPaused bool
 	for _, a := range actors {
 		select {
 		case <-ctx.Done():
@@ -377,6 +378,15 @@ func (m *Manager) Evaluate(ctx context.Context, now time.Time) (TickResult, erro
 			continue
 		}
 		proactiveOn, proactiveSince := m.LiveRoomProactiveState()
+		if sc.Channel == event.ChannelLive && !stateChecked && m.deps.State != nil {
+			stateChecked = true
+			state, err := m.deps.State.Load(ctx)
+			if err != nil {
+				m.deps.Logger.Warn("读取直播接话状态失败", zap.Error(err))
+			} else {
+				liveOptionalPaused = state.ProactiveRestReason() != ""
+			}
+		}
 		for _, op := range active {
 			for _, eventID := range op.EventIDs {
 				existing[eventID] = struct{}{}
@@ -407,6 +417,14 @@ func (m *Manager) Evaluate(ctx context.Context, now time.Time) (TickResult, erro
 				}
 				continue
 			}
+			if liveOptionalPaused && op.OptionalLive() {
+				if op.Status == attention.StatusOpen || op.Status == attention.StatusRetryWait {
+					if _, ok, err := m.deps.Attention.ClaimOpportunity(ctx, op.ID, now); err == nil && ok {
+						_ = m.deps.Attention.MarkOpportunity(ctx, op.ID, attention.StatusExpired, attention.LiveStateNeedsRest)
+					}
+				}
+				continue
+			}
 			if !autoReplySince.IsZero() && opportunityPredates(op, autoReplySince) {
 				if op.Status == attention.StatusOpen || op.Status == attention.StatusRetryWait {
 					if _, ok, err := m.deps.Attention.ClaimOpportunity(ctx, op.ID, now); err == nil && ok {
@@ -433,7 +451,7 @@ func (m *Manager) Evaluate(ctx context.Context, now time.Time) (TickResult, erro
 			}
 		}
 		overloaded := len(a.queue) >= m.deps.Options.OverloadQueue
-		proactiveRoom := sc.Channel == event.ChannelLive && proactiveOn
+		proactiveRoom := sc.Channel == event.ChannelLive && proactiveOn && !liveOptionalPaused
 		var visuals []perception.Observation
 		var recentRoomTopics map[string]struct{}
 		var recentRoomObs map[string]struct{}
@@ -453,6 +471,7 @@ func (m *Manager) Evaluate(ctx context.Context, now time.Time) (TickResult, erro
 			Scene: sc, Visuals: visuals, SelfID: m.deps.Options.SelfID, SelfNames: names(m.deps.Options.SelfName),
 			LiveDirectOnly:         m.deps.Options.LiveDirectOnly,
 			LiveRoomProactive:      proactiveRoom,
+			LiveOptionalPaused:     liveOptionalPaused,
 			AutoReplySince:         autoReplySince,
 			ProactiveSince:         proactiveSince,
 			RecentRoomTopics:       recentRoomTopics,

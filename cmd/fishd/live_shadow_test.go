@@ -219,6 +219,7 @@ func shadowConfig(root, dir, node, modelURL, panel string, fixture shadowFixture
 	cfg.Identity.SelfID, cfg.Identity.SelfName = fixture.SelfID, "鱼"
 	cfg.Persona.Dir = filepath.Join(root, "personas", "dafeiyu")
 	cfg.Runtime.AttentionTickMS, cfg.Runtime.ShutdownTimeoutSeconds = 80, 5
+	cfg.Attention.LiveRoomProactive = true
 	cfg.Worker.Count = 1
 	cfg.Action.DryRun, cfg.Action.AutoApproveLive = true, true
 	cfg.Watch.Enabled, cfg.Watch.AutoStart = false, false

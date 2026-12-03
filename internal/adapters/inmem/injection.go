@@ -19,6 +19,14 @@ func (s *InjectionStore) SaveInjection(ctx context.Context, inj corecontext.Temp
 	}
 	s.db.mu.Lock()
 	defer s.db.mu.Unlock()
+	if previous, exists := s.db.injections[inj.ID]; exists {
+		if previous.RevokedAt != nil || inj.UpdatedAt.Before(previous.UpdatedAt) {
+			return corecontext.ErrInjectionConflict
+		}
+		if version, ok := previous.ClosedVersion(inj.UpdatedAt, "edited"); ok {
+			s.db.injectionHistory = append(s.db.injectionHistory, version)
+		}
+	}
 	s.db.injections[inj.ID] = inj
 	return nil
 }
@@ -112,11 +120,53 @@ func (s *InjectionStore) RevokeInjection(ctx context.Context, id string, at time
 		return corecontext.TemporaryInjection{}, corecontext.ErrInjectionNotFound
 	}
 	if inj.RevokedAt == nil {
+		if version, exists := inj.ClosedVersion(at, "revoked"); exists {
+			s.db.injectionHistory = append(s.db.injectionHistory, version)
+		}
 		inj.RevokedAt = &at
+		inj.UpdatedAt = at
 	}
-	inj.UpdatedAt = at
 	s.db.injections[id] = inj
 	return inj, nil
+}
+
+// ListInjectionHistory 查询指定线程已结束的注入版本。
+func (s *InjectionStore) ListInjectionHistory(ctx context.Context, threadID string, now time.Time, limit int) ([]corecontext.InjectionVersion, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	threadID = strings.TrimSpace(threadID)
+	out := []corecontext.InjectionVersion{}
+	if threadID == "" {
+		return out, nil
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	if now.IsZero() {
+		now = s.db.currentTime()
+	}
+	s.db.mu.RLock()
+	defer s.db.mu.RUnlock()
+	for _, version := range s.db.injectionHistory {
+		if version.ThreadID == threadID && !version.EndedAt.After(now) {
+			out = append(out, version)
+		}
+	}
+	for _, inj := range s.db.injections {
+		if inj.ThreadID == threadID && inj.RevokedAt == nil && !inj.ExpiresAt.After(now) {
+			if version, ok := inj.ClosedVersion(inj.ExpiresAt, "expired"); ok {
+				out = append(out, version)
+			}
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].EndedAt.Equal(out[j].EndedAt) {
+			return out[i].InjectionID > out[j].InjectionID
+		}
+		return out[i].EndedAt.After(out[j].EndedAt)
+	})
+	return out[:min(len(out), limit)], nil
 }
 
 var _ corecontext.InjectionStore = (*InjectionStore)(nil)

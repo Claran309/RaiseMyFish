@@ -17,7 +17,7 @@ const (
 	PurposeReply Purpose = "reply"
 	// PurposeReact 是 ReAct 多步工具循环里的模型调用。
 	PurposeReact Purpose = "react"
-	// PurposeVision 是看直播的画面理解。
+	// PurposeVision 是看直播及消息附图的视觉理解。
 	PurposeVision Purpose = "vision"
 	// PurposeMemoryExtract 是记忆提炼。
 	PurposeMemoryExtract Purpose = "memory_extract"

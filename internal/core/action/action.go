@@ -65,6 +65,9 @@ type LiveRoomReplyMetadata struct {
 	OpportunityCreatedAt time.Time `json:"live_room_opportunity_created_at"`
 }
 
+// MaxEvidenceEvents 是单条动作可引用的最多证据数。
+const MaxEvidenceEvents = 32
+
 // Normalize 补齐 ID 并校验幂等键、正文与通道。
 func (p Proposal) Normalize() (Proposal, error) {
 	p.ID = strings.TrimSpace(p.ID)
@@ -93,7 +96,7 @@ func (p Proposal) Normalize() (Proposal, error) {
 	if p.Text == "" || !utf8.ValidString(p.Text) || utf8.RuneCountInString(p.Text) > 2000 {
 		return Proposal{}, errors.New("动作正文为空、非法或过长")
 	}
-	if len(p.EvidenceEventIDs) > 32 {
+	if len(p.EvidenceEventIDs) > MaxEvidenceEvents {
 		return Proposal{}, errors.New("动作证据事件过多")
 	}
 	p.EvidenceEventIDs = dedupe(p.EvidenceEventIDs)

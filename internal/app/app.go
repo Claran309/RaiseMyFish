@@ -129,11 +129,13 @@ func (a *App) Ingest(ctx context.Context, e event.Event) (event.AppendResult, er
 			return event.AppendResult{}, err
 		}
 		pendingRec.EventID = res.Event.ID
-		_, ledgerInserted, cerr := a.Stores.Continuity.UpsertInboundReply(ctx, *pendingRec)
+		record, ledgerInserted, cerr := a.Stores.Continuity.UpsertInboundReply(ctx, *pendingRec)
 		if cerr != nil {
 			return res, fmt.Errorf("登记入站回复处理账本失败：%w", cerr)
 		}
-		if res.Inserted || ledgerInserted {
+		// 若上一轮在记账后、投递场景前中断，同一采集批次重拉可再次交接。
+		// 场景 actor 用持久化 seq 去重。
+		if res.Inserted || ledgerInserted || record.Status == channel.InboundPendingReply {
 			if err := a.Room.DispatchPersisted(ctx, res.Event); err != nil {
 				return res, err
 			}
@@ -214,6 +216,15 @@ func (a *App) Run(ctx context.Context, tick time.Duration) error {
 		cancelRun()
 		a.background.Wait()
 	}()
+	repairCtx, cancelRepair := context.WithTimeout(runCtx, inboundRepairTimeout)
+	err := a.repairUntrackedInbound(repairCtx)
+	cancelRepair()
+	if err != nil {
+		if runCtx.Err() != nil {
+			return nil
+		}
+		return fmt.Errorf("补录漏记入站回复账本：%w", err)
+	}
 	if a.Room != nil {
 		warmTimeout := a.WarmTimeout
 		if warmTimeout <= 0 {
@@ -280,8 +291,13 @@ func (a *App) Run(ctx context.Context, tick time.Duration) error {
 				_ = a.Stores.Attention.MarkOpportunity(runCtx, act.OpportunityID, status)
 			}
 			if act.Status == action.StatusAcked {
+				if act.Channel == event.ChannelDM || act.Channel == event.ChannelComment {
+					a.markInboundRepliedForWorker(runCtx, act.ReplyToEventID, act.ID, a.Now().UTC())
+				}
 				_ = recordActionEvent(runCtx, a.Room, a.Config.Identity.SelfID,
 					a.Config.Identity.SelfName, act, a.Now().UTC())
+			} else if act.Status == action.StatusUnknown && (act.Channel == event.ChannelDM || act.Channel == event.ChannelComment) {
+				a.markInboundUnknownForWorker(runCtx, act.ReplyToEventID, act.ID, "重启恢复时无法确认平台投递结果。", a.Now().UTC())
 			}
 		}
 		a.sweepStaleDMApprovals(runCtx)

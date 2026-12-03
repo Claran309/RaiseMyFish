@@ -132,11 +132,75 @@
   }
 
   function modalityBadge(state) {
-    if (state === "available" || state === "running") return badge("正常", "ok");
+    if (state === "available") return badge("正常", "ok");
+    if (state === "running") return badge("处理中", "info");
     if (state === "pending" || state === "starting") return badge("等待中", "info");
     if (state === "disabled") return badge("未开启", "neutral");
     if (state === "unavailable" || state === "degraded") return badge("不可用/降级", "danger");
     return badge(state || "未知", "neutral");
+  }
+
+  // 概览与主人控制台共用开关。运行状态和下次启动沿用的选择分别展示。
+  function bindWatchModalities(root, reload) {
+    const views = Array.from(root.querySelectorAll("[data-watch-modality]"), (box) => {
+      const modality = box.dataset.watchModality;
+      const label = modality === "vision" ? "视觉" : "语音识别（ASR）";
+      box.innerHTML =
+        '<div class="kv-key">' + label + '</div><div class="row-between">' +
+        '<span data-state></span><button type="button" class="btn btn-sm" role="switch" aria-label="' +
+        label + '" aria-checked="false" disabled>加载中</button></div>' +
+        '<div class="muted" data-note></div><div class="muted mono" data-time></div>';
+      const view = { modality, label, prefix: modality === "vision" ? "vision" : "audio",
+        btn: box.querySelector("button"), state: box.querySelector("[data-state]"),
+        note: box.querySelector("[data-note]"), time: box.querySelector("[data-time]") };
+      view.btn.addEventListener("click", () => toggle(view));
+      return view;
+    });
+    let current = {};
+    let saving = false;
+
+    function render(data) {
+      current = data;
+      const watch = data.watch || {};
+      for (const view of views) {
+        const { btn, prefix } = view;
+        const enabled = watch[prefix + "_enabled"] === true;
+        const supported = data.watch_modality_control_available === true;
+        const canEnable = watch[prefix + "_can_enable"] === true;
+        btn.setAttribute("aria-checked", String(enabled));
+        btn.textContent = enabled ? "关闭" : "开启";
+        btn.disabled = saving || !supported || (!enabled && !canEnable);
+        const state = watch[prefix + "_state"];
+        view.state.innerHTML = enabled && watch.running === false && state !== "unavailable"
+          ? badge("等待看播启动", "neutral") : modalityBadge(state);
+        view.note.textContent = !supported ? "当前模式未提供此开关。" :
+          watch[prefix + "_error"] || (!enabled && !canEnable ? "当前配置未启用此功能。" : "");
+        view.note.hidden = !view.note.textContent;
+        const last = watch["last_" + prefix + "_at"];
+        view.time.textContent = last ? "最近观察 " + fmtTime(last) : "";
+        view.time.hidden = !last;
+      }
+    }
+
+    async function toggle(view) {
+      if (saving || view.btn.disabled) return;
+      const enabled = current.watch[view.prefix + "_enabled"] !== true;
+      saving = true;
+      render(current);
+      try {
+        const result = await api("/api/operator/watch/modality", {
+          method: "POST", body: { modality: view.modality, enabled }
+        });
+        if (result.watch) render(Object.assign({}, current, { watch: result.watch }));
+        toast(view.label + (enabled ? "已开启" : "已关闭"), "ok");
+      } catch (err) {
+        toast(err.message, "danger");
+      } finally {
+        // 操作失败或其他页面同时修改时，同样从后台重新读取最终选择。
+        try { await reload(); } finally { saving = false; render(current); }
+      }
+    }
+    return render;
   }
 
   function injectionKindLabel(kind) {
@@ -459,6 +523,7 @@
     scopeBadge,
     actionStatusBadge,
     modalityBadge,
+    bindWatchModalities,
     injectionKindLabel,
     toast,
     renderErrorCard,

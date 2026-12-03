@@ -24,6 +24,7 @@ type toolDeps struct {
 	Stores        Stores
 	Knowledge     contextproviders.KnowledgeProvider
 	Watch         perception.Source
+	WatchRuntime  *watchRuntime
 	WatchStreamID string
 	WatchTimeout  time.Duration
 	WebSearch     webtools.Searcher
@@ -256,7 +257,25 @@ func buildToolLoop(deps toolDeps) (*toolruntime.Loop, error) {
 						observation perception.Observation
 						err         error
 					)
-					if modal, ok := deps.Watch.(perception.ModalitySource); ok {
+					if source, ok := deps.Watch.(perception.ControlledSource); ok && deps.WatchRuntime != nil {
+						request := deps.WatchRuntime.beginObservation(ctx,
+							spec.Modality == perception.ModalityVideo, spec.Modality == perception.ModalityAudio)
+						if request == nil {
+							return toolruntime.Output{}, perception.ErrWatchModalityUnavailable
+						}
+						defer deps.WatchRuntime.finishObservation(request)
+						var observations []perception.Observation
+						observations, err = source.ObserveSelected(request.ctx, streamID, request.vision, request.audio)
+						ctx = request.branch(spec.Modality)
+						if ctx.Err() != nil {
+							return toolruntime.Output{}, ctx.Err()
+						}
+						if len(observations) > 0 {
+							observation = observations[0]
+						} else if err == nil {
+							err = errors.New("看播没有产生观察")
+						}
+					} else if modal, ok := deps.Watch.(perception.ModalitySource); ok {
 						observation, err = modal.ObserveModality(ctx, streamID, spec.Modality)
 					} else {
 						observation, err = deps.Watch.Observe(ctx, streamID)
@@ -284,6 +303,9 @@ func buildToolLoop(deps toolDeps) (*toolruntime.Loop, error) {
 						if err := deps.Stores.Perception.SaveObservation(ctx, observation); err != nil {
 							return toolruntime.Output{}, err
 						}
+					}
+					if err := ctx.Err(); err != nil {
+						return toolruntime.Output{}, err
 					}
 					text := observation.Summary
 					if spec.Modality == perception.ModalityAudio && observation.ASRText != "" {

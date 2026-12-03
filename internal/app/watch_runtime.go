@@ -30,6 +30,12 @@ type WatchStatus struct {
 	LastObservationIDs  []string                 `json:"last_observation_ids"`
 	VisionState         string                   `json:"vision_state"`
 	AudioState          string                   `json:"audio_state"`
+	VisionEnabled       bool                     `json:"vision_enabled"`
+	AudioEnabled        bool                     `json:"audio_enabled"`
+	VisionCanEnable     bool                     `json:"vision_can_enable"`
+	AudioCanEnable      bool                     `json:"audio_can_enable"`
+	VisionError         string                   `json:"vision_error,omitempty"`
+	AudioError          string                   `json:"audio_error,omitempty"`
 	LastVisionAt        *time.Time               `json:"last_vision_at,omitempty"`
 	LastAudioAt         *time.Time               `json:"last_audio_at,omitempty"`
 	LastStreamID        string                   `json:"last_stream_id"`
@@ -47,9 +53,10 @@ type WatchObservationStatus struct {
 }
 
 type watchRuntime struct {
-	mu        sync.RWMutex
-	activeGen uint64
-	status    WatchStatus
+	mu         sync.RWMutex
+	activeGen  uint64
+	status     WatchStatus
+	modalities *watchModalityControl
 }
 
 func (w *watchRuntime) setActiveGenAndUpdate(gen uint64, update func(*WatchStatus)) {
@@ -265,7 +272,7 @@ func (a *App) launchWatchLoop(parent context.Context) (bool, error) {
 	a.watch.setActiveGenAndUpdate(gen, func(s *WatchStatus) {
 		s.CanStart = true
 		s.Running = true
-		s.State = watchRunningState(s.Modalities)
+		s.State = s.runningState()
 		s.LastError = ""
 		s.NextRunAt = nil
 	})
@@ -320,11 +327,23 @@ func (a *App) runWatchLoop(ctx context.Context, gen uint64) {
 		interval = 60 * time.Second
 	}
 	backoff := interval
+	var wake <-chan struct{}
+	if a.watch.modalities != nil {
+		wake = a.watch.modalities.wake
+	}
 	for {
+		if a.watch.snapshot().runningState() == "idle" {
+			select {
+			case <-ctx.Done():
+				return
+			case <-wake:
+				continue
+			}
+		}
 		runAt := a.Now().UTC()
 		if !a.setWatchStatusForGen(gen, func(s *WatchStatus) {
 			s.Running = true
-			s.State = watchRunningState(s.Modalities)
+			s.State = s.runningState()
 			s.NextRunAt = nil
 		}) {
 			return
@@ -335,6 +354,9 @@ func (a *App) runWatchLoop(ctx context.Context, gen uint64) {
 		finished := a.Now().UTC()
 		if ctx.Err() != nil {
 			return
+		}
+		if errors.Is(err, errWatchSelectionChanged) {
+			continue
 		}
 		if err != nil {
 			backoff *= 2
@@ -349,15 +371,14 @@ func (a *App) runWatchLoop(ctx context.Context, gen uint64) {
 				s.LastError = err.Error()
 				s.State = "degraded"
 				s.NextRunAt = &next
-				if a.Config.Watch.VisionEnabled {
-					s.VisionState = "unavailable"
+				if a.watch.modalities == nil {
+					s.VisionState = modalityState(a.Config.Watch.VisionEnabled, false)
+					s.AudioState = modalityState(a.Config.Watch.AudioEnabled, false)
 				} else {
-					s.VisionState = "disabled"
-				}
-				if a.Config.Watch.AudioEnabled {
-					s.AudioState = "unavailable"
-				} else {
-					s.AudioState = "disabled"
+					s.State = s.runningState()
+					if s.State == "idle" {
+						s.NextRunAt = nil
+					}
 				}
 			}) {
 				return
@@ -373,7 +394,7 @@ func (a *App) runWatchLoop(ctx context.Context, gen uint64) {
 				s.LastSuccessAt = &finished
 				s.ConsecutiveFailures = 0
 				s.LastError = ""
-				s.State = watchRunningState(s.Modalities)
+				s.State = s.runningState()
 				if s.VisionState == "unavailable" || s.AudioState == "unavailable" {
 					s.State = "degraded"
 				}
@@ -385,10 +406,10 @@ func (a *App) runWatchLoop(ctx context.Context, gen uint64) {
 		timer := time.NewTimer(backoff)
 		select {
 		case <-ctx.Done():
-			if !timer.Stop() {
-				<-timer.C
-			}
+			timer.Stop()
 			return
+		case <-wake:
+			timer.Stop()
 		case <-timer.C:
 		}
 	}
@@ -405,7 +426,30 @@ func (a *App) observeWatchOnceForGen(ctx context.Context, gen uint64) error {
 	}
 	observations := []perception.Observation{}
 	var err error
-	if multi, ok := a.WatchSource.(perception.MultiSource); ok {
+	var request *watchRequest
+	if a.watch != nil && a.watch.modalities != nil {
+		source, ok := a.WatchSource.(perception.ControlledSource)
+		if !ok {
+			return errors.New("看播源不支持分路控制")
+		}
+		request = a.watch.beginObservation(ctx, true, true)
+		if request == nil {
+			return errWatchSelectionChanged
+		}
+		defer a.watch.finishObservation(request)
+		a.updateWatchObservation(gen, func(s *WatchStatus) {
+			if activeWatchContext(request.vision) {
+				s.VisionState = "running"
+			}
+			if activeWatchContext(request.audio) {
+				s.AudioState = "running"
+			}
+		})
+		observations, err = source.ObserveSelected(request.ctx, streamID, request.vision, request.audio)
+		if request.ctx.Err() != nil && ctx.Err() == nil {
+			return errWatchSelectionChanged
+		}
+	} else if multi, ok := a.WatchSource.(perception.MultiSource); ok {
 		observations, err = multi.ObserveAll(ctx, streamID)
 	} else if modal, ok := a.WatchSource.(perception.ModalitySource); ok {
 		if a.Config.Watch.VisionEnabled {
@@ -434,13 +478,23 @@ func (a *App) observeWatchOnceForGen(ctx context.Context, gen uint64) error {
 			observations = append(observations, value)
 		}
 	}
-	if err != nil {
+	if err != nil && request == nil {
 		return err
 	}
 	if ctx.Err() != nil {
+		if request != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			a.updateWatchObservation(gen, func(s *WatchStatus) {
+				if s.VisionEnabled && request.vision != nil && !errors.Is(context.Cause(request.vision), errWatchSelectionChanged) {
+					s.VisionState, s.VisionError = "unavailable", "视觉观察超时"
+				}
+				if s.AudioEnabled && request.audio != nil && !errors.Is(context.Cause(request.audio), errWatchSelectionChanged) {
+					s.AudioState, s.AudioError = "unavailable", "ASR 观察超时"
+				}
+			})
+		}
 		return ctx.Err()
 	}
-	if len(observations) == 0 {
+	if len(observations) == 0 && request == nil {
 		return fmt.Errorf("看播没有产生观察")
 	}
 	ids := make([]string, 0, len(observations))
@@ -449,6 +503,13 @@ func (a *App) observeWatchOnceForGen(ctx context.Context, gen uint64) error {
 	now := a.Now().UTC()
 	for _, observation := range observations {
 		observation = perception.Normalize(observation)
+		saveCtx := ctx
+		if request != nil {
+			saveCtx = request.branch(observation.Modality)
+			if !activeWatchContext(saveCtx) {
+				continue
+			}
+		}
 		if observation.Start.IsZero() {
 			observation.Start = a.Now().UTC()
 		}
@@ -461,7 +522,10 @@ func (a *App) observeWatchOnceForGen(ctx context.Context, gen uint64) error {
 			observation.ThreadID = perception.LiveThreadID(streamID)
 		}
 		if a.Stores.Perception != nil {
-			if saveErr := a.Stores.Perception.SaveObservation(ctx, observation); saveErr != nil {
+			if saveErr := a.Stores.Perception.SaveObservation(saveCtx, observation); saveErr != nil {
+				if request != nil && !activeWatchContext(saveCtx) && ctx.Err() == nil {
+					continue
+				}
 				return saveErr
 			}
 		}
@@ -478,6 +542,24 @@ func (a *App) observeWatchOnceForGen(ctx context.Context, gen uint64) error {
 		}
 	}
 	update := func(s *WatchStatus) {
+		if request != nil {
+			kept := refs[:0]
+			currentIDs := ids[:0]
+			for _, ref := range refs {
+				if activeWatchContext(request.branch(perception.Modality(ref.Modality))) {
+					kept = append(kept, ref)
+					currentIDs = append(currentIDs, ref.ID)
+				}
+			}
+			refs, ids = kept, currentIDs
+			visionSeen = visionSeen && activeWatchContext(request.vision)
+			audioSeen = audioSeen && activeWatchContext(request.audio)
+			setWatchBranchOutcome(&s.VisionState, &s.VisionError, request.vision, visionSeen, err, true)
+			setWatchBranchOutcome(&s.AudioState, &s.AudioError, request.audio, audioSeen, err, false)
+		} else {
+			s.VisionState = modalityState(a.Config.Watch.VisionEnabled, visionSeen)
+			s.AudioState = modalityState(a.Config.Watch.AudioEnabled, audioSeen)
+		}
 		s.LastObservationIDs = ids
 		s.RecentObservations = refs
 		s.LastStreamID = streamID
@@ -486,8 +568,6 @@ func (a *App) observeWatchOnceForGen(ctx context.Context, gen uint64) error {
 		} else {
 			s.LastThreadID = perception.LiveThreadID(streamID)
 		}
-		s.VisionState = modalityState(a.Config.Watch.VisionEnabled, visionSeen)
-		s.AudioState = modalityState(a.Config.Watch.AudioEnabled, audioSeen)
 		if visionSeen {
 			value := now
 			s.LastVisionAt = &value
@@ -497,12 +577,48 @@ func (a *App) observeWatchOnceForGen(ctx context.Context, gen uint64) error {
 			s.LastAudioAt = &value
 		}
 	}
+	a.updateWatchObservation(gen, update)
+	if request != nil && !visionSeen && !audioSeen {
+		if !activeWatchContext(request.vision) && !activeWatchContext(request.audio) {
+			return errWatchSelectionChanged
+		}
+		if err != nil {
+			return err
+		}
+		return errors.New("看播没有产生观察")
+	}
+	return nil
+}
+
+func (a *App) updateWatchObservation(gen uint64, update func(*WatchStatus)) {
 	if gen > 0 {
 		a.setWatchStatusForGen(gen, update)
 	} else {
 		a.setWatchStatus(update)
 	}
-	return nil
+}
+
+func setWatchBranchOutcome(state, detail *string, ctx context.Context, seen bool, runErr error, vision bool) {
+	if !activeWatchContext(ctx) {
+		return
+	}
+	*state, *detail = modalityState(true, seen), ""
+	if seen {
+		return
+	}
+	*detail = "本轮没有可用观察"
+	var failures *perception.ModalityErrors
+	if errors.As(runErr, &failures) {
+		failure := failures.Audio
+		if vision {
+			failure = failures.Vision
+		}
+		if failure != nil {
+			*detail = failure.Error()
+		}
+	} else if runErr != nil {
+		*detail = "直播取流、录制失败或超时"
+	}
 }
 
 func modalityState(enabled, seen bool) string {

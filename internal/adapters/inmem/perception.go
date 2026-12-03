@@ -2,6 +2,7 @@ package inmem
 
 import (
 	"context"
+	"maps"
 	"sort"
 	"time"
 
@@ -83,3 +84,29 @@ func (s *PerceptionStore) PublicVisualObservations(ctx context.Context, q percep
 }
 
 var _ perception.Store = (*PerceptionStore)(nil)
+
+// LoadWatchPreferences 返回开关副本，供启动时恢复。
+func (s *PerceptionStore) LoadWatchPreferences(ctx context.Context) (map[perception.Modality]bool, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	s.db.mu.RLock()
+	defer s.db.mu.RUnlock()
+	return maps.Clone(s.db.watchPreferences), nil
+}
+
+// SaveWatchPreference 只修改指定的一路。
+func (s *PerceptionStore) SaveWatchPreference(ctx context.Context, modality perception.Modality, enabled bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := perception.ValidateWatchModality(modality); err != nil {
+		return err
+	}
+	s.db.mu.Lock()
+	defer s.db.mu.Unlock()
+	s.db.watchPreferences[modality] = enabled
+	return nil
+}
+
+var _ perception.ModalityPreferences = (*PerceptionStore)(nil)

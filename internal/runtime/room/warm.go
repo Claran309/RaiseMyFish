@@ -59,9 +59,8 @@ func (m *Manager) WarmRecent(ctx context.Context, opts WarmOptions) (WarmResult,
 			return result, err
 		}
 		snapshot, err := m.deps.Scenes.Load(ctx, thread.ID)
-		if errors.Is(err, scene.ErrNotFound) {
-			snapshot = scene.New(thread)
-		} else if err != nil {
+		// 快照尚未落盘时保持 actor 未初始化，让第一条回放写入使用期望版本 0。
+		if err != nil && !errors.Is(err, scene.ErrNotFound) {
 			result.Skipped = append(result.Skipped, thread.ID)
 			m.deps.Logger.Warn("跳过损坏的启动恢复线程", zap.String("thread_id", thread.ID))
 			continue

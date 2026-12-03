@@ -109,6 +109,69 @@ func (s *PipelineSource) ObserveAll(ctx context.Context, streamID string) ([]per
 	if err != nil {
 		return nil, err
 	}
+	out := s.observations(streamID, start, result)
+	if len(out) == 0 {
+		return nil, observationUnavailable(result)
+	}
+	return out, nil
+}
+
+// ObserveSelected 将部分成功直接交给调用者，同时返回另一分路的安全诊断。
+func (s *PipelineSource) ObserveSelected(ctx context.Context, streamID string, visionCtx, audioCtx context.Context) ([]perception.Observation, error) {
+	start := s.now().UTC()
+	result, err := s.pipeline.RunSelected(ctx, visionCtx, audioCtx)
+	if err != nil {
+		return nil, err
+	}
+	var failures perception.ModalityErrors
+	if visionCtx == nil || visionCtx.Err() != nil {
+		result.Description = ""
+	} else if strings.TrimSpace(result.Description) == "" {
+		failures.Vision = missingModality(result, perception.ModalityVideo)
+	}
+	if audioCtx == nil || audioCtx.Err() != nil {
+		result.Transcript = ""
+	} else if strings.TrimSpace(result.Transcript) == "" {
+		failures.Audio = missingModality(result, perception.ModalityAudio)
+	}
+	out := s.observations(streamID, start, result)
+	if failures.Vision != nil || failures.Audio != nil {
+		return out, &failures
+	}
+	return out, nil
+}
+
+func missingModality(result watch.Result, modality perception.Modality) error {
+	selected := watch.Result{}
+	for _, failure := range result.Failures {
+		switch failure.Stage {
+		case watch.StageRecord:
+			selected.Failures = append(selected.Failures, failure)
+		case watch.StageFrames, watch.StageDescribe, watch.StageVisionOff:
+			if modality == perception.ModalityVideo {
+				selected.Failures = append(selected.Failures, failure)
+			}
+		case watch.StageAudio, watch.StageTranscribe, watch.StageAudioOff:
+			if modality == perception.ModalityAudio {
+				selected.Failures = append(selected.Failures, failure)
+			}
+		}
+	}
+	if len(selected.Failures) == 0 {
+		if modality == perception.ModalityVideo {
+			return errors.New("未获得可确认的画面描述")
+		}
+		for _, warning := range result.Warnings {
+			if warning == "无音轨，跳过转写" {
+				return errors.New("本次录制没有音轨")
+			}
+		}
+		return errors.New("未获得可确认的语音转写")
+	}
+	return observationUnavailable(selected)
+}
+
+func (s *PipelineSource) observations(streamID string, start time.Time, result watch.Result) []perception.Observation {
 	now := s.now().UTC()
 	var out []perception.Observation
 	if text := strings.TrimSpace(result.Description); text != "" {
@@ -127,10 +190,7 @@ func (s *PipelineSource) ObserveAll(ctx context.Context, streamID string) ([]per
 			Salience: 0.65, Scope: event.ScopeRoom,
 		}))
 	}
-	if len(out) == 0 {
-		return nil, observationUnavailable(result)
-	}
-	return out, nil
+	return out
 }
 
 func observationUnavailable(result watch.Result) error {
@@ -143,6 +203,10 @@ func observationUnavailable(result watch.Result) error {
 			} else {
 				reasons = append(reasons, "直播取流或录制失败")
 			}
+		case watch.StageVisionOff:
+			reasons = append(reasons, "视觉模态未启用")
+		case watch.StageAudioOff:
+			reasons = append(reasons, "音频模态未启用")
 		case watch.StageFrames:
 			reasons = append(reasons, "直播抽帧失败")
 		case watch.StageDescribe:
@@ -162,3 +226,5 @@ func observationUnavailable(result watch.Result) error {
 var _ perception.Source = (*PipelineSource)(nil)
 var _ perception.ModalitySource = (*PipelineSource)(nil)
 var _ perception.MultiSource = (*PipelineSource)(nil)
+
+var _ perception.ControlledSource = (*PipelineSource)(nil)

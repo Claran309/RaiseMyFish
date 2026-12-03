@@ -721,16 +721,19 @@ func (f *BiliFetcher) scanNewest(ctx context.Context, client *bili.Client, peer,
 			pageMin = minSeqnoOf(items)
 		}
 		if pageMin == "" {
+			if page.HasMore || end != "" {
+				return end, false, pageMax, true, false, nil
+			}
 			return end, true, pageMax, true, false, nil
 		}
 		oldest = pageMin
 		if compareDecimal(pageMin, watermark) <= 0 {
 			return oldest, true, pageMax, true, false, nil
 		}
-		if !page.HasMore {
-			return oldest, true, pageMax, true, false, nil
-		}
 		if end != "" && compareDecimal(pageMin, end) >= 0 {
+			return end, false, pageMax, true, false, nil
+		}
+		if !page.HasMore {
 			return oldest, true, pageMax, true, false, nil
 		}
 		end = pageMin

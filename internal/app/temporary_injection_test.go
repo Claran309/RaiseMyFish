@@ -45,6 +45,7 @@ func TestTemporaryInjectionScopingExpiryRevocationAndMemoryIsolation(t *testing.
 		defer a.Close(ctx)
 
 		verifyTemporaryInjectionLifecycle(t, ctx, a, &mu, &now, &prompts)
+		verifyInjectionHistoryStore(t, ctx, a.Stores.Injections, now)
 	})
 
 	t.Run("postgres", func(t *testing.T) {
@@ -53,7 +54,7 @@ func TestTemporaryInjectionScopingExpiryRevocationAndMemoryIsolation(t *testing.
 			t.Skip("未设置 FISH_REFACTOR_DSN，跳过隔离 PostgreSQL 临时注入集成验证")
 		}
 		ctx := context.Background()
-		now := time.Date(2026, 11, 29, 3, 0, 0, 0, time.UTC)
+		now := time.Now().UTC().Truncate(time.Second)
 		var mu sync.Mutex
 		var prompts []string
 
@@ -130,6 +131,7 @@ func TestTemporaryInjectionScopingExpiryRevocationAndMemoryIsolation(t *testing.
 		if err != nil || len(activeRevoked) != 0 {
 			t.Fatalf("PG 撤回后注入应立即失效：%+v %v", activeRevoked, err)
 		}
+		verifyInjectionHistoryStore(t, ctx, store.Injections, now)
 	})
 }
 
@@ -180,7 +182,7 @@ func verifyTemporaryInjectionLifecycle(t *testing.T, ctx context.Context, a *App
 		mu.Lock()
 		defer mu.Unlock()
 		if len(*prompts) <= beforePrompts {
-			t.Fatalf("场景 %s 未触发模型调用", threadID)
+			t.Fatalf("场景 %s 的 %s 未触发模型调用", threadID, id)
 		}
 		snaps, err := a.Stores.Contexts.ListSnapshots(ctx, threadID, 1)
 		if err != nil || len(snaps) == 0 {
@@ -233,6 +235,21 @@ func verifyTemporaryInjectionLifecycle(t *testing.T, ctx context.Context, a *App
 	if err != nil || expExpired.InjectionApplied {
 		t.Fatalf("到期后 Explain 不应标记采用注入：%+v %v", expExpired, err)
 	}
+	mu.Lock()
+	*now = now.Add(time.Minute)
+	mu.Unlock()
+	past, pastSnapshot := triggerReply("ev-a-history", "live:room-a", event.ChannelLive, event.ScopeRoom, "鱼鱼，你之前的临时语气是什么？")
+	if !strings.Contains(past, "历史区间记忆") || !strings.Contains(past, secretPhrase) {
+		t.Fatalf("历史提问应得到原场景的已结束版本")
+	}
+	expPast, err := a.Explain(ctx, pastSnapshot, "")
+	if err != nil || expPast.InjectionApplied {
+		t.Fatalf("历史回想不应执行旧注入：%+v %v", expPast, err)
+	}
+	other, _ := triggerReply("ev-b-history", "live:room-b", event.ChannelLive, event.ScopeRoom, "鱼鱼，你之前的临时语气是什么？")
+	if strings.Contains(other, secretPhrase) {
+		t.Fatal("其他场景不能回想本场景的临时注入")
+	}
 
 	// 5. 新建一条注入并立即撤回：撤回后的新回复立即恢复原有设定。
 	const revokePhrase = "待撤回临时指令_REVOKE_9900"
@@ -279,6 +296,51 @@ func verifyTemporaryInjectionLifecycle(t *testing.T, ctx context.Context, a *App
 	if nar, err := a.Stores.Self.LatestNarrative(ctx, "day"); err == nil {
 		if strings.Contains(nar.Text, secretPhrase) || strings.Contains(nar.Text, revokePhrase) {
 			t.Fatalf("临时注入原文泄漏进了共享自述：%s", nar.Text)
+		}
+	}
+}
+
+func verifyInjectionHistoryStore(t *testing.T, ctx context.Context, store corecontext.InjectionStore, start time.Time) {
+	t.Helper()
+	inj, err := (corecontext.TemporaryInjection{
+		ThreadID: "live:history-test", Kind: corecontext.InjectionKindTone,
+		Content: "第一版", ExpiresAt: start.Add(time.Hour),
+	}).Normalize(start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveInjection(ctx, inj); err != nil {
+		t.Fatal(err)
+	}
+	edited := start.Add(time.Minute)
+	inj.ThreadID, inj.Content, inj.UpdatedAt = "live:history-moved", "第二版", edited
+	if err := store.SaveInjection(ctx, inj); err != nil {
+		t.Fatal(err)
+	}
+	revoked := edited.Add(time.Minute)
+	if _, err := store.RevokeInjection(ctx, inj.ID, revoked); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		thread, content, endReason string
+		from, to                   time.Time
+	}{
+		{"live:history-test", "第一版", "edited", start, edited},
+		{"live:history-moved", "第二版", "revoked", edited, revoked},
+	} {
+		history, err := store.ListInjectionHistory(ctx, tc.thread, revoked, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var matching []corecontext.InjectionVersion
+		for _, version := range history {
+			if version.InjectionID == inj.ID {
+				matching = append(matching, version)
+			}
+		}
+		if len(matching) != 1 || matching[0].Content != tc.content || matching[0].EndReason != tc.endReason ||
+			!matching[0].StartedAt.Equal(tc.from) || !matching[0].EndedAt.Equal(tc.to) {
+			t.Fatalf("历史版本错位：%+v", matching)
 		}
 	}
 }

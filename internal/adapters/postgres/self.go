@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"RaiseMyFish/internal/core/self"
@@ -288,11 +289,12 @@ func (s *SelfStore) ListPresence(ctx context.Context, from, to time.Time, limit 
 		sql += " AND started_at <= ?"
 		args = append(args, to)
 	}
-	sql += " ORDER BY started_at ASC LIMIT ?"
+	sql += " ORDER BY started_at DESC, id DESC LIMIT ?"
 	args = append(args, limit)
 	if err := s.db.WithContext(ctx).Raw(sql, args...).Scan(&rows).Error; err != nil {
 		return nil, err
 	}
+	slices.Reverse(rows)
 	out := make([]self.PresenceInterval, 0, len(rows))
 	for _, row := range rows {
 		out = append(out, row.toDomain())

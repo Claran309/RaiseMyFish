@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"go.uber.org/zap"
@@ -92,76 +93,171 @@ func NewPipeline(recorder Recorder, framer Framer, describer Describer, transcri
 // 只有 ctx 被取消/超时才返回该错误，便于主链路及时退出。
 // 调用方应把它放在独立 goroutine 中，避免录制时长阻塞弹幕闭环。
 func (p *Pipeline) Run(ctx context.Context) (Result, error) {
-	return p.run(ctx, p.visionOn, p.audioOn)
+	var vision, audio context.Context
+	if p.visionOn {
+		vision = ctx
+	}
+	if p.audioOn {
+		audio = ctx
+	}
+	return p.RunSelected(ctx, vision, audio)
 }
 
 // RunVision 只抽帧并调用视觉摘要，不读取或转写音频。
 func (p *Pipeline) RunVision(ctx context.Context) (Result, error) {
-	return p.run(ctx, true, false)
+	return p.RunSelected(ctx, ctx, nil)
 }
 
 // RunAudio 只提取音轨并转写，不抽帧或调用视觉模型。
 func (p *Pipeline) RunAudio(ctx context.Context) (Result, error) {
-	return p.run(ctx, false, true)
+	return p.RunSelected(ctx, nil, ctx)
 }
 
-func (p *Pipeline) run(ctx context.Context, vision, audioEnabled bool) (Result, error) {
+// RunSelected 仅为仍启用的分路共录一个片段。单路关闭可中止自己的处理，
+// 两路都关闭时取消录制。后台及按需感知均沿用这一套文件清理规则。
+func (p *Pipeline) RunSelected(ctx, vision, audio context.Context) (Result, error) {
 	var result Result
-	captureStarted := time.Now().UTC()
-	video, err := p.recorder.Record(ctx, p.seconds)
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		p.fail(&result, StageRecord, err)
+		return result, err
+	}
+	if !activeBranch(vision) && !activeBranch(audio) {
+		return result, nil
+	}
+
+	recordCtx, cancelRecord := context.WithCancel(ctx)
+	defer cancelRecord()
+	cancelWhenIdle := func() {
+		if !activeBranch(vision) && !activeBranch(audio) {
+			cancelRecord()
+		}
+	}
+	if vision != nil {
+		stop := context.AfterFunc(vision, cancelWhenIdle)
+		defer stop()
+	}
+	if audio != nil {
+		stop := context.AfterFunc(audio, cancelWhenIdle)
+		defer stop()
+	}
+	captureStarted := time.Now().UTC()
+	video, err := p.recorder.Record(recordCtx, p.seconds)
+	if err != nil {
+		if ctx.Err() != nil || activeBranch(vision) || activeBranch(audio) {
+			p.fail(&result, StageRecord, err)
+		}
 		return result, ctx.Err()
 	}
+	defer p.cleanup(Clip{VideoPath: video})
 	result.CaptureStartedAt = captureStarted
 	result.CaptureEndedAt = time.Now().UTC()
-	clip := Clip{VideoPath: video, Seconds: p.seconds}
-	// 必须用闭包：defer p.cleanup(clip) 会在 defer 时复制，后续补的帧/音频不会被清理。
-	defer func() { p.cleanup(clip) }()
 
-	if vision && p.visionOn {
-		frames, frameErr := p.framer.Frames(ctx, video, p.frames)
-		if frameErr != nil {
-			p.fail(&result, StageFrames, frameErr)
-		} else {
-			clip.Frames = frames
-			if warning, warningErr := CheckBrightness(frames); warningErr != nil {
-				p.fail(&result, StageBrightness, warningErr)
-			} else if warning != "" {
-				result.Warnings = append(result.Warnings, warning)
-				p.logger.Warn("看直播告警", zap.String("detail", warning))
+	var wg sync.WaitGroup
+	var visualResult, audioResult Result
+	if activeBranch(vision) {
+		wg.Go(func() {
+			branch, cancel := context.WithCancel(vision)
+			defer cancel()
+			stop := context.AfterFunc(ctx, cancel)
+			defer stop()
+			if ctx.Err() == nil {
+				visualResult = p.describeClip(branch, video)
 			}
-			if description, describeErr := p.describer.Describe(ctx, frames, p.prompt); describeErr != nil {
-				p.fail(&result, StageDescribe, describeErr)
-			} else {
-				result.Description = description
-			}
-		}
-	} else if vision {
-		p.fail(&result, StageVisionOff, errors.New("视觉模态未启用"))
+		})
 	}
-
-	if audioEnabled && p.audioOn {
-		audioPath, audioErr := p.audio.Extract(ctx, video)
-		switch {
-		case errors.Is(audioErr, ErrNoAudio):
-			result.Warnings = append(result.Warnings, "无音轨，跳过转写")
-			p.logger.Warn("看直播告警", zap.String("detail", "无音轨，跳过转写"))
-		case audioErr != nil:
-			p.fail(&result, StageAudio, audioErr)
-		default:
-			clip.AudioPath = audioPath
-			transcript, transcribeErr := p.transcriber.Transcribe(ctx, audioPath)
-			if transcribeErr != nil {
-				p.fail(&result, StageTranscribe, transcribeErr)
-			} else {
-				result.Transcript = transcript
+	if activeBranch(audio) {
+		wg.Go(func() {
+			branch, cancel := context.WithCancel(audio)
+			defer cancel()
+			stop := context.AfterFunc(ctx, cancel)
+			defer stop()
+			if ctx.Err() == nil {
+				audioResult = p.transcribeClip(branch, video)
 			}
-		}
-	} else if audioEnabled {
-		p.fail(&result, StageAudioOff, errors.New("音频模态未启用"))
+		})
+	}
+	wg.Wait()
+	if activeBranch(vision) {
+		result.Description = visualResult.Description
+		result.Warnings = append(result.Warnings, visualResult.Warnings...)
+		result.Failures = append(result.Failures, visualResult.Failures...)
+	}
+	if activeBranch(audio) {
+		result.Transcript = audioResult.Transcript
+		result.Warnings = append(result.Warnings, audioResult.Warnings...)
+		result.Failures = append(result.Failures, audioResult.Failures...)
 	}
 	return result, ctx.Err()
+}
+
+func activeBranch(ctx context.Context) bool {
+	return ctx != nil && ctx.Err() == nil
+}
+
+func (p *Pipeline) describeClip(ctx context.Context, video string) (result Result) {
+	if !p.visionOn {
+		p.fail(&result, StageVisionOff, errors.New("视觉模态未启用"))
+		return
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	frames, err := p.framer.Frames(ctx, video, p.frames)
+	if err != nil {
+		p.fail(&result, StageFrames, err)
+		return
+	}
+	defer p.cleanup(Clip{Frames: frames})
+	if ctx.Err() != nil {
+		return
+	}
+	if warning, err := CheckBrightness(frames); err != nil {
+		p.fail(&result, StageBrightness, err)
+	} else if warning != "" {
+		result.Warnings = append(result.Warnings, warning)
+		p.logger.Warn("看直播告警", zap.String("detail", warning))
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	description, err := p.describer.Describe(ctx, frames, p.prompt)
+	if err != nil {
+		p.fail(&result, StageDescribe, err)
+		return
+	}
+	result.Description = description
+	return
+}
+
+func (p *Pipeline) transcribeClip(ctx context.Context, video string) (result Result) {
+	if !p.audioOn {
+		p.fail(&result, StageAudioOff, errors.New("音频模态未启用"))
+		return
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	path, err := p.audio.Extract(ctx, video)
+	if errors.Is(err, ErrNoAudio) {
+		result.Warnings = append(result.Warnings, "无音轨，跳过转写")
+		p.logger.Warn("看直播告警", zap.String("detail", "无音轨，跳过转写"))
+		return
+	}
+	if err != nil {
+		p.fail(&result, StageAudio, err)
+		return
+	}
+	defer p.cleanup(Clip{AudioPath: path})
+	if ctx.Err() != nil {
+		return
+	}
+	transcript, err := p.transcriber.Transcribe(ctx, path)
+	if err != nil {
+		p.fail(&result, StageTranscribe, err)
+		return
+	}
+	result.Transcript = transcript
+	return
 }
 
 func (p *Pipeline) fail(result *Result, stage string, err error) {

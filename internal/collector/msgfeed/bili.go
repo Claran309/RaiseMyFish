@@ -48,6 +48,8 @@ type BiliSource struct {
 	SelfID string
 	// Cursors 为空时只保留进程内水位。
 	Cursors CursorStore
+	// VerifyReply 使用绑定当前账号的评论楼层核对器。
+	VerifyReply func(*bili.Client, context.Context, string, bili.MsgfeedItem) (string, string)
 	// MaxPages 是单类消息每轮最多翻页数（<=0 用 5）。
 	MaxPages int
 	Now      func() time.Time
@@ -203,14 +205,33 @@ func (s *BiliSource) Fetch(ctx context.Context) (Batch, error) {
 	replySnap := fmt.Sprintf("reply:time=%d,id=%s->time=%d,id=%s", prevReplyTime, prevReplyID, next.ReplyTime, next.ReplyID)
 	atSnap := fmt.Sprintf("at:time=%d,id=%s->time=%d,id=%s", prevAtTime, prevAtID, next.AtTime, next.AtID)
 	messages := make([]Message, 0, len(replyFeed.items)+len(atFeed.items))
+	type replyEvidence struct{ status, id string }
+	evidence := make(map[string]replyEvidence)
+	remainingChecks := 12
+	check := func(msg Message, item bili.MsgfeedItem) Message {
+		if s.VerifyReply == nil || !msg.PostBaseline || msg.HasGap {
+			return msg
+		}
+		key := fmt.Sprintf("%d:%s:%s", item.BusinessID, item.SubjectID, item.SourceID)
+		result, ok := evidence[key]
+		if !ok && remainingChecks > 0 {
+			remainingChecks--
+			result.status, result.id = s.VerifyReply(client, ctx, selfID, item)
+			evidence[key] = result
+		}
+		if result.status == "true" || result.status == "false" {
+			msg.RemoteReplied, msg.RemoteOutboundID = result.status, result.id
+		}
+		return msg
+	}
 	for _, item := range replyFeed.items {
 		if msg, ok := toMessage("reply", item, replyPage.LastViewAt, firstSync, replyFeed.truncated, replySnap); ok {
-			messages = append(messages, msg)
+			messages = append(messages, check(msg, item))
 		}
 	}
 	for _, item := range atFeed.items {
 		if msg, ok := toMessage("at", item, atPage.LastViewAt, firstSync, atFeed.truncated, atSnap); ok {
-			messages = append(messages, msg)
+			messages = append(messages, check(msg, item))
 		}
 	}
 	b := finish(messages, next)
@@ -301,9 +322,12 @@ func (s *BiliSource) collectFeed(ctx context.Context, client *bili.Client, feed 
 			break
 		}
 		if page.CursorID == "" || page.CursorTime <= 0 {
+			out.truncated = true
 			break
 		}
 		if page.CursorID == lastCursorID && page.CursorTime == lastCursorTime {
+			out.truncated = true
+			out.gapCursor = page.CursorID
 			break
 		}
 		if pages >= maxPages {

@@ -114,3 +114,11 @@ func (s *Service) ListInjections(ctx context.Context, threadID string, limit int
 	}
 	return s.deps.Injections.ListInjections(ctx, threadID, limit)
 }
+
+// InjectionHistory 返回指定场景中已结束的注入版本。
+func (s *Service) InjectionHistory(ctx context.Context, threadID string, limit int) ([]corecontext.InjectionVersion, error) {
+	if s.deps.Injections == nil {
+		return []corecontext.InjectionVersion{}, nil
+	}
+	return s.deps.Injections.ListInjectionHistory(ctx, threadID, s.deps.Now().UTC(), limit)
+}

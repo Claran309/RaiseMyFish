@@ -260,6 +260,46 @@ func TestWebPagesAndApprovalFlow(t *testing.T) {
 	}
 }
 
+func TestSelfDashboardShowsCurrentEstimateAndRestReason(t *testing.T) {
+	ctx := t.Context()
+	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	a, err := app.NewDemo(ctx, app.DemoOptions{Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close(ctx)
+	stored := self.DefaultState(now.Add(-5 * time.Minute))
+	stored.SocialBattery = 0.10
+	stored.Version = 1
+	if err := a.Stores.Self.SaveState(ctx, stored, 0); err != nil {
+		t.Fatal(err)
+	}
+	srv, err := webv2.New(webv2.Deps{
+		Addr: "127.0.0.1:0", Token: "test-token", Operator: a.Operator, Now: func() time.Time { return now },
+		Events: a.Stores.Events, Scenes: a.Stores.Scenes, Contexts: a.Stores.Contexts,
+		Actions: a.Stores.Actions, Approvals: a.Stores.Operator,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/self", nil)
+	req.Header.Set("X-Operator-Token", "test-token")
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	var resp struct {
+		State    self.State `json:"state"`
+		Reason   string     `json:"proactive_rest_reason"`
+		Guidance string     `json:"reply_guidance"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || rec.Code != http.StatusOK {
+		t.Fatalf("读取七维状态失败：%d %v", rec.Code, err)
+	}
+	if resp.State.SocialBattery <= stored.SocialBattery || resp.State.Version != stored.Version ||
+		!resp.State.UpdatedAt.Equal(stored.UpdatedAt) || resp.Reason == "" || resp.Guidance == "" {
+		t.Fatalf("面板应使用当前估算并显示暂缓原因：%+v", resp)
+	}
+}
+
 func TestUsageEndpointUnpricedAndNonPersistentGuards(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)

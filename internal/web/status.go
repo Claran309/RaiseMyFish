@@ -27,7 +27,8 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"mode": status.Mode, "paused": status.Paused, "presence": status.Presence,
 		"metrics": status.Metrics, "usage": report, "retry_dead": s.retryDead(r),
 		"watch": s.watchStatus(), "watch_control_available": s.deps.WatchControl != nil,
-		"shutdown_available": s.deps.Shutdown != nil, "pending_approvals": status.PendingApprovals, "dry_run": s.deps.DryRun,
+		"watch_modality_control_available": s.watchModalityControl() != nil,
+		"shutdown_available":               s.deps.Shutdown != nil, "pending_approvals": status.PendingApprovals, "dry_run": s.deps.DryRun,
 		"live_direct_only": s.deps.LiveDirectOnly, "live_room_proactive": proactive,
 		"live_room_proactive_control_available": s.deps.LiveRoomProactive != nil,
 	})

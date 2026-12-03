@@ -161,8 +161,8 @@ func renderOverviewBody() string {
       </div>
     </div>
     <div class="kv-grid">
-      <div class="kv-item"><div class="kv-key">视觉状态</div><div class="kv-val" id="ov-vision-badge">—</div><div class="muted mono" id="ov-vision-at">—</div></div>
-      <div class="kv-item"><div class="kv-key">语音 ASR 状态</div><div class="kv-val" id="ov-audio-badge">—</div><div class="muted mono" id="ov-audio-at">—</div></div>
+      <div class="kv-item" data-watch-modality="vision">视觉</div>
+      <div class="kv-item" data-watch-modality="asr">语音识别（ASR）</div>
       <div class="kv-item"><div class="kv-key">最近成功时间</div><div class="kv-val mono" id="ov-watch-success">—</div></div>
       <div class="kv-item"><div class="kv-key">最近失败时间</div><div class="kv-val mono" id="ov-watch-failure">—</div></div>
       <div class="kv-item"><div class="kv-key">下次尝试</div><div class="kv-val mono" id="ov-watch-next">—</div></div>

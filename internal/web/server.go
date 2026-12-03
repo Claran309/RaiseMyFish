@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	corecontext "RaiseMyFish/internal/core/context"
 	"RaiseMyFish/internal/core/event"
 	"RaiseMyFish/internal/core/memory"
+	"RaiseMyFish/internal/core/perception"
 	"RaiseMyFish/internal/core/scene"
 	"RaiseMyFish/internal/core/self"
 	"RaiseMyFish/internal/core/viewer"
@@ -39,6 +41,16 @@ type ChannelModeController interface {
 type WatchController interface {
 	StartWatch(ctx context.Context, actor, reason string) (any, error)
 	StopWatch(ctx context.Context, actor, reason string) (any, error)
+}
+
+// WatchModalityController 支持独立保存视觉和语音选择，包括后台看播停用期间。
+type WatchModalityController interface {
+	SetWatchModality(ctx context.Context, modality string, enabled bool) error
+}
+
+func (s *Server) watchModalityControl() WatchModalityController {
+	ctrl, _ := s.deps.WatchControl.(WatchModalityController)
+	return ctrl
 }
 
 // ShutdownController 是运维面板优雅关闭 fishd 进程的可选端口。
@@ -247,11 +259,13 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/operator/resume", s.handleResume)
 	s.mux.HandleFunc("POST /api/operator/watch/start", s.handleWatchStart)
 	s.mux.HandleFunc("POST /api/operator/watch/stop", s.handleWatchStop)
+	s.mux.HandleFunc("POST /api/operator/watch/modality", s.handleWatchModality)
 	s.mux.HandleFunc("POST /api/operator/live_room_proactive", s.handleLiveRoomProactive)
 	s.mux.HandleFunc("POST /api/operator/shutdown", s.handleShutdown)
 	s.mux.HandleFunc("POST /api/operator/inject_presence", s.handleInjectPresence)
 	s.mux.HandleFunc("POST /api/operator/mode", s.handleMode)
 	s.mux.HandleFunc("GET /api/operator/injections", s.handleInjectionList)
+	s.mux.HandleFunc("GET /api/operator/injections/history", s.handleInjectionHistory)
 	s.mux.HandleFunc("POST /api/operator/injections", s.handleInjectionCreate)
 	s.mux.HandleFunc("PUT /api/operator/injections/{id}", s.handleInjectionUpdate)
 	s.mux.HandleFunc("POST /api/operator/injections/{id}/revoke", s.handleInjectionRevoke)
@@ -346,24 +360,25 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"mode":                        status.Mode,
-		"paused":                      status.Paused,
-		"presence":                    status.Presence,
-		"self_state":                  status.State,
-		"metrics":                     status.Metrics,
-		"usage":                       report,
-		"pending_approvals":           status.PendingApprovals,
-		"pending_current":             pendingCurrent,
-		"pending_historical":          pendingHistorical,
-		"active_injections":           activeInjections,
-		"retry_dead":                  s.retryDead(r),
-		"watch":                       s.watchStatus(),
-		"watch_control_available":     s.deps.WatchControl != nil,
-		"shutdown_available":          s.deps.Shutdown != nil,
-		"dry_run":                     s.deps.DryRun,
-		"started_at":                  s.startedAt,
-		"recent_confirmed_by_channel": s.recentConfirmedByChannel(r.Context()),
-		"recent_receipts_summary":     s.recentReceiptsSummary(r.Context()),
+		"mode":                             status.Mode,
+		"paused":                           status.Paused,
+		"presence":                         status.Presence,
+		"self_state":                       status.State,
+		"metrics":                          status.Metrics,
+		"usage":                            report,
+		"pending_approvals":                status.PendingApprovals,
+		"pending_current":                  pendingCurrent,
+		"pending_historical":               pendingHistorical,
+		"active_injections":                activeInjections,
+		"retry_dead":                       s.retryDead(r),
+		"watch":                            s.watchStatus(),
+		"watch_control_available":          s.deps.WatchControl != nil,
+		"watch_modality_control_available": s.watchModalityControl() != nil,
+		"shutdown_available":               s.deps.Shutdown != nil,
+		"dry_run":                          s.deps.DryRun,
+		"started_at":                       s.startedAt,
+		"recent_confirmed_by_channel":      s.recentConfirmedByChannel(r.Context()),
+		"recent_receipts_summary":          s.recentReceiptsSummary(r.Context()),
 	})
 }
 
@@ -536,10 +551,12 @@ func (s *Server) handleSelf(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp := map[string]any{
-		"mode":     status.Mode,
-		"paused":   status.Paused,
-		"presence": status.Presence,
-		"state":    status.State,
+		"mode":                  status.Mode,
+		"paused":                status.Paused,
+		"presence":              status.Presence,
+		"state":                 status.State,
+		"proactive_rest_reason": status.State.ProactiveRestReason(),
+		"reply_guidance":        status.State.ReplyGuidance(),
 	}
 	if s.deps.Self != nil {
 		now := s.deps.Now().UTC()
@@ -1061,6 +1078,34 @@ func (s *Server) handleWatchStop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"status": "stopped", "watch": status})
+}
+
+func (s *Server) handleWatchModality(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Modality string `json:"modality"`
+		Enabled  *bool  `json:"enabled"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&body); err != nil || body.Enabled == nil ||
+		(body.Modality != "vision" && body.Modality != "asr") || dec.Decode(new(any)) != io.EOF {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_body", "message": "请选择 vision 或 asr，并提供 enabled 布尔值。"})
+		return
+	}
+	ctrl := s.watchModalityControl()
+	if ctrl == nil {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "watch_modality_unavailable", "message": "当前运行模式未提供独立的感知开关。"})
+		return
+	}
+	if err := ctrl.SetWatchModality(r.Context(), body.Modality, *body.Enabled); err != nil {
+		if errors.Is(err, perception.ErrWatchModalityUnavailable) {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "watch_modality_unavailable", "message": err.Error()})
+		} else {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "watch_modality_update_failed", "message": "保存看播设置失败，请检查服务日志。"})
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "watch": s.watchStatus()})
 }
 
 func (s *Server) handleShutdown(w http.ResponseWriter, r *http.Request) {

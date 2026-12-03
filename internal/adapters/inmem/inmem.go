@@ -71,6 +71,7 @@ func New() *Backend {
 		viewerProfiles:    map[string]viewer.Profile{},
 		extractCursor:     map[string]int64{},
 		observations:      map[string][]perception.Observation{},
+		watchPreferences:  map[perception.Modality]bool{},
 		legacyImports:     map[string]legacy.Provenance{},
 		channelModes:      map[event.Channel]channel.ModeSetting{},
 		cursors:           map[string]channel.CursorRecord{},
@@ -134,17 +135,19 @@ type database struct {
 	opportunities     map[string]attention.Opportunity
 	opportunityEvents map[string]map[string]struct{}
 
-	snapshots      map[string]context.Snapshot
-	injections     map[string]context.TemporaryInjection
-	social         map[string][]social.Observation
-	viewerProfiles map[string]viewer.Profile
-	extractCursor  map[string]int64
-	observations   map[string][]perception.Observation
-	legacyImports  map[string]legacy.Provenance
-	channelModes   map[event.Channel]channel.ModeSetting
-	cursors        map[string]channel.CursorRecord
-	readStates     map[string]channel.ReadStateRecord
-	inboundReplies map[string]channel.InboundReplyRecord
+	snapshots        map[string]context.Snapshot
+	injections       map[string]context.TemporaryInjection
+	injectionHistory []context.InjectionVersion
+	social           map[string][]social.Observation
+	viewerProfiles   map[string]viewer.Profile
+	extractCursor    map[string]int64
+	observations     map[string][]perception.Observation
+	watchPreferences map[perception.Modality]bool
+	legacyImports    map[string]legacy.Provenance
+	channelModes     map[event.Channel]channel.ModeSetting
+	cursors          map[string]channel.CursorRecord
+	readStates       map[string]channel.ReadStateRecord
+	inboundReplies   map[string]channel.InboundReplyRecord
 
 	operatorMessages []operator.Message
 	approvals        map[string]operator.Approval

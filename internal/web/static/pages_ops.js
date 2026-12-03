@@ -545,23 +545,28 @@
         const nar = data.latest_narrative;
         const hist = data.presence_history || [];
         const dims = [
-          ["能量 Energy", st.energy, false],
-          ["心情 Mood", st.mood, false],
-          ["唤醒度 Arousal", st.arousal, false],
-          ["社交电量 Social Battery", st.social_battery, false],
-          ["投入度 Engagement", st.engagement, false],
-          ["压力 Stress", st.stress, true],
-          ["无聊度 Boredom", st.boredom, true],
+          ["能量", st.energy, "实际发言消耗的精力", st.energy < 0.30],
+          ["心情", st.mood, "互动后的情绪倾向"],
+          ["唤醒度", st.arousal, "对眼前动静的警觉程度"],
+          ["社交电量", st.social_battery, "交谈和发言消耗的余量", st.social_battery < 0.33],
+          ["投入度", st.engagement, "对当前互动的专注程度"],
+          ["压力", st.stress, "连续被点名的负荷", st.stress >= 0.65],
+          ["无聊度", st.boredom, "有新动静或有人互动时下降"],
         ];
         body.innerHTML =
           '<div class="grid-2">' +
-          '<div class="card"><div class="card-header"><div><h2 class="card-title">七维内在状态</h2><p class="card-desc">版本 v' + UI.esc(st.version || 0) + " · 更新于 " + UI.fmtTime(st.updated_at) + "</p></div></div>" +
+          '<div class="card"><div class="card-header"><div><h2 class="card-title">七维内在状态</h2><p class="card-desc">' +
+          (st.version ? "最近状态事件 " + UI.fmtTime(st.updated_at) : "当前使用初始状态") +
+          ' · 安静时逐渐恢复</p></div></div>' +
+          (data.proactive_rest_reason
+            ? '<div class="alert alert-warn">暂缓主动接话 · ' + UI.esc(data.proactive_rest_reason) + '。点名照常回复。</div>' : "") +
+          (data.reply_guidance ? '<p class="card-desc">' + UI.esc(data.reply_guidance) + "</p>" : "") +
           dims
-            .map(([label, val, isWarn]) => {
+            .map(([label, val, description, isWarn]) => {
               const pct = Math.max(0, Math.min(100, Math.round(Number(val || 0) * 100)));
               return (
-                '<div class="meter-row"><div class="meter-head"><span>' + UI.esc(label) + '</span><span class="mono">' + pct + "% (" + Number(val || 0).toFixed(2) + ")</span></div>" +
-                '<div class="meter-track"><div class="meter-fill' + (isWarn && pct >= 60 ? " warn" : "") + '" style="width:' + pct + '%"></div></div></div>'
+                '<div class="meter-row"><div class="meter-head"><span title="' + UI.esc(description) + '">' + UI.esc(label) + '</span><span class="mono">' + pct + "% (" + Number(val || 0).toFixed(2) + ")</span></div>" +
+                '<div class="meter-track"><div class="meter-fill' + (isWarn ? " warn" : "") + '" style="width:' + pct + '%"></div></div></div>'
               );
             })
             .join("") +
@@ -631,6 +636,7 @@
       inject_presence_reason: "注入离线缺口原因",
       watch_start: "启动看直播",
       watch_stop: "停止看直播",
+      watch_modality: "调整看播视觉或语音",
       fishd_shutdown: "一键关闭 fishd",
       ask: "主人提问",
     };
@@ -889,10 +895,12 @@
       '<select id="op-mode-sel" class="select" style="width:200px"><option value="normal">normal（正常）</option><option value="busy">busy（繁忙）</option><option value="text_only">text_only（仅文本）</option><option value="read_only">read_only（只读不回复）</option><option value="offline">offline（离线）</option></select>' +
       '<button class="btn" type="button" id="op-mode-btn">应用模式</button>' +
       '<button class="btn btn-danger" type="button" id="op-shutdown-btn">一键关闭 fishd</button>' +
-      '</div><div id="op-watch-note" class="muted" style="margin-top:8px"></div><div id="op-proactive-note" class="muted" style="margin-top:4px"></div></div>' +
+      '</div><div class="kv-grid" style="margin-top:10px"><div class="kv-item" data-watch-modality="vision">视觉</div>' +
+      '<div class="kv-item" data-watch-modality="asr">语音识别（ASR）</div></div>' +
+      '<div id="op-watch-note" class="muted" style="margin-top:8px"></div><div id="op-proactive-note" class="muted" style="margin-top:4px"></div></div>' +
 
       '<div class="card">' +
-      '<div class="card-header"><div><h2 class="card-title">2. 临时注入（语气 / 指令 / 情境）</h2><p class="card-desc">显式绑定单一房间或会话与有效期，接入 V2 统一上下文编译；原文不进入长期记忆或共享自述。</p></div></div>' +
+      '<div class="card-header"><div><h2 class="card-title">2. 临时注入（语气 / 指令 / 情境）</h2><p class="card-desc">仅在指定场景和时间生效。结束后可在该场景回查当时的版本。</p></div></div>' +
       '<div class="grid-2">' +
       '<div class="stack">' +
       '<div class="field"><label for="inj-thread-sel">选择已有场景</label><select id="inj-thread-sel" class="select"><option value="">正在加载场景列表…</option></select></div>' +
@@ -907,7 +915,7 @@
       "</div>" +
       '<div><div class="row-between" style="margin-bottom:8px"><strong>当前与历史临时注入</strong>' +
       '<select id="inj-filter-status" class="select" style="width:140px"><option value="">全部状态</option><option value="active">仅生效中</option><option value="expired">已过期</option><option value="revoked">已撤回</option></select></div>' +
-      '<div id="inj-list"></div></div>' +
+      '<div id="inj-list"></div><button class="btn btn-sm" type="button" id="inj-history-btn">查看所选场景的注入历史</button><div id="inj-history"></div></div>' +
       "</div></div>" +
 
       '<div class="grid-2">' +
@@ -925,7 +933,37 @@
       "</div></div></div>" +
       '<div id="op-diag-slot"></div>';
 
+    let loadVersion = 0;
+    const renderWatchModalities = UI.bindWatchModalities(root, loadAll);
+    const historyButton = root.querySelector("#inj-history-btn");
+    historyButton.addEventListener("click", async () => {
+      const thread = root.querySelector("#inj-thread").value.trim();
+      const slot = root.querySelector("#inj-history");
+      if (!thread) {
+        UI.toast("请先选择或填写场景", "warn");
+        return;
+      }
+      historyButton.disabled = true;
+      slot.textContent = "正在读取注入历史…";
+      try {
+        const data = await UI.api("/api/operator/injections/history?thread_id=" + encodeURIComponent(thread));
+        const rows = data.history || [];
+        slot.innerHTML = rows.length === 0
+          ? UI.renderEmpty("这个场景暂无已结束的版本")
+          : '<div class="stack"><strong class="mono">' + UI.esc(thread) + "</strong>" + rows.map((item) =>
+              '<div class="kv-item"><div class="muted">' + UI.esc(UI.injectionKindLabel(item.kind)) + " · " +
+              UI.fmtTime(item.started_at) + " → " + UI.fmtTime(item.ended_at) + " · " +
+              UI.esc(({ edited: "已被替换", revoked: "已撤回", expired: "已到期" })[item.end_reason] || "已结束") +
+              '</div><div class="quote-box">' + UI.esc(item.content) + "</div></div>"
+            ).join("") + "</div>";
+      } catch (err) {
+        UI.renderErrorCard(slot, err, () => historyButton.click());
+      } finally {
+        historyButton.disabled = false;
+      }
+    });
     async function loadAll() {
+      const version = ++loadVersion;
       const [statusRes, scenesRes, injRes, msgsRes, selfRes] = await Promise.allSettled([
         UI.api("/api/status"),
         UI.api("/api/scenes?limit=50"),
@@ -934,11 +972,13 @@
         UI.api("/api/self"),
       ]);
 
+      if (version !== loadVersion) return;
       if (statusRes.status === "rejected") {
         UI.renderErrorCard(root.querySelector("#inj-list"), statusRes.reason, loadAll);
         return;
       }
       const st = statusRes.value;
+      renderWatchModalities(st);
       UI.updateGlobalChrome(st);
       const watch = st.watch || {};
       const watchRunning = !!watch.running;
@@ -1045,6 +1085,8 @@
             const stBadge =
               inj.status === "active"
                 ? UI.badge("生效中", "ok")
+                : inj.status === "pending"
+                ? UI.badge("未生效", "neutral")
                 : inj.status === "revoked"
                 ? UI.badge("已撤回", "neutral")
                 : UI.badge("已过期", "warn");

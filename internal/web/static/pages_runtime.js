@@ -12,6 +12,7 @@
     pending: "等待首轮观察",
     starting: "启动中",
     running: "运行中",
+    idle: "视觉和 ASR 均关闭",
     degraded: "降级运行",
     normal: "正常",
     busy: "繁忙",
@@ -24,17 +25,22 @@
   Pages.overview = function mountOverview(root) {
     let usageDrawerOpen = false;
     let usageHours = "24";
+    let loadVersion = 0;
+    const renderWatchModalities = UI.bindWatchModalities(root, load);
 
     async function load(opts) {
+      const version = ++loadVersion;
       if (!opts || !opts.silent) {
         const banner = root.querySelector("#ov-error-slot");
         if (banner) banner.innerHTML = "";
       }
       try {
         const data = await UI.api("/api/overview");
+        if (version !== loadVersion) return;
         UI.updateGlobalChrome(data);
         renderOverview(data);
       } catch (err) {
+        if (version !== loadVersion) return;
         const slot = root.querySelector("#ov-error-slot") || root;
         UI.renderErrorCard(slot, err, () => load());
       }
@@ -121,15 +127,10 @@
 
       // 看播与感知状态
       setEl("ov-watch-state", statusLabels[watch.state] || watch.state || "未装配");
-      const vBadge = document.getElementById("ov-vision-badge");
-      if (vBadge) vBadge.innerHTML = UI.modalityBadge(watch.vision_state);
-      const aBadge = document.getElementById("ov-audio-badge");
-      if (aBadge) aBadge.innerHTML = UI.modalityBadge(watch.audio_state);
+      renderWatchModalities(data);
       setEl("ov-watch-success", UI.fmtTime(watch.last_success_at));
       setEl("ov-watch-failure", UI.fmtTime(watch.last_failure_at));
       setEl("ov-watch-next", UI.fmtTime(watch.next_run_at));
-      setEl("ov-vision-at", UI.fmtTime(watch.last_vision_at));
-      setEl("ov-audio-at", UI.fmtTime(watch.last_audio_at));
       setEl("ov-watch-fails", String(watch.consecutive_failures || 0));
       const errBox = document.getElementById("ov-watch-error-box");
       if (errBox) {
@@ -386,7 +387,7 @@
     const qsp = UI.qs();
     root.innerHTML =
       '<div class="card" id="cont-card" style="margin-bottom:14px">' +
-      '<div class="row-between"><div><h3 class="card-title">私信与评论离线接续账本</h3><p class="card-desc">独立区分采集水位、平台已读状态与回复处理账本。展示待回复、人工已处理与待核对记录，原因与水位可追溯；手动关闭期间的积压可在此明确选择处理。注：B 站评论 msgfeed 接口仅提供查看水位、缺少可绑定到具体 rpid 的同账号人工出站证据，出站未知时默认进入待核对；私信缺口若受平台接口限制无法向历史补齐，会在下方持续保留缺口原因。</p></div>' +
+      '<div class="row-between"><div><h3 class="card-title">私信与评论离线接续账本</h3><p class="card-desc">独立区分采集水位、平台已读状态与回复处理账本。展示待回复、人工已处理与待核对记录，原因与水位可追溯；手动关闭期间的积压可在此明确选择处理。评论需要从对应楼层核对同账号的回复，查不全时进入待核对。私信遇到平台无法补齐的历史缺口时，下方会显示原因。</p></div>' +
       '<div class="row"><span class="badge badge-info">待回复 <strong id="cont-cnt-pending">0</strong></span>' +
       '<span class="badge badge-ok">人工已处理 <strong id="cont-cnt-manual">0</strong></span>' +
       '<span class="badge badge-warn">待核对 <strong id="cont-cnt-review">0</strong></span>' +

@@ -423,7 +423,8 @@ func (a *App) claimInboundForWorker(ctx context.Context, eventID string, now tim
 	if a == nil || a.Stores.Continuity == nil {
 		return true, nil
 	}
-	if _, err := a.Stores.Continuity.GetInboundReply(ctx, eventID); err != nil {
+	record, err := a.Stores.Continuity.GetInboundReply(ctx, eventID)
+	if err != nil {
 		if errors.Is(err, channel.ErrContinuityNotFound) {
 			if a.Stores.Events != nil {
 				if ev, gerr := a.Stores.Events.Get(ctx, eventID); gerr == nil && requiresInboundLedger(ev) {
@@ -438,7 +439,21 @@ func (a *App) claimInboundForWorker(ctx context.Context, eventID string, now tim
 	if owner == "" {
 		owner = "fishd"
 	}
-	return a.Stores.Continuity.ClaimInboundReply(ctx, eventID, owner, defaultInboundClaimTTL, now)
+	claimed, err := a.Stores.Continuity.ClaimInboundReply(ctx, eventID, owner, defaultInboundClaimTTL, now)
+	if err != nil || claimed {
+		return claimed, err
+	}
+	if record.Status == channel.InboundPendingReply || record.Status == channel.InboundGenerating {
+		// 另一端可能刚在上一次读取之后抢占，按当前租约等待。
+		record, err = a.Stores.Continuity.GetInboundReply(ctx, eventID)
+		if err != nil {
+			return false, err
+		}
+		if record.Status == channel.InboundGenerating && record.ClaimExpiresAt != nil && record.ClaimExpiresAt.After(now) {
+			return false, &channel.InboundClaimBusy{RetryAt: *record.ClaimExpiresAt}
+		}
+	}
+	return false, nil
 }
 
 func (a *App) releaseInboundForWorker(ctx context.Context, eventID, nextStatus, reasonCode, reasonDetail string, now time.Time) {

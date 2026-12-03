@@ -40,7 +40,7 @@ func (a *App) superviseChannel(ctx context.Context, ch channel.Channel, gen uint
 			return
 		}
 		startErr := make(chan error, 1)
-		go func() { startErr <- ch.Start(ctx, a.Room) }()
+		go func() { startErr <- ch.Start(ctx, a) }()
 		health := time.NewTicker(healthEvery)
 		announcedActive := false
 		waiting := true

@@ -373,7 +373,7 @@ func TestGapPublicAndInternalReasonsByScope(t *testing.T) {
 	ingest(t, ctx, a, event.Event{
 		ID: "gap-live", ThreadID: "live:gap", Channel: event.ChannelLive,
 		ActorID: "u-a", ActorName: "甲", AddresseeID: "fish", Kind: event.KindMessage,
-		Text: "鱼你好", Salience: 1, OccurredAt: now,
+		Text: "鱼鱼，昨天为什么离线？", Salience: 1, OccurredAt: now,
 	})
 	ingest(t, ctx, a, event.MarkDMInboundEligible(event.Event{
 		ID: "gap-dm", ThreadID: "dm:gap", Channel: event.ChannelDM,
@@ -400,6 +400,9 @@ func TestGapPublicAndInternalReasonsByScope(t *testing.T) {
 	}
 	if strings.Contains(liveSnaps[0].Rendered, "路由器") {
 		t.Fatalf("内部原因不得进直播上下文：\n%s", liveSnaps[0].Rendered)
+	}
+	if !strings.Contains(liveSnaps[0].Rendered, "历史区间记忆") || !strings.Contains(liveSnaps[0].Rendered, "公开原因：家里断网") {
+		t.Fatal("直播历史回想应读取公开离线解释")
 	}
 	if dmSnaps[0].SelfCard.Gap == nil || dmSnaps[0].SelfCard.Gap.InternalText != "家里路由器坏了" {
 		t.Fatalf("私密上下文应拿到内部原因：%+v", dmSnaps[0].SelfCard.Gap)

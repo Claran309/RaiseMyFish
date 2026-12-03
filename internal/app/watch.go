@@ -61,16 +61,7 @@ func buildWatchSourceWithUsage(cfg configv2.Config, logger *zap.Logger, usage *o
 		if err != nil {
 			visionOn = false
 		} else {
-			visionBase := strings.TrimSpace(cfg.Watch.VisionBaseURL)
-			if visionBase == "" {
-				visionBase = cfg.LLM.BaseURL
-			}
-			visionKey := os.Getenv(cfg.Watch.VisionAPIKeyEnv)
-			if visionKey == "" {
-				visionKey = cfg.LLMKey()
-			}
-			describer, err = watch.NewOpenAIDescriber(visionBase, visionKey, cfg.Watch.VisionModel, nil,
-				time.Duration(cfg.Watch.VisionTimeoutSeconds)*time.Second, visionUsageSink(usage, cfg.Watch.VisionModel, visionBase))
+			describer, err = buildVisionDescriber(cfg, usage)
 			if err != nil {
 				visionOn = false
 			}
@@ -116,6 +107,19 @@ func buildWatchSourceWithUsage(cfg configv2.Config, logger *zap.Logger, usage *o
 		state = "vision_only"
 	}
 	return source, state
+}
+
+func buildVisionDescriber(cfg configv2.Config, usage *obs.UsageRecorder) (*watch.OpenAIDescriber, error) {
+	visionBase := strings.TrimSpace(cfg.Watch.VisionBaseURL)
+	if visionBase == "" {
+		visionBase = cfg.LLM.BaseURL
+	}
+	visionKey := os.Getenv(cfg.Watch.VisionAPIKeyEnv)
+	if visionKey == "" {
+		visionKey = cfg.LLMKey()
+	}
+	return watch.NewOpenAIDescriber(visionBase, visionKey, cfg.Watch.VisionModel, nil,
+		time.Duration(cfg.Watch.VisionTimeoutSeconds)*time.Second, visionUsageSink(usage, cfg.Watch.VisionModel, visionBase))
 }
 
 func watchStreamID(cfg configv2.Config) string {

@@ -1245,6 +1245,10 @@ func (c *Collector) normalize(target Target, r apiReply) (event.Event, bool, *Er
 
 // normalizeWithMode 在构造事件时写入采集方式；feed/poll 为实时，backfill 为历史回填。
 func (c *Collector) normalizeWithMode(target Target, r apiReply, mode string) (event.Event, bool, *Error) {
+	return c.normalizeReply(target, r, mode, true)
+}
+
+func (c *Collector) normalizeReply(target Target, r apiReply, mode string, dedupe bool) (event.Event, bool, *Error) {
 	invalid := func() (event.Event, bool, *Error) { return event.Event{}, false, &Error{Kind: KindProtocol} }
 	rpid, mid := string(r.Rpid), string(r.Member.Mid)
 	if mid == "" {
@@ -1259,7 +1263,7 @@ func (c *Collector) normalizeWithMode(target Target, r apiReply, mode string) (e
 	if !c.options.RecentSince.IsZero() && r.Ctime < c.options.RecentSince.Unix() {
 		return event.Event{}, false, nil
 	}
-	if !c.firstSeen(target, rpid) {
+	if dedupe && !c.firstSeen(target, rpid) {
 		return event.Event{}, false, nil
 	}
 	if mid == c.options.SelfID {

@@ -45,70 +45,132 @@ func NormalizeState(s State) State {
 	return s
 }
 
-// Decay 按每分钟速率把状态向中性值拉回；只做有界衰减。
+// Decay 按各维度的半衰期向中性值恢复。安静一段时间后，注意力先回落，社交电量再恢复。
 func (s State) Decay(now time.Time, neutral State) State {
 	if s.UpdatedAt.IsZero() || !now.After(s.UpdatedAt) {
 		return NormalizeState(s)
 	}
-	minutes := now.Sub(s.UpdatedAt).Minutes()
-	if minutes <= 0 {
-		return NormalizeState(s)
+	elapsed := now.Sub(s.UpdatedAt)
+	mix := func(current, target float64, halfLife time.Duration) float64 {
+		return target + (current-target)*math.Exp2(-float64(elapsed)/float64(halfLife))
 	}
-	rate := 0.015
-	factor := math.Exp(-rate * minutes)
-	mix := func(cur, target float64) float64 { return target + (cur-target)*factor }
-	s.Energy = mix(s.Energy, neutral.Energy)
-	s.Mood = mix(s.Mood, neutral.Mood)
-	s.Arousal = mix(s.Arousal, neutral.Arousal)
-	s.SocialBattery = mix(s.SocialBattery, neutral.SocialBattery)
-	s.Engagement = mix(s.Engagement, neutral.Engagement)
-	s.Stress = mix(s.Stress, neutral.Stress)
-	s.Boredom = mix(s.Boredom, neutral.Boredom)
+	s.Energy = mix(s.Energy, neutral.Energy, 45*time.Minute)
+	s.Mood = mix(s.Mood, neutral.Mood, 60*time.Minute)
+	s.Arousal = mix(s.Arousal, neutral.Arousal, 7*time.Minute)
+	s.SocialBattery = mix(s.SocialBattery, neutral.SocialBattery, 22*time.Minute)
+	s.Engagement = mix(s.Engagement, neutral.Engagement, 10*time.Minute)
+	s.Stress = mix(s.Stress, neutral.Stress, 15*time.Minute)
+	s.Boredom = mix(s.Boredom, neutral.Boredom, 12*time.Minute)
 	s.UpdatedAt = now
 	return NormalizeState(s)
 }
 
-// ApplyEvent 根据事件类型做小幅、有界的自我状态更新。
-func (s State) ApplyEvent(e event.Event, now time.Time) State {
+// At 返回当前估算值，同时保留底层最近一次状态事件的时间与版本。
+func (s State) At(now time.Time) State {
+	if s.ID == "" {
+		return DefaultState(time.Time{})
+	}
+	lastEvent := s.UpdatedAt
 	s = s.Decay(now, DefaultState(now))
-	switch e.Kind {
-	case event.KindMessage:
-		s.Engagement += 0.03
-		s.SocialBattery -= 0.015
-		s.Boredom -= 0.02
-		if e.AddresseeID != "" {
-			s.Arousal += 0.03
-			s.Engagement += 0.04
-		}
-		if containsAny(e.Text, "吵", "滚", "讨厌", "垃圾") {
-			s.Stress += 0.08
-			s.Mood -= 0.04
-		}
-	case event.KindMemberJoin:
-		s.Arousal += 0.02
-		s.Engagement += 0.01
-	case event.KindActionSent:
-		s.Engagement += 0.05
-		s.SocialBattery -= 0.02
-	case event.KindPresence:
-		s.Energy -= 0.02
-	}
-	s.UpdatedAt = now
-	s.Version++
-	return NormalizeState(s)
+	s.UpdatedAt = lastEvent
+	return s
 }
 
-func containsAny(text string, words ...string) bool {
-	for _, w := range words {
-		if w != "" && len(w) <= len(text) {
-			for i := 0; i+len(w) <= len(text); i++ {
-				if text[i:i+len(w)] == w {
-					return true
-				}
-			}
+// ApplyEvent 应用新鲜、与主体相关的互动。强度随接近各自的上限或下限而减弱。
+func (s State) ApplyEvent(e event.Event, now time.Time, selfID string) State {
+	if !e.OccurredAt.IsZero() && (e.OccurredAt.After(now.Add(30*time.Second)) || now.Sub(e.OccurredAt) > 5*time.Minute) {
+		return s
+	}
+	if event.HasTag(e.Tags, event.TagDMHistoryOnly) || event.HasTag(e.Tags, event.TagCommentHistoryOnly) {
+		return s
+	}
+	if !s.UpdatedAt.IsZero() && now.Before(s.UpdatedAt) {
+		now = s.UpdatedAt
+	}
+	next := s.Decay(now, DefaultState(now))
+	switch {
+	case e.Kind == event.KindActionSent && selfID != "" && e.ActorID == selfID:
+		next.Energy = lower(next.Energy, 0.36, 0.035)
+		next.Mood = raise(next.Mood, 0.72, 0.05)
+		next.SocialBattery = lower(next.SocialBattery, 0.22, 0.085)
+		next.Engagement = raise(next.Engagement, 0.87, 0.15)
+		next.Boredom = lower(next.Boredom, 0.13, 0.16)
+	case e.Kind == event.KindMessage && e.ActorID != "" && e.ActorID != selfID:
+		if addressesSelf(e, selfID) {
+			next.Arousal = raise(next.Arousal, 0.78, 0.12)
+			next.Engagement = raise(next.Engagement, 0.85, 0.13)
+			next.SocialBattery = lower(next.SocialBattery, 0.32, 0.035)
+			next.Stress = raise(next.Stress, 0.70, 0.035)
+			next.Boredom = lower(next.Boredom, 0.15, 0.12)
+		} else if e.Channel == event.ChannelLive {
+			next.Arousal = raise(next.Arousal, 0.50, 0.025)
+			next.Engagement = raise(next.Engagement, 0.63, 0.035)
+			next.Boredom = lower(next.Boredom, 0.24, 0.045)
+		} else {
+			return s
 		}
+	case e.Kind == event.KindMemberJoin && e.Channel == event.ChannelLive && e.ActorID != selfID:
+		next.Arousal = raise(next.Arousal, 0.46, 0.015)
+	default:
+		return s
+	}
+	next.UpdatedAt = now
+	next.Version++
+	return next
+}
+
+func addressesSelf(e event.Event, selfID string) bool {
+	if selfID == "" {
+		return false
+	}
+	if e.AddresseeID == selfID {
+		return true
+	}
+	if e.Channel == event.ChannelDM {
+		receiver, _, _, valid := event.DMInboundKey(e)
+		return valid && receiver == selfID && event.HasTag(e.Tags, event.TagDMReplyEligible)
+	}
+	if e.Channel == event.ChannelComment {
+		p, ok := event.ParseCommentProvenance(e)
+		return ok && p.RecvActor == selfID && (p.Feed == "reply" || p.Feed == "at")
 	}
 	return false
+}
+
+func raise(current, target, strength float64) float64 {
+	return current + max(0, target-current)*strength
+}
+
+func lower(current, target, strength float64) float64 {
+	return current - max(0, current-target)*strength
+}
+
+// ProactiveRestReason 决定是否暂缓可放弃的直播接话。点名和其他通道的回复不使用此门限。
+func (s State) ProactiveRestReason() string {
+	switch {
+	case s.SocialBattery < 0.33:
+		return "社交电量偏低"
+	case s.Stress >= 0.65:
+		return "压力偏高"
+	case s.Energy < 0.30:
+		return "能量偏低"
+	default:
+		return ""
+	}
+}
+
+// ReplyGuidance 把极端状态转成简短的表达建议。
+func (s State) ReplyGuidance() string {
+	switch {
+	case s.Stress >= 0.65:
+		return "语气平稳，先回应对方的重点。"
+	case s.Energy < 0.40 || s.SocialBattery < 0.40:
+		return "表达简洁亲切，把话说完整。"
+	case s.Mood >= 0.68 && s.Engagement >= 0.65:
+		return "语气可以稍活泼，贴着眼前的话题。"
+	default:
+		return ""
+	}
 }
 
 // StateStore 是单例自我状态持久化。
@@ -135,34 +197,42 @@ func NewStateService(store StateStore, now Clock) (*StateService, error) {
 	return &StateService{store: store, now: now}, nil
 }
 
-// Load 读取状态并做时间衰减。
+// Load 读取当前状态。
 func (s *StateService) Load(ctx context.Context) (State, error) {
-	now := s.now().UTC()
-	state, err := s.store.LoadState(ctx)
-	if err != nil {
-		if errors.Is(err, ErrNotFound) {
-			return DefaultState(now), nil
-		}
-		return State{}, err
-	}
-	return state.Decay(now, DefaultState(now)), nil
+	return ReadStateAt(ctx, s.store, s.now().UTC())
 }
 
-// Apply 读取、应用事件并保存；version 冲突由调用方重试。
-func (s *StateService) Apply(ctx context.Context, e event.Event) (State, error) {
+// ReadStateAt 为注意力、模型上下文和面板提供相同的只读估算。
+func ReadStateAt(ctx context.Context, store StateStore, now time.Time) (State, error) {
+	state, err := store.LoadState(ctx)
+	if errors.Is(err, ErrNotFound) {
+		return DefaultState(time.Time{}), nil
+	}
+	if err != nil {
+		return State{}, err
+	}
+	return state.At(now), nil
+}
+
+// Apply 读取、应用事件并保存。并发版本冲突时重新读取后应用。
+func (s *StateService) Apply(ctx context.Context, e event.Event, selfID string) (State, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now().UTC()
-	state, err := s.store.LoadState(ctx)
-	if err != nil {
-		if !errors.Is(err, ErrNotFound) {
+	for attempt := 0; attempt < 4; attempt++ {
+		state, err := s.store.LoadState(ctx)
+		if errors.Is(err, ErrNotFound) {
+			state = DefaultState(now)
+		} else if err != nil {
 			return State{}, err
 		}
-		state = DefaultState(now)
+		next := state.ApplyEvent(e, now, selfID)
+		if next.Version == state.Version {
+			return state.At(now), nil
+		}
+		if err := s.store.SaveState(ctx, next, state.Version); !errors.Is(err, ErrNotFound) {
+			return next, err
+		}
 	}
-	next := state.ApplyEvent(e, now)
-	if err := s.store.SaveState(ctx, next, state.Version); err != nil {
-		return State{}, err
-	}
-	return next, nil
+	return State{}, errors.New("保存自我状态时版本冲突")
 }

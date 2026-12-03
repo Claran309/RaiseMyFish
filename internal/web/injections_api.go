@@ -58,6 +58,20 @@ func (s *Server) handleInjectionList(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) handleInjectionHistory(w http.ResponseWriter, r *http.Request) {
+	threadID := strings.TrimSpace(r.URL.Query().Get("thread_id"))
+	if threadID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "thread_id_required", "message": "请选择要查询的场景"})
+		return
+	}
+	history, err := s.deps.Operator.InjectionHistory(r.Context(), threadID, intQuery(r, 50))
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "injection_history_unavailable"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"history": history})
+}
+
 type injectionPayload struct {
 	ThreadID        string `json:"thread_id"`
 	Kind            string `json:"kind"`

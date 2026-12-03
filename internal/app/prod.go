@@ -15,6 +15,7 @@ import (
 	embeddingadapter "RaiseMyFish/internal/adapters/embedding"
 	"RaiseMyFish/internal/adapters/knowledgefile"
 	"RaiseMyFish/internal/adapters/llm"
+	perceptionadapter "RaiseMyFish/internal/adapters/perception"
 	"RaiseMyFish/internal/adapters/postgres"
 	adapterqq "RaiseMyFish/internal/adapters/qq"
 	collectordm "RaiseMyFish/internal/collector/dm"
@@ -25,6 +26,7 @@ import (
 	"RaiseMyFish/internal/core/event"
 	"RaiseMyFish/internal/core/id"
 	"RaiseMyFish/internal/core/memory"
+	"RaiseMyFish/internal/core/perception"
 	"RaiseMyFish/internal/core/persona"
 	"RaiseMyFish/internal/core/policy"
 	"RaiseMyFish/internal/core/reasoner"
@@ -212,6 +214,37 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 			return nil, fmt.Errorf("装配记忆向量客户端：%w", err)
 		}
 	}
+	watchSource, watchModalities := buildWatchSourceWithUsage(cfg, zap.NewNop(), usageRecorder)
+	watchInitState := "starting"
+	if !cfg.Watch.Enabled {
+		watchInitState = "disabled"
+	} else if watchSource == nil {
+		watchInitState = "degraded"
+	} else if !cfg.Watch.AutoStart {
+		watchInitState = "stopped"
+	}
+	watchState := newWatchRuntime(WatchStatus{
+		RoomID:    watchStreamID(cfg),
+		Enabled:   cfg.Watch.Enabled,
+		CanStart:  watchSource != nil,
+		AutoStart: cfg.Watch.AutoStart,
+		State:     watchInitState, Modalities: watchModalities,
+		LastError: func() string {
+			if watchSource == nil {
+				return watchModalities
+			}
+			return ""
+		}(),
+	})
+	visionReason, audioReason := watchModalityReasons(cfg, watchState.status)
+	preferences, _ := stores.Perception.(perception.ModalityPreferences)
+	if err := watchState.configureModalities(ctx, preferences, visionReason, audioReason); err != nil {
+		_ = closer()
+		return nil, err
+	}
+	if stores.Perception != nil {
+		stores.Perception = watchPerceptionReader{Store: stores.Perception, runtime: watchState}
+	}
 	providers := contextproviders.All(contextproviders.Deps{
 		Persona: pack, SelfID: cfg.Identity.SelfID, Self: stores.Self, Memory: stores.Memory,
 		Embedder: embedder, Profiles: stores.Viewer, Perception: stores.Perception,
@@ -247,28 +280,6 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 		_ = closer()
 		return nil, err
 	}
-	watchSource, watchModalities := buildWatchSourceWithUsage(cfg, zap.NewNop(), usageRecorder)
-	watchInitState := "starting"
-	if !cfg.Watch.Enabled {
-		watchInitState = "disabled"
-	} else if watchSource == nil {
-		watchInitState = "degraded"
-	} else if !cfg.Watch.AutoStart {
-		watchInitState = "stopped"
-	}
-	watchState := newWatchRuntime(WatchStatus{
-		RoomID:    watchStreamID(cfg),
-		Enabled:   cfg.Watch.Enabled,
-		CanStart:  watchSource != nil,
-		AutoStart: cfg.Watch.AutoStart,
-		State:     watchInitState, Modalities: watchModalities,
-		LastError: func() string {
-			if watchSource == nil {
-				return watchModalities
-			}
-			return ""
-		}(),
-	})
 	defaultModel := "fake"
 	if cfg.LLM.Enabled && strings.TrimSpace(cfg.LLM.Model) != "" {
 		defaultModel = strings.TrimSpace(cfg.LLM.Model)
@@ -278,7 +289,7 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 		cfg.Watch.ASRTimeoutSeconds+15) * time.Second
 	toolLoop, err := buildToolLoop(toolDeps{
 		Model: model, Stores: stores, Knowledge: knowledgeProvider,
-		Watch: watchSource, WatchStreamID: watchStreamID(cfg),
+		Watch: watchSource, WatchRuntime: watchState, WatchStreamID: watchStreamID(cfg),
 		WatchTimeout: watchToolTimeout, WebSearch: webSearch,
 		SelfID: cfg.Identity.SelfID, Now: now,
 		Usage: usageRecorder, DefaultModel: defaultModel, ProviderScope: llmProviderScope,
@@ -306,10 +317,16 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 	}
 	roomRef.Store(manager)
 	ingestor := &lateIngestor{manager: manager}
+	var messageImages worker.MessageImageReader
+	if cfg.LLM.Enabled && cfg.Watch.VisionEnabled {
+		if imageModel, imageErr := buildVisionDescriber(cfg, usageRecorder); imageErr == nil {
+			messageImages = perceptionadapter.NewMessageImages(imageModel)
+		}
+	}
 	pool, err := worker.New(ctx, worker.Deps{
 		Persona: pack, Compiler: compiler, Contexts: stores.Contexts, Events: stores.Events,
-		Perception: stores.Perception,
-		Attention:  stores.Attention, Dispatcher: dispatcher, Ingest: ingestor, Reasoner: model,
+		Perception: stores.Perception, MessageImages: messageImages,
+		Attention: stores.Attention, Dispatcher: dispatcher, Ingest: ingestor, Reasoner: model,
 		SelfID: cfg.Identity.SelfID, SelfName: cfg.Identity.SelfName, Workers: cfg.Worker.Count,
 		Queue: cfg.Worker.Queue, MaxLiveRunes: cfg.Worker.FastMaxRunes,
 		MaxDeepRunes: cfg.Worker.DeepMaxRunes, Metrics: metrics, Usage: usageRecorder,
@@ -353,6 +370,9 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 		Injections: stores.Injections, FactGuard: factGuard,
 		Audit: stores.Audit, Metrics: metrics, Now: now,
 		OnAcked: func(ctx context.Context, act action.Action) error {
+			if a := appRef.Load(); a != nil && (act.Channel == event.ChannelDM || act.Channel == event.ChannelComment) {
+				a.markInboundRepliedForWorker(ctx, act.ReplyToEventID, act.ID, now().UTC())
+			}
 			return recordActionEvent(ctx, ingestor, cfg.Identity.SelfID, cfg.Identity.SelfName, act, now().UTC())
 		},
 	})
@@ -457,6 +477,13 @@ func (l *lateRuntimeControls) StopWatch(ctx context.Context, actor, reason strin
 	return a.StopWatch(ctx, actor, reason)
 }
 
+func (l *lateRuntimeControls) SetWatchModality(ctx context.Context, modality string, enabled bool) error {
+	l.mu.RLock()
+	a := l.app
+	l.mu.RUnlock()
+	return a.SetWatchModality(ctx, modality, enabled)
+}
+
 func (l *lateRuntimeControls) RequestShutdown(ctx context.Context, actor, reason string) error {
 	l.mu.RLock()
 	a := l.app
@@ -529,7 +556,7 @@ func buildChannels(cfg configv2.Config, continuity channel.ContinuityStore, onSe
 			CookieFileEnv: cfg.Channels.Comment.CookieFileEnv,
 			Interval:      time.Duration(cfg.Channels.Comment.IntervalSeconds) * time.Second,
 			CursorPath:    cfg.Channels.Comment.CursorPath, APIRoot: cfg.Channels.Comment.APIRoot,
-			Continuity: continuity,
+			Continuity: continuity, OwnedAssets: continuity != nil, IdentityID: cfg.Identity.SelfID,
 		}, zap.NewNop())
 		if err != nil {
 			closeChannels(out)

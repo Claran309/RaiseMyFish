@@ -133,7 +133,7 @@ func (a *actor) apply(e event.Event) error {
 	a.scene = next
 	a.lastSeq = e.Seq
 	if a.manager.deps.State != nil {
-		if _, err := a.manager.deps.State.Apply(context.Background(), e); err != nil {
+		if _, err := a.manager.deps.State.Apply(context.Background(), e, a.manager.deps.Options.SelfID); err != nil {
 			return err
 		}
 	}

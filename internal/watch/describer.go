@@ -143,6 +143,34 @@ type visionResponse struct {
 // O08：成功与失败都会把 usage 交给 sink —— 视觉调用以前只解析 choices，
 // 费用总览里完全看不到这部分开销。
 func (d *OpenAIDescriber) Describe(ctx context.Context, frames []string, prompt string) (text string, err error) {
+	return d.describe(ctx, len(frames), prompt, func(index int) ([]byte, string, error) {
+		return readFrame(frames[index])
+	})
+}
+
+// Image 是从消息附件读取的图片字节及其媒体类型。
+type Image struct {
+	Data []byte
+	MIME string
+}
+
+// DescribeImages 与读帧共用模型协议及用量账本。
+func (d *OpenAIDescriber) DescribeImages(ctx context.Context, images []Image, prompt string) (string, error) {
+	return d.describe(ctx, len(images), prompt, func(index int) ([]byte, string, error) {
+		image := images[index]
+		if len(image.Data) == 0 || len(image.Data) > maxFrameBytes {
+			return nil, "", errors.New("附件图片大小无效")
+		}
+		switch image.MIME {
+		case "image/jpeg", "image/png", "image/webp", "image/gif":
+			return image.Data, image.MIME, nil
+		default:
+			return nil, "", errors.New("不支持的附件图片格式")
+		}
+	})
+}
+
+func (d *OpenAIDescriber) describe(ctx context.Context, count int, prompt string, read func(int) ([]byte, string, error)) (text string, err error) {
 	start := time.Now()
 	usage := VisionUsage{Model: d.model, Endpoint: d.endpoint}
 	defer func() {
@@ -152,14 +180,14 @@ func (d *OpenAIDescriber) Describe(ctx context.Context, frames []string, prompt 
 		// ctx 可能已被取消（超时/关闭），记账用它也无妨：装配层会脱离取消再落库。
 		d.sink(ctx, usage, err == nil, time.Since(start))
 	}()
-	if strings.TrimSpace(prompt) == "" || len(frames) == 0 {
+	if strings.TrimSpace(prompt) == "" || count == 0 {
 		usage.ErrorCode = "invalid_input"
 		return "", errors.New("读帧缺少提示词或帧")
 	}
-	parts := make([]visionPart, 0, len(frames)+1)
+	parts := make([]visionPart, 0, count+1)
 	parts = append(parts, visionPart{Type: "text", Text: prompt})
-	for _, frame := range frames {
-		data, mime, err := readFrame(frame)
+	for index := range count {
+		data, mime, err := read(index)
 		if err != nil {
 			usage.ErrorCode = "read_frame"
 			return "", err

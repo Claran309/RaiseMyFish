@@ -46,17 +46,21 @@ func sectionTitle(s Section) string {
 	case SectionScene:
 		return "当前场景"
 	case SectionInjection:
-		return "主人临时注入（仅限当前场景，不进入长期记忆）"
+		return "主人临时注入（当前场景正在生效）"
 	case SectionPinned:
 		return "必须遵守的结构化事实"
 	case SectionTrigger:
 		return "本轮触发"
+	case SectionAttachments:
+		return "本轮消息附图"
 	case SectionParticipants:
 		return "参与者"
 	case SectionPerception:
 		return "最近感知"
 	case SectionMemory:
 		return "记忆"
+	case SectionHistory:
+		return "历史区间记忆（仅供回顾）"
 	case SectionKnowledge:
 		return "知识"
 	case SectionRecent:

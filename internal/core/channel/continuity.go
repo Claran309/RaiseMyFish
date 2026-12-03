@@ -112,6 +112,9 @@ func MergeCursorRecord(existing, incoming CursorRecord) CursorRecord {
 	}
 
 	if merged.Channel == event.ChannelComment {
+		if merged.TargetKey == "assets:baseline" && existing.Initialized && existing.CursorTime != nil {
+			return merged
+		}
 		// 评论（msgfeed）游标以 (CursorTime, CursorSeq) 单调递增；
 		// PendingFromSeq 表示分页截断时的未补齐前沿，只有当 incoming 明确追平（无缺口）且不落后于现有水位/前沿时才清除。
 		cmpCur := compareCursorTimeSeq(incoming.CursorTime, incoming.CursorSeq, existing.CursorTime, existing.CursorSeq)
@@ -281,6 +284,13 @@ type InboundReplyRecord struct {
 	CreatedAt         time.Time          `json:"created_at"`
 	UpdatedAt         time.Time          `json:"updated_at"`
 }
+
+// InboundClaimBusy 表示另一实例持有当前入站的生成租约。
+type InboundClaimBusy struct {
+	RetryAt time.Time
+}
+
+func (*InboundClaimBusy) Error() string { return "入站生成租约仍有效" }
 
 // InboundReplyFilter 定义处理账本的查询条件。
 type InboundReplyFilter struct {

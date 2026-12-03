@@ -45,7 +45,7 @@ func (k InjectionKind) Label() string {
 }
 
 // TemporaryInjection 是主人下发、绑定单一场景线程且带有效期的临时注入。
-// 原文只参与匹配线程的上下文编译，不进入事件日志、长期记忆提炼或共享自述。
+// 原文只用于同线程的有效期和历史回查，不进入跨场景记忆提炼或共享自述。
 type TemporaryInjection struct {
 	ID        string        `json:"id"`
 	ThreadID  string        `json:"thread_id"`
@@ -66,10 +66,10 @@ func (t TemporaryInjection) ActiveAt(now time.Time) bool {
 	if t.ExpiresAt.IsZero() {
 		return false
 	}
-	return now.Before(t.ExpiresAt)
+	return !now.Before(injectionStart(t)) && now.Before(t.ExpiresAt)
 }
 
-// StatusAt 返回当前状态：active / expired / revoked。
+// StatusAt 返回当前状态：active / pending / expired / revoked。
 func (t TemporaryInjection) StatusAt(now time.Time) string {
 	if t.RevokedAt != nil {
 		return "revoked"
@@ -77,7 +77,43 @@ func (t TemporaryInjection) StatusAt(now time.Time) string {
 	if t.ExpiresAt.IsZero() || !now.Before(t.ExpiresAt) {
 		return "expired"
 	}
+	if now.Before(injectionStart(t)) {
+		return "pending"
+	}
 	return "active"
+}
+
+func injectionStart(t TemporaryInjection) time.Time {
+	if t.UpdatedAt.IsZero() {
+		return t.CreatedAt
+	}
+	return t.UpdatedAt
+}
+
+// InjectionVersion 记录一段已经结束的场景事实，区间为 [StartedAt, EndedAt)。
+type InjectionVersion struct {
+	InjectionID string        `json:"injection_id"`
+	ThreadID    string        `json:"thread_id"`
+	Kind        InjectionKind `json:"kind"`
+	Content     string        `json:"content"`
+	StartedAt   time.Time     `json:"started_at"`
+	EndedAt     time.Time     `json:"ended_at"`
+	EndReason   string        `json:"end_reason"`
+}
+
+// ClosedVersion 生成一次有效状态的时段，先到期时保留原截止时间。
+func (t TemporaryInjection) ClosedVersion(until time.Time, reason string) (InjectionVersion, bool) {
+	if !t.ExpiresAt.After(until) {
+		until, reason = t.ExpiresAt, "expired"
+	}
+	start := injectionStart(t)
+	if start.IsZero() || !until.After(start) {
+		return InjectionVersion{}, false
+	}
+	return InjectionVersion{
+		InjectionID: t.ID, ThreadID: t.ThreadID, Kind: t.Kind, Content: t.Content,
+		StartedAt: start, EndedAt: until, EndReason: reason,
+	}, true
 }
 
 // Normalize 规范化并校验临时注入；强制显式指定目标场景与未来有效期。
@@ -140,8 +176,12 @@ type InjectionStore interface {
 	GetInjection(context.Context, string) (TemporaryInjection, error)
 	ListActiveInjections(context.Context, string, time.Time) ([]TemporaryInjection, error)
 	ListInjections(context.Context, string, int) ([]TemporaryInjection, error)
+	ListInjectionHistory(context.Context, string, time.Time, int) ([]InjectionVersion, error)
 	RevokeInjection(context.Context, string, time.Time) (TemporaryInjection, error)
 }
 
 // ErrInjectionNotFound 表示临时注入不存在。
 var ErrInjectionNotFound = errors.New("临时注入不存在")
+
+// ErrInjectionConflict 表示注入已撤回或有更新版本。
+var ErrInjectionConflict = errors.New("临时注入已撤回或有更新版本，请刷新后重试")

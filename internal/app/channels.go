@@ -50,6 +50,11 @@ func newChannelRouterWithLedger(channels []channel.Channel, events event.Log, ac
 		}
 	}
 	r.guard = newDMSendGuard(nil, events, actions, expectedDMSelfID, now)
+	if checker, ok := r.senders[event.ChannelComment].(interface {
+		VerifyInboundReply(context.Context, event.Event) (string, string)
+	}); ok {
+		r.guard.verifyRemoteComment = checker.VerifyInboundReply
+	}
 	return r
 }
 
@@ -67,16 +72,17 @@ func (r *channelRouter) Send(ctx context.Context, act action.Action) (action.Rec
 }
 
 type dmSendGuard struct {
-	base               action.Sender
-	events             event.Log
-	actions            action.Ledger
-	continuity         channel.ContinuityStore
-	expectedSelfID     string
-	now                func() time.Time
-	allowGlobal        func() bool
-	channelModes       *channelModeController
-	channelCheck       func(context.Context, action.Action) error
-	checkLiveProactive func(action.Action) error
+	base                action.Sender
+	events              event.Log
+	actions             action.Ledger
+	continuity          channel.ContinuityStore
+	expectedSelfID      string
+	now                 func() time.Time
+	allowGlobal         func() bool
+	channelModes        *channelModeController
+	channelCheck        func(context.Context, action.Action) error
+	checkLiveProactive  func(action.Action) error
+	verifyRemoteComment func(context.Context, event.Event) (string, string)
 }
 
 func newDMSendGuard(base action.Sender, events event.Log, actions action.Ledger, expectedSelfID string, now func() time.Time) *dmSendGuard {
@@ -220,6 +226,9 @@ func (g *dmSendGuard) prepareAndAdmit(ctx context.Context, act action.Action) er
 							return err
 						}
 					}
+					if err := g.checkRemoteComment(ctx, ev); err != nil {
+						return err
+					}
 				} else if !errors.Is(err, event.ErrNotFound) {
 					return &action.Error{Code: "channel_source_lookup_failed", Cause: err, Retryable: true}
 				}
@@ -236,6 +245,42 @@ func (g *dmSendGuard) prepareAndAdmit(ctx context.Context, act action.Action) er
 		}
 	}
 	return g.admitFinal(act, source)
+}
+
+func (g *dmSendGuard) checkRemoteComment(ctx context.Context, incoming event.Event) error {
+	if g.verifyRemoteComment == nil || !requiresInboundLedger(incoming) {
+		return nil
+	}
+	replyStatus, outboundID := g.verifyRemoteComment(ctx, incoming)
+	if replyStatus == "false" {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return &action.Error{Code: "comment_remote_check_cancelled", Cause: err, Retryable: true}
+	}
+	code := "comment_remote_unverified"
+	detail := "发送前无法重新确认该评论是否已回复。"
+	if replyStatus == "true" {
+		code = "comment_remote_already_replied"
+		detail = "发送前查到同账号已回复该评论。"
+	}
+	if g.continuity != nil {
+		if replyStatus == "true" {
+			err := g.continuity.MarkInboundManualReplied(ctx, incoming.ID, outboundID, "", code, detail, g.now().UTC())
+			if err != nil {
+				return &action.Error{Code: "comment_ledger_check_failed", Cause: err, Retryable: true}
+			}
+		} else {
+			rec, err := g.continuity.GetInboundReply(ctx, incoming.ID)
+			if err == nil && rec.ManualOverride {
+				return nil
+			}
+			if err := g.continuity.MarkInboundNeedsReview(ctx, incoming.ID, code, detail, g.now().UTC()); err != nil {
+				return &action.Error{Code: "comment_ledger_check_failed", Cause: err, Retryable: true}
+			}
+		}
+	}
+	return &action.Error{Code: code, Permanent: true}
 }
 
 func (g *dmSendGuard) Verify(ctx context.Context, act action.Action) (action.Receipt, error) {

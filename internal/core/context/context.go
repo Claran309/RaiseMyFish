@@ -30,9 +30,11 @@ const (
 	SectionInjection    Section = "temporary_injection"
 	SectionPinned       Section = "pinned"
 	SectionTrigger      Section = "trigger"
+	SectionAttachments  Section = "message_images"
 	SectionParticipants Section = "participants"
 	SectionPerception   Section = "perception"
 	SectionMemory       Section = "memory"
+	SectionHistory      Section = "time_scoped_history"
 	SectionKnowledge    Section = "knowledge"
 	SectionRecent       Section = "recent"
 	SectionTools        Section = "tools"
@@ -56,12 +58,16 @@ func Priority(s Section) int {
 		return 40
 	case SectionTrigger:
 		return 45
+	case SectionAttachments:
+		return 46
 	case SectionParticipants:
 		return 50
 	case SectionPerception:
 		return 55
 	case SectionMemory:
 		return 60
+	case SectionHistory:
+		return 58
 	case SectionKnowledge:
 		return 70
 	case SectionRecent:
@@ -87,17 +93,26 @@ func Mandatory(s Section) bool {
 
 // Request 是编译一次上下文所需的只读输入。
 type Request struct {
-	SnapshotID   string
-	ThreadID     string
-	EventSeq     int64
-	Scene        scene.Scene
-	Audience     event.Audience
-	SelfID       string
-	SelfNames    []string
-	Opportunity  *Opportunity
-	Now          time.Time
-	ToolEvidence []ToolEvidence
-	Perception   []perception.Observation
+	SnapshotID    string
+	ThreadID      string
+	EventSeq      int64
+	Scene         scene.Scene
+	Audience      event.Audience
+	SelfID        string
+	SelfNames     []string
+	Opportunity   *Opportunity
+	Now           time.Time
+	ToolEvidence  []ToolEvidence
+	Perception    []perception.Observation
+	MessageImages *MessageImageEvidence
+}
+
+// MessageImageEvidence 是只用于本轮回复的消息附件证据。
+type MessageImageEvidence struct {
+	EventID     string
+	Description string
+	Total       int
+	Read        int
 }
 
 // Opportunity 是上下文编译所需的注意力投影，避免 core/context import attention。

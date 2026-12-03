@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"RaiseMyFish/internal/core/event"
@@ -95,3 +96,35 @@ func (s *PerceptionStore) observations(ctx context.Context, filter string, args 
 }
 
 var _ perception.Store = (*PerceptionStore)(nil)
+
+// LoadWatchPreferences 返回数据库中显式保存过的分路开关。
+func (s *PerceptionStore) LoadWatchPreferences(ctx context.Context) (map[perception.Modality]bool, error) {
+	var rows []struct {
+		Modality perception.Modality
+		Enabled  bool
+	}
+	if err := s.db.WithContext(ctx).Table("watch_modality_preference").Select("modality, enabled").Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("读取看播偏好失败：%w", err)
+	}
+	preferences := make(map[perception.Modality]bool, len(rows))
+	for _, row := range rows {
+		preferences[row.Modality] = row.Enabled
+	}
+	return preferences, nil
+}
+
+// SaveWatchPreference 独立写入一路，看播画面和听觉不会互相覆盖。
+func (s *PerceptionStore) SaveWatchPreference(ctx context.Context, modality perception.Modality, enabled bool) error {
+	if err := perception.ValidateWatchModality(modality); err != nil {
+		return err
+	}
+	if err := s.db.WithContext(ctx).Exec(
+		"INSERT INTO watch_modality_preference (modality, enabled) VALUES (?, ?) "+
+			"ON CONFLICT (modality) DO UPDATE SET enabled = EXCLUDED.enabled", modality, enabled,
+	).Error; err != nil {
+		return fmt.Errorf("保存看播偏好失败：%w", err)
+	}
+	return nil
+}
+
+var _ perception.ModalityPreferences = (*PerceptionStore)(nil)

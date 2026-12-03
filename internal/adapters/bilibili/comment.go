@@ -16,6 +16,7 @@ import (
 
 	"RaiseMyFish/internal/bili"
 	"RaiseMyFish/internal/collector"
+	collectorcomment "RaiseMyFish/internal/collector/comment"
 	collectormsgfeed "RaiseMyFish/internal/collector/msgfeed"
 	"RaiseMyFish/internal/core/action"
 	"RaiseMyFish/internal/core/channel"
@@ -35,23 +36,29 @@ type CommentOptions struct {
 	APIRoot       string
 	Timeout       time.Duration
 	Continuity    channel.ContinuityStore
+	OwnedAssets   bool
+	IdentityID    string
 }
 
 // Comment 实现评论 Channel。
 type Comment struct {
-	client    *bili.Client
-	collector *collectormsgfeed.Collector
-	cookie    string
-	csrf      string
-	selfID    string
-	selfName  string
-	apiRoot   string
-	http      *http.Client
-	log       *zap.Logger
-	mu        sync.RWMutex
-	running   bool
-	lastError string
-	closed    bool
+	client      *bili.Client
+	collector   *collectormsgfeed.Collector
+	owned       *collectorcomment.OwnedSource
+	interval    time.Duration
+	identityID  string
+	cookie      string
+	csrf        string
+	selfID      string
+	selfName    string
+	apiRoot     string
+	http        *http.Client
+	log         *zap.Logger
+	mu          sync.RWMutex
+	running     bool
+	lastError   string
+	lastOwnedAt time.Time
+	closed      bool
 }
 
 // NewComment 构造评论通道，不联网。
@@ -71,13 +78,14 @@ func NewComment(opts CommentOptions, log *zap.Logger) (*Comment, error) {
 	if timeout <= 0 {
 		timeout = 10 * time.Second
 	}
-	client, err := bili.New(bili.Options{Cookie: cookie, SelfMID: opts.SelfID, Timeout: timeout})
+	client, err := bili.New(bili.Options{APIRoot: opts.APIRoot, Cookie: cookie, SelfMID: opts.SelfID, Timeout: timeout})
 	if err != nil {
 		return nil, err
 	}
 	source := &collectormsgfeed.BiliSource{Client: client, SelfID: opts.SelfID, Log: log}
 	if opts.Continuity != nil {
 		source.Cursors = &MsgfeedCursorStoreAdapter{Store: opts.Continuity}
+		source.VerifyReply = (*bili.Client).CheckCommentReply
 	} else if strings.TrimSpace(opts.CursorPath) != "" {
 		cursors, err := collectormsgfeed.NewFileCursorStore(opts.CursorPath)
 		if err != nil {
@@ -114,8 +122,16 @@ func NewComment(opts CommentOptions, log *zap.Logger) (*Comment, error) {
 	if apiRoot == "" {
 		apiRoot = "https://api.bilibili.com"
 	}
+	var owned *collectorcomment.OwnedSource
+	if opts.OwnedAssets {
+		if opts.Continuity == nil {
+			return nil, errors.New("自有作品评论需要共享游标与回复账本")
+		}
+		owned = collectorcomment.NewOwnedSource(client, cookie, opts.SelfID, apiRoot, timeout, opts.Continuity, log)
+	}
 	return &Comment{
 		client: client, collector: collector, cookie: cookie, csrf: csrf,
+		owned: owned, interval: interval, identityID: opts.IdentityID,
 		selfID: strings.TrimSpace(opts.SelfID), selfName: strings.TrimSpace(opts.SelfName),
 		apiRoot: apiRoot, http: &http.Client{Timeout: timeout}, log: log,
 	}, nil
@@ -124,10 +140,25 @@ func NewComment(opts CommentOptions, log *zap.Logger) (*Comment, error) {
 // Name 返回通道名。
 func (c *Comment) Name() event.Channel { return event.ChannelComment }
 
+// VerifyInboundReply 在真实投递前重新核对原评论所属楼层。
+func (c *Comment) VerifyInboundReply(ctx context.Context, incoming event.Event) (string, string) {
+	p, ok := event.ParseCommentProvenance(incoming)
+	if !ok || p.RecvActor != c.selfID {
+		return "unknown", ""
+	}
+	return c.client.CheckCommentReply(ctx, c.selfID, bili.MsgfeedItem{
+		BusinessID: p.CommentType, SubjectID: p.OID, SourceID: p.Parent,
+		RootID: p.Root, UserMID: incoming.ActorID,
+	})
+}
+
 // Start 运行消息中心采集，并在 EventLog 持久化后才提交游标。
 func (c *Comment) Start(ctx context.Context, sink event.Ingestor) error {
 	if sink == nil {
 		return errors.New("评论事件 sink 不能为空")
+	}
+	if c.owned != nil {
+		return c.startOwned(ctx, sink)
 	}
 	child, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -163,6 +194,41 @@ func (c *Comment) Start(ctx context.Context, sink event.Ingestor) error {
 				<-done //nolint:errcheck // 取消后只等待采集器退出
 				return err
 			}
+		}
+	}
+}
+
+func (c *Comment) startOwned(ctx context.Context, sink event.Ingestor) error {
+	c.setRunning(true)
+	defer c.setRunning(false)
+	for {
+		if ctx.Err() != nil {
+			return nil
+		}
+		err := c.owned.Poll(ctx, func(ctx context.Context, old oldevent.Event) error {
+			next := mapCommentEvent(old, c.selfID, c.selfName)
+			// 自有作品上的入站评论即使没有点名，也有确定的回复对象。
+			next.AddresseeID = c.identityID
+			if next.AddresseeID == "" {
+				next.AddresseeID = c.selfID
+			}
+			_, ingestErr := sink.Ingest(ctx, next)
+			if ingestErr == nil {
+				c.mu.Lock()
+				c.lastOwnedAt = time.Now().UTC()
+				c.mu.Unlock()
+			}
+			return ingestErr
+		})
+		c.mu.Lock()
+		c.lastError = safeError(err)
+		c.mu.Unlock()
+		timer := time.NewTimer(c.interval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil
+		case <-timer.C:
 		}
 	}
 }
@@ -313,6 +379,12 @@ func (c *Comment) Health() channel.Health {
 	h := c.collector.Health()
 	c.mu.RLock()
 	defer c.mu.RUnlock()
+	if c.owned != nil {
+		return channel.Health{
+			OK: c.running && c.lastError == "", Running: c.running,
+			LastEventAt: c.lastOwnedAt, LastError: c.lastError,
+		}
+	}
 	return channel.Health{
 		OK: h.OK || c.running, Running: c.running, Offline: h.Offline,
 		LastEventAt: h.LastEventAt, LastError: c.lastError, Reconnects: h.Reconnects,

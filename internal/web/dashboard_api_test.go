@@ -145,7 +145,7 @@ func TestDashboardMemoryViewerKnowledgeAccountsAndInjections(t *testing.T) {
 	}
 
 	// 1. 未鉴权访问新增端点均应返回 401。
-	for _, ep := range []string{"/api/memory", "/api/viewers", "/api/knowledge", "/api/operator/injections", "/api/snapshots"} {
+	for _, ep := range []string{"/api/memory", "/api/viewers", "/api/knowledge", "/api/operator/injections", "/api/operator/injections/history?thread_id=live:100", "/api/snapshots"} {
 		if rec := do(http.MethodGet, ep, "", false); rec.Code != http.StatusUnauthorized {
 			t.Fatalf("未鉴权访问 %s 应返回 401，实际 %d", ep, rec.Code)
 		}
@@ -258,11 +258,28 @@ func TestDashboardMemoryViewerKnowledgeAccountsAndInjections(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil || created.Injection.ID == "" || created.Injection.Status != "active" {
 		t.Fatalf("解析创建临时注入响应失败：%v %s", err, rec.Body.String())
 	}
+	now = now.Add(time.Minute)
 	if rec := do(http.MethodPut, "/api/operator/injections/"+created.Injection.ID, `{"content":"今天说话稍微温柔一点","duration_minutes":60}`, true); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "温柔一点") {
 		t.Fatalf("修改临时注入失败：%d %s", rec.Code, rec.Body.String())
 	}
+	now = now.Add(time.Minute)
 	if rec := do(http.MethodPost, "/api/operator/injections/"+created.Injection.ID+"/revoke", `{"reason":"结束活动"}`, true); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"status":"revoked"`) {
 		t.Fatalf("撤回临时注入失败：%d %s", rec.Code, rec.Body.String())
+	}
+	if rec := do(http.MethodGet, "/api/operator/injections/history?thread_id=live:100", "", true); rec.Code != http.StatusOK ||
+		!strings.Contains(rec.Body.String(), "欢快一点") || !strings.Contains(rec.Body.String(), "温柔一点") {
+		t.Fatalf("缺少编辑前和撤回前的历史版本：%d %s", rec.Code, rec.Body.String())
+	}
+	if rec := do(http.MethodGet, "/api/operator/injections/history?thread_id=live:200", "", true); rec.Code != http.StatusOK ||
+		strings.Contains(rec.Body.String(), "欢快一点") {
+		t.Fatalf("历史查询跨场景：%d %s", rec.Code, rec.Body.String())
+	}
+	if rec := do(http.MethodGet, "/api/operator/injections/history", "", true); rec.Code != http.StatusBadRequest {
+		t.Fatalf("历史查询须指定场景：%d %s", rec.Code, rec.Body.String())
+	}
+	if rec := do(http.MethodGet, "/operator", "", true); rec.Code != http.StatusOK ||
+		!strings.Contains(rec.Body.String(), "查看所选场景的注入历史") {
+		t.Fatalf("主人控制页缺少注入历史按钮：%d", rec.Code)
 	}
 }
 

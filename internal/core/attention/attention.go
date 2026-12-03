@@ -28,6 +28,7 @@ const (
 
 	ExpiredBeforeContext = "deadline_expired_before_context"
 	StaleDMBeforeContext = "stale_dm_before_context"
+	LiveStateNeedsRest   = "live_state_needs_rest"
 
 	// DMReplyWindow 限制私信补拉触发自动回复的时间范围。
 	DMReplyWindow = 5 * time.Minute
@@ -84,8 +85,12 @@ type Opportunity struct {
 
 // ExpiredAt 只在录有可放弃类型的直播机会达到出队截止时间时成立。
 func (o Opportunity) ExpiredAt(now time.Time) bool {
-	return o.Channel == event.ChannelLive && (o.Kind == KindLiveJoke || o.Kind == KindLiveRoom) &&
-		!o.Deadline.IsZero() && !now.Before(o.Deadline)
+	return o.OptionalLive() && !o.Deadline.IsZero() && !now.Before(o.Deadline)
+}
+
+// OptionalLive 区分可让出发言机会的直播接梗与必须处理的点名。
+func (o Opportunity) OptionalLive() bool {
+	return o.Channel == event.ChannelLive && (o.Kind == KindLiveJoke || o.Kind == KindLiveRoom)
 }
 
 // StaleDMMessage 以平台原始时间判断私信是否已超过自动回复窗口。
@@ -129,6 +134,7 @@ type Request struct {
 	DeepDeadline           time.Duration
 	LiveDirectOnly         bool
 	LiveRoomProactive      bool
+	LiveOptionalPaused     bool
 	AutoReplySince         time.Time
 	ProactiveSince         time.Time
 	RecentRoomTopics       map[string]struct{}
@@ -259,6 +265,13 @@ func Evaluate(req Request) Result {
 		if req.SelfID != "" && q.AddresseeID == req.SelfID {
 			kind = KindDirect
 		}
+		if req.Scene.Channel == event.ChannelLive && kind != KindDirect {
+			if liveOptionalExpired(req, q.AskedAt, now) {
+				dropped++
+				continue
+			}
+			kind = KindLiveJoke
+		}
 		candidates = append(candidates, candidate{
 			actorID: q.ActorID, actorName: q.ActorName, addresseeID: q.ActorID,
 			topic: topicOf(q.Text), eventID: q.EventID, text: q.Text,
@@ -310,6 +323,10 @@ func Evaluate(req Request) Result {
 				// 点名可能已滑出 Mention 窗口，近期原文仍保留适配器的直接指向。
 				kind, hasDirect = KindDirect, true
 			} else if req.Scene.Channel == event.ChannelLive {
+				if liveOptionalExpired(req, recent.At, now) {
+					dropped++
+					continue
+				}
 				kind = KindLiveJoke
 			}
 			candidates = append(candidates, candidate{
@@ -322,7 +339,7 @@ func Evaluate(req Request) Result {
 				},
 			})
 		}
-		if req.LiveRoomProactive && !hasDirect && !req.Overloaded {
+		if req.LiveRoomProactive && !req.LiveOptionalPaused && !hasDirect && !req.Overloaded {
 			if op, ok := roomOpportunity(req, now); ok {
 				return Result{Opportunities: []Opportunity{op}, Examined: examined}
 			}
@@ -420,6 +437,10 @@ type candidate struct {
 	mode        action.Mode
 	deadline    time.Time
 	mustReply   bool
+}
+
+func liveOptionalExpired(req Request, at, now time.Time) bool {
+	return req.LiveOptionalPaused || at.Before(now.Add(-LiveEvidenceWindow))
 }
 
 func mentionMode(fallback action.Mode, text string) action.Mode {

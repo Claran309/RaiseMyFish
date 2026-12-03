@@ -24,12 +24,9 @@ func (p selfProvider) Provide(ctx context.Context, req corecontext.Request) (cor
 	if now.IsZero() {
 		now = p.dep.Now().UTC()
 	}
-	state, err := p.dep.Self.LoadState(ctx)
-	if err != nil && !errors.Is(err, self.ErrNotFound) {
+	state, err := self.ReadStateAt(ctx, p.dep.Self, now)
+	if err != nil {
 		return corecontext.SectionData{}, err
-	}
-	if errors.Is(err, self.ErrNotFound) {
-		state = self.DefaultState(now)
 	}
 	presence, err := p.dep.Self.CurrentPresence(ctx)
 	if err != nil && !errors.Is(err, self.ErrNotFound) {
@@ -52,6 +49,9 @@ func (p selfProvider) Provide(ctx context.Context, req corecontext.Request) (cor
 	lines := []string{
 		fmt.Sprintf("在线状态：%s", onlineText(presence)),
 		fmt.Sprintf("状态：精力%.2f 心情%.2f 社交电量%.2f 压力%.2f", state.Energy, state.Mood, state.SocialBattery, state.Stress),
+	}
+	if guidance := state.ReplyGuidance(); guidance != "" {
+		lines = append(lines, "表达建议："+guidance)
 	}
 	if narrative.Text != "" {
 		lines = append(lines, "最近自述："+narrative.Text)

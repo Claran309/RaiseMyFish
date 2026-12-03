@@ -5,6 +5,7 @@ package msgfeed
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -69,6 +70,41 @@ func newSource(t *testing.T, server *httptest.Server, store CursorStore) *BiliSo
 		MaxPages: 5,
 		Now:      func() time.Time { return time.Unix(300, 0) },
 		Log:      zap.NewNop(),
+	}
+}
+
+func TestBiliSourceChecksReadCommentsOnceAcrossFeeds(t *testing.T) {
+	items := "[" + itemJSON("11", 101, 1, "123", "777", "0", "42", "已查看的回复") + "]"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/x/v2/reply/reply" {
+			fmt.Fprint(w, `{"code":0,"data":{"root":{"rpid":777,"mid":42},"replies":[],"page":{"num":1,"size":20,"count":0}}}`)
+			return
+		}
+		writeFeedPage(w, feedPage{items: items, cursorID: "11", cursorTime: 101, isEnd: true, lastViewAt: 200})
+	}))
+	defer server.Close()
+	store := NewMemoryCursorStore()
+	if err := store.Save("8", Cursor{Initialized: true, ReplyTime: 100, AtTime: 100}); err != nil {
+		t.Fatal(err)
+	}
+	source := newSource(t, server, store)
+	checks := 0
+	source.VerifyReply = func(client *bili.Client, ctx context.Context, self string, item bili.MsgfeedItem) (string, string) {
+		checks++
+		return client.CheckCommentReply(ctx, self, item)
+	}
+	batch, err := source.Fetch(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer batch.Close()
+	if len(batch.Messages) != 2 || checks != 1 {
+		t.Fatalf("回复和 @ 同时出现时只核对一次：收到 %d 条，核对 %d 次", len(batch.Messages), checks)
+	}
+	for _, message := range batch.Messages {
+		if message.ReadStatus != "read" || message.RemoteReplied != "false" || !message.PostBaseline {
+			t.Fatalf("已读记录应保留独立核验结果：%+v", message)
+		}
 	}
 }
 

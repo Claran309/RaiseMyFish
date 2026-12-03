@@ -134,6 +134,9 @@ func CheckCommentReplyEligibility(e Event) (eligible bool, reasonCode string, re
 		return false, "comment_first_sync_baseline", "首次同步建基线、换号或游标重建期间的评论，不自动补发"
 	}
 	if p.RemoteReplied != "false" {
+		if p.Source == "bili-owned-assets" {
+			return false, "comment_remote_unverified", "自有作品的评论楼层缺少完整的出站核对证据，留在面板待核对"
+		}
 		return false, "comment_remote_unverified", "评论 msgfeed 接口仅提供消息中心查看水位，缺少可核对到对应 rpid 的同账号出站证据；即使显示未查看也不能认定评论区未人工回复，禁止猜测自动发出，留在面板待核对"
 	}
 	return true, "", ""
