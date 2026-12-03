@@ -48,6 +48,7 @@ type fakeDM struct {
 	sessionEnds  []string
 	detailCalls  map[string]int
 	detailEnds   []string
+	repeatNewest bool
 }
 
 func newFakeDM() *fakeDM {
@@ -140,6 +141,7 @@ func (f *fakeDM) serveMessages(w http.ResponseWriter, r *http.Request) {
 	f.detailCalls[talker]++
 	f.detailEnds = append(f.detailEnds, end)
 	bad := f.detailFail[talker] || f.failEnd[talker+"|"+end]
+	repeatNewest := f.repeatNewest
 	all := append([]fakeMessage(nil), f.messages[talker]...)
 	f.mu.Unlock()
 
@@ -147,7 +149,7 @@ func (f *fakeDM) serveMessages(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
-	if end != "" {
+	if end != "" && !repeatNewest {
 		endSeq, _ := strconv.Atoi(end)
 		filtered := all[:0]
 		for _, m := range all {
@@ -188,6 +190,42 @@ func (f *fakeDM) serveMessages(w http.ResponseWriter, r *http.Request) {
 			"max_seqno": maxSeq,
 		},
 	})
+}
+
+func TestBiliFetcherKeepsGapWhenPlatformRepeatsNewestPage(t *testing.T) {
+	fake := newFakeDM()
+	fake.sessions = []fakeSession{{talker: "2002", ts: 1700001000}}
+	fake.repeatNewest = true
+	for seq := 1; seq <= 80; seq++ {
+		fake.messages["2002"] = append(fake.messages["2002"], fakeMessage{
+			key: fmt.Sprintf("m%03d", seq), sender: "2002", text: "测试", seq: seq,
+		})
+	}
+	store := NewMemoryCursorStore()
+	if err := store.Save(selfUID, map[string]Cursor{"2002": {Watermark: "1", Frontier: "1", PendingFrom: "0"}}); err != nil {
+		t.Fatal(err)
+	}
+	fetch := pagedFetcher(newFakeDMClient(t, fake), store, 20, 20, 5, 3)
+	batch, err := fetch.Fetch(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer batch.Close()
+	if len(batch.Messages) != 20 || batch.Commit == nil {
+		t.Fatalf("只接受已验证的最新页：%d 条", len(batch.Messages))
+	}
+	for _, item := range batch.Messages {
+		if !item.HasGap || item.PostBaseline {
+			t.Fatalf("未追平的入站不能自动回复：%+v", item)
+		}
+	}
+	if err := batch.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := store.Load(selfUID)
+	if err != nil || saved["2002"].Watermark != "1" || saved["2002"].PendingFrom != "61" {
+		t.Fatalf("重复页不得越过缺口：%+v %v", saved, err)
+	}
 }
 
 func (f *fakeDM) sessionCallsCount() int {
@@ -317,8 +355,6 @@ func TestBiliFetcherPaginatesSessionsAndResumes(t *testing.T) {
 
 // TestBiliFetcherPaginatesMessagesAndRestoresWatermark 80 条消息跨页；重启只补新消息。
 func TestBiliFetcherPaginatesMessagesAndRestoresWatermark(t *testing.T) {
-	t.Skip("新版API限制：fetch_session_msgs 的 begin_seqno 只能向新，不支持向历史翻页/回填")
-
 	fake := newFakeDM()
 	fake.sessions = []fakeSession{{talker: "2002", ts: 1700001000}}
 	for seq := 1; seq <= 80; seq++ {
@@ -404,8 +440,6 @@ func TestBiliFetcherPaginatesMessagesAndRestoresWatermark(t *testing.T) {
 
 // TestBiliFetcherBackfillsGapAcrossCycles 积压缺口按 pending_from 多轮收敛，已产出区间不重复。
 func TestBiliFetcherBackfillsGapAcrossCycles(t *testing.T) {
-	t.Skip("新版API限制：fetch_session_msgs 的 begin_seqno 只能向新，不支持向历史翻页/回填")
-
 	fake := newFakeDM()
 	fake.sessions = []fakeSession{{talker: "2002", ts: 1700001000}}
 	for seq := 1; seq <= 280; seq++ {
@@ -429,7 +463,7 @@ func TestBiliFetcherBackfillsGapAcrossCycles(t *testing.T) {
 	}
 	steps := []step{
 		{wantCount: 20, want: Cursor{Watermark: "230", Frontier: "230", PendingFrom: "0"}},
-		{wantCount: 40, want: Cursor{Watermark: "230", Frontier: "280", PendingFrom: "241"}},
+		{wantCount: 40, want: Cursor{Watermark: "230", Frontier: "280", PendingFrom: "241", GapReason: "dm_message_pagination_incomplete"}},
 		{wantCount: 10, want: Cursor{Watermark: "280", Frontier: "280", PendingFrom: "0"}},
 	}
 	for i, s := range steps {
@@ -483,8 +517,6 @@ func TestBiliFetcherBackfillsGapAcrossCycles(t *testing.T) {
 
 // TestBiliFetcherFirstConnectBaseline 首次接入超过单轮页数时按当前窗口建立基线并记日志。
 func TestBiliFetcherFirstConnectBaseline(t *testing.T) {
-	t.Skip("新版API限制：fetch_session_msgs 的 begin_seqno 只能向新，不支持向历史翻页/回填")
-
 	fake := newFakeDM()
 	fake.sessions = []fakeSession{{talker: "2002", ts: 1700001000}}
 	for seq := 1; seq <= 80; seq++ {
@@ -533,8 +565,6 @@ func TestBiliFetcherFirstConnectBaseline(t *testing.T) {
 
 // TestBiliFetcherSessionPageLimit 会话超过单轮页数上限时截断并记日志。
 func TestBiliFetcherSessionPageLimit(t *testing.T) {
-	t.Skip("新版API限制：fetch_session_msgs 的 begin_seqno 只能向新，不支持向历史翻页/回填")
-
 	fake := newFakeDM()
 	for i := 0; i < 25; i++ {
 		peer := strconv.Itoa(3000 + i)
@@ -565,8 +595,6 @@ func TestBiliFetcherSessionPageLimit(t *testing.T) {
 // TestBiliFetcherGapSurvivesBackfillFailure 回填页失败时缺口不能被清空或缩小；
 // 新消息照常产出，缺口上沿只会扩大（宁可重扫已产出区间，也不能漏）。
 func TestBiliFetcherGapSurvivesBackfillFailure(t *testing.T) {
-	t.Skip("新版API限制：fetch_session_msgs 的 begin_seqno 只能向新，不支持向历史翻页/回填")
-
 	cases := []struct {
 		name          string
 		budget        int
@@ -579,7 +607,7 @@ func TestBiliFetcherGapSurvivesBackfillFailure(t *testing.T) {
 			name:          "扫到水位也保留缺口",
 			budget:        20,
 			wantFirst:     50,
-			wantCursor:    Cursor{Watermark: "30", Frontier: "280", PendingFrom: "51"},
+			wantCursor:    Cursor{Watermark: "30", Frontier: "280", PendingFrom: "51", GapReason: "dm_message_pagination_incomplete"},
 			recoveryCount: 20,
 			wantUnion:     70,
 		},
@@ -587,7 +615,7 @@ func TestBiliFetcherGapSurvivesBackfillFailure(t *testing.T) {
 			name:          "只扫最新页则缺口扩到本轮最老",
 			budget:        2,
 			wantFirst:     40,
-			wantCursor:    Cursor{Watermark: "30", Frontier: "280", PendingFrom: "241"},
+			wantCursor:    Cursor{Watermark: "30", Frontier: "280", PendingFrom: "241", GapReason: "dm_message_pagination_incomplete"},
 			recoveryCount: 20,
 			wantUnion:     250,
 		},

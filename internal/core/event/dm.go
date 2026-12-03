@@ -289,7 +289,7 @@ func DMReplyIdempotencyKey(e Event) (string, bool) {
 //   - 具备可核验的接收账号、对端与平台消息标识；
 //   - 采集来源为精确会话详情（session_msgs）且模式为基线后增量轮询（poll）；
 //   - post_baseline == "true"（排除首次同步、游标丢失、换号、历史补拉与会话摘要降级）；
-//   - 具备单条消息级可靠未读证据（read_status == "unread"，且非已读/未知状态；拒绝缺省或 unknown）；
+//   - 有可靠未读状态，或有已读状态且完整会话核对确认同账号无后续出站；
 //   - time_trust == "platform" 且具有非零平台原始时间（排除缺时间/采集时间伪造）；
 //   - 在自动回复时效窗口内（当 window > 0 且 now 非零时）；
 //

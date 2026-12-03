@@ -221,7 +221,7 @@ func (c *Comment) startOwned(ctx context.Context, sink event.Ingestor) error {
 			return ingestErr
 		})
 		c.mu.Lock()
-		c.lastError = safeError(err)
+		c.lastError = ownedCommentHealthError(err)
 		c.mu.Unlock()
 		timer := time.NewTimer(c.interval)
 		select {
@@ -231,6 +231,25 @@ func (c *Comment) startOwned(ctx context.Context, sink event.Ingestor) error {
 		case <-timer.C:
 		}
 	}
+}
+
+func ownedCommentHealthError(err error) string {
+	var pageErr *collectorcomment.Error
+	if errors.As(err, &pageErr) {
+		return pageErr.Error()
+	}
+	var platformErr *bili.Error
+	if errors.As(err, &platformErr) {
+		switch {
+		case platformErr.Status > 0:
+			return fmt.Sprintf("评论采集接口返回 HTTP %d", platformErr.Status)
+		case platformErr.Code != 0:
+			return fmt.Sprintf("评论采集接口返回平台错误码 %d", platformErr.Code)
+		default:
+			return "评论采集接口请求失败"
+		}
+	}
+	return safeError(err)
 }
 
 func mapCommentEvent(old oldevent.Event, selfID, selfName string) event.Event {

@@ -750,6 +750,7 @@ func TestOfflineContinuityPostgresEndToEnd(t *testing.T) {
 	if gotCur.CursorSeq != "12" || gotCur.FrontierSeq != "15" || gotCur.PendingFromSeq != "14" || gotCur.GapReason != "dm_platform_no_backward_backfill" {
 		t.Fatalf("PG 迟到旧快照覆写了更靠前水位或清除了缺口：%+v", gotCur)
 	}
+	verifyDMGapProgress(t, ctx, store.Continuity, newerCur)
 }
 
 type blockingContinuityStore struct {
@@ -881,6 +882,26 @@ func TestOfflineContinuityInterleavedCursorWritesInmem(t *testing.T) {
 	}
 	if got.CursorSeq != "12" || got.FrontierSeq != "15" || got.PendingFromSeq != "14" || got.GapReason != "dm_platform_no_backward_backfill" {
 		t.Fatalf("内存存储迟到旧快照覆写了更靠前水位或清除了缺口：%+v", got)
+	}
+	verifyDMGapProgress(t, ctx, backend.Continuity, rec)
+}
+
+func verifyDMGapProgress(t *testing.T, ctx context.Context, store channel.ContinuityStore, prior channel.CursorRecord) {
+	t.Helper()
+	next := prior
+	next.PendingFromSeq = "13"
+	next.GapReason = "dm_message_pagination_incomplete"
+	next.UpdatedAt = prior.UpdatedAt.Add(2 * time.Second)
+	if err := store.SaveCursor(ctx, next); err != nil {
+		t.Fatal(err)
+	}
+	prior.UpdatedAt = next.UpdatedAt.Add(time.Second)
+	if err := store.SaveCursor(ctx, prior); err != nil {
+		t.Fatal(err)
+	}
+	got, found, err := store.LoadCursor(ctx, next.AccountID, next.Channel, next.TargetKey)
+	if err != nil || !found || got.PendingFromSeq != next.PendingFromSeq || got.GapReason != next.GapReason {
+		t.Fatalf("旧写入不能覆盖已保存的历史翻页进度：%+v %v", got, err)
 	}
 }
 

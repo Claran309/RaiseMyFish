@@ -688,7 +688,7 @@ func inspectCredentialPresence(envName, fileEnvName string) (bool, string) {
 func channelStatus(health channel.Health, runtime channelState) (string, string) {
 	if runtime.Status != "" {
 		note := runtime.LastError
-		if note == "" {
+		if note == "" || (note == "通道健康检查异常" && health.LastError != "" && health.LastError != "channel_error") {
 			note = health.LastError
 		}
 		return runtime.Status, note

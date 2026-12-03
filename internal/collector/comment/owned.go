@@ -20,6 +20,7 @@ import (
 
 const (
 	ownedBaselineKey = "assets:baseline"
+	ownedLegacyFloor = "assets:legacy-floor"
 	ownedPageBudget  = 8
 	assetPollBatch   = 4
 	ownedReplyChecks = 12
@@ -34,6 +35,7 @@ type OwnedSource struct {
 	account  string
 	now      func() time.Time
 	baseline time.Time
+	legacyAt time.Time
 
 	targets   []Target
 	nextAsset int
@@ -125,6 +127,11 @@ func (s *OwnedSource) refresh(ctx context.Context) error {
 			}
 		}
 		s.baseline = record.CursorTime.UTC()
+		s.legacyAt, err = s.loadLegacyFloor(ctx)
+		if err != nil {
+			s.baseline = time.Time{}
+			return err
+		}
 		if err := s.restoreKnownRoots(ctx); err != nil {
 			s.baseline = time.Time{}
 			return err
@@ -137,6 +144,46 @@ func (s *OwnedSource) refresh(ctx context.Context) error {
 	s.targets = targets
 	s.refreshAt = s.now().Add(10 * time.Minute)
 	return nil
+}
+
+// loadLegacyFloor 固定旧采集器最后完整轮询时刻，只补这一刻到自有作品采集首轮间的缺口。
+func (s *OwnedSource) loadLegacyFloor(ctx context.Context) (time.Time, error) {
+	state, found, err := s.store.LoadCursor(ctx, s.account, coreevent.ChannelComment, ownedLegacyFloor)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if found && state.CursorTime != nil {
+		return state.CursorTime.UTC(), nil
+	}
+	var floor time.Time
+	for _, feed := range []string{"reply", "at"} {
+		legacy, ok, err := s.store.LoadCursor(ctx, s.account, coreevent.ChannelComment, feed)
+		if err != nil {
+			return time.Time{}, err
+		}
+		if !ok || !legacy.Initialized || legacy.CursorTime == nil || legacy.CursorTime.IsZero() ||
+			legacy.UpdatedAt.IsZero() || !legacy.UpdatedAt.Before(s.baseline) ||
+			legacy.UpdatedAt.Before(*legacy.CursorTime) ||
+			(legacy.PendingFromSeq != "" && legacy.PendingFromSeq != "0") || legacy.GapReason != "" {
+			return time.Time{}, nil
+		}
+		if floor.IsZero() || legacy.UpdatedAt.Before(floor) {
+			floor = legacy.UpdatedAt.UTC().Truncate(time.Second)
+		}
+	}
+	state = channel.CursorRecord{AccountID: s.account, Channel: coreevent.ChannelComment,
+		TargetKey: ownedLegacyFloor, CursorTime: &floor, Initialized: true, UpdatedAt: s.now().UTC()}
+	if err := s.store.SaveCursor(ctx, state); err != nil {
+		return time.Time{}, err
+	}
+	state, found, err = s.store.LoadCursor(ctx, s.account, coreevent.ChannelComment, ownedLegacyFloor)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if !found || state.CursorTime == nil {
+		return time.Time{}, errors.New("旧评论续接水位未落盘")
+	}
+	return state.CursorTime.UTC(), nil
 }
 
 func (s *OwnedSource) restoreKnownRoots(ctx context.Context) error {
@@ -243,17 +290,28 @@ func (s *OwnedSource) rememberRoots(target Target, replies []apiReply) {
 }
 
 func (s *OwnedSource) pollStream(ctx context.Context, target Target, root string, ingest func(context.Context, event.Event) error) error {
-	key := "asset:" + targetKey(target)
+	key := targetKey(target)
 	if root != "" {
 		key += ":root:" + root
 	}
+	var legacyErr error
+	if !s.legacyAt.IsZero() {
+		legacyErr = s.pollRange(ctx, target, root, "asset-recovery:"+key, s.legacyAt, s.baseline, ingest)
+	}
+	return errors.Join(legacyErr, s.pollRange(ctx, target, root, "asset:"+key, s.baseline, time.Time{}, ingest))
+}
+
+func (s *OwnedSource) pollRange(ctx context.Context, target Target, root, key string, floor, ceiling time.Time, ingest func(context.Context, event.Event) error) error {
 	record, ok, err := s.store.LoadCursor(ctx, s.account, coreevent.ChannelComment, key)
 	if err != nil {
 		return err
 	}
 	if !ok || record.CursorTime == nil {
 		record = channel.CursorRecord{AccountID: s.account, Channel: coreevent.ChannelComment, TargetKey: key,
-			Initialized: true, CursorTime: &s.baseline}
+			Initialized: true, CursorTime: &floor}
+	}
+	if !ceiling.IsZero() && record.CursorTime.After(ceiling) {
+		return nil
 	}
 	oldAt, oldID := record.CursorTime.Unix(), record.CursorSeq
 	complete := false
@@ -307,8 +365,11 @@ func (s *OwnedSource) pollStream(ctx context.Context, target Target, root string
 			if item.Ctime <= 0 || !positiveID.MatchString(id) {
 				return fmt.Errorf("评论缺少可核对的时间或标识：%s", key)
 			}
-			if atOrBefore(item.Ctime, id, oldAt, oldID) || item.Ctime <= s.baseline.Unix() {
+			if atOrBefore(item.Ctime, id, oldAt, oldID) || item.Ctime <= floor.Unix() {
 				pageReached = true
+				continue
+			}
+			if !ceiling.IsZero() && item.Ctime > ceiling.Unix() {
 				continue
 			}
 			scan.items = append(scan.items, item)
@@ -371,6 +432,9 @@ func (s *OwnedSource) pollStream(ctx context.Context, target Target, root string
 		}
 	}
 	stamp := time.Unix(at, 0).UTC()
+	if !ceiling.IsZero() && len(scan.items) <= ownedReplyChecks {
+		stamp, seq = ceiling.Add(time.Second), ""
+	}
 	record.CursorTime, record.CursorSeq = &stamp, seq
 	record.PendingFromSeq, record.GapReason = "", ""
 	return s.store.SaveCursor(ctx, record)

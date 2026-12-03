@@ -112,7 +112,8 @@ func MergeCursorRecord(existing, incoming CursorRecord) CursorRecord {
 	}
 
 	if merged.Channel == event.ChannelComment {
-		if merged.TargetKey == "assets:baseline" && existing.Initialized && existing.CursorTime != nil {
+		if (merged.TargetKey == "assets:baseline" || merged.TargetKey == "assets:legacy-floor") &&
+			existing.Initialized && existing.CursorTime != nil {
 			return merged
 		}
 		// 评论（msgfeed）游标以 (CursorTime, CursorSeq) 单调递增；
@@ -183,11 +184,16 @@ func MergeCursorRecord(existing, incoming CursorRecord) CursorRecord {
 	extHasGap := hasCursorGap(existing.PendingFromSeq)
 	switch {
 	case incHasGap && extHasGap:
-		if compareDecimalSeq(incoming.PendingFromSeq, existing.PendingFromSeq) >= 0 {
+		// 最新上沿没变时，历史分页确认的下沿只会向连续水位靠近。
+		frontierOrder := compareDecimalSeq(incoming.FrontierSeq, existing.FrontierSeq)
+		sameCoverage := frontierOrder == 0 && compareDecimalSeq(incoming.CursorSeq, existing.CursorSeq) >= 0
+		closer := compareDecimalSeq(incoming.PendingFromSeq, existing.PendingFromSeq) <= 0
+		if (frontierOrder > 0 || (sameCoverage && closer)) &&
+			compareDecimalSeq(incoming.PendingFromSeq, merged.CursorSeq) > 0 {
 			merged.PendingFromSeq = strings.TrimSpace(incoming.PendingFromSeq)
-		}
-		if strings.TrimSpace(incoming.GapReason) != "" {
-			merged.GapReason = strings.TrimSpace(incoming.GapReason)
+			if strings.TrimSpace(incoming.GapReason) != "" {
+				merged.GapReason = strings.TrimSpace(incoming.GapReason)
+			}
 		}
 	case incHasGap && !extHasGap:
 		// 只有当缺口上沿高于现有连续水位时才记录，避免旧快照写入已被追平的历史缺口。

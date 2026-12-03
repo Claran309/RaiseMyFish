@@ -184,8 +184,8 @@ func (c *Client) DMSessionMessagesPage(ctx context.Context, talkerID string, siz
 	params.Set("session_type", "1")
 	params.Set("size", strconv.Itoa(size))
 	if endSeqno != "" {
-		// 新版接口用 begin_seqno 指定起点（旧 end_seqno 已随旧路径 404）。
-		params.Set("begin_seqno", endSeqno)
+		// 新路径依然用 end_seqno 读取该序号之前的消息。
+		params.Set("end_seqno", endSeqno)
 	}
 	// B站 2025 私信消息接口迁移：session_svr/get_session_msgs → svr_sync/fetch_session_msgs，
 	// 需要 WBI 签名（旧路径返回 HTTP 404）。

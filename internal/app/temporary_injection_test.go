@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -368,15 +369,21 @@ func verifyPostgresOperatorPorts(t *testing.T, ctx context.Context, store *postg
 	if err != nil || pubOnly.Total != 1 || pubOnly.Items[0].ID != "pg-mem-pub" {
 		t.Fatalf("PG 记忆查询层未隔离私密项：%+v %v", pubOnly, err)
 	}
+	query := memory.Query{
+		Audience: event.Audience{Channel: event.ChannelLive, ThreadID: "live:pg", ActorID: "u-pg"},
+		OwnerID:  "u-pg", ThreadID: "live:pg", Text: "草莓蛋糕", Limit: 5, Now: now.Add(2 * time.Second),
+	}
+	isFixture := func(item memory.Scored) bool { return item.Item.ID == "pg-mem-pub" }
+	recalled, err := store.Memory.Search(ctx, query)
+	if err != nil || !slices.ContainsFunc(recalled, isFixture) {
+		t.Fatalf("PG 归档前应召回目标记忆：%+v %v", recalled, err)
+	}
 	if err := store.Memory.Archive(ctx, "pg-mem-pub", now.Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	recalled, err := store.Memory.Search(ctx, memory.Query{
-		Audience: event.Audience{Channel: event.ChannelLive, ThreadID: "live:pg", ActorID: "u-pg"},
-		OwnerID:  "u-pg", ThreadID: "live:pg", Text: "草莓蛋糕", Limit: 5, Now: now.Add(2 * time.Second),
-	})
-	if err != nil || len(recalled) != 0 {
-		t.Fatalf("PG 归档后记忆应退出正常召回：%+v %v", recalled, err)
+	recalled, err = store.Memory.Search(ctx, query)
+	if err != nil || slices.ContainsFunc(recalled, isFixture) {
+		t.Fatalf("PG 归档后目标记忆应退出正常召回：%+v %v", recalled, err)
 	}
 
 	// 2. Viewer ListProfiles 公私隔离。

@@ -14,6 +14,7 @@ import (
 
 	"RaiseMyFish/internal/adapters/inmem"
 	"RaiseMyFish/internal/bili"
+	"RaiseMyFish/internal/core/channel"
 	coreevent "RaiseMyFish/internal/core/event"
 	"RaiseMyFish/internal/event"
 	"go.uber.org/zap"
@@ -159,6 +160,44 @@ func TestOwnedSourceDiscoversOlderAssetsAndResumesAfterRestart(t *testing.T) {
 	wrongAccount.Store(true)
 	if err := open().Poll(ctx, ingest); err == nil {
 		t.Fatal("凭据身份不匹配时应停止采集")
+	}
+	wrongAccount.Store(false)
+
+	// 模拟已运行过一轮自有作品采集的安装，再从旧通知的最后完整轮询补切换空档。
+	legacyPoll := time.Unix(at-120, 0).UTC()
+	legacyNotify := legacyPoll.Add(-time.Minute)
+	ownedStart := time.Unix(at+62, 0).UTC()
+	cursors = inmem.New().Continuity
+	for _, feed := range []string{"reply", "at"} {
+		if err := cursors.SaveCursor(ctx, channel.CursorRecord{
+			AccountID: "42", Channel: coreevent.ChannelComment, TargetKey: feed, Initialized: true,
+			CursorTime: &legacyNotify, UpdatedAt: legacyPoll,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, key := range []string{ownedBaselineKey, "asset:1:1001", "asset:17:501", "asset:1:1001:root:201"} {
+		if err := cursors.SaveCursor(ctx, channel.CursorRecord{
+			AccountID: "42", Channel: coreevent.ChannelComment, TargetKey: key, Initialized: true,
+			CursorTime: &ownedStart, UpdatedAt: ownedStart,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	received = nil
+	if err := open().Poll(ctx, ingest); err != nil {
+		t.Fatal(err)
+	}
+	if err := open().Poll(ctx, ingest); err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(received)
+	if !slices.Equal(received, want) {
+		t.Fatalf("迁移应只补旧采集和新基线之间的评论，重启不能重补：%v", received)
+	}
+	if state, ok, err := cursors.LoadCursor(ctx, "42", coreevent.ChannelComment, "asset:1:1001"); err != nil ||
+		!ok || state.CursorTime == nil || !state.CursorTime.Equal(ownedStart) {
+		t.Fatalf("迁移不能回退现役作品水位：%+v %v", state, err)
 	}
 }
 

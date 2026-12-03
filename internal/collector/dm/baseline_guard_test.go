@@ -133,7 +133,7 @@ func TestBiliFetcherBaselineLostCursorSwitchReadAndFallbackSeparation(t *testing
 			},
 		},
 		{
-			"talker_id": 2002, "max_seqno": 5, "ack_seqno": 5, "unread_count": 0,
+			"talker_id": 2002, "max_seqno": 5, "unread_count": 0,
 			"last_msg": map[string]any{
 				"msg_key": 6001, "msg_seqno": 5, "msg_type": 1, "sender_uid": 2002,
 				"content": `{"content":"已读的新会话消息"}`, "timestamp": now.Add(25 * time.Second).Unix(),
@@ -202,8 +202,8 @@ func TestBiliFetcherBaselineLostCursorSwitchReadAndFallbackSeparation(t *testing
 	if m := byID["5002"]; !m.PostBaseline || m.CollectMode != "poll" || m.SourceKind != "session_msgs" || m.AlreadyRead {
 		t.Fatalf("老会话基线后新私信应具备回复资格：%+v", m)
 	}
-	if m := byID["6001"]; m.PostBaseline || !m.AlreadyRead {
-		t.Fatalf("已知已读私信不能标记为 PostBaseline：%+v", m)
+	if m := byID["6001"]; !m.PostBaseline || !m.AlreadyRead || !m.OfflineResumed || m.RemoteReplied != "false" {
+		t.Fatalf("基线后的已读新会话在核对完整且未发现后续出站时应接续：%+v", m)
 	}
 	if m := byID["7001"]; m.PostBaseline || !m.At.IsZero() {
 		t.Fatalf("缺时间戳私信必须保持零时间且禁止 PostBaseline：%+v", m)

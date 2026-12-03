@@ -431,8 +431,6 @@ func (f *BiliFetcher) fetchSession(ctx context.Context, client *bili.Client, sel
 	frontier := st.Frontier
 	pending := st.PendingFrom
 	first := watermark == "0" && frontier == "0" && pending == "0"
-	// 注意：用严格小于。等于水位时也要拉一次——平台可能给新消息复用同一 seqno
-	// （如私信图片消息），此前「等于就跳过」会让这类消息永远采不到；重复由事件 ID 幂等兜底。
 	if !first && pending == "0" && compareDecimal(sessionSeq, watermark) < 0 {
 		return nil, nil, false, nil
 	}
@@ -483,8 +481,9 @@ func (f *BiliFetcher) fetchSession(ctx context.Context, client *bili.Client, sel
 			postBaseline := false
 			if allowPostBaseline && !at.IsZero() && m.Seqno != "" {
 				if newPeerCheck {
-					// 账号已建立基线后出现的新会话：仅未读且严格晚于账号基线时刻才算基线后新入站。
-					postBaseline = readStatus == ReadStatusUnread && !accountBaselineAt.IsZero() && at.After(accountBaselineAt)
+					// 账号基线限制可接续的时间范围，已读与否不替代下面的完整会话和出站核对。
+					postBaseline = (readStatus == ReadStatusUnread || readStatus == ReadStatusRead) &&
+						!accountBaselineAt.IsZero() && at.After(accountBaselineAt) && compareDecimal(m.Seqno, "0") > 0
 				} else {
 					// 已有可信会话水位：未读或手机只读均先保留候选资格，稍后结合完整会话流中的同账号出站证据最终裁定。
 					postBaseline = (readStatus == ReadStatusUnread || readStatus == ReadStatusRead) && compareDecimal(m.Seqno, floor) > 0
@@ -542,14 +541,14 @@ func (f *BiliFetcher) fetchSession(ctx context.Context, client *bili.Client, sel
 	}
 
 	// 阶段 2：从最新页追新；必要时探出新的缺口上沿。
-	if budget > 0 && (first || pending != "0" || compareDecimal(sessionSeq, frontier) > 0) {
+	if budget > 0 && (first || compareDecimal(sessionSeq, frontier) > 0) {
 		oldest, reached, pageMax, scanned, stoppedByError, scanErr := f.scanNewest(ctx, client, peer, watermark, &budget, func(items []bili.DMMessage) {
 			switch {
 			case !accountBaselineReady:
 				// 账号首次同步、游标丢失或换号首轮：只记历史并建立基线。
 				emit(items, "0", "backfill", false, false)
 			case first:
-				// 账号已有基线后的首次出现会话：仅严格晚于 baselineAt 的未读新消息可标记为 post_baseline。
+				// 新会话须晚于账号基线，随后按完整会话流核对同账号出站。
 				emit(items, "0", "backfill", true, true)
 			default:
 				emit(items, frontier, "poll", true, false)
@@ -587,10 +586,10 @@ func (f *BiliFetcher) fetchSession(ctx context.Context, client *bili.Client, sel
 			watermark = frontier
 			pending = "0"
 		case pending != "0":
-			// 阶段 1 没追平（分页失败）：阶段 2 只负责追新，缺口不能清。
-			// 上沿取更大的值——本轮只扫到的最老消息到旧缺口之间可能还有没产出的区间，
-			// 宁可下一轮重扫已产出区间（事件 ID 幂等），也不能把没看到的当已读。
-			pending = maxDecimal(pending, oldest)
+			// 最新页尚未接上先前已记录的前沿时，缺口才会扩大。
+			if !reached && oldest != "" && compareDecimal(oldest, prevFrontier) > 0 {
+				pending = maxDecimal(pending, oldest)
+			}
 		case reached:
 			watermark = maxDecimal(watermark, frontier)
 			pending = "0"
@@ -618,8 +617,13 @@ func (f *BiliFetcher) fetchSession(ctx context.Context, client *bili.Client, sel
 			continue
 		}
 		var matchedOutbound *OutboundObservation
+		outboundUnverified := false
 		for j := range selfOutbounds {
 			ob := selfOutbounds[j]
+			if first && out[i].PostBaseline && out[i].AlreadyRead && compareDecimal(ob.Seqno, "0") == 0 &&
+				(ob.At.IsZero() || !ob.At.Before(out[i].At)) {
+				outboundUnverified = true
+			}
 			if ob.Seqno != "" && out[i].Seqno != "" && compareDecimal(ob.Seqno, out[i].Seqno) > 0 {
 				if matchedOutbound == nil || compareDecimal(ob.Seqno, matchedOutbound.Seqno) > 0 {
 					copyOb := ob
@@ -636,7 +640,7 @@ func (f *BiliFetcher) fetchSession(ctx context.Context, client *bili.Client, sel
 			out[i].OfflineResumed = false
 			continue
 		}
-		if !complete {
+		if !complete || outboundUnverified {
 			out[i].HasGap = true
 			out[i].RemoteReplied = "unknown"
 			out[i].PostBaseline = false
@@ -655,8 +659,8 @@ func (f *BiliFetcher) fetchSession(ctx context.Context, client *bili.Client, sel
 	}
 	gapReason := st.GapReason
 	if pending != "0" {
-		if strings.TrimSpace(gapReason) == "" {
-			gapReason = "dm_platform_no_backward_backfill"
+		if gapReason == "" || gapReason == "dm_platform_no_backward_backfill" {
+			gapReason = "dm_message_pagination_incomplete"
 		}
 	} else {
 		gapReason = ""
@@ -671,18 +675,20 @@ func (f *BiliFetcher) fetchSession(ctx context.Context, client *bili.Client, sel
 
 // scanOlder 从 endSeqno 继续向历史翻页，直到追上 stopAt 或没有更多。
 func (f *BiliFetcher) scanOlder(ctx context.Context, client *bili.Client, peer, endSeqno, stopAt string, budget *int, emit func([]bili.DMMessage)) (oldest string, reached bool, scanned bool, err *Error) {
-	// 新版 fetch_session_msgs 的 begin_seqno 只能向新，无法向历史回填：
-	// 严禁把无法补拉的缺口当作已追平（reached 必须为 false），必须保留 pending_from 缺口并持久记录原因。
-	return endSeqno, false, false, nil
+	oldest, reached, _, scanned, _, err = f.scanMessagePages(ctx, client, peer, endSeqno, stopAt, budget, emit)
+	return oldest, reached, scanned, err
 }
 
 // scanNewest 从最新页向历史翻页，直到追上 watermark 或没有更多。
 // stoppedByError 表示翻页中途遇到非鉴权错误（已拿到较新的页）。
 func (f *BiliFetcher) scanNewest(ctx context.Context, client *bili.Client, peer, watermark string, budget *int, emit func([]bili.DMMessage)) (oldest string, reached bool, pageMax string, scanned bool, stoppedByError bool, err *Error) {
+	return f.scanMessagePages(ctx, client, peer, "", watermark, budget, emit)
+}
+
+func (f *BiliFetcher) scanMessagePages(ctx context.Context, client *bili.Client, peer, end, watermark string, budget *int, emit func([]bili.DMMessage)) (oldest string, reached bool, pageMax string, scanned bool, stoppedByError bool, err *Error) {
 	if f.msgBlockedUntil(peer) {
 		return "", false, "", false, true, nil
 	}
-	end := ""
 	for *budget > 0 {
 		page, fetchErr := client.DMSessionMessagesPage(ctx, peer, f.messagePageSize(), end)
 		if fetchErr != nil {
@@ -704,18 +710,22 @@ func (f *BiliFetcher) scanNewest(ctx context.Context, client *bili.Client, peer,
 					zap.Error(fetchErr),
 				)
 			}
-			if end == "" {
-				return "", false, "", false, false, nil
-			}
-			return end, false, pageMax, true, true, nil
+			return oldest, false, pageMax, scanned, true, nil
 		}
 		*budget--
+		// 分页边界必须实际向历史方向推进，平台重复返回新页时不可伪造连续水位。
+		if page.Count == 0 || (end != "" && (page.MinSeqno == "" || page.MaxSeqno == "" ||
+			compareDecimal(page.MinSeqno, end) >= 0 || compareDecimal(page.MaxSeqno, end) > 0)) {
+			return oldest, false, pageMax, scanned, true, nil
+		}
+		scanned = true
 		items := filterBelow(page.Messages, end)
 		emit(items)
-		pageMax = maxDecimal(pageMax, page.MaxSeqno)
-		if page.MaxSeqno == "" {
-			pageMax = maxDecimal(pageMax, maxSeqnoOf(items))
+		maxInPage := page.MaxSeqno
+		if maxInPage == "" {
+			maxInPage = maxSeqnoOf(items)
 		}
+		pageMax = maxDecimal(pageMax, maxInPage)
 		pageMin := page.MinSeqno
 		if pageMin == "" {
 			pageMin = minSeqnoOf(items)
@@ -729,9 +739,6 @@ func (f *BiliFetcher) scanNewest(ctx context.Context, client *bili.Client, peer,
 		oldest = pageMin
 		if compareDecimal(pageMin, watermark) <= 0 {
 			return oldest, true, pageMax, true, false, nil
-		}
-		if end != "" && compareDecimal(pageMin, end) >= 0 {
-			return end, false, pageMax, true, false, nil
 		}
 		if !page.HasMore {
 			return oldest, true, pageMax, true, false, nil

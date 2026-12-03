@@ -337,7 +337,10 @@ func TestDMSessionMessagesPageCursor(t *testing.T) {
 	c := dmClient(t, func(w http.ResponseWriter, r *http.Request) {
 		talker = r.URL.Query().Get("talker_id")
 		size = r.URL.Query().Get("size")
-		endSeqno = r.URL.Query().Get("begin_seqno")
+		endSeqno = r.URL.Query().Get("end_seqno")
+		if r.URL.Query().Has("begin_seqno") {
+			t.Error("读取历史页不得设置向新起点 begin_seqno")
+		}
 		_, _ = w.Write([]byte(`{"code":0,"data":{"messages":[
 			{"msg_key":"11","msg_seqno":11,"sender_uid":"2002","content":"{\"content\":\"最新\"}","timestamp":1700000011},
 			{"msg_key":"10","msg_seqno":10,"sender_uid":"2002","content":"{\"type\":1}","timestamp":1700000010},
@@ -349,7 +352,7 @@ func TestDMSessionMessagesPageCursor(t *testing.T) {
 		t.Fatalf("拉详情失败：%v", err)
 	}
 	if talker != "2002" || size != "2" || endSeqno != "12" {
-		t.Errorf("分页参数不符：talker=%s size=%s begin_seqno=%s", talker, size, endSeqno)
+		t.Errorf("分页参数不符：talker=%s size=%s end_seqno=%s", talker, size, endSeqno)
 	}
 	if page.Count != 3 {
 		t.Errorf("原始条数 = %d，期望 3", page.Count)
