@@ -55,6 +55,7 @@ type Deps struct {
 	ToolLoop            *toolruntime.Loop
 	AllowReply          func() bool
 	CheckChannelReply   func(ctx context.Context, op attention.Opportunity, source *event.Event, now time.Time) (bool, string)
+	AllowSelectedDM     func(context.Context, event.Event) bool
 	CheckLiveProactive  func(op attention.Opportunity) (bool, string)
 	ClaimInboundReply   func(ctx context.Context, eventID string, now time.Time) (bool, error)
 	ReleaseInboundReply func(ctx context.Context, eventID, nextStatus, reasonCode, reasonDetail string, now time.Time)
@@ -284,23 +285,27 @@ func (p *Pool) process(ctx context.Context, j job) {
 		}
 	}
 	isOfflineResumedDM := false
+	selectedDM := false
 	if j.opportunity.Channel == event.ChannelDM && boundSource != nil {
 		if prov, ok := event.ParseDMProvenance(*boundSource); ok && prov.OfflineResumed == "true" && prov.RemoteReplied == "false" {
 			isOfflineResumedDM = true
+		}
+		if expiration == "" && p.deps.AllowSelectedDM != nil {
+			selectedDM = p.deps.AllowSelectedDM(ctx, *boundSource)
 		}
 	}
 	if expiration != "" {
 		// 已由全局暂停或通道模式门禁拦截
 	} else if j.opportunity.ExpiredAt(start) {
 		expiration = attention.ExpiredBeforeContext
-	} else if !isOfflineResumedDM && j.opportunity.StaleDMAt(start) {
+	} else if !isOfflineResumedDM && !selectedDM && j.opportunity.StaleDMAt(start) {
 		expiration = attention.StaleDMBeforeContext
 	} else if j.opportunity.Channel == event.ChannelDM {
 		if len(j.opportunity.EventIDs) == 0 {
 			expiration = "dm_ineligible_before_context:dm_missing_reply_to"
 		} else if boundSource == nil {
 			expiration = "dm_ineligible_before_context:dm_source_unavailable"
-		} else if ok, reason := event.CheckDMReplyEligibility(*boundSource, start, attention.DMReplyWindow); !ok {
+		} else if ok, reason := event.CheckDMReplyEligibility(*boundSource, start, attention.DMReplyWindow); !ok && !selectedDM {
 			if reason == "stale_dm" {
 				expiration = attention.StaleDMBeforeContext
 			} else {

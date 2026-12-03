@@ -153,6 +153,8 @@ type DMMessage struct {
 // DMMessagePage 是一页会话消息。
 type DMMessagePage struct {
 	Messages []DMMessage
+	// Skipped 保留正文未收录的消息头，供只读复核同账号后续出站。
+	Skipped  []DMMessage
 	HasMore  bool
 	MinSeqno string
 	MaxSeqno string
@@ -218,17 +220,13 @@ func (c *Client) DMSessionMessagesPage(ctx context.Context, talkerID string, siz
 		}
 		key, sender := rawJSONID(m.MsgKey), rawJSONID(m.SenderUID)
 		text, images := parseDMMessage(rawJSONID(m.MsgType), m.Content)
+		message := DMMessage{MsgKey: key, SenderUID: sender, Timestamp: m.Timestamp, Seqno: seq}
 		if key == "" || sender == "" || (text == "" && len(images) == 0) {
+			page.Skipped = append(page.Skipped, message)
 			continue
 		}
-		page.Messages = append(page.Messages, DMMessage{
-			MsgKey:    key,
-			SenderUID: sender,
-			Content:   text,
-			Images:    images,
-			Timestamp: m.Timestamp,
-			Seqno:     seq,
-		})
+		message.Content, message.Images = text, images
+		page.Messages = append(page.Messages, message)
 	}
 	// 极值优先按本页实际消息计算：响应里的 min/max 若被平台定义成整会话范围，
 	// 直接采用会让游标过早停在新页上。仅在本页没有可用 seqno 时回退到响应字段。

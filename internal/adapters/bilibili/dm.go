@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -106,6 +108,72 @@ func NewDM(opts DMOptions, log *zap.Logger) (*DM, error) {
 
 // Name 返回通道名。
 func (c *DM) Name() event.Channel { return event.ChannelDM }
+
+// VerifyInboundReply 按原始消息身份重新检查会话中是否有后续同账号出站。
+func (c *DM) VerifyInboundReply(ctx context.Context, incoming event.Event) (string, string) {
+	prov, parsed := event.ParseDMProvenance(incoming)
+	recv, peer, key, bound := event.DMInboundKey(incoming)
+	target, err := strconv.ParseUint(prov.MsgSeqno, 10, 64)
+	if !parsed || !bound || err != nil || target == 0 || incoming.Channel != event.ChannelDM ||
+		incoming.Kind != event.KindMessage || incoming.ActorID != peer || recv == peer ||
+		incoming.OccurredAt.IsZero() || prov.CollectSource != event.DMCollectSourceSessionMsgs ||
+		prov.TimeTrust != event.DMTimeTrustPlatform || (c.selfID != "" && recv != c.selfID) {
+		return "unknown", ""
+	}
+	self, err := c.client.Nav(ctx)
+	if err != nil || self.MID != recv {
+		return "unknown", ""
+	}
+	return verifyDMSessionReply(ctx, c.client.DMSessionMessagesPage, recv, peer, key, target, incoming.OccurredAt)
+}
+
+func verifyDMSessionReply(ctx context.Context, fetch func(context.Context, string, int, string) (bili.DMMessagePage, error), recv, peer, key string, target uint64, occurredAt time.Time) (string, string) {
+	var before uint64
+	var cursor string
+	var laterOutbound string
+	for range 4 {
+		page, err := fetch(ctx, peer, 50, cursor)
+		if err != nil || page.Count == 0 || page.Count != len(page.Messages)+len(page.Skipped) {
+			return "unknown", ""
+		}
+		var lowest uint64
+		var found bool
+		for index, msg := range slices.Concat(page.Messages, page.Skipped) {
+			seq, err := strconv.ParseUint(msg.Seqno, 10, 64)
+			if err != nil || seq == 0 || (before != 0 && seq >= before) {
+				return "unknown", ""
+			}
+			if lowest == 0 || seq < lowest {
+				lowest = seq
+			}
+			if seq > target {
+				if msg.MsgKey == "" || (msg.SenderUID != peer && msg.SenderUID != recv) {
+					return "unknown", ""
+				}
+				if msg.SenderUID == recv && laterOutbound == "" {
+					laterOutbound = msg.MsgKey
+				}
+			}
+			if seq == target {
+				if index >= len(page.Messages) || msg.MsgKey != key || msg.SenderUID != peer || msg.Timestamp != occurredAt.Unix() {
+					return "unknown", ""
+				}
+				found = true
+			}
+		}
+		if found {
+			if laterOutbound != "" {
+				return "true", laterOutbound
+			}
+			return "false", ""
+		}
+		if lowest <= target || !page.HasMore {
+			break
+		}
+		before, cursor = lowest, strconv.FormatUint(lowest, 10)
+	}
+	return "unknown", ""
+}
 
 // Start 运行私信采集，并在新 EventLog 持久化成功后才推进平台水位。
 func (c *DM) Start(ctx context.Context, sink event.Ingestor) error {

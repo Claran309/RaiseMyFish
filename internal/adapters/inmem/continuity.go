@@ -2,6 +2,7 @@ package inmem
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -429,6 +430,9 @@ func (s *ContinuityStore) ResolveInboundReply(_ context.Context, eventID string,
 	reason = strings.TrimSpace(reason)
 	switch decision {
 	case channel.ResolveReply:
+		if r.Status != channel.InboundNeedsReview || r.ReasonCode == "delivery_unknown" {
+			return cloneInbound(r), errors.New("该消息已处理、正在处理或有未知投递回执")
+		}
 		r.Status = channel.InboundPendingReply
 		r.ReasonCode = "manual_selected_reply"
 		r.ReasonDetail = "操作者（" + actor + "）在面板明确选择回复该积压/待核对消息"

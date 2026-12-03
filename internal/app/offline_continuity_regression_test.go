@@ -726,6 +726,16 @@ func TestOfflineContinuityPostgresEndToEnd(t *testing.T) {
 	if err != nil || commentRec.Status != channel.InboundNeedsReview || commentRec.ReasonCode != "comment_remote_unverified" {
 		t.Fatalf("PG 评论无出站证据应落盘为 needs_review：%+v %v", commentRec, err)
 	}
+	selections := make(chan error, 2)
+	for _, actor := range []string{"手机", "网页"} {
+		go func() {
+			_, err := store.Continuity.ResolveInboundReply(ctx, commentID, channel.ResolveReply, actor, "明确选择回复", now)
+			selections <- err
+		}()
+	}
+	if firstErr, secondErr := <-selections, <-selections; (firstErr == nil) == (secondErr == nil) {
+		t.Fatalf("PG 同一条待核对消息只能有一次选择成功：%v / %v", firstErr, secondErr)
+	}
 
 	// 验证两采集端共享 PostgreSQL 时交错写回：较晚完成的旧快照不能覆盖已提交连续水位或清除已知缺口。
 	gapTarget := peerID + "-gap"

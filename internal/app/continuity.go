@@ -481,12 +481,56 @@ func (a *App) markInboundUnknownForWorker(ctx context.Context, eventID, _ string
 	_ = a.Stores.Continuity.MarkInboundNeedsReview(ctx, eventID, "delivery_unknown", reasonDetail, now)
 }
 
+type inboundReplyVerifier interface {
+	VerifyInboundReply(context.Context, event.Event) (string, string)
+}
+
+func inboundVerifier(channels []channel.Channel, name event.Channel) func(context.Context, event.Event) (string, string) {
+	for _, ch := range channels {
+		if verifier, ok := ch.(inboundReplyVerifier); ok && ch.Name() == name {
+			return verifier.VerifyInboundReply
+		}
+	}
+	return nil
+}
+
+func selectedInboundReply(ctx context.Context, store channel.ContinuityStore, eventID string) bool {
+	if store == nil {
+		return false
+	}
+	rec, err := store.GetInboundReply(ctx, eventID)
+	return err == nil && rec.ManualOverride && (rec.Status == channel.InboundPendingReply || rec.Status == channel.InboundGenerating)
+}
+
+func verifySelectedInbound(ctx context.Context, store channel.ContinuityStore, verify func(context.Context, event.Event) (string, string), e event.Event, now time.Time) error {
+	status, outboundID := verify(ctx, e)
+	if status == "false" {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return &action.Error{Code: "inbound_remote_check_cancelled", Cause: err, Retryable: true}
+	}
+	code, detail := string(e.Channel)+"_remote_unverified", "无法在平台确认原消息尚未回复，保留待核对"
+	var err error
+	if status == "true" {
+		code, detail = string(e.Channel)+"_remote_already_replied", "平台已发现同账号后续回复"
+		err = store.MarkInboundManualReplied(ctx, e.ID, outboundID, "", code, detail, now)
+	} else {
+		err = store.MarkInboundNeedsReview(ctx, e.ID, code, detail, now)
+	}
+	if err != nil {
+		return &action.Error{Code: "inbound_ledger_check_failed", Cause: err, Retryable: true}
+	}
+	return &action.Error{Code: code, Cause: errors.New(detail), Permanent: true}
+}
+
 // ResolveInboundReply 执行操作者在面板对「待核对 / 手动关闭期间积压」记录的明确选择处理。
 func (a *App) ResolveInboundReply(ctx context.Context, eventID string, decision channel.InboundResolveDecision, actor, reason string) (channel.InboundReplyRecord, error) {
 	if a == nil || a.Stores.Continuity == nil {
 		return channel.InboundReplyRecord{}, errors.New("离线接续账本未初始化")
 	}
 	now := a.Now().UTC()
+	var ev event.Event
 	if decision == channel.ResolveReply {
 		if a.Operator != nil && !a.Operator.AllowReply() {
 			return channel.InboundReplyRecord{}, errors.New("当前处于全局暂停状态，请先恢复自动回复后再选择发送")
@@ -495,10 +539,30 @@ func (a *App) ResolveInboundReply(ctx context.Context, eventID string, decision 
 		if err != nil {
 			return channel.InboundReplyRecord{}, err
 		}
+		if cur.Status != channel.InboundNeedsReview || cur.ReasonCode == "delivery_unknown" {
+			return cur, errors.New("仅可对待核对且没有未知投递回执的消息选择回复")
+		}
 		if a.channelModes != nil && a.channelModes.enforced {
 			if mode := a.channelModes.modeOf(cur.Channel); mode != channel.ModeAutoReply {
 				return channel.InboundReplyRecord{}, fmt.Errorf("通道 %s 当前模式为 %s，请先切换为自动回复后再手动选择发送", cur.Channel, mode)
 			}
+		}
+		if a.Stores.Events == nil || a.Stores.Attention == nil || a.Workers == nil {
+			return cur, errors.New("回复任务组件未初始化")
+		}
+		ev, err = a.Stores.Events.Get(ctx, eventID)
+		if err != nil {
+			return cur, fmt.Errorf("读取原入站事件失败：%w", err)
+		}
+		if ev.Channel != cur.Channel || ev.ThreadID != cur.ThreadID || ev.Kind != event.KindMessage {
+			return cur, errors.New("原入站事件与回复账本不匹配")
+		}
+		if verify := inboundVerifier(a.Channels, cur.Channel); verify != nil {
+			if err := verifySelectedInbound(ctx, a.Stores.Continuity, verify, ev, now); err != nil {
+				return cur, err
+			}
+		} else if ok, _ := event.CheckDMReplyEligibility(ev, now, attention.DMReplyWindow); !ok {
+			return cur, errors.New("私信缺少平台复核能力，保留待核对")
 		}
 	}
 	updated, err := a.Stores.Continuity.ResolveInboundReply(ctx, eventID, decision, actor, reason, now)
@@ -516,11 +580,7 @@ func (a *App) ResolveInboundReply(ctx context.Context, eventID string, decision 
 			At:       now,
 		})
 	}
-	if decision == channel.ResolveReply && a.Stores.Events != nil && a.Stores.Attention != nil && a.Workers != nil {
-		ev, err := a.Stores.Events.Get(ctx, eventID)
-		if err != nil {
-			return updated, fmt.Errorf("读取原入站事件失败：%w", err)
-		}
+	if decision == channel.ResolveReply {
 		sc, err := a.Room.Snapshot(ctx, ev.ThreadID)
 		if err != nil || sc.ThreadID == "" {
 			if loaded, lerr := a.Stores.Scenes.Load(ctx, ev.ThreadID); lerr == nil {
@@ -552,10 +612,14 @@ func (a *App) ResolveInboundReply(ctx context.Context, eventID string, decision 
 			UpdatedAt: now,
 		}
 		if err := a.Stores.Attention.SaveOpportunity(ctx, op); err != nil {
-			return updated, fmt.Errorf("创建手动恢复回复机会失败：%w", err)
+			return updated, errors.Join(fmt.Errorf("创建手动恢复回复机会失败：%w", err),
+				a.Stores.Continuity.MarkInboundNeedsReview(context.WithoutCancel(ctx), ev.ID, "manual_reply_queue_failed", "创建回复机会失败，可重新选择回复", now))
 		}
 		if err := a.Workers.Submit(ctx, op, sc); err != nil {
-			return updated, fmt.Errorf("提交手动恢复回复任务失败：%w", err)
+			cleanup := context.WithoutCancel(ctx)
+			return updated, errors.Join(fmt.Errorf("提交手动恢复回复任务失败：%w", err),
+				a.Stores.Attention.MarkOpportunity(cleanup, op.ID, attention.StatusExpired, "manual_reply_queue_failed"),
+				a.Stores.Continuity.MarkInboundNeedsReview(cleanup, ev.ID, "manual_reply_queue_failed", "提交回复任务失败，可重新选择回复", now))
 		}
 	}
 	return updated, nil

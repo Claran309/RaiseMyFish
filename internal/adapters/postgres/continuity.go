@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -592,7 +593,7 @@ func (s *ContinuityStore) ResolveInboundReply(ctx context.Context, eventID strin
 	default:
 		return channel.InboundReplyRecord{}, fmt.Errorf("未知处理决定：%s", decision)
 	}
-	if err := s.db.WithContext(ctx).Exec(`
+	result := s.db.WithContext(ctx).Exec(`
 		UPDATE inbound_reply_ledger
 		SET status = ?,
 		    reason_code = ?,
@@ -602,8 +603,14 @@ func (s *ContinuityStore) ResolveInboundReply(ctx context.Context, eventID strin
 		    claim_expires_at = NULL,
 		    updated_at = ?
 		WHERE event_id = ?
-	`, string(nextStatus), reasonCode, reasonDetail, manualOverride, now.UTC(), strings.TrimSpace(eventID)).Error; err != nil {
-		return channel.InboundReplyRecord{}, err
+		  AND status <> 'replied_auto'
+		  AND (NOT ? OR (status = 'needs_review' AND reason_code <> 'delivery_unknown'))
+	`, string(nextStatus), reasonCode, reasonDetail, manualOverride, now.UTC(), strings.TrimSpace(eventID), decision == channel.ResolveReply)
+	if result.Error != nil {
+		return channel.InboundReplyRecord{}, result.Error
+	}
+	if result.RowsAffected == 0 {
+		return cur, errors.New("该消息已处理、正在处理或有未知投递回执")
 	}
 	return s.GetInboundReply(ctx, eventID)
 }

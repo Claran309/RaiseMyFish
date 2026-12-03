@@ -149,7 +149,13 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 	checkLiveProactiveOpp := makeLiveProactiveOpportunityCheck(&roomRef)
 	var sender action.Sender
 	if cfg.Action.DryRun {
-		sender = dryrun.New()
+		guard := newDMSendGuard(dryrun.New(), stores.Events, stores.Actions, expectedDMSelfID, now)
+		guard.allowGlobal = allowGlobal
+		guard.channelModes = channelModes
+		guard.continuity = stores.Continuity
+		guard.checkLiveProactive = checkLiveProactiveAct
+		guard.verifyRemoteDM = inboundVerifier(channels, event.ChannelDM)
+		sender = guard
 	} else {
 		if len(channels) == 0 {
 			closeChannels()
@@ -163,18 +169,12 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 		router.guard.checkLiveProactive = checkLiveProactiveAct
 		sender = router
 	}
-	sendGuard := newDMSendGuard(sender, stores.Events, stores.Actions, expectedDMSelfID, now)
-	sendGuard.allowGlobal = allowGlobal
-	sendGuard.channelModes = channelModes
-	sendGuard.continuity = stores.Continuity
-	sendGuard.checkLiveProactive = checkLiveProactiveAct
-	guardedSender := action.Sender(sendGuard)
 	actionPolicy := policy.DefaultActionPolicy()
 	actionPolicy.AutoApproveLive = cfg.Action.AutoApproveLive
 	actionPolicy.AutoApproveComment = cfg.Action.AutoApproveComment
 	actionPolicy.AutoApproveDM = cfg.Action.AutoApproveDM
 	actionPolicy.BlockedWords = append([]string(nil), cfg.Policy.BlockedWords...)
-	dispatcher, err := action.NewDispatcher(stores.Actions, guardedSender, actionPolicy, now)
+	dispatcher, err := action.NewDispatcher(stores.Actions, sender, actionPolicy, now)
 	if err != nil {
 		_ = closer()
 		return nil, err
@@ -332,9 +332,12 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 		MaxDeepRunes: cfg.Worker.DeepMaxRunes, Metrics: metrics, Usage: usageRecorder,
 		MaxReplyTokens: cfg.LLM.MaxTokens,
 		DefaultModel:   defaultModel, ProviderScope: llmProviderScope, Logger: zap.NewNop(), Now: now,
-		ToolLoop:           toolLoop,
-		AllowReply:         allowGlobal,
-		CheckChannelReply:  channelModes.checkOpportunity,
+		ToolLoop:          toolLoop,
+		AllowReply:        allowGlobal,
+		CheckChannelReply: channelModes.checkOpportunity,
+		AllowSelectedDM: func(ctx context.Context, source event.Event) bool {
+			return selectedInboundReply(ctx, stores.Continuity, source.ID)
+		},
 		CheckLiveProactive: checkLiveProactiveOpp,
 		ClaimInboundReply: func(ctx context.Context, eventID string, now time.Time) (bool, error) {
 			if cur := appRef.Load(); cur != nil {

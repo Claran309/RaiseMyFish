@@ -360,6 +360,9 @@ func TestDMSessionMessagesPageCursor(t *testing.T) {
 	if len(page.Messages) != 2 {
 		t.Fatalf("非文本应跳过：%+v", page.Messages)
 	}
+	if len(page.Skipped) != 1 || page.Skipped[0].Seqno != "10" || page.Skipped[0].MsgKey != "10" || page.Skipped[0].SenderUID != "2002" || page.Skipped[0].Content != "" {
+		t.Fatalf("未解析正文的消息仍应保留完整消息头：%+v", page.Skipped)
+	}
 	if page.MinSeqno != "9" || page.MaxSeqno != "11" {
 		t.Errorf("min/max 应覆盖非文本消息：%s/%s", page.MinSeqno, page.MaxSeqno)
 	}

@@ -50,11 +50,8 @@ func newChannelRouterWithLedger(channels []channel.Channel, events event.Log, ac
 		}
 	}
 	r.guard = newDMSendGuard(nil, events, actions, expectedDMSelfID, now)
-	if checker, ok := r.senders[event.ChannelComment].(interface {
-		VerifyInboundReply(context.Context, event.Event) (string, string)
-	}); ok {
-		r.guard.verifyRemoteComment = checker.VerifyInboundReply
-	}
+	r.guard.verifyRemoteComment = inboundVerifier(channels, event.ChannelComment)
+	r.guard.verifyRemoteDM = inboundVerifier(channels, event.ChannelDM)
 	return r
 }
 
@@ -83,6 +80,7 @@ type dmSendGuard struct {
 	channelCheck        func(context.Context, action.Action) error
 	checkLiveProactive  func(action.Action) error
 	verifyRemoteComment func(context.Context, event.Event) (string, string)
+	verifyRemoteDM      func(context.Context, event.Event) (string, string)
 }
 
 func newDMSendGuard(base action.Sender, events event.Log, actions action.Ledger, expectedSelfID string, now func() time.Time) *dmSendGuard {
@@ -271,10 +269,6 @@ func (g *dmSendGuard) checkRemoteComment(ctx context.Context, incoming event.Eve
 				return &action.Error{Code: "comment_ledger_check_failed", Cause: err, Retryable: true}
 			}
 		} else {
-			rec, err := g.continuity.GetInboundReply(ctx, incoming.ID)
-			if err == nil && rec.ManualOverride {
-				return nil
-			}
 			if err := g.continuity.MarkInboundNeedsReview(ctx, incoming.ID, code, detail, g.now().UTC()); err != nil {
 				return &action.Error{Code: "comment_ledger_check_failed", Cause: err, Retryable: true}
 			}
@@ -305,7 +299,9 @@ func (g *dmSendGuard) verifyBeforeSend(ctx context.Context, act action.Action) (
 		return event.Event{}, &action.Error{Code: "dm_source_unavailable", Cause: err, Permanent: missing, Retryable: !missing}
 	}
 	now := g.now().UTC()
-	if ok, reason := event.CheckDMReplyEligibility(source, now, attention.DMReplyWindow); !ok {
+	eligible, reason := event.CheckDMReplyEligibility(source, now, attention.DMReplyWindow)
+	manual := selectedInboundReply(ctx, g.continuity, source.ID)
+	if !eligible && !manual {
 		if reason == "stale_dm" {
 			return event.Event{}, &action.Error{Code: "stale_dm_before_send", Permanent: true}
 		}
@@ -330,6 +326,16 @@ func (g *dmSendGuard) verifyBeforeSend(ctx context.Context, act action.Action) (
 	}
 	if err := g.checkInboundLedgerBeforeSend(ctx, source.ID); err != nil {
 		return event.Event{}, err
+	}
+	if manual && g.verifyRemoteDM != nil {
+		if err := verifySelectedInbound(ctx, g.continuity, g.verifyRemoteDM, source, now); err != nil {
+			return event.Event{}, err
+		}
+		if err := g.checkInboundLedgerBeforeSend(ctx, source.ID); err != nil {
+			return event.Event{}, err
+		}
+	} else if !eligible {
+		return event.Event{}, &action.Error{Code: "dm_remote_unverified", Permanent: true}
 	}
 	return source, nil
 }

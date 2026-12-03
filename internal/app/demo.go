@@ -166,6 +166,8 @@ func NewDemo(ctx context.Context, opts DemoOptions) (*App, error) {
 	sendGuard.channelModes = channelModes
 	sendGuard.continuity = backend.Continuity
 	sendGuard.checkLiveProactive = checkLiveProactiveAct
+	sendGuard.verifyRemoteDM = inboundVerifier(opts.Channels, event.ChannelDM)
+	sendGuard.verifyRemoteComment = inboundVerifier(opts.Channels, event.ChannelComment)
 	guardedSender := action.Sender(sendGuard)
 	dispatcher, err := action.NewDispatcher(backend.Actions, guardedSender, actionPolicy, opts.Now)
 	if err != nil {
@@ -237,9 +239,12 @@ func NewDemo(ctx context.Context, opts DemoOptions) (*App, error) {
 		SelfID: opts.SelfID, SelfName: opts.SelfName, Workers: opts.Workers, Queue: opts.Queue,
 		MaxLiveRunes: opts.MaxLiveRunes, Metrics: opts.Metrics, Usage: usageRecorder, DefaultModel: "fake",
 		ProviderScope: llmProviderScope, Logger: opts.Logger, Now: opts.Now,
-		ToolLoop:           toolLoop,
-		AllowReply:         allowGlobal,
-		CheckChannelReply:  channelModes.checkOpportunity,
+		ToolLoop:          toolLoop,
+		AllowReply:        allowGlobal,
+		CheckChannelReply: channelModes.checkOpportunity,
+		AllowSelectedDM: func(ctx context.Context, source event.Event) bool {
+			return selectedInboundReply(ctx, backend.Continuity, source.ID)
+		},
 		CheckLiveProactive: checkLiveProactiveOpp,
 		ClaimInboundReply: func(ctx context.Context, eventID string, now time.Time) (bool, error) {
 			if cur := appRef.Load(); cur != nil {
