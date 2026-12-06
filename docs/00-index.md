@@ -1,5 +1,15 @@
 # 文档索引（v2）
 
+## 工程健康与认知演进研究
+
+| 入口 | 内容 |
+|---|---|
+| [2026-12-05 架构诊断](design/cognitive-evolution-review.md) | 当前能力、调用链、投影与实际行为 |
+| [技术研究与候选架构](design/cognitive-architecture-options.md) | 四种路线、原始文献与模型层取舍 |
+| [Engineering Foundation 台账](../plans/engineering-foundation-backlog.md) | 独立缺陷、证据状态与回归条件 |
+| [Cognitive Evolution 与双轨路线](../plans/cognitive-evolution.md) | 开放任务、依赖、决策与交接 |
+| [验证记录与实验协议](design/2026-12-05-cognitive-evidence.md) | 已执行的测试、可重跑的反例和拟议的长期实验 |
+
 ## 当前架构
 
 | 文档 | 内容 |
