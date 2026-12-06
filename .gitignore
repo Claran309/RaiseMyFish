@@ -39,9 +39,11 @@ logs/**/*.jsonl
 deployment/.env
 deployment/data/
 
-# ── IDE / 系统 ──────────────────────────────────────
+# ── IDE / 系统 / Worktree 隔离缓存 ────────────────────
 .idea/
 .vscode/
+.worktree-tmp/
+.codex-attachments/
 *.swp
 .DS_Store
 Thumbs.db
@@ -57,7 +59,7 @@ tmp/
 /tmp_*
 /migrate_*.sql
 
-# ── 工作区垃圾（根目录临时文件，2026-11-23 约定）────────────────
+# ── 工作区垃圾（根目录临时文件）────────────────────────
 /*.log
 /in*.txt
 /out*.txt
@@ -68,16 +70,16 @@ tmp/
 /.chk*.txt
 /*.zip
 
-# ── Agent 本地规则与协作过程（只留本机，不上传）────────────────
+# ── Agent 本地规则与历史协作过程（只留本机，不上传）────────────────
 /HANDOFF.md
 /CLAUDE.md
 /plans/coordination.md
 /plans/assignment.md
 /plans/reports/
+/plans/failure-cases.md
 /prompts/
 
-# ── 个人部署、真实观众资料与过程材料（2026-11-25 文档审计）────────
-# 只留本地；已跟踪的文件还需由主人确认后 git rm --cached。
+# ── 个人部署、真实观众资料与过程材料────────────────────
 /config/fishd.toml
 /docs/handoff-*.md
 /docs/reviews/
@@ -95,10 +97,10 @@ tmp/
 /shots/
 /cards/
 /agents/
+/personas/dafeiyu*
 /personas/*/eval/
 
 # ── persona 运行时学习数据（含真实观众档案与鱼的私人记忆，只留本地）──
-# 已在库中的模板文件用 skip-worktree 脱离跟踪，新 persona 包自动忽略。
 /personas/*/knowledge/viewers.md
 /personas/*/knowledge/soul-memories.md
 /personas/*/knowledge/memes/learned.md
