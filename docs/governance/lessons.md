@@ -46,6 +46,6 @@
 | **隔离数据库名安全护栏** | `internal/adapters/postgres` + `scripts/harness/`（`R2-2`） | 基线迁移强制校验库名含 `_refactor` / `_test`，彻底防止测试误连生产库 |
 | **ActionLedger + `unknown` 只读核验状态机** | `internal/core/action/` | 面向不可靠外部平台的幂等外发与启动恢复范式，杜绝盲目重发 |
 | **查询层硬隐私隔离 + 金丝雀红队回归** | `internal/core/event/`、`internal/adapters/postgres/`、`internal/app/narrative_privacy_test.go` | 用 SQL/Repository 过滤替代 Prompt 自觉隔离 |
-| **零侵入 `go test -overlay` 故障复现探针** | `docs/design/2026-12-05-cognitive-evidence.md`（计划 `R1-2` 归入 `docs/research/`） | 不污染源码即可固化并重跑并发/恢复反例 |
+| **零侵入 `go test -overlay` 故障复现探针** | `docs/research/2026-12-05-cognitive-evidence.md` | 不污染源码即可固化并重跑并发/恢复反例 |
 | **独立运维组件（看门狗 / 有界日志 tail）** | `internal/watchdog/`、`internal/logview/` | 零外部依赖的跨平台进程探活与只读 JSONL 日志流查看 |
 | **通用角色卡与内容创作技能** | `skills/{csp,dice,foreverse-character-card-skills,white-rice}` | 独立于 Go 工程的人设创作工具包 |

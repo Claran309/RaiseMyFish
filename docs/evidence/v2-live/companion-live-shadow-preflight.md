@@ -1,17 +1,17 @@
 # RaiseMyFish 单直播间影子联调方案与本地预演
 
-2026-11-28。联调目标是在独立环境里核对一个直播线程的入站、注意力、模型输入和发送账本。此次预演使用合成弹幕、本机 PostgreSQL 和本地假服务。第三批的时间线是行为基线，生产装配预演另用实际时钟和同步点，下面的毫秒数是单轮实测。[陪伴体验改进计划](companion-experience-refactor.md) · [第三批前后对照](companion-live-attention-results.md)
+2026-11-28。联调目标是在独立环境里核对一个直播线程的入站、注意力、模型输入和发送账本。此次预演使用合成弹幕、本机 PostgreSQL 和本地假服务。第三批的时间线是行为基线，生产装配预演另用实际时钟和同步点，下面的毫秒数是单轮实测。[陪伴体验改进计划](../../../plans/companion-experience-refactor.md) · [第三批前后对照](companion-live-attention-results.md)
 
 ## 发送路径
 
-- 生产入口先装配启用的通道。 `action.dry_run=true` 时，worker、审批和启动恢复使用的动作分发器接到 `dryrun.Sender`。真实发送分支通过通道路由器调用直播适配器。[生产装配](../internal/app/prod.go#L96) · [启动恢复](../internal/app/app.go#L209)
-- 模拟发送生成 `receipt.evidence=dryrun`、`verified=true` 和 `platform_msg_id=dry-<action.id>`。动作仍会进入 `acked` 并写入 `action_sent`。面板的已确认数和 `fish_actions_acked_total` 会计入这些模拟动作。直播平台回执来自直播适配器核实后的 verdict，携带真实消息 ID 和相应证据。本轮平台回执数为 0，直播间实际可见性待另行验证。[模拟回执](../internal/adapters/dryrun/sender.go#L76) · [直播发送与核实](../internal/adapters/bilibili/live.go#L201)
-- `dry_run` 控制动作投递。直播采集、看播和模型各有自己的启动条件。本轮将采集和发送脚本分别指向本地夹具和标记探针，关闭看播后台循环，使用假视觉源和回环 HTTP 假模型。仓库自带的直播采集和看播脚本接入真实服务前需另行授权。[直播与看播启动](../internal/app/app.go#L260) · [直播通道装配](../internal/app/prod.go#L306)
+- 生产入口先装配启用的通道。 `action.dry_run=true` 时，worker、审批和启动恢复使用的动作分发器接到 `dryrun.Sender`。真实发送分支通过通道路由器调用直播适配器。[生产装配](../../../internal/app/prod.go#L96) · [启动恢复](../../../internal/app/app.go#L209)
+- 模拟发送生成 `receipt.evidence=dryrun`、`verified=true` 和 `platform_msg_id=dry-<action.id>`。动作仍会进入 `acked` 并写入 `action_sent`。面板的已确认数和 `fish_actions_acked_total` 会计入这些模拟动作。直播平台回执来自直播适配器核实后的 verdict，携带真实消息 ID 和相应证据。本轮平台回执数为 0，直播间实际可见性待另行验证。[模拟回执](../../../internal/adapters/dryrun/sender.go#L76) · [直播发送与核实](../../../internal/adapters/bilibili/live.go#L201)
+- `dry_run` 控制动作投递。直播采集、看播和模型各有自己的启动条件。本轮将采集和发送脚本分别指向本地夹具和标记探针，关闭看播后台循环，使用假视觉源和回环 HTTP 假模型。仓库自带的直播采集和看播脚本接入真实服务前需另行授权。[直播与看播启动](../../../internal/app/app.go#L260) · [直播通道装配](../../../internal/app/prod.go#L306)
 
 ## 启动、停止与回退
 
 1. **准备独立实例。** 为每轮新建空的 PostgreSQL 17 数据库，准备 `vector` 和 `pg_trgm` 扩展。后续影子实例将运行角色权限限定在专用库，另用只读角色做对账。DSN 通过 `db.dsn_env` 指定专用变量，启动前核对实际主机、端口和数据库名。使用独立配置、日志、工作目录、回环面板地址和 operator token。关闭自动重启。预演库从空库迁移，账本保留在该库供复核。
-2. **仅开一个直播通道。** 以示例配置为底稿，设 `channels.live.enabled=true`，填写单一 `room_id` 和鱼的 `self_id`。评论、私信、QQ 均设 `enabled=false`。将 `action.dry_run` 和 `action.auto_approve_live` 设为 `true`，以便回合走到模拟回执。 `channels.live.script_path` 指向本地假采集脚本，`send_script_path` 指向只写标记后退出的探针。给采集器单独配置合成身份和合成 cookie 变量。检查 `FISH_LLM_BASE_URL`、`FISH_LLM_MODEL`、`FISH_LOG_DIR` 等环境覆盖，避免继承其他实例配置。[配置样例](../config/fishd.example.toml) · [环境覆盖](../internal/config/config.go#L292)
+2. **仅开一个直播通道。** 以示例配置为底稿，设 `channels.live.enabled=true`，填写单一 `room_id` 和鱼的 `self_id`。评论、私信、QQ 均设 `enabled=false`。将 `action.dry_run` 和 `action.auto_approve_live` 设为 `true`，以便回合走到模拟回执。 `channels.live.script_path` 指向本地假采集脚本，`send_script_path` 指向只写标记后退出的探针。给采集器单独配置合成身份和合成 cookie 变量。检查 `FISH_LLM_BASE_URL`、`FISH_LLM_MODEL`、`FISH_LOG_DIR` 等环境覆盖，避免继承其他实例配置。[配置样例](../../../config/fishd.example.toml) · [环境覆盖](../../../internal/config/config.go#L292)
 3. **确认本地服务和线程。** `watch.enabled=false`、`watch.auto_start=false`。本地预演从 app 测试入口注入假视觉摘要，沿用观察入库；ASR 停供用已有回放验证。 `llm.enabled=true` 时只指向回环假服务，也可用 `llm.enabled=false` 做内置假模型冒烟。关闭 embedding，清空搜索 URL 和回退地址。本地脚本与监听端口确认后，独立进程用 `fishd -config <影子配置> migrate` 初始化，再以前台 `fishd -config <影子配置> run` 启动。核对 `/readyz`、采集器 ready 的房间 ID、首条合成弹幕落到 `live:<room_id>`。先用一条点名消息确认 `dryrun` 账本，再继续房间接话和排队用例。真实入站、真实模型、视觉、ASR 分别等授权后再接入。
 4. **停止。** 遇到房间或通道错误、发送探针触发、非 `dryrun` 回执、过期机会有投递、点名回复漏记或串 UID，立即结束该轮。使用 `fishctl -config <影子配置> pause "结束单房间影子联调"`，在 `GET /api/status` 核对 `paused=true`，关闭输入夹具。暂停后采集可以继续，已投进 worker 的工作也可能收口。正常结束时在约定时限内查看队列和账本，再对前台进程按 Ctrl+C。出现意外发送迹象时暂停请求发出后立即停进程。确认面板端口关闭、该实例的采集子进程退出，记录停机前未收口的机会或动作。
 5. **回退。** 保持影子实例停止，撤销其独立启动项和临时凭据，归档本轮配置、时间线和只读对账结果。保留专用库以追查未收口记录。若要复跑，恢复已核对的影子配置，以 `dry_run=true` 从新的空库启动。App 启动会恢复遗留机会和动作，影子库始终与实际发送实例分开。
@@ -87,7 +87,7 @@ go test -tags live_shadow ./cmd/fishd -run '^TestLiveShadowSystem$' -count=2 -v
 
 需要 Go 1.25+、Node 和带 `vector`、`pg_trgm` 扩展的 PostgreSQL 17+。测试从 `PATH` 查找 `initdb`、`postgres`、`pg_ctl`，Windows 还检查 PostgreSQL 17 的默认安装目录。其他安装位置可通过 `FISH_SHADOW_PG_BIN` 指定。临时实例只监听回环并使用本轮随机数据库口令。
 
-[整机用例](../cmd/fishd/live_shadow_test.go)沿用第三批的按钮、歪王冠和排队接梗片段。所有合成弹幕走真实直播适配器。[合成夹具](../cmd/fishd/testdata/live_shadow/scenes.json)里的消息 ID 经映射后贯穿事件、机会、触发快照、动作、尝试和回执。测试等待入站完成场景投影，再放行后续片段。假模型在收到指定请求后占用单 worker，直到排队机会的持久化截止时间已到。
+[整机用例](../../../cmd/fishd/live_shadow_test.go)沿用第三批的按钮、歪王冠和排队接梗片段。所有合成弹幕走真实直播适配器。[合成夹具](../../../cmd/fishd/testdata/live_shadow/scenes.json)里的消息 ID 经映射后贯穿事件、机会、触发快照、动作、尝试和回执。测试等待入站完成场景投影，再放行后续片段。假模型在收到指定请求后占用单 worker，直到排队机会的持久化截止时间已到。
 
 | 片段 | 断言 |
 |---|---|
@@ -113,7 +113,7 @@ go test -tags live_shadow ./cmd/fishd -run '^TestLiveShadowSystem$' -count=2 -v
 go test -tags live_shadow ./cmd/fishd -run '^(TestLocalWatchVisionPipeline|TestLiveShadowSystem)$' -count=1 -v
 ```
 
-[视觉流水线用例](../cmd/fishd/live_shadow_vision_test.go)生成两秒的红蓝切换视频，在录制入口提供本地文件，使用现有 `FFmpegFramer`、`OpenAIDescriber` 和 `PipelineSource`。由 `App.Run` 启动的后台看播从该流水线取得观察并写入本轮空 PostgreSQL 库。回环假视觉服务检查请求带有两张实际可解码的 Base64 JPEG，按顺序读到红、蓝画面后返回摘要。
+[视觉流水线用例](../../../cmd/fishd/live_shadow_vision_test.go)生成两秒的红蓝切换视频，在录制入口提供本地文件，使用现有 `FFmpegFramer`、`OpenAIDescriber` 和 `PipelineSource`。由 `App.Run` 启动的后台看播从该流水线取得观察并写入本轮空 PostgreSQL 库。回环假视觉服务检查请求带有两张实际可解码的 Base64 JPEG，按顺序读到红、蓝画面后返回摘要。
 
 假服务在测试放行前暂缓返回，独立连接此时查不到观察。响应后只出现一条 `live:35791` 的视频观察，摘要取自假服务响应，房间 ID 为 `35791`。当前用例分别核对录制边界和看播处理成功时间，见下方的视觉证据时间回归。本用例的输入是本地合成视频与回环 HTTP。
 

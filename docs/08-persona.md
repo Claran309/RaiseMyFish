@@ -4,7 +4,7 @@
 
 ## 1. 人格包（Persona Pack）
 
-0.7b的正式Go接口、YAML校验、错误与场景映射以 [P0-PACK-1 契约](../contracts/persona.md) 为准；旧Go草稿不构成接口基线。实际派发范围见 [0.7b放行单](../plans/phase-0.7b-dispatch.md)。
+正式 Go 接口、YAML 校验、错误与场景映射以 [P0-PACK-1 契约](../contracts/persona.md) 为准；旧 Go 草稿不构成接口基线（历史 0.7b 放行单已随 V1 计划退场，留存于 Git 历史）。
 
 人格是**可热更新的数据包**，不是代码里的字符串：
 
@@ -92,7 +92,7 @@ user content 末尾:
 
 实际CLI为 `fishctl --config 本地启用配置 persona eval --pack dafeiyu --route default`；规则和证据约定见 [P0-EVAL-1](../contracts/persona-eval.md)。真实模式没有baseline回放入口；原始模型输出为主分数，Brain投递文本为次分数。人格/用例/规则与源码hash、逐条实际输出、服务端model、调用用量都在独占run目录保存。
 
-本轮run=20261031T105248Z-501d0282，请求deepseek:deepseek-chat、服务端标识deepseek-flash、人格v1，35/35真实完成；原始/投递均15/35（42.9%），未达90%。完整 [报告](../plans/reports/persona-eval/20261031T105248Z-501d0282/report.md) 和 [解释/核账](../plans/reports/persona-eval/20261031T105248Z-501d0282/analysis.md) 保留原分，不能把词法误报解释或baseline自洽当成达标。
+历史 V1 基线 run=`20261031T105248Z-501d0282`（请求 deepseek:deepseek-chat、服务端标识 deepseek-flash、人格 v1，35/35 真实完成；原始/投递均 15/35 即 42.9%，未达 90%）的原始报告与核账文件保存在本地忽略目录 `plans/reports/persona-eval/20261031T105248Z-501d0282/`（不入公开仓），保留原分，不能把词法误报解释或 baseline 自洽当成达标。
 
 ## 5. 版本与 A/B
 

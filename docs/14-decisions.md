@@ -1,5 +1,16 @@
-# 14 · 决策记录（ADR 汇总）
+# 14 · 决策记录（V1 ADR 历史基线）
 
+> **状态**：`Historical ADR`（原文保留不改写；2026-11-26 V2 重构正式决策见 [design/refactor-adr.md](design/refactor-adr.md)）。
+>
+> **现行状态速查（2026-12-07 标注）**：
+> - **继续有效**：ADR-0001（Go）、ADR-0002（PG17）、ADR-0003（禁重型中间件）、ADR-0005（内部 interface / 对外 MCP）、ADR-0007（人格回归）、ADR-0010（SQL 查询层隐私隔离）、ADR-0012（本机开发+Docker 交付）、ADR-0013（观测前置）、ADR-0014（通道独立开关）、ADR-0015（GORM+关键手写 SQL）、ADR-0016（自写 OpenAI 兼容客户端）。
+> - **已被 V2 演进或取代（Superseded）**：
+>   - ADR-0004（旧 Collector→Bus→Scheduler 逐事件链）→ Superseded by `refactor-adr.md` D2/D3（事件→SceneActor→Attention→Opportunity→ContextCompiler→ActionLedger）；
+>   - ADR-0006（`pkg/onebot` WS 客户端）→ Superseded by V2 `internal/adapters/qq/onebot.go`（HTTP+Webhook 最小实现，待 Stage 3/4 重新评估断线补拉方案）；
+>   - ADR-0008（旧 `events`+`memory_records` 双表）→ Superseded by `refactor-adr.md` D5/D7（`event_log` + 结构化称呼/边界/承诺 + `memory_item`/`memory_summary`/`memory_evidence`）；
+>   - ADR-0009（三因子评分）→ 演进为 `docs/06-memory.md` 混合检索与 MMR；
+>   - ADR-0011（P0 三线顺序）& ADR-0017（K0/K1/K2 阶段规划）→ V1 阶段执行记录，现役计划见 `plans/README.md`。
+>
 > 格式：编号 · 决策 · 理由 · 后果 · 何时复核。
 
 ---

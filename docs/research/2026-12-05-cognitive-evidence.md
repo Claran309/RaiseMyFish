@@ -21,7 +21,7 @@
 | 本页 overlay，`TestResearchExpiredJob` | 干净 PG，旧 worker 领取一次，快进五分钟，新 worker 领取 0，期望 1 | EF-02 在真实 PG 仓储复现，时间参数推进，不依赖睡眠 |
 | 本页 overlay，`TestResearchQuietTail` | 合成 201 条，连续调度执行量 1、0、0；游标=200，期望 201 | EF-03 在 app 的真实入队/Runner/提炼链与内存仓储复现 |
 
-本轮未跑真实模型对照、当前生产 SQL、真实网络投递、生产账单对账或数月 soak。旧版[30 天报告](../reports/2026-11-24-30day-ops-report.md)、[短窗真实采集影子记录](../../plans/companion-live-shadow-run-2026-11-28.md)、[现役计划的少量实投记录](../../plans/companion-experience-refactor.md)分别属于不同版本、负载和授权。后续开新批时要重新登记 HEAD、配置摘要、模型/提示版本、DB migration、fixture 版本、跳过项与用量口径。
+本轮未跑真实模型对照、当前生产 SQL、真实网络投递、生产账单对账或数月 soak。旧版[30 天报告](../reports/2026-11-24-30day-ops-report.md)、[短窗真实采集影子记录](../evidence/v2-live/companion-live-shadow-run-2026-11-28.md)、[现役计划的少量实投记录](../../plans/companion-experience-refactor.md)分别属于不同版本、负载和授权。后续开新批时要重新登记 HEAD、配置摘要、模型/提示版本、DB migration、fixture 版本、跳过项与用量口径。
 
 ## 可以证伪的实验
 
@@ -54,7 +54,7 @@
 
 ```powershell
 $probeDir = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ('fish-probes-' + [guid]::NewGuid().ToString('N')))
-$report = Get-Content -Raw -Encoding utf8 docs/design/2026-12-05-cognitive-evidence.md
+$report = Get-Content -Raw -Encoding utf8 docs/research/2026-12-05-cognitive-evidence.md
 $blocks = [regex]::Matches($report, '(?ms)^~~~go ([^\r\n]+)\r?\n(.*?)^~~~\r?$')
 if ($blocks.Count -ne 3) { throw '预期三个 Go 探针' }
 $mapping = @{}

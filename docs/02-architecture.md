@@ -1,7 +1,7 @@
 # 认知核心 v2 架构
 
-> 状态：当前实现（2026-11-26）
-> 真源：`docs/design/goal-refactor.md`、`docs/design/refactor-adr.md`
+> 状态：当前实现（2026-12-03）
+> 正式决策真源：`docs/design/refactor-adr.md`、`contracts/README.md`
 
 ## 1. 一句话
 

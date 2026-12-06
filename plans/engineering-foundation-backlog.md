@@ -1,6 +1,6 @@
 # Engineering Foundation 缺陷台账
 
-更新于 2026-12-05，基线 `6ed9237c`。以下均为开放项。每项只描述证据所及的影响，不据此统计线上事故数。[总报告](../docs/design/cognitive-evolution-review.md) · [实测及复现方法](../docs/design/2026-12-05-cognitive-evidence.md) · [双轨路线](cognitive-evolution.md)
+更新于 2026-12-07，基线 `6ed9237c`（合流 R1 `EF-01`–`EF-17` 与 R2 `R2-F1`–`R2-F4`）。以下均为开放项。每项只描述证据所及的影响，不据此统计线上事故数。[R1 总报告](../docs/research/cognitive-evolution-review.md) · [R2 独立研究](../docs/research/2026-12-06-cognitive-architecture-research-r2.md) · [实测及复现方法](../docs/research/2026-12-05-cognitive-evidence.md) · [双轨路线](cognitive-evolution.md)
 
 Confirmed 表示可复现或从代码足以推出；Suspected 表示影响仍需验证；Design Concern 表示存在可说明的取舍或边界；Verification Gap 表示缺验收。P0 优先保护不可逆数据、隐私、投递与持久进度，P1 阻塞指定里程碑，P2 有界治理，P3 随相邻工作合并。修复成本“小”通常局限单模块，“中”跨接口或需要新迁移，“高”涉及历史数据或多路径切换。各条中的数字均为观察值或测试条件。未经授权保持研究状态。
 
@@ -114,7 +114,7 @@ Confirmed 表示可复现或从代码足以推出；Suspected 表示影响仍需
 
 | 项目 | 记录 |
 |---|---|
-| 分类与证据 | 安全与隐私 / 授权边界。Design Concern · 代码可见，受众规则待裁决 |
+| 分类与证据 | 安全与隐私 / 授权边界。Confirmed · **2026-12-07 主人已裁决：内部离线原因默认限定为主人及授权控制面，不允许直接向普通私聊暴露**（待 Stage 4 Track A 实施修复） |
 | 代码与数据流 | runtime/contextproviders/self_provider.go:latestGap 由 req.Audience.Private 决定是否带 ReasonText；worker 对 DM 设置 Private。docs/presence.md 允许私密上下文，现役计划把内部原因可见范围列为待定。 |
 | 触发与影响 | 操作者给出内部原因后，任一私聊可能把它送给推理供应商。确认的是输入路径；未检查真实消息或认定已发生外泄。 |
 | 根因或假设 | 当前模型表达通道私密性，未单独表达该收件人是否有权知悉内部原因。 |
@@ -225,4 +225,47 @@ Confirmed 表示可复现或从代码足以推出；Suspected 表示影响仍需
 | 建议修复 | 先以模拟限流/网络断开、平台游标缺口和历史回执回放；后续获授权才做单通道、小窗口、明示停止条件的实测；真实账单单列。 |
 | 优先级、风险与成本 | P1 发布门 · 高 / 中高；成本与权限由主人定。 |
 | 依赖与演进阻塞 | EF-04/08。阻塞新增真实主动外发，不阻塞离线认知。 |
-| 验收与回归 | 对每种场景记录目标、平台确认、暂停后零投递、未知结果零盲重发；7/30 天汇总漏答、重复、费用和积压。QQ 维持暂缓。 |
+| 验收与回归 | 对每种场景记录目标、平台确认、暂停后零投递、未知结果零盲重发；7/30 天汇总漏答、重复、费用和积压。QQ 通道已于 2026-12-07 解除暂缓，转入高优先级候选开发支线另行评估验收。 |
+
+---
+
+## R2 独立研究合流缺陷（2026-12-06 新增，2026-12-07 合流编目）
+
+> 来源：[2026-12-06-cognitive-architecture-research-r2.md](../docs/research/2026-12-06-cognitive-architecture-research-r2.md)。以下 4 项为代码级现状缺陷，保持开放，待 Stage 3 Global Planner 排入 Stage 4 执行。
+
+### R2-F1 主人消息在异步记忆提炼中被 `OwnerIDs` 排除导致静默丢失
+
+| 项目 | 记录 |
+|---|---|
+| 分类与证据 | 正确性 / 记忆盲点。Confirmed · 2026-12-07 源码复核证实 |
+| 代码与数据流 | `internal/app/memory_extract.go:89,114` 将 `a.Config.Identity.OwnerIDs` 传给 `memory.ExtractEvent` / `ExtractEpisodes`；`internal/core/memory/extract.go:37,101` 将该参数作为排除名单直接跳过。 |
+| 触发与影响 | 主人发出的消息永远不会被异步提炼为偏好、事实或情景记忆。 |
+| 建议修复 | 区分 `SelfID`（排除主体自身）与 `OwnerIDs`（应按受众与专属归属提炼主人偏好与共同经历），补充先红后绿回归 `TestAuditOwnerMemoryExtractionSkipped`。 |
+| 优先级与依赖 | P0/P1 · 阻塞主人陪伴记忆与后续认知演进；排入 Stage 4 Track A。 |
+
+### R2-F2 关系模型非熟悉度维度在生产代码零写入
+
+| 项目 | 记录 |
+|---|---|
+| 分类与证据 | 领域模型 / 行为质量。Confirmed（源码路径）· 运行态待补回归锁定 |
+| 代码与数据流 | `internal/runtime/room/actor.go:153-170` 仅更新 `InteractionCount` 与 `Familiarity += 0.01`；`Trust`/`Affinity`/`Tension` 生产零写入；`adapters/postgres/memory.go:195` 将同一关系分常量加到全部候选上；缺跨通道统一人物实体。 |
+| 建议修复 | 结合 Stage 3 认知路线与 QQ V2 跨通道身份设计，引入语义驱动的多维关系更新与 `PersonEntity`。 |
+| 优先级与依赖 | P1 · 依赖 `EF-01/06` 与 Stage 3 全局 Roadmap 裁决。 |
+
+### R2-F3 遗忘衰减强度 `Strength` 未参与混合检索评分且 `memory_link` 零写入
+
+| 项目 | 记录 |
+|---|---|
+| 分类与证据 | 检索质量 / 记忆一致性。Confirmed（源码路径）· 运行态待补回归锁定 |
+| 代码与数据流 | `internal/core/memory/memory.go:182-187` 的 `HybridScore` 未乘入 `Strength`；`adapters/postgres/memory.go:180` SQL 候选截断把 `text_score` 排在 `vector_score` 之前；`memory_link` 与 `SaveLink` 生产零调用。 |
+| 建议修复 | 将 `Strength` 接入 `HybridScore` 并修正 SQL 候选排序权重；`memory_link` 留待认知巩固阶段按需启用。 |
+| 优先级与依赖 | P1 · 与 `EF-07` 协同，排入 Stage 4 Track A。 |
+
+### R2-F4 多模态看播观察在 2 小时 TTL 后与长期认知断联
+
+| 项目 | 记录 |
+|---|---|
+| 分类与证据 | 感知连续性 / 认知孤岛。Confirmed（源码路径） |
+| 代码与数据流 | `internal/runtime/contextproviders/perception_provider.go:18-50` 仅在 2 小时窗口读取 `perception_observation`；看播/ASR 观察不进入情绪评价或长期情景记忆提炼。 |
+| 建议修复 | 引入体验投影（Experience Envelope）将高显著观察接通长期记忆与状态评价。 |
+| 优先级与依赖 | P2 · 排入 Stage 3/4 认知演进路线统一评估。 |

@@ -1,9 +1,8 @@
 # 认知核心重构 ADR
 
-> 状态：已接受  
-> 日期：2026-11-25  
-> 范围：`D:\CodeStudy\RaiseMyFish` 全量认知层重构  
-> 真源：`docs/design/goal-refactor.md` 优先于本文件
+> 状态：已接受（V2 正式 ADR）
+> 日期：2026-11-25（2026-11-26 增补）
+> 范围：`RaiseMyFish` 全量认知层重构
 
 ## 1. 背景
 
@@ -156,7 +155,7 @@ internal/adapters/postgres + internal/app  PG/HTTP/lifecycle
 
 ## 7. 验收
 
-以 `docs/design/goal-refactor.md` 第 11 节十个场景为准。每个阶段还必须满足：
+以 `docs/testing.md` 验收场景清单为准。每个阶段还必须满足：
 
 ```text
 gofmt -l .
@@ -166,4 +165,4 @@ go test -race ./internal/core/... ./internal/runtime/...
 go build ./...
 ```
 
-阶段证据、基线、已知红项与风险写入 `docs/design/refactor-log.md`。
+阶段证据、基线、已知红项与风险归档见 `docs/evidence/v2-refactor/refactor-log.md`，实时状态见 `docs/status.md`。

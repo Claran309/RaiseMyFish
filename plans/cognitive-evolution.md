@@ -1,6 +1,6 @@
 # Cognitive Evolution 台账与工程依赖
 
-2026-12-05 · 基线 `6ed9237c` · 规划评审稿。[工程台账](engineering-foundation-backlog.md)管现役缺陷，本表管希望获得的新能力；[总报告](../docs/design/cognitive-evolution-review.md)、[候选方案](../docs/design/cognitive-architecture-options.md)和[评估协议](../docs/design/2026-12-05-cognitive-evidence.md)提供判断依据。这里的里程碑是审批后的候选批次，不改变现役 Phase 或 QQ 暂缓决定。
+2026-12-05 · 基线 `6ed9237c` · **未批准研究提案（Proposal）**。[工程台账](engineering-foundation-backlog.md)管现役缺陷，本表管候选认知能力；[R1 总报告](../docs/research/cognitive-evolution-review.md)、[R1 候选方案](../docs/research/cognitive-architecture-options.md)、[R2 独立研究](../docs/research/2026-12-06-cognitive-architecture-research-r2.md)和[评估协议](../docs/research/2026-12-05-cognitive-evidence.md)提供判断依据。2026-12-07 主人批示：暂以「R1 可验证基线 + R2 目标架构候选」融合方向交由 Stage 3 全局 Roadmap 阶段最终裁决；QQ 通道已另行解除暂缓。
 
 ## 任务卡
 
@@ -71,7 +71,7 @@
 
 | 阶段与状态 | Engineering Foundation | Cognitive Evolution 与实际能力 | 退出证据与后继依赖 |
 |---|---|---|---|
-| R 研究基线 · 已完成 | 2026-12-05 锁定代码、记录三项反例、隔离 PG 红绿结果和缺陷台账 | 四条候选、七张任务卡与对照协议已交付 | [本轮证据](../docs/design/2026-12-05-cognitive-evidence.md)。后续开发尚未授权 |
+| R 研究基线 · 已完成 | 2026-12-05 锁定代码、记录三项反例、隔离 PG 红绿结果和缺陷台账 | 四条候选、七张任务卡与对照协议已交付 | [本轮证据](../docs/research/2026-12-05-cognitive-evidence.md)。后续开发尚未授权 |
 | M0 可复验的输入/结果 · 待授权 | EF-04 独立恢复验收，EF-06/07 界定数据写边界，EF-09 裁决，EF-01/08 设计投影契约 | CE-01 在合成素材建 A/B 对照，可并行试 CE-02 纯函数 | 能给定同一事件和身份得到可重放轨迹，PG 和内存差异可解释；若投影漏处理，只允许离线推演 |
 | M1 经历改变关注 · 待实施 | EF-01 恢复进度，EF-03 清尾、EF-10 恢复归因；EF-02 可并行 | CE-02 在相同刺激下，根据昨天的疑问改变今日关注；沿用原外发路径 | 配对实验在选择前即可看出状态差，负对照稳定；故障注入后不丢/不重。后续持久意图需要可靠来源和调度 |
 | M2 首个自主生活闭环 · 待实施 | EF-02、EF-08 验收，给活动明确预算、取消与频率边界 | CE-03 仅做一类授权只读探索，可放弃或休息，无人消息也能形成结果 | 同一意图只执行一次，从候选到结果再到次日选择能回放；零外发和零预算超支。EF-05/12 尚未关闭不妨碍该实验 |
