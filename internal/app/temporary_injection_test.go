@@ -71,7 +71,7 @@ func TestTemporaryInjectionScopingExpiryRevocationAndMemoryIsolation(t *testing.
 		cfg := configv2.Default()
 		cfg.Identity.SelfID = "fish"
 		cfg.Identity.SelfName = "鱼"
-		cfg.Persona.Dir = "../../personas/dafeiyu"
+		cfg.Persona.Dir = findRepoPersonaDir(t)
 		cfg.Action.DryRun = true
 		cfg.Action.AutoApproveLive = true
 		cfg.Action.AutoApproveDM = true

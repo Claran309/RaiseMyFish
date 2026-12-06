@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"RaiseMyFish/internal/adapters/dryrun"
 	configv2 "RaiseMyFish/internal/config"
 	"RaiseMyFish/internal/core/action"
 	"RaiseMyFish/internal/core/attention"
@@ -116,6 +117,19 @@ type App struct {
 	warmOnce           sync.Once
 	startedDone        chan struct{}
 	startedOnce        sync.Once
+}
+
+// DryRunStats 返回模拟发送的统计快照。实际投递仍经 App 装配的发送器。
+func (a *App) DryRunStats() (dryrun.Stats, bool) {
+	sender := a.Sender
+	if guard, ok := sender.(*dmSendGuard); ok {
+		sender = guard.base
+	}
+	simulated, ok := sender.(*dryrun.Sender)
+	if !ok {
+		return dryrun.Stats{}, false
+	}
+	return simulated.Stats(), true
 }
 
 // Ingest 把事件写入事件日志并交给线程场景 actor。

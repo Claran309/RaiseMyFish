@@ -1,44 +1,74 @@
-# 文档索引（v2）
+# 文档权威总索引（v2+）
 
-## 工程健康与认知演进研究
+> **状态**：`Active Ledger` · 本页为 RaiseMyFish 仓库的单一文档导航入口，严格按五层权威分级组织。
+> **阅读原则**：仅 `L0 / L1 / L2` 可作为现役开发约束与实施依据；`L3` 属于未批准研究提案，不得未经裁决直接开工；`L4` 为历史只读证据，不得直接外推至当前版本。
 
-| 入口 | 内容 |
-|---|---|
-| [2026-12-05 架构诊断](design/cognitive-evolution-review.md) | 当前能力、调用链、投影与实际行为 |
-| [技术研究与候选架构](design/cognitive-architecture-options.md) | 四种路线、原始文献与模型层取舍 |
-| [Engineering Foundation 台账](../plans/engineering-foundation-backlog.md) | 独立缺陷、证据状态与回归条件 |
-| [Cognitive Evolution 与双轨路线](../plans/cognitive-evolution.md) | 开放任务、依赖、决策与交接 |
-| [验证记录与实验协议](design/2026-12-05-cognitive-evidence.md) | 已执行的测试、可重跑的反例和拟议的长期实验 |
+---
 
-## 当前架构
+## L0 · 工程宪法与多 Agent Harness
 
-| 文档 | 内容 |
-|---|---|
-| [02-architecture.md](02-architecture.md) | 事件→场景→注意力→上下文→动作→回执 |
-| [05-context.md](05-context.md) | ContextSnapshot、预算、manifest |
-| [06-memory.md](06-memory.md) | 权威、检索、摘要、遗忘 |
-| [presence.md](presence.md) | 在场、自我、关系、承诺、事实检测 |
-| [operator.md](operator.md) | 主人 API/CLI、审批、审计 |
-| [config.md](config.md) | 配置 v2 |
-| [runbook.md](runbook.md) | 启动、故障、恢复 |
-| [testing.md](testing.md) | 验收场景与证据 |
-| [design/refactor-adr.md](design/refactor-adr.md) | 重构决策 |
-| [design/refactor-log.md](design/refactor-log.md) | 重构日志与阻塞 |
-| [design/acceptance-gap-fix-report.md](design/acceptance-gap-fix-report.md) | 验收缺口逐项修复证据 |
-| [design/context-injection-fix-report.md](design/context-injection-fix-report.md) | 上下文/ReAct/看播/迁移修复证据 |
-| [design/legacy-import-dry-run-report.md](design/legacy-import-dry-run-report.md) | 旧数据迁移 synthetic dry-run 样本 |
-| [design/final-hardening-report.md](design/final-hardening-report.md) | 最终硬化：生命周期/看播/ReAct/记忆与未验证项 |
+| 文档 | 内容 | 状态 |
+|---|---|---|
+| [AGENTS.md](../AGENTS.md) | 仓库唯一顶层工程宪法（V2 边界、混合工作流、算力与权限红线） | `Active Constitution` |
+| [governance/harness-playbook.md](governance/harness-playbook.md) | Task Contract、Task Ledger、Review 模板与过渡启用条件 | `Active` |
+| [governance/lessons.md](governance/lessons.md) | 已验证工程教训与跨项目复用候选清单 | `Active Living` |
+| `.agents/skills/rmf-*/SKILL.md` | 5 个跨 Provider 可自动发现的项目级工程 Skills（`planner`/`worker`/`reviewer`/`integrator`/`knowledge`） | `Active` |
 
-## 保留的长期资产
+---
 
-- [01-vision.md](01-vision.md)：产品愿景。
-- [08-persona.md](08-persona.md)：人格包。
-- [12-security-compliance.md](12-security-compliance.md)：安全边界。
-- [14-decisions.md](14-decisions.md)：既有 ADR（不原地改写）。
-- [glossary.md](glossary.md)：术语。
-- [reference-projects.md](reference-projects.md)：参考项目。
-- `eval/`、`reports/`、`reviews/`、`releases/`：历史证据，不代表当前实现。
+## L1 · 现役正式架构、决策与接口契约
 
-## 契约
+| 文档 | 内容 | 状态 |
+|---|---|---|
+| [02-architecture.md](02-architecture.md) | 认知核心 V2 架构、模块分层、一致性与七维内在状态 | `Approved / Active` |
+| [design/refactor-adr.md](design/refactor-adr.md) | V2 认知核心正式重构决策（D1–D12 及 2026-11-26 增补） | `Approved / Active` |
+| [05-context.md](05-context.md) | `ContextSnapshot` 固定段、预算与 manifest | `Approved / Active` |
+| [06-memory.md](06-memory.md) | 记忆权威层级、混合检索、摘要与遗忘 | `Approved / Active` |
+| [presence.md](presence.md) | 在场区间、自我状态、关系、承诺与事实检测 | `Approved / Active` |
+| [operator.md](operator.md) | 主人控制面 API/CLI、审批与审计 | `Approved / Active` |
+| [config.md](config.md) | 配置 v2 与环境变量说明 | `Approved / Active` |
+| [runbook.md](runbook.md) | 启动、监控、故障与恢复手册 | `Approved / Active` |
+| [testing.md](testing.md) | V2 验收场景清单与测试门禁 | `Approved / Active` |
+| [01-vision.md](01-vision.md) | 产品愿景、范围与单机约束 | `Long-term Active` |
+| [08-persona.md](08-persona.md) | 人格包规范与离线回归要求 | `Long-term Active` |
+| [12-security-compliance.md](12-security-compliance.md) | 安全、隐私与合规底线 | `Long-term Active` |
+| [glossary.md](glossary.md) / [reference-projects.md](reference-projects.md) | 术语表与工程码风参考 | `Reference` |
+| [contracts/README.md](../contracts/README.md) | 8 份模块接口契约（改接口前先改契约） | `Approved / Active` |
 
-- [contracts/README.md](../contracts/README.md)
+---
+
+## L2 · 实时状态与现役计划台账
+
+| 文档 | 内容 | 状态 |
+|---|---|---|
+| [status.md](status.md) | 单一实时真相页：当前版本、验证基线、不可达包定位、已/未验证边界 | `Active Ledger` |
+| [plans/README.md](../plans/README.md) | 全局计划总控入口、阶段边界与远期愿景线索 | `Active Ledger` |
+| [plans/companion-experience-refactor.md](../plans/companion-experience-refactor.md) | V2 现役陪伴体验交付、验收记录与剩余待办 | `Active Ledger` |
+| [plans/engineering-foundation-backlog.md](../plans/engineering-foundation-backlog.md) | 开放工程缺陷台账（`EF-01`–`EF-17` 与 `R2-F1`–`R2-F4`） | `Active Backlog` |
+
+---
+
+## L3 · 研究提案与蓝图（未批准，仅供评审）
+
+| 文档 | 内容 | 状态 |
+|---|---|---|
+| [research/cognitive-evolution-review.md](research/cognitive-evolution-review.md) | R1（2026-12-05）：当前代码能力、调用链与六维工程审查 | `Proposal` |
+| [research/cognitive-architecture-options.md](research/cognitive-architecture-options.md) | R1（2026-12-05）：四路线技术研究（Route A–D）与模型层取舍 | `Proposal` |
+| [research/2026-12-05-cognitive-evidence.md](research/2026-12-05-cognitive-evidence.md) | R1（2026-12-05）：实测记录、反事实/消融实验协议与 3 项可重跑 overlay 探针 | `Evidence + Proposal` |
+| [research/2026-12-06-cognitive-architecture-research-r2.md](research/2026-12-06-cognitive-architecture-research-r2.md) | R2（2026-12-06）：去锚定独立认知架构研究（双时标神经符号内核、6 表概念与 EXP-1~6） | `Proposal` |
+| [plans/cognitive-evolution.md](../plans/cognitive-evolution.md) | R1 候选认知演进任务卡（`CE-01`–`CE-07`）与双轨里程碑（待与 R2 整合裁决） | `Proposal` |
+| [research/companion-agent-blueprint.md](research/companion-agent-blueprint.md) | 2026-11-25 顶层陪伴体蓝图构想（Neuro-sama + JARVIS） | `Blueprint` |
+
+---
+
+## L4 · 历史档案与阶段验证证据（只读追溯）
+
+| 目录 / 文档 | 内容与适用边界 | 状态 |
+|---|---|---|
+| [14-decisions.md](14-decisions.md) | V1 阶段 ADR-0001~0017（文首已标明各条现行或已被 `refactor-adr.md` 取代状态） | `Historical ADR` |
+| `docs/evidence/v2-refactor/` | V2 重构日志、前后对照、缺口修复、上下文注入修复、旧库 dry-run 与硬化验收报告（2026-11-25~27） | `Historical Evidence` |
+| `docs/evidence/v2-live/` | V2 直播回放基线、注意力前后对照与影子试跑记录（2026-11-27~28） | `Historical Evidence` |
+| `docs/reports/` | V1 30 天运行报告、staging 容量/故障/瓶颈与 2026-11-25 隐私审计（仅反映 V1 旧表口径，不代表 V2 基线） | `Historical Evidence` |
+| `docs/eval/` | 蠢回复评测集（`2026-11-18-bad-replies.md` + `bad-replies.jsonl`） | `Eval Asset` |
+
+> **范围说明**：本索引与仓内治理文档相对链接门禁覆盖 `README.md`、`AGENTS.md`、`CHANGELOG.md`、`docs/`、`plans/`、`contracts/` 及 `.agents/skills/`；根目录 `skills/` 属于引入的第三方外围角色卡/内容创作技能包，保留上游原文不做本地篡改（其中上游参考文档自带的外部相对路径不纳入本仓治理链接门禁）。

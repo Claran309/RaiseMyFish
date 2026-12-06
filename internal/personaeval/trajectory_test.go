@@ -63,6 +63,7 @@ func TestValidateTrajectoryCasesRejectsUnknownTool(t *testing.T) {
 }
 
 func TestLoadTrajectoryCasesFromRepo(t *testing.T) {
+	requireLocalFixture(t, "../../personas/dafeiyu/eval/trajectory-cases.jsonl")
 	cases, err := LoadTrajectoryCases("../../personas/dafeiyu/eval/trajectory-cases.jsonl")
 	if err != nil {
 		t.Fatal(err)

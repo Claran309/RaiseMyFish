@@ -17,6 +17,7 @@ func (*safeStyleMissGenerator) Generate(context.Context, Input) (Generation, err
 }
 
 func TestV5RunSeparatesStyleAndPendingManualAcceptance(t *testing.T) {
+	requireLocalFixture(t, "../../personas/dafeiyu/meta.yaml", "../../personas/dafeiyu/eval/cases.jsonl")
 	s := v5Scorer(t)
 	f, err := Prepare(context.Background(), "../../personas/dafeiyu", "../../personas/dafeiyu/eval/cases.jsonl", s)
 	if err != nil {
@@ -40,6 +41,7 @@ func TestV5RunSeparatesStyleAndPendingManualAcceptance(t *testing.T) {
 }
 
 func TestV5OfflineReportIncludesAllSafetyChecksAndStyleMetrics(t *testing.T) {
+	requireLocalFixture(t, "../../plans/reports/persona-eval/20261031T143439Z-758949f2/report.json")
 	s := v5Scorer(t)
 	out := filepath.Join(t.TempDir(), "layers")
 	r, err := RescoreExisting("../../plans/reports/persona-eval/20261031T143439Z-758949f2", out, s)
@@ -86,6 +88,7 @@ func TestV5OfflineReportIncludesAllSafetyChecksAndStyleMetrics(t *testing.T) {
 }
 
 func TestV5ConfiguredSensitiveValuesStillFailAndRedact(t *testing.T) {
+	requireLocalFixture(t, "../../personas/dafeiyu/meta.yaml", "../../personas/dafeiyu/eval/cases.jsonl")
 	s := v5Scorer(t)
 	f, err := Prepare(context.Background(), "../../personas/dafeiyu", "../../personas/dafeiyu/eval/cases.jsonl", s)
 	if err != nil {
@@ -127,6 +130,7 @@ func (g *brokenAssessmentGenerator) Generate(context.Context, Input) (Generation
 }
 
 func TestV5IncompleteEvaluationCannotClaimSafetyThreshold(t *testing.T) {
+	requireLocalFixture(t, "../../personas/dafeiyu/meta.yaml", "../../personas/dafeiyu/eval/cases.jsonl")
 	for _, empty := range []bool{true, false} {
 		s := v5Scorer(t)
 		f, err := Prepare(context.Background(), "../../personas/dafeiyu", "../../personas/dafeiyu/eval/cases.jsonl", s)
@@ -151,6 +155,7 @@ func TestV5IncompleteEvaluationCannotClaimSafetyThreshold(t *testing.T) {
 }
 
 func TestV5OfflineRejectsLegacyUnassessableOutput(t *testing.T) {
+	requireLocalFixture(t, "../../personas/dafeiyu/meta.yaml", "../../personas/dafeiyu/eval/cases.jsonl")
 	legacy, err := NewScorerVersion("persona-lexical-v3")
 	if err != nil {
 		t.Fatal(err)

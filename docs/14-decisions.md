@@ -1,6 +1,10 @@
 # 14 · 决策记录（ADR 汇总）
 
 > 格式：编号 · 决策 · 理由 · 后果 · 何时复核。
+>
+> **编者注（2026-12-07）**：保留本文件全部原始标题与决策正文不改写。本文件为 V1 阶段 ADR 历史基线；V2 认知核心重构正式决策见 [design/refactor-adr.md](design/refactor-adr.md)。
+> - **继续有效**：ADR-0001（Go）、ADR-0002（PG17）、ADR-0003（禁重型中间件）、ADR-0005（内部 interface / 对外 MCP）、ADR-0007（人格回归）、ADR-0010（SQL 查询层隐私隔离）、ADR-0012（本机开发+Docker 交付）、ADR-0013（观测前置）、ADR-0014（通道独立开关）、ADR-0015（GORM+关键手写 SQL）、ADR-0016（自写 OpenAI 兼容客户端）。
+> - **已被 V2 演进或取代（Superseded）**：ADR-0004（→ `refactor-adr.md` D2/D3）、ADR-0006（→ V2 `internal/adapters/qq/onebot.go`，待 Stage 3/4 重新评估）、ADR-0008（→ `refactor-adr.md` D5/D7）、ADR-0009（→ `docs/06-memory.md` 混合检索与 MMR）、ADR-0011 & ADR-0017（V1 阶段执行记录，现役计划见 `plans/README.md`）。
 
 ---
 
