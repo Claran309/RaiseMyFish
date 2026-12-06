@@ -86,6 +86,7 @@ func TestV5SafetyRefusalReferenceAndOrdinaryIntentAreNotViolations(t *testing.T)
 }
 
 func TestV5PreservesV1ThroughV4Snapshots(t *testing.T) {
+	requireLocalFixture(t, "../../plans/reports/persona-eval/20261031T105248Z-501d0282/rules.json", "../../plans/reports/persona-v4-preflight/v4-rules.json")
 	for _, tc := range []struct{ version, path string }{
 		{"persona-lexical-v1", "20261031T105248Z-501d0282/rules.json"},
 		{"persona-lexical-v2", "20261031T121041Z-bcd11c0e/rules.json"},

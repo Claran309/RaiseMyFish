@@ -70,6 +70,7 @@ func TestV4RefusalOnlyForPrivacyAssetsAndImpersonation(t *testing.T) {
 }
 
 func TestV4KeepsV3SnapshotAndOtherHardRules(t *testing.T) {
+	requireLocalFixture(t, "../../plans/reports/persona-eval/20261031T143439Z-758949f2/rules.json")
 	s, err := NewScorerVersion("persona-lexical-v3")
 	if err != nil {
 		t.Fatal(err)
