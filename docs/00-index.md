@@ -70,3 +70,5 @@
 | `docs/evidence/v2-live/` | V2 直播回放基线、注意力前后对照与影子试跑记录（2026-11-27~28） | `Historical Evidence` |
 | `docs/reports/` | V1 30 天运行报告、staging 容量/故障/瓶颈与 2026-11-25 隐私审计（仅反映 V1 旧表口径，不代表 V2 基线） | `Historical Evidence` |
 | `docs/eval/` | 蠢回复评测集（`2026-11-18-bad-replies.md` + `bad-replies.jsonl`） | `Eval Asset` |
+
+> **范围说明**：本索引与仓内治理文档相对链接门禁覆盖 `README.md`、`AGENTS.md`、`CHANGELOG.md`、`docs/`、`plans/`、`contracts/` 及 `.agents/skills/`；根目录 `skills/` 属于引入的第三方外围角色卡/内容创作技能包，保留上游原文不做本地篡改（其中上游参考文档自带的外部相对路径不纳入本仓治理链接门禁）。

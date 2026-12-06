@@ -115,7 +115,7 @@ Confirmed 表示可复现或从代码足以推出；Suspected 表示影响仍需
 | 项目 | 记录 |
 |---|---|
 | 分类与证据 | 安全与隐私 / 授权边界。Confirmed · **2026-12-07 主人已裁决：内部离线原因默认限定为主人及授权控制面，不允许直接向普通私聊暴露**（待 Stage 4 Track A 实施修复） |
-| 代码与数据流 | runtime/contextproviders/self_provider.go:latestGap 由 req.Audience.Private 决定是否带 ReasonText；worker 对 DM 设置 Private。docs/presence.md 允许私密上下文，现役计划把内部原因可见范围列为待定。 |
+| 代码与数据流 | runtime/contextproviders/self_provider.go:latestGap 由 req.Audience.Private 决定是否带 ReasonText；worker 对 DM 设置 Private。当前实现仍允许普通私聊上下文读取内部原因（属于现有实现缺口，已于 2026-12-07 裁决默认限定为主人及授权控制面，待 Stage 4 Track A 修复）。 |
 | 触发与影响 | 操作者给出内部原因后，任一私聊可能把它送给推理供应商。确认的是输入路径；未检查真实消息或认定已发生外泄。 |
 | 根因或假设 | 当前模型表达通道私密性，未单独表达该收件人是否有权知悉内部原因。 |
 | 建议修复 | 请主人决定 owner-only / 特定授权人等规则；建议默认只给操作者。查询层按主体和受众取值，提示、快照、工具和反思同样执行该规则。 |
