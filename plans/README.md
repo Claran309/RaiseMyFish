@@ -18,7 +18,7 @@
 
 ## 二、当前演进里程碑顺序
 
-1. **Repository Rehabilitation（本地收口完成，分支 `rehab/harness-v1`）**：已完成工程宪法、`.agents/skills/`、审查收敛与算力预留规范、生产/开发与发布原则、知识治理、隐私与行尾规范、绿色验证基线（`gofmt` / `EF-04` / `EF-05`）、原生 PG17 优先的 Worktree 隔离脚本与 PR CI 门禁，待主人确认后推送单一里程碑 PR 至 `master`。
+1. **Repository Rehabilitation（最终增量收口中，分支 `rehab/harness-v1`）**：Stage 1 + Stage 2 主体（工程宪法、`.agents/skills/`、知识治理、隐私与行尾规范、绿色验证基线、Worktree 隔离脚本与 PR CI 门禁）已集成；`R2-4` 最终收口增量（审查收敛、算力预留、生产发布与本地 PG17 策略、DSH 登记与最小脱敏）经独立审查合入并完成最终全量验收后，提请主人确认推送单一里程碑 PR 至 `master`。
 2. **DSH 独立接入实验（规划中，暂未启动）**：本轮治理交付后，计划优先开展独立的 DeepSeek Harness 接入 Paseo 验证实验（重点验证 Provider 兼容、原生插件、Skills、权限隔离、任务契约遵循、交付质量与综合返工成本；未通过验证前不修改当前 Sol / Neon 常规模型白名单）。
 3. **Stage 2.5 · Stable Release**：基于通过 Rehab Exit Gate 的明确 Commit，交付与代码仓库及 Paseo 开发环境严格隔离的日常直播间稳定运行版（若 DSH 接入通过则尝试由 DSH 主导稳定版打包，遇实际阻塞则回退至独立 DSH 打包方案；含 `dist` 启动修复、版本标识、独立运行目录、数据保护与回滚方案）。
 4. **Stage 3 · Global Planner 启动与全局 Roadmap 整合**：统一排期以下三大业务轨道（不提前越权开工）：

@@ -2,13 +2,13 @@
 
 > **状态**：`Active Ledger` · 最后更新：2026-12-07  
 > **当前发布版本**：`v2.0.2`（`master@6ed9237`）  
-> **当前工程阶段**：Repository Rehabilitation 收口就绪（本地治理集成分支 `rehab/harness-v1`，待主人确认推送单一里程碑 PR）
+> **当前工程阶段**：Repository Rehabilitation 最终增量收口中（本地治理集成分支 `rehab/harness-v1` 已完成 Stage 1 + Stage 2 主体集成；`R2-4` 收口分支待独立审查、合入并重跑最终本地验收）
 
 ---
 
 ## 一、当前阶段与停止边界
 
-- **当前状态**：**Stage 1 + Stage 2 本地仓库整顿、Harness 建设与最终增量收口已全部完成**，集成于本地分支 `rehab/harness-v1`（已完整包含 PR #6 的 8 份研究与计划资产），待主人审阅确认后推送**单一治理里程碑 PR** 至 `master`。
+- **当前状态**：Stage 1 + Stage 2 主体任务（`R1-1`～`R1-4`、`R2-1`～`R2-3`）均已集成至 `rehab/harness-v1`（已完整包含 PR #6 的 8 份研究与计划资产，最新已验证基线 SHA：`b31cb7159c6055c76369626698b5d027c88f3a01`）；当前正在进行最终小范围收口增量 `R2-4`（待独立审查 `APPROVE`、合入 `rehab/harness-v1` 并通过最终全量本地验收后，提请主人确认推送**单一治理里程碑 PR** 至 `master`）。
 - **后续演进顺序与严格边界**：
   1. 里程碑 PR 经远端 CI 验收并获主人授权合入 `master` 后，计划先开展独立的 **DSH（DeepSeek Harness）接入 Paseo 实验**（评估其作为经济执行资源池的可行性；实验通过前不修改当前 Sol / Neon 常规模型白名单，当前未安装插件或启动实验）；
   2. 再推进 **Stage 2.5 · Stable Release**（交付与代码仓库及 Paseo 开发环境严格隔离的日常直播稳定版；若 DSH 接入通过则尝试由 DSH 主导打包，遇实际阻塞则回退至独立 DSH 打包方案）；
@@ -24,18 +24,21 @@
 
 | 审查 / 验证类别 | 覆盖任务与代表 SHA | 说明 |
 |---|---|---|
-| **独立 Codex Reviewer 审查 `APPROVE`** | `R1-1`（`82abd726`，R3）、`R1-3`（`0523fed3`，R2）、`R1-2`（`3aecdf99`，R2）、`R2-1`（`10f4a1ab`，R2）、`R2-3`（`182b05ce`，R2）、`R2-2`（`0cc593e1`，R2）、`R2-4`（本轮收口增量，独立审查后合入） | 在隔离只读上下文完成，结论绑定 40 位完整 Commit SHA |
-| **规划者 / 初始化者本地验证合入** | `R1-4`（`32ba391b`，R1 孤儿包移除）、`R2-1b`（`e4e2e612`，R1 私有夹具显式 skip 与合成人格回退）、`R2-1c`（`d22874a1`，R1 依 R2-1 审查建议修正合成人格通道键） | 属 R1 小范围任务，经本地构建/测试与隔离 PG17 实跑后合入（非独立 Reviewer 签发） |
+| **独立 Codex Reviewer 审查 `APPROVE`（已合入 `rehab/harness-v1`）** | `R1-1`（`82abd726`，R3）、`R1-3`（`0523fed3`，R2）、`R1-2`（`3aecdf99`，R2）、`R2-1`（`10f4a1ab`，R2）、`R2-3`（`182b05ce`，R2）、`R2-2`（`0cc593e1`，R2） | 在隔离只读上下文完成，结论绑定 40 位完整 Commit SHA |
+| **规划者 / 初始化者本地验证合入（已合入 `rehab/harness-v1`）** | `R1-4`（`32ba391b`，R1 孤儿包移除）、`R2-1b`（`e4e2e612`，R1 私有夹具显式 skip 与合成人格回退）、`R2-1c`（`d22874a1`，R1 依 R2-1 审查建议修正合成人格通道键） | 属 R1 小范围任务，经本地构建/测试与隔离 PG17 实跑后合入（非独立 Reviewer 签发） |
+| **进行中（待独立审查与合入）** | `R2-4`（分支 `rehab/r2-4-governance-final`，R2 收口增量） | 本轮补全审查收敛、算力预留、生产发布、本地 PG17 策略、DSH 登记与最小脱敏；合入并重跑全量回归后回填最终 SHA |
 
-### 2.2 本地 PASS 实证项（2026-12-07）
+### 2.2 本地 PASS 实证项（验证基线：`rehab/harness-v1 @ b31cb7159c6055c76369626698b5d027c88f3a01`，2026-12-07）
+
+> 注：下表本地全量 PASS 数据对应已合入基线 `b31cb715`；`R2-4` 合入后将在新集成分支 HEAD 上重跑 `scripts/harness/verify.ps1 -WithPG -PgBackend local` 并回填最新 SHA。
 
 | 能力 / 维度 | 口径 | 实测环境与数据 |
 |---|---|---|
-| 格式、静态检查、V2 架构边界与嵌入 SQL 迁移 | **本地 PASS** | `gofmt` 0 违规、`go vet ./...` 通过、`go list std` 架构白名单 0 违规、Go `EmbedFiles` JSON 迁移 `0001..0010`（10 份）单调无重号 |
-| UTF-8 索引卫生与隐私凭据门禁 | **本地 PASS** | `git ls-files -ci --exclude-standard` = `0`，659 份跟踪文本文件扫描 `0` 敏感命中 |
-| 直播协议 Node 子进程离线测试 | **本地 PASS** | `node --test tools/bili-whale/{protocol,sender,gift}.test.mjs`：**52 PASS / 0 FAIL / 0 SKIP** |
-| Go 全仓单测、核心竞态与构建 | **本地 PASS**（含明确夹具 SKIP） | `go test -count=1 ./...`、`-race`（`core`/`runtime`/`trace`）、`go build ./...` 全绿；`EF-05` 100/100 PASS + `-race` 60/60 PASS |
-| 隔离原生 PG17 + `pgvector` 四库全包集成 | **本地 PASS**（0 FAIL / 0 SKIP） | 本地优先采用原生 PG17 独立临时集群（`scripts/harness/verify.ps1 -WithPG`）：`adapters/postgres` **9/0/0**、`internal/app` **102/0/0**（含 `TestOfflineContinuityPostgresEndToEnd=PASS`）、`adapters/bilibili` **5/0/0**；`worktree-cleanup.ps1` 退出 `0` |
+| 格式、静态检查、V2 架构边界与嵌入 SQL 迁移 | **本地 PASS**（`b31cb715`） | `gofmt` 0 违规、`go vet ./...` 通过、`go list std` 架构白名单 0 违规、Go `EmbedFiles` JSON 迁移 `0001..0010`（10 份）单调无重号 |
+| UTF-8 索引卫生与隐私凭据门禁 | **本地 PASS**（`b31cb715`） | `git ls-files -ci --exclude-standard` = `0`，659 份跟踪文本文件扫描 `0` 敏感命中 |
+| 直播协议 Node 子进程离线测试 | **本地 PASS**（`b31cb715`） | `node --test tools/bili-whale/{protocol,sender,gift}.test.mjs`：**52 PASS / 0 FAIL / 0 SKIP** |
+| Go 全仓单测、核心竞态与构建 | **本地 PASS**（`b31cb715`，含明确夹具 SKIP） | `go test -count=1 ./...`、`-race`（`core`/`runtime`/`trace`）、`go build ./...` 全绿；`EF-05` 100/100 PASS + `-race` 60/60 PASS |
+| 隔离原生 PG17 + `pgvector` 四库全包集成 | **本地 PASS**（`b31cb715`，0 FAIL / 0 SKIP） | 本地原生 PG17 独立临时集群（本地首选命令 `scripts/harness/verify.ps1 -WithPG -PgBackend local`；`b31cb715` 实测使用本地原生 PG17）：`adapters/postgres` **9/0/0**、`internal/app` **102/0/0**（含 `TestOfflineContinuityPostgresEndToEnd=PASS`）、`adapters/bilibili` **5/0/0**；`worktree-cleanup.ps1` 退出 `0` |
 | V2 核心链路与历史小样本真平台记录 | 历史本地 / 小样本证据 | V2 重构验收（`docs/evidence/v2-refactor/`）、2026-11-29 单房间受控实发 24 条回执、2026-12-03 少量私信/评论补投回查（不等于全量无人值守验证） |
 
 ### 2.3 `SKIP-TOOL`、测试夹具 `SKIP`、远端未验证与历史隐私残余（严禁混作 PASS）

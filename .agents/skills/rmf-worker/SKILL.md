@@ -22,10 +22,12 @@ description: >-
 1. **硬边界**：`internal/core/*` 零基础设施依赖；调用方不绕过 repository 写 SQL；隐私在查询层强制；新增可观测数据同步更新 `internal/web` API、`httptest` 与页面断言；严禁触碰 `.env`、`config/fishd.toml`、真实账号及主工作区 LIVE 实例；日常开发默认使用合成数据与确定性测试夹具，严禁引入真实房间号/UID/观众 PII。
 2. **先红后绿**：缺陷修复必先写最小复现失败测试并留存失败输出，再做最小修复使其转绿。
 3. **按 Review Focus 自查**：提交前逐条对照任务契约的 `Review Focus` 自检高风险路径（如事务/幂等、查询层隔离、门禁有效性、边界反例与资源回收），降低返工轮次。
-4. **本地验证门禁（原生 PG17 优先）**：
-   - 常规任务优先运行 `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/harness/verify.ps1`；
-   - 涉及仓储、迁移、应用集成或跨天回放时，加 `-WithPG` 运行隔离 PG17 集成（本地优先使用原生 PostgreSQL 17 + `pgvector` 独立临时集群，自动覆盖 `adapters/postgres`、`internal/app` 含 `FISH_CONTINUITY_TEST_DSN`、`adapters/bilibili` 四个 `_test` 库）；
-   - 如需验证相对基线的增量隐私差集，显式传 `-BaseRef <review_base_sha>`（失败或命中均返回非零退出码）；
+4. **本地验证与显式增量隐私门禁（原生 PG17 优先）**：
+   - 常规任务运行 `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/harness/verify.ps1`；
+   - 涉及仓储、迁移、应用集成或跨天回放时，优先显式使用原生 PG17 后端：`powershell -NoProfile -ExecutionPolicy Bypass -File scripts/harness/verify.ps1 -WithPG -PgBackend local`（自动覆盖 `adapters/postgres`、`internal/app` 含 `FISH_CONTINUITY_TEST_DSN`、`adapters/bilibili` 四个 `_test` 库；注：默认 `-PgBackend auto` 会在 Docker daemon 可用时先选 Docker，显式传 `-PgBackend local` 可确保走本机原生 PG17）；
+   - **强制增量隐私自检（自动脚本 + 人工/显式 Diff 复核缺一不可）**：
+     - 路径与凭据自动化检查：运行 `verify.ps1`（对相对基线增量的忽略路径集合差集校验可显式传 `-BaseRef <review_base_sha>`，脚本自动扫描索引与未暂存改动中的凭据模式并检验忽略路径差集，命中或异常即返非零）；
+     - 真实标识与 PII 显式 Diff 自检（弥补纯凭据正则对普通测试夹具/文案中真实房间号、UID、观众昵称、本机隐私路径的盲区）：提交前必须核查 `git -c core.quotepath=false diff --cached`，提交后自证核查 `git -c core.quotepath=false diff <review_base_sha>..<head_full_sha>`，确认**零真实房间号、零真实 UID、零观众 PII、零未授权本机路径**；
    - 涉及 `tools/bili-whale/` 确保不跳过 Node 离线测试（52/52）。
 
 ## 3. 审查返工收敛与失败五分类

@@ -14,7 +14,7 @@ description: >-
 ## 1. 本地集成准入（缺一不可）
 
 1. 任务 Worktree 工作区洁净，变更已全部提交；
-2. 审查记录已签发 `APPROVE`（按 `R0–R3` 对应主体：R0 规划者检查通过；R1 规划者或独立 Reviewer；R2/R3 必须独立 Reviewer），全部阻塞性 Findings 已关闭且非阻塞建议已按需转记 Backlog，审查绑定的 **40 位完整 Commit SHA** 与待合并分支 `HEAD` **逐字一致**；
+2. 审查记录已签发 `APPROVE`（按 `R0–R3` 对应主体：R0 规划者检查通过；R1 规划者或独立 Reviewer；R2/R3 必须独立 Reviewer；Reviewer 依据合并前验收条件与阻塞项关闭情况签发 `APPROVE`），非阻塞建议已按需转记 Backlog，且审查绑定的 **40 位完整 Commit SHA** 与待合并分支 `HEAD` **逐字一致**；
 3. `git diff --name-only <review_base_sha>..<reviewed_full_sha>` 无越权文件（未前向同步时 `<review_base_sha>` 为原派单基线 SHA；执行过前向合并时为所合入的 `<synced_integration_sha>`）；
 4. 涉及 SQL 迁移时，`internal/adapters/postgres/schema/` 嵌入清单序号严格单调递增、无重号。
 
@@ -25,7 +25,7 @@ description: >-
 3. **冲突处理与历史改写红线**：
    - 若合并发生冲突，**禁止在集成分支的 merge commit 中直接落盘未经复审的人工解决代码**；须退回任务分支，优先前向合并最新集成分支（`git merge <integration_branch>`）在任务分支解决冲突并产生新 **40 位 SHA**，登记 `<synced_integration_sha>` 作为复审基线，增量复审签发新 `APPROVE` 后再合入。
    - **禁止擅自改写 Git 历史**：凡 `rebase` 等改写已有提交历史的操作均须主人明确授权，且新 SHA 必须重新复审后方可集成。
-4. **合并后回归**：每次合并关键代码/脚本/配置分支后，在集成分支执行对应回归（本地优先用原生 PG17 跑隔离集成），并将实际集成 Commit 40 位 SHA 与实测口径登记进 Task Ledger。
+4. **合并后回归与任务完成登记**：每次合并关键代码/脚本/配置分支后，在集成分支执行对应回归（本地优先显式使用 `-WithPG -PgBackend local` 跑原生 PG17 隔离集成），确认通过后将实际集成 Commit 40 位 SHA 与实测口径登记进 Task Ledger，至此该任务达到完整任务级 DoD。
 
 ## 3. Worktree 安全回收四道门
 
@@ -41,7 +41,7 @@ description: >-
 ## 4. 里程碑级远程 PR 与生产发布守则
 
 ### 4.1 里程碑远程 PR 交付
-1. **全量门禁**：在本地集成分支执行 `scripts/harness/verify.ps1 -WithPG` 与 `worktree-cleanup.ps1` 全部退出 `0`，核验 `.github/workflows/ci.yml` 的 `pull_request` 门禁齐备，并按真实口径更新 `docs/status.md`（发版时同步 `CHANGELOG.md`）。
+1. **全量门禁**：在本地集成分支执行 `scripts/harness/verify.ps1 -WithPG -PgBackend local`（原生 PG17 优先，因默认 `auto` 在 Docker 可用时会先选 Docker）与 `worktree-cleanup.ps1` 全部退出 `0`，核验 `.github/workflows/ci.yml` 的 `pull_request` 门禁齐备，并按真实口径更新 `docs/status.md`（发版时同步 `CHANGELOG.md`）。
 2. **单里程碑 PR 聚合**：不为各子任务零散开远程 PR；获主人授权后推送集成分支并按 `.github/pull_request_template.md` 创建单一里程碑 PR。
 3. **人工合入红线**：等待远程 GitHub CI 全绿 + 最终审查结论，**绝不擅自合并 `master`**，呈报主人授权后合入。
 

@@ -20,7 +20,7 @@
   - <结合任务性质列出 2–5 条核心检查方向，如事务/幂等/并发、查询层隔离、门禁有效性、需求与回归覆盖>
 - 选定执行配置：<provider/model> · <thinking> · <mode>（附选择理由与派单前额度余量核查结果）
 - 先红后绿要求：是（Bug 修复）/ 否
-- 必须执行的验证命令：<具体命令，如 scripts/harness/verify.ps1 或 -WithPG>
+- 必须执行的验证命令：<具体命令，如 scripts/harness/verify.ps1 或 -WithPG -PgBackend local>
 - 停止条件与失败处理：完成本地 Commit、隐私自检与自证汇报即停；同根因失败超 2 次标 blocked 上报
 ```
 
@@ -87,7 +87,7 @@
   - **Harness / CI 任务**：门禁有效性、环境隔离、资源所有权、失败与部分启动恢复；
   - **常规开发任务**：需求符合性、行为正确性、异常处理、回归测试覆盖。
 - **增量复审**：首轮覆盖完整范围与相关影响面；后续复审优先聚焦原 Findings 关闭情况、修复 Diff 是否引入回归、受影响依赖及既定验收标准；仅当发生重大设计调整、审查基线失效、影响范围明显扩大或暴露新系统性风险时，重新开展更广泛审查。
-- **收敛判定**：不设机械轮数或 Findings 数量上限；连续多轮未收敛时，由 Planner 判定主因属「实际缺陷复杂 / Worker 修复引入回归 / 任务契约不清晰 / 验收范围无依据扩张」并采取对应措施；达到既定 DoD 即及时结束审查，不以理论上的绝对完美作为交付门槛。
+- **收敛判定**：不设机械轮数或 Findings 数量上限；连续多轮未收敛时，由 Planner 判定主因属「实际缺陷复杂 / Worker 修复引入回归 / 任务契约不清晰 / 验收范围无依据扩张」并采取对应措施；达到全部**合并前验收条件**且无阻塞项即及时签发 `APPROVE`（不以理论上的绝对完美作为交付门槛），随后由 Integrator 完成合入与合并后回归并登记完整任务级 DoD。
 
 ---
 
@@ -95,8 +95,8 @@
 
 | 正式机制 / 文件 | 归属任务 | 当前状态与现行入口 |
 |---|---|---|
-| `AGENTS.md`、`.agents/skills/*`、本手册 | `R1-1` + 收口增量 | **已落地**（`rehab/harness-v1`） |
-| `docs/00-index.md` 与 `docs/status.md` | `R1-2` + 收口增量 | **已落地**（63 份治理文档相对链接 0 断链） |
+| `AGENTS.md`、`.agents/skills/*`、本手册 | `R1-1` + `R2-4` | `R1-1` 已合入 `rehab/harness-v1`；`R2-4` 收口增量待独立审查与集成 |
+| `docs/00-index.md` 与 `docs/status.md` | `R1-2` + `R2-4` | `R1-2` 已合入（63 份治理文档 0 断链）；`R2-4` 收口增量待独立审查与集成 |
 | `.gitattributes` 统一 LF 与 32 份忽略文件停跟踪 | `R1-3` | **已落地**（`git ls-files -ci --exclude-standard` = `0`） |
 | `internal/account` / `internal/metrics` 清理与 `EF-04`/`EF-05`/`gofmt` | `R1-4` / `R2-1` / `R2-1b` / `R2-1c` | **已落地**（本地全量单测 + 4 库 PG17 集成全绿） |
 | `scripts/harness/{worktree-init,verify,worktree-cleanup}.ps1` 与 `paseo.json` | `R2-2` | **已落地**（旧 `scripts/privacy-audit.ps1` 与 `scripts/arch-check.sh` 已退役） |
@@ -109,7 +109,7 @@
 ## 五、Worktree 隔离与本地数据库验证策略
 
 - **临时目录与锁隔离**：`scripts/harness/worktree-init.ps1` 将 `GOTMPDIR`、`GOCACHE` 指向 `<worktree>/.worktree-tmp/{go,gocache}`，`verify.ps1` 同步隔离 `TMP`/`TEMP` 并在 `finally` 还原；Worktree 串行锁外置于 `$(git rev-parse --git-dir)/rmf-harness.lock`，完整覆盖初始化、验证与清理。
-- **本地优先原生 PG17 + `pgvector`**：因本机 Docker 依赖 WSL2 与 Docker Desktop 启动成本较高，本地开发及集成测试**优先使用原生 PostgreSQL 17 + `pgvector` 独立临时集群**（端口范围 `56000..58999`，按运行分配独立目录与 4 个 `_test` 库，避开生产 `55432`）。
+- **本地优先原生 PG17 + `pgvector`**：因本机 Docker 依赖 WSL2 与 Docker Desktop 启动成本较高，本地开发及集成测试**优先使用原生 PostgreSQL 17 + `pgvector` 独立临时集群**（端口范围 `56000..58999`，按运行分配独立目录与 4 个 `_test` 库，避开生产 `55432`）。本地首选命令为 `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/harness/verify.ps1 -WithPG -PgBackend local`（因默认 `-PgBackend auto` 在 Docker daemon 可用时会先选 Docker，显式指定 `-PgBackend local` 可确保始终走原生 PG17）。
 - **Docker 作为可选后端**：保留现有 Docker 支持与 CI 所需配置（`pgvector/pgvector:pg17`），但 Docker 不是产品运行或本地开发的强制依赖；当前如实标注 Docker 后端尚未完成实际启停与回收验证，不得宣称已验证。
 - **不可削弱的安全护栏**：原生 PG 启动前核验端口响应的 `data_directory`/`port`/`postmaster.pid`，停库前强制钉住 `SafeHandle` 并核验运行记录、`ExecutablePath`、`StartTime`/CIM `CreationDate` 与命令行唯一 `-D` 精确路径；身份不明或停库失败一律保留状态并返回非零。
 

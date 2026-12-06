@@ -15,7 +15,7 @@
 ### L-002 · 2026-12-07 · Git 默认八进制转义会遮蔽含中文路径的漏网隐私文件
 - **现象**：常规 `git ls-files` 对非 ASCII 路径输出八进制转义，导致路径前缀匹配与 `Test-Path` 跳过或报错，漏检仍在索引中的 `shots/弹幕归档-2026-11-05.md`（417 条记录）及 25 份 `docs/update/*.md` 被忽略文件。
 - **根因**：未禁用 `core.quotepath`，且旧 `scripts/privacy-audit.ps1` 报告模式恒返回 `exit 0`。
-- **防护措施**：`[已实施 · R1-3 / R2-2 / R2-3]` 已对 32 个漏网忽略路径执行 `git rm --cached`（索引命中清零）；本地 `scripts/harness/verify.ps1` 与 `.github/workflows/ci.yml` 均强制使用 `git -c core.quotepath=false` 与 `-z` 零字节分隔，按快照各自 `.gitignore` 规则计算命中，扫描异常或有效命中一律返回非零退出码。
+- **防护措施**：`[已实施 · R1-3 / R2-2 / R2-3]` 已对 32 个漏网忽略路径执行 `git rm --cached`（索引命中清零）；本地 `scripts/harness/verify.ps1` 对索引卫生与文本扫描均使用 `git -c core.quotepath=false` + `-z` 零字节分隔并按快照各自 `.gitignore` 规则计算命中；`.github/workflows/ci.yml` 对索引卫生使用 `git -c core.quotepath=false ls-files -ci --exclude-standard`、对跟踪文本枚举使用 `git ls-files -z`；两端在扫描异常或有效命中时一律返回非零退出码。
 
 ### L-003 · 2026-12-07 · 清理本地目录前必须核查活跃进程与离线测试隐式路径依赖
 - **现象**：Stage 0 清理前核查发现：① 本机正从 `tmp/full-tonight/` 与 `data/full-tonight-pg/` 实时运行 LIVE 魔鱼实例；② `internal/personaeval/*_test.go` 有 9 处测试按相对路径读取 `plans/reports/{persona-eval,p0h-cases,persona-v4-preflight}`。
