@@ -28,7 +28,7 @@ description: >-
 开始审查时必须先实证核对：
 - `git rev-parse HEAD` 精确等于待审 **40 位完整 Commit SHA**；
 - 工作区无未提交脏文件（存在未提交修改则直接返回 `BLOCKED`，拒绝签发 `APPROVE`）；
-- `git diff --name-only <base>..<head>` 全部位于任务契约文件所有权内。
+- `git diff --name-only <review_base_sha>..<head_full_sha>` 全部位于任务契约文件所有权内（未发生前向同步时 `<review_base_sha>` 为原派单基线 SHA；若任务分支执行过前向合并最新集成分支，保留原派单基线记录并以所合入的 `<synced_integration_sha>` 作为 `<review_base_sha>`）。
 
 ## 3. Defect-first 核查清单
 

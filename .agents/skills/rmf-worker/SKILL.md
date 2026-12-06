@@ -27,7 +27,7 @@ description: >-
      - 涉及 `tools/bili-whale/` 跑 `node --test tools/bili-whale/*.test.mjs`；
      - UTF-8 过渡隐私自检（禁用旧 `scripts/privacy-audit.ps1`）：
        - **提交前**：扫描 `git -c core.quotepath=false diff --cached`（零凭据/真实房间号/UID/本机路径）并检查本次新增暂存路径中无命中 `.gitignore` 的忽略文件；
-       - **提交后自证 / 审查核验**：扫描 `git -c core.quotepath=false diff <base_full_sha>..<head_full_sha>`，并比对相对基线新增的 `ls-files -ci --exclude-standard` 计数；
+       - **提交后自证 / 审查核验**：扫描 `git -c core.quotepath=false diff <review_base_sha>..<head_full_sha>`，并计算被忽略已跟踪路径的**集合差集**（`待审版本命中路径集合 − 基线命中路径集合`，绝不按总数相减），差集非空即失败；
        - 执行脚本/命令外层须将「命中数 > 0 或任一检查命令异常」显式转换为**非零退出码**，仅输出路径与计数，不回显疑似凭据原文。
 
 ## 3. 失败五分类与有限恢复

@@ -79,7 +79,7 @@
 |---|---|---|
 | `docs/00-index.md` 纳入治理文档 | `R1-2` | 本阶段 `docs/governance/*` 已记录待接入清单，由 `R1-2` 独占更新 `docs/00-index.md`（不在 `R1-1` 越界改动） |
 | `docs/status.md` 与 `plans/roadmap.md` | `R1-2` / `R3-1` | 落地前以 `plans/companion-experience-refactor.md`、`plans/engineering-foundation-backlog.md` 与当前治理 DAG 对账 |
-| `scripts/harness/{worktree-init,verify,worktree-cleanup}.ps1` 与 `paseo.json` | `R2-2` | 落地前显式运行 `gofmt`/`go vet`/`go test` 与 UTF-8 过渡隐私自检（**禁用旧 `scripts/privacy-audit.ps1`**：提交前扫 `git -c core.quotepath=false diff --cached`，审查/集成扫 `<base_full_sha>..<head_full_sha>` 并比对相对基线新增的 `ls-files -ci --exclude-standard` 路径，外层脚本显式将有效命中 > 0 或执行异常转为**非零退出码**且仅输出路径与计数）；并手工核验临时目录清理 |
+| `scripts/harness/{worktree-init,verify,worktree-cleanup}.ps1` 与 `paseo.json` | `R2-2` | 落地前显式运行 `gofmt`/`go vet`/`go test` 与 UTF-8 过渡隐私自检（**禁用旧 `scripts/privacy-audit.ps1`**：提交前扫 `git -c core.quotepath=false diff --cached`，审查/集成扫 `<review_base_sha>..<head_full_sha>` 并计算被忽略已跟踪路径的**集合差集** `待审版本命中路径集合 − 基线命中路径集合`，外层脚本显式将敏感命中 > 0、差集非空或执行异常转为**非零退出码**且仅输出路径与计数）；并手工核验临时目录清理 |
 | `.gitattributes` 统一 `.ps1` 为 LF | `R1-3` | 落地前当前基线 `.ps1` 检出为 CRLF |
 | `.github/workflows/ci.yml` 增加 `pull_request` 触发 | `R2-3` | 作为里程碑 PR 交付的硬前置条件，未完成 `R2-3` 前不得发起最终里程碑 PR |
 | `EF-09` 内部离线原因仅主人可见代码实现 | Stage 4 Track A | 已确立为不可违背的隐私目标政策；修复前严禁新增或扩展普通私聊读取内部原因的路径 |
