@@ -8,6 +8,7 @@ import (
 )
 
 func TestExpectationRevisionDoesNotRegenerateOrRewriteSource(t *testing.T) {
+	requireLocalFixture(t, "../../plans/reports/persona-eval/20261031T143439Z-758949f2/report.json", "../../plans/reports/p0h-cases/cases-v3.jsonl")
 	s, err := NewScorerVersion("persona-lexical-v3")
 	if err != nil {
 		t.Fatal(err)

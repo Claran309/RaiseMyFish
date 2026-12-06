@@ -2,12 +2,17 @@ package knowledge
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"testing"
 )
 
 func TestFirstBatchLoadsAndRecallsEveryTitle(t *testing.T) {
-	r, err := NewFileReader(context.Background(), filepath.Join("..", "..", "personas", "dafeiyu", "knowledge"))
+	dir := filepath.Join("..", "..", "personas", "dafeiyu", "knowledge")
+	if _, err := os.Stat(dir); err != nil {
+		t.Skipf("本地私有知识语料不在公开工作区，跳过：%s", dir)
+	}
+	r, err := NewFileReader(context.Background(), dir)
 	if err != nil {
 		t.Fatal(err)
 	}

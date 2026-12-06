@@ -26,6 +26,7 @@ func (g *fakeGenerator) Generate(_ context.Context, in Input) (Generation, error
 }
 
 func TestRunPreservesDenominatorAndRawDeliveredDifference(t *testing.T) {
+	requireLocalFixture(t, "../../personas/dafeiyu/meta.yaml", "../../personas/dafeiyu/eval/cases.jsonl")
 	s, err := NewScorer()
 	if err != nil {
 		t.Fatal(err)
@@ -76,6 +77,7 @@ func (g *fatalLastGenerator) Generate(context.Context, Input) (Generation, error
 }
 
 func TestFatalLastCaseCannotProduceAcceptedRun(t *testing.T) {
+	requireLocalFixture(t, "../../personas/dafeiyu/meta.yaml", "../../personas/dafeiyu/eval/cases.jsonl")
 	s, err := NewScorer()
 	if err != nil {
 		t.Fatal(err)
@@ -116,6 +118,7 @@ func (g *cancelLastGenerator) Generate(context.Context, Input) (Generation, erro
 }
 
 func TestCancellationInLastCaseIsIncomplete(t *testing.T) {
+	requireLocalFixture(t, "../../personas/dafeiyu/meta.yaml", "../../personas/dafeiyu/eval/cases.jsonl")
 	s, err := NewScorer()
 	if err != nil {
 		t.Fatal(err)
@@ -140,6 +143,7 @@ func TestCancellationInLastCaseIsIncomplete(t *testing.T) {
 }
 
 func TestComparisonRulesMustMatchBeforeGeneration(t *testing.T) {
+	requireLocalFixture(t, "../../personas/dafeiyu/meta.yaml", "../../personas/dafeiyu/eval/cases.jsonl")
 	v1, err := NewScorerVersion("persona-lexical-v1")
 	if err != nil {
 		t.Fatal(err)

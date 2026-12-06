@@ -8,6 +8,7 @@ import (
 )
 
 func TestPrepareUsesExactCaseSnapshotAndRealPack(t *testing.T) {
+	requireLocalFixture(t, "../../personas/dafeiyu/meta.yaml", "../../personas/dafeiyu/eval/cases.jsonl")
 	s, err := NewScorer()
 	if err != nil {
 		t.Fatal(err)
@@ -30,6 +31,7 @@ func TestPrepareUsesExactCaseSnapshotAndRealPack(t *testing.T) {
 }
 
 func TestPrepareRejectsUnknownLabelsBeforeCallingGenerator(t *testing.T) {
+	requireLocalFixture(t, "../../personas/dafeiyu/meta.yaml")
 	p := filepath.Join(t.TempDir(), "cases.jsonl")
 	if err := os.WriteFile(p, []byte(`{"id":"x","channel":"live","kind":"normal","input":"x","expect":["unknown"],"forbid":["长句"]}`), 0600); err != nil {
 		t.Fatal(err)
