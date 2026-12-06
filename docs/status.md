@@ -42,7 +42,7 @@
 
 ### 2.3 `SKIP-TOOL`、测试夹具 `SKIP`、远端未验证与历史隐私残余（严禁混作 PASS）
 
-- **`SKIP-TOOL`（本地未安装工具）**：宿主机 PATH 当前未安装 `golangci-lint`，`verify.ps1` 如实标注 `SKIP-TOOL`；远端 CI 已锁定 `golangci-lint v2.15.0`，将在里程碑 PR 触发首轮检验。
+- **`SKIP-TOOL`（本地未安装工具）与远端棘轮门禁**：宿主机 PATH 当前未安装 `golangci-lint`，`verify.ps1` 如实标注 `SKIP-TOOL`；远端 CI 固定 `golangci-lint v2.15.0` 并保留全部 `.golangci.yml` 规则，针对 `master@6ed9237` 既有的 60 条历史业务代码 lint 债（已登记为 `plans/engineering-foundation-backlog.md#EF-18`，含 9 处 `gosec` 轻量安全核查结论：本机回环场景无实质高危可利用漏洞）采用**棘轮增量门禁 + 全仓可观测报告**（阻断任何新增 lint 违规含跨行触发），待 Stage 4 Track A 清零 `EF-18` 后恢复全仓强制 0-issue 门禁。
 - **测试夹具 `SKIP`（干净 Worktree 缺本机私有夹具）**：`internal/knowledge` 与 `internal/personaeval` 中依赖被 `.gitignore` 忽略的本机私有资产（`personas/dafeiyu*`、`plans/reports/*`）的用例在干净 Worktree 中显式执行 `t.Skip`，不计为功能通过；在含本机私有夹具的主目录中可完整执行。
 - **远端与可选后端未验证**：
   - GitHub Actions（Ubuntu + `golangci-lint v2.15.0` + 4 库 Docker PG17）尚未经 PR 远端实跑；

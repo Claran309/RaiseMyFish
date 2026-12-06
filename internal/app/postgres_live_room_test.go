@@ -124,10 +124,11 @@ func liveRoomSchemaDSN(t *testing.T, ctx context.Context, dsn string) string {
 	}
 	schema := fmt.Sprintf("live_restart_%d", time.Now().UnixNano())
 	name := pgx.Identifier{schema}.Sanitize()
+	cleanupParent := context.WithoutCancel(ctx)
 	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		cleanupCtx, cancel := context.WithTimeout(cleanupParent, 5*time.Second)
 		defer cancel()
-		if err := conn.Close(ctx); err != nil {
+		if err := conn.Close(cleanupCtx); err != nil {
 			t.Error(err)
 		}
 	})
@@ -135,9 +136,9 @@ func liveRoomSchemaDSN(t *testing.T, ctx context.Context, dsn string) string {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		cleanupCtx, cancel := context.WithTimeout(cleanupParent, 5*time.Second)
 		defer cancel()
-		if _, err := conn.Exec(ctx, "DROP SCHEMA "+name+" CASCADE"); err != nil {
+		if _, err := conn.Exec(cleanupCtx, "DROP SCHEMA "+name+" CASCADE"); err != nil {
 			t.Error(err)
 		}
 	})

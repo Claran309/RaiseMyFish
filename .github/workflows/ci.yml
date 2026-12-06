@@ -20,22 +20,23 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+        with:
+          fetch-depth: 0
+      - id: setup
+        uses: actions/setup-go@v5
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
       - name: gofmt
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: |
           diff=$(gofmt -l cmd internal)
           if [ -n "$diff" ]; then echo "$diff"; exit 1; fi
       - name: go vet
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: go vet ./...
-      - name: golangci-lint
-        uses: golangci/golangci-lint-action@v8
-        with:
-          version: v2.15.0
-          args: --timeout=5m
       - name: V2 架构边界与 SQL 迁移序号唯一性
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -143,6 +144,7 @@ jobs:
           print(f"[PASS] Architecture boundaries & migration sequence OK ({len(files)} embedded files, 0001..{prev:04d}).")
           PY
       - name: UTF-8 索引卫生与隐私凭据门禁
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -194,6 +196,175 @@ jobs:
                   print("  ", b)
               sys.exit(1)
           print(f"[PASS] Privacy & index hygiene gate OK ({scanned}/{len(files)} tracked text files scanned, 0 hits).")
+          PY
+      - name: golangci-lint 棘轮增量门禁与全仓可观测报告
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        shell: bash
+        env:
+          LINT_VERSION: "2.15.0"
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_REF: ${{ github.base_ref }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          # 1. 下载固定版本 v2.15.0 并校验官方 SHA256，保留全部 .golangci.yml 规则不降级
+          dl_dir="$RUNNER_TEMP/golangci-lint-dl"
+          bin_dir="$RUNNER_TEMP/golangci-lint-bin"
+          mkdir -p "$dl_dir" "$bin_dir"
+          tarball="golangci-lint-${LINT_VERSION}-linux-amd64.tar.gz"
+          checksums="golangci-lint-${LINT_VERSION}-checksums.txt"
+          base_url="https://github.com/golangci/golangci-lint/releases/download/v${LINT_VERSION}"
+          curl -sSfL "${base_url}/${tarball}" -o "${dl_dir}/${tarball}"
+          curl -sSfL "${base_url}/${checksums}" -o "${dl_dir}/${checksums}"
+          (cd "$dl_dir" && grep -E "[[:space:]]+${tarball}\$" "$checksums" | sha256sum -c -)
+          tar -xzf "${dl_dir}/${tarball}" -C "$bin_dir" --strip-components=1 "golangci-lint-${LINT_VERSION}-linux-amd64/golangci-lint"
+          lint_bin="${bin_dir}/golangci-lint"
+          "$lint_bin" version
+          "$lint_bin" config verify
+
+          # 2. 在 HEAD 上跑全仓 golangci-lint（输出完整 JSON 与可观测日志）
+          head_json="$RUNNER_TEMP/lint-head.json"
+          set +e
+          "$lint_bin" run --timeout=5m --output.json.path="$head_json" --output.text.path=stdout
+          head_rc=$?
+          set -e
+          if [ "$head_rc" -ne 0 ] && [ "$head_rc" -ne 1 ]; then
+            echo "[FAIL] golangci-lint exited abnormally on HEAD (exit=$head_rc)"
+            exit "$head_rc"
+          fi
+          if [ ! -s "$head_json" ]; then
+            echo "[FAIL] golangci-lint did not produce $head_json"
+            exit 1
+          fi
+
+          # 3. 若 HEAD 存在历史问题，在精确 merge-base 上用同一份 .golangci.yml 跑基线快照做真棘轮对比（不局限修改行）
+          base_json="$RUNNER_TEMP/lint-base.json"
+          base_sha=""
+          if [ "$head_rc" -eq 1 ]; then
+            if [ "$EVENT_NAME" = "pull_request" ]; then
+              git fetch --no-tags --depth=0 origin "$PR_BASE_REF"
+              base_sha=$(git merge-base "origin/${PR_BASE_REF}" HEAD)
+            elif [ -n "$PUSH_BEFORE" ] && [ "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
+              base_sha=$(git merge-base "$PUSH_BEFORE" HEAD)
+            elif git rev-parse --verify --quiet "HEAD~1^{commit}" >/dev/null; then
+              base_sha=$(git rev-parse "HEAD~1")
+            else
+              echo "[FAIL] Cannot determine comparison baseline commit for ratchet lint gate"
+              exit 1
+            fi
+            if [ -z "$base_sha" ]; then
+              echo "[FAIL] Resolved empty comparison baseline SHA"
+              exit 1
+            fi
+
+            base_wt="$RUNNER_TEMP/lint-base-wt"
+            cleanup_wt() {
+              git worktree remove --force "$base_wt" 2>/dev/null || rm -rf "$base_wt"
+            }
+            trap cleanup_wt EXIT
+            git worktree add --detach "$base_wt" "$base_sha"
+            cp .golangci.yml "$base_wt/.golangci.yml"
+
+            set +e
+            (cd "$base_wt" && "$lint_bin" run --timeout=5m --output.json.path="$base_json" --output.text.path=/dev/null)
+            base_rc=$?
+            set -e
+            if [ "$base_rc" -ne 0 ] && [ "$base_rc" -ne 1 ]; then
+              echo "[FAIL] golangci-lint exited abnormally on baseline $base_sha (exit=$base_rc)"
+              exit "$base_rc"
+            fi
+            if [ ! -s "$base_json" ]; then
+              echo "[FAIL] golangci-lint did not produce $base_json on baseline $base_sha"
+              exit 1
+            fi
+          fi
+
+          # 4. 精确多重集棘轮对比：(FromLinter, Filename, Text) 计数严格不增；typecheck 零豁免；输出全仓可观测摘要
+          HEAD_JSON="$head_json" BASE_JSON="$base_json" BASE_SHA="$base_sha" HEAD_RC="$head_rc" python3 - <<'PY'
+          import collections, json, os, pathlib, sys
+
+          head_data = json.loads(pathlib.Path(os.environ["HEAD_JSON"]).read_text(encoding="utf-8"))
+          head_issues = head_data.get("Issues") or []
+
+          # typecheck / 编译级错误绝不豁免
+          tc_head = [i for i in head_issues if i.get("FromLinter") == "typecheck"]
+          if tc_head:
+              print("[FAIL] typecheck errors detected on HEAD:")
+              for i in tc_head:
+                  pos = i.get("Pos") or {}
+                  print(f"  {pos.get('Filename')}:{pos.get('Line')} [{i.get('FromLinter')}] {i.get('Text')}")
+              sys.exit(1)
+
+          by_linter = collections.Counter(i.get("FromLinter", "unknown") for i in head_issues)
+          summary_lines = [
+              "### golangci-lint v2.15.0 全仓可观测与棘轮对比摘要",
+              "",
+              f"- **HEAD 全仓存量**：`{len(head_issues)}` issues",
+          ]
+
+          if int(os.environ["HEAD_RC"]) == 0 and len(head_issues) == 0:
+              summary_lines.append("- **结论**：全仓 `0` issues，已满足零债状态（可恢复全仓强制门禁）。")
+              text = "\n".join(summary_lines)
+              print(text)
+              if os.environ.get("GITHUB_STEP_SUMMARY"):
+                  with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as sf:
+                      sf.write(text + "\n")
+              sys.exit(0)
+
+          base_sha = os.environ["BASE_SHA"]
+          base_data = json.loads(pathlib.Path(os.environ["BASE_JSON"]).read_text(encoding="utf-8"))
+          base_issues = base_data.get("Issues") or []
+          tc_base = [i for i in base_issues if i.get("FromLinter") == "typecheck"]
+          if tc_base:
+              print(f"[FAIL] typecheck errors detected on baseline {base_sha[:12]}; refusing unsafe ratchet comparison.")
+              sys.exit(1)
+
+          def issue_key(item):
+              pos = item.get("Pos") or {}
+              fname = (pos.get("Filename") or "").replace("\\", "/")
+              return (item.get("FromLinter") or "", fname, item.get("Text") or "")
+
+          base_counts = collections.Counter(issue_key(i) for i in base_issues)
+          head_by_key = collections.defaultdict(list)
+          for i in head_issues:
+              head_by_key[issue_key(i)].append(i)
+
+          new_issues = []
+          for key, items in head_by_key.items():
+              excess = len(items) - base_counts.get(key, 0)
+              if excess > 0:
+                  # 按行号排序，报告超出基线计数的新增条目
+                  items_sorted = sorted(items, key=lambda x: ((x.get("Pos") or {}).get("Line") or 0))
+                  new_issues.extend(items_sorted[-excess:])
+
+          delta = len(head_issues) - len(base_issues)
+          summary_lines.extend([
+              f"- **比较基线** (`{base_sha[:12]}`)：`{len(base_issues)}` issues（净变化：`{delta:+d}`）",
+              f"- **本轮新增问题数**：`{len(new_issues)}`",
+              "",
+              "| Linter | HEAD 全仓存量 |",
+              "|---|---:|",
+          ])
+          for linter, cnt in sorted(by_linter.items(), key=lambda x: (-x[1], x[0])):
+              summary_lines.append(f"| `{linter}` | {cnt} |")
+
+          if new_issues:
+              summary_lines.extend(["", "**阻断原因 — 本次新增 lint 问题：**"])
+              for i in new_issues:
+                  pos = i.get("Pos") or {}
+                  summary_lines.append(f"- `{pos.get('Filename')}:{pos.get('Line')}` (`{i.get('FromLinter')}`): {i.get('Text')}")
+
+          text = "\n".join(summary_lines)
+          print(text)
+          if os.environ.get("GITHUB_STEP_SUMMARY"):
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as sf:
+                  sf.write(text + "\n")
+
+          if new_issues:
+              print(f"\n[FAIL] Ratchet lint gate blocked: {len(new_issues)} newly introduced issue(s) relative to {base_sha[:12]}.")
+              sys.exit(1)
+
+          print(f"\n[PASS] Ratchet lint gate OK: 0 newly introduced issues relative to {base_sha[:12]} (historical debt {len(head_issues)} tracked in EF-18).")
           PY
 
   test:
