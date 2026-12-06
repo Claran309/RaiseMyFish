@@ -36,6 +36,48 @@ function Normalize-CanonicalPath([string]$p) {
   return [IO.Path]::GetFullPath($p.Replace('/', '\')).TrimEnd('\')
 }
 
+# Parse Windows command line into arguments and extract the exact -D / --pgdata path
+function Extract-PgDataDirFromCommandLine([string]$cmdLine) {
+  if (-not $cmdLine) { return "" }
+  $tokens = [Collections.Generic.List[string]]::new()
+  $sb = [Text.StringBuilder]::new()
+  $inQuote = $false
+  $hasToken = $false
+  for ($i = 0; $i -lt $cmdLine.Length; $i++) {
+    $ch = $cmdLine[$i]
+    if ($ch -eq '"') {
+      $inQuote = -not $inQuote
+      $hasToken = $true
+    } elseif (-not $inQuote -and [char]::IsWhiteSpace($ch)) {
+      if ($hasToken) {
+        $tokens.Add($sb.ToString())
+        $null = $sb.Clear()
+        $hasToken = $false
+      }
+    } else {
+      $null = $sb.Append($ch)
+      $hasToken = $true
+    }
+  }
+  if ($hasToken) { $tokens.Add($sb.ToString()) }
+
+  for ($idx = 1; $idx -lt $tokens.Count; $idx++) {
+    $tok = $tokens[$idx]
+    if ($tok -eq "-D") {
+      if (($idx + 1) -lt $tokens.Count) { return $tokens[$idx + 1] }
+      return ""
+    } elseif ($tok.StartsWith("-D") -and $tok.Length -gt 2) {
+      return $tok.Substring(2)
+    } elseif ($tok -eq "--pgdata") {
+      if (($idx + 1) -lt $tokens.Count) { return $tokens[$idx + 1] }
+      return ""
+    } elseif ($tok.StartsWith("--pgdata=")) {
+      return $tok.Substring("--pgdata=".Length)
+    }
+  }
+  return ""
+}
+
 function Get-WorktreeLockPath([string]$rootDir) {
   $gitDirRaw = (& git -C $rootDir rev-parse --git-dir 2>$null | Out-String).Trim()
   if ($LASTEXITCODE -ne 0 -or $gitDirRaw -eq "") {
@@ -145,60 +187,91 @@ function Verify-NativePgOwnership([string]$safePgData, [object]$runRecord, [stri
     }
   }
 
-  $proc = Get-Process -Id $pidNum -ErrorAction SilentlyContinue
-  if (-not $proc) {
-    return [PSCustomObject]@{ State = "not_running"; Reason = "PID $pidNum not running" }
-  }
-
-  if ($null -eq $runRecord) {
-    return [PSCustomObject]@{ State = "unverified"; Reason = "missing active-run ownership record for live PID $pidNum at $safePgData" }
-  }
-  if ($runRecord.worktreeSha256 -ne $expectedWorktreeSha) {
-    return [PSCustomObject]@{ State = "unverified"; Reason = "run record worktreeSha256 mismatch" }
-  }
-  if ([int]$runRecord.pid -ne $pidNum) {
-    return [PSCustomObject]@{ State = "unverified"; Reason = "run record PID ($($runRecord.pid)) != postmaster.pid ($pidNum)" }
-  }
-  $recDataDir = Normalize-CanonicalPath ([string]$runRecord.pgDataDir)
-  if (-not $recDataDir.Equals($safePgData, [StringComparison]::OrdinalIgnoreCase)) {
-    return [PSCustomObject]@{ State = "unverified"; Reason = "run record pgDataDir mismatch ($recDataDir != $safePgData)" }
-  }
-
-  $wmi = $null
+  $proc = $null
   try {
-    $wmi = Get-CimInstance Win32_Process -Filter ("ProcessId = " + $pidNum) -ErrorAction Stop
+    $proc = [Diagnostics.Process]::GetProcessById($pidNum)
+  } catch [ArgumentException] {
+    return [PSCustomObject]@{ State = "not_running"; Reason = "PID $pidNum not running" }
   } catch {
-    return [PSCustomObject]@{ State = "unverified"; Reason = ("CIM query failed for PID {0}: {1}" -f $pidNum, $_.Exception.Message) }
+    return [PSCustomObject]@{ State = "unverified"; Reason = ("Failed opening process handle for PID {0}: {1}" -f $pidNum, $_.Exception.Message) }
   }
-  if (-not $wmi) {
-    $stillAlive = Get-Process -Id $pidNum -ErrorAction SilentlyContinue
-    if ($stillAlive) {
+
+  $keepHandle = $false
+  try {
+    if ($proc.HasExited) {
+      return [PSCustomObject]@{ State = "not_running"; Reason = "PID $pidNum already exited" }
+    }
+
+    if ($null -eq $runRecord) {
+      return [PSCustomObject]@{ State = "unverified"; Reason = "missing active-run ownership record for live PID $pidNum at $safePgData" }
+    }
+    if ($runRecord.worktreeSha256 -ne $expectedWorktreeSha) {
+      return [PSCustomObject]@{ State = "unverified"; Reason = "run record worktreeSha256 mismatch" }
+    }
+    if ([int]$runRecord.pid -ne $pidNum) {
+      return [PSCustomObject]@{ State = "unverified"; Reason = "run record PID ($($runRecord.pid)) != postmaster.pid ($pidNum)" }
+    }
+    $recDataDir = Normalize-CanonicalPath ([string]$runRecord.pgDataDir)
+    if (-not $recDataDir.Equals($safePgData, [StringComparison]::OrdinalIgnoreCase)) {
+      return [PSCustomObject]@{ State = "unverified"; Reason = "run record pgDataDir mismatch ($recDataDir != $safePgData)" }
+    }
+
+    $handleTicks = [int64]0
+    try {
+      $handleTicks = $proc.StartTime.ToUniversalTime().Ticks
+    } catch {
+      return [PSCustomObject]@{ State = "unverified"; Reason = ("Failed reading StartTime from handle PID {0}: {1}" -f $pidNum, $_.Exception.Message) }
+    }
+    $recTicks = [int64]$runRecord.processStartUtcTicks
+    $handleDeltaSec = [Math]::Abs(($handleTicks - $recTicks) / [double][TimeSpan]::TicksPerSecond)
+    if ($handleDeltaSec -gt 5.0) {
+      return [PSCustomObject]@{ State = "unverified"; Reason = ("handle start time mismatch (delta={0:F2}s); refusing possible PID reuse" -f $handleDeltaSec) }
+    }
+
+    $wmi = $null
+    try {
+      $wmi = Get-CimInstance Win32_Process -Filter ("ProcessId = " + $pidNum) -ErrorAction Stop
+    } catch {
+      return [PSCustomObject]@{ State = "unverified"; Reason = ("CIM query failed for PID {0}: {1}" -f $pidNum, $_.Exception.Message) }
+    }
+    if (-not $wmi) {
+      if ($proc.HasExited) {
+        return [PSCustomObject]@{ State = "not_running"; Reason = "process $pidNum exited during verification" }
+      }
       return [PSCustomObject]@{ State = "unverified"; Reason = ("PID {0} is alive but CIM returned no process row" -f $pidNum) }
     }
-    return [PSCustomObject]@{ State = "not_running"; Reason = "process $pidNum exited during verification" }
-  }
-  $recExe = Normalize-CanonicalPath ([string]$runRecord.exePath)
-  $actualExe = Normalize-CanonicalPath ([string]$wmi.ExecutablePath)
-  if ($actualExe -eq "" -or -not $actualExe.Equals($recExe, [StringComparison]::OrdinalIgnoreCase)) {
-    return [PSCustomObject]@{ State = "unverified"; Reason = "executable mismatch ($actualExe != $recExe)" }
-  }
+    $recExe = Normalize-CanonicalPath ([string]$runRecord.exePath)
+    $actualExe = Normalize-CanonicalPath ([string]$wmi.ExecutablePath)
+    if ($actualExe -eq "" -or -not $actualExe.Equals($recExe, [StringComparison]::OrdinalIgnoreCase)) {
+      return [PSCustomObject]@{ State = "unverified"; Reason = "executable mismatch ($actualExe != $recExe)" }
+    }
 
-  $actualTicks = $wmi.CreationDate.ToUniversalTime().Ticks
-  $recTicks = [int64]$runRecord.processStartUtcTicks
-  $deltaSec = [Math]::Abs(($actualTicks - $recTicks) / [double][TimeSpan]::TicksPerSecond)
-  if ($deltaSec -gt 5.0) {
-    return [PSCustomObject]@{ State = "unverified"; Reason = ("process start time mismatch (delta={0:F2}s); refusing possible PID reuse" -f $deltaSec) }
-  }
+    $actualTicks = $wmi.CreationDate.ToUniversalTime().Ticks
+    $wmiRecDeltaSec = [Math]::Abs(($actualTicks - $recTicks) / [double][TimeSpan]::TicksPerSecond)
+    $wmiHandleDeltaSec = [Math]::Abs(($actualTicks - $handleTicks) / [double][TimeSpan]::TicksPerSecond)
+    if ($wmiRecDeltaSec -gt 5.0 -or $wmiHandleDeltaSec -gt 2.0) {
+      return [PSCustomObject]@{ State = "unverified"; Reason = ("CIM/handle start time mismatch (recDelta={0:F2}s, handleDelta={1:F2}s)" -f $wmiRecDeltaSec, $wmiHandleDeltaSec) }
+    }
 
-  $cmdNorm = ([string]$wmi.CommandLine).Replace('/', '\')
-  if ($cmdNorm.IndexOf($safePgData, [StringComparison]::OrdinalIgnoreCase) -lt 0) {
-    return [PSCustomObject]@{ State = "unverified"; Reason = "process command line does not reference $safePgData" }
-  }
+    $extractedDir = Extract-PgDataDirFromCommandLine ([string]$wmi.CommandLine)
+    if ($extractedDir -eq "") {
+      return [PSCustomObject]@{ State = "unverified"; Reason = "process command line has no parseable -D data directory" }
+    }
+    $normCmdDir = Normalize-CanonicalPath $extractedDir
+    if (-not $normCmdDir.Equals($safePgData, [StringComparison]::OrdinalIgnoreCase)) {
+      return [PSCustomObject]@{ State = "unverified"; Reason = "command line -D path mismatch ($normCmdDir != $safePgData)" }
+    }
 
-  if (-not $hasPidFile) {
-    return [PSCustomObject]@{ State = "owned_running_no_pidfile"; Pid = $pidNum; Reason = "verified pre-pidfile owned process" }
+    $keepHandle = $true
+    if (-not $hasPidFile) {
+      return [PSCustomObject]@{ State = "owned_running_no_pidfile"; Pid = $pidNum; Process = $proc; Reason = "verified pre-pidfile owned process" }
+    }
+    return [PSCustomObject]@{ State = "owned_running"; Pid = $pidNum; Process = $proc; Reason = "verified" }
+  } finally {
+    if (-not $keepHandle -and $proc) {
+      $proc.Dispose()
+    }
   }
-  return [PSCustomObject]@{ State = "owned_running"; Pid = $pidNum; Reason = "verified" }
 }
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
@@ -275,64 +348,56 @@ try {
       $runRec = if ($localRunsByDir.ContainsKey($recKey)) { $localRunsByDir[$recKey] } else { $null }
       if ((Test-Path -LiteralPath $safePgData) -or ($null -ne $runRec)) {
         $own = Verify-NativePgOwnership $safePgData $runRec $worktreeSha256
-        if ($own.State -eq "unverified") {
-          $errors.Add("Refusing to stop unverified native PG at $safePgData : $($own.Reason)")
-          continue
-        }
-        if ($own.State -eq "owned_running_no_pidfile") {
-          try {
-            Stop-Process -Id $own.Pid -Force -ErrorAction Stop
-          } catch {
-            $errors.Add("Failed stopping pre-pidfile owned PG PID $($own.Pid) at $safePgData : $($_.Exception.Message)")
-            continue
-          }
-          $exited = $false
-          for ($w = 0; $w -lt 20; $w++) {
-            if (-not (Get-Process -Id $own.Pid -ErrorAction SilentlyContinue)) {
-              $exited = $true
-              break
+        $ownFailed = $false
+        try {
+          if ($own.State -eq "unverified") {
+            $errors.Add("Refusing to stop unverified native PG at $safePgData : $($own.Reason)")
+            $ownFailed = $true
+          } elseif ($own.State -eq "owned_running_no_pidfile") {
+            try {
+              if (-not $own.Process.HasExited) {
+                $own.Process.Kill()
+              }
+              if (-not $own.Process.WaitForExit(5000)) {
+                $errors.Add("Pre-pidfile owned native PG PID $($own.Pid) at $safePgData still alive after Kill(); keeping state.")
+                $ownFailed = $true
+              }
+            } catch {
+              $errors.Add("Failed stopping pre-pidfile owned PG PID $($own.Pid) at $safePgData : $($_.Exception.Message)")
+              $ownFailed = $true
             }
-            Start-Sleep -Milliseconds 250
-          }
-          if (-not $exited) {
-            $errors.Add("Pre-pidfile owned native PG PID $($own.Pid) at $safePgData still alive after stop; keeping state.")
-            continue
-          }
-        } elseif ($own.State -eq "owned_running") {
-          $pgBin = Find-LocalPgBin
-          if (-not $pgBin) {
-            $errors.Add("pg_ctl.exe not found; cannot stop owned PG PID $($own.Pid) at $safePgData")
-            continue
-          }
-          $pgCtl = Join-Path $pgBin "pg_ctl.exe"
-          $stopRes = Invoke-NativeRaw $pgCtl @("-D", $safePgData, "-m", "fast", "stop") $repoRoot
-          $stopCode = $stopRes.ExitCode
-          if ($stopCode -ne 0) {
-            $statRes = Invoke-NativeRaw $pgCtl @("-D", $safePgData, "status") $repoRoot
-            if ($statRes.ExitCode -eq 3) {
-              $stopCode = 0
+          } elseif ($own.State -eq "owned_running") {
+            $pgBin = Find-LocalPgBin
+            if (-not $pgBin) {
+              $errors.Add("pg_ctl.exe not found; cannot stop owned PG PID $($own.Pid) at $safePgData")
+              $ownFailed = $true
             } else {
-              $immRes = Invoke-NativeRaw $pgCtl @("-D", $safePgData, "-m", "immediate", "stop") $repoRoot
-              $stopCode = $immRes.ExitCode
+              $pgCtl = Join-Path $pgBin "pg_ctl.exe"
+              $stopRes = Invoke-NativeRaw $pgCtl @("-D", $safePgData, "-m", "fast", "stop") $repoRoot
+              $stopCode = $stopRes.ExitCode
+              if ($stopCode -ne 0) {
+                if ($own.Process.HasExited) {
+                  $stopCode = 0
+                } else {
+                  $immRes = Invoke-NativeRaw $pgCtl @("-D", $safePgData, "-m", "immediate", "stop") $repoRoot
+                  $stopCode = $immRes.ExitCode
+                }
+              }
+              if ($stopCode -ne 0) {
+                $errors.Add("Failed to stop owned native PG PID $($own.Pid) at $safePgData (exit=$stopCode)")
+                $ownFailed = $true
+              } elseif (-not $own.Process.WaitForExit(5000)) {
+                $errors.Add("Owned native PG PID $($own.Pid) at $safePgData still alive after stop; keeping state.")
+                $ownFailed = $true
+              }
             }
           }
-          if ($stopCode -ne 0) {
-            $errors.Add("Failed to stop owned native PG PID $($own.Pid) at $safePgData (exit=$stopCode)")
-            continue
-          }
-          $exited = $false
-          for ($w = 0; $w -lt 20; $w++) {
-            if (-not (Get-Process -Id $own.Pid -ErrorAction SilentlyContinue)) {
-              $exited = $true
-              break
-            }
-            Start-Sleep -Milliseconds 250
-          }
-          if (-not $exited) {
-            $errors.Add("Owned native PG PID $($own.Pid) at $safePgData still alive after stop; keeping state.")
-            continue
+        } finally {
+          if ($own -and ($own.PSObject.Properties.Name -contains "Process") -and $own.Process) {
+            $own.Process.Dispose()
           }
         }
+        if ($ownFailed) { continue }
       }
       try {
         Remove-Item -LiteralPath $safePgDir -Recurse -Force
