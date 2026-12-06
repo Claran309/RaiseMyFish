@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"RaiseMyFish/internal/adapters/bilibili"
-	"RaiseMyFish/internal/adapters/dryrun"
 	"RaiseMyFish/internal/app"
 	"RaiseMyFish/internal/config"
 	corecontext "RaiseMyFish/internal/core/context"
@@ -303,12 +302,14 @@ func (m *continuityModel) reply(t *testing.T, ctx context.Context, a *app.App, q
 	m.mu.Lock()
 	start := len(m.inputs)
 	m.mu.Unlock()
-	sender := a.Sender.(*dryrun.Sender)
-	before := sender.Stats()
+	before, ok := a.DryRunStats()
+	if !ok {
+		t.Fatal("应用未装配模拟发送器")
+	}
 	if _, err := a.Tick(ctx); err != nil {
 		t.Fatal(err)
 	}
-	after := sender.Stats()
+	after, ok := a.DryRunStats()
 	key := "reply:" + question.ThreadID + ":" + question.ID
 	if question.Channel == event.ChannelDM {
 		if dmKey, ok := event.DMReplyIdempotencyKey(question); ok {
@@ -316,7 +317,7 @@ func (m *continuityModel) reply(t *testing.T, ctx context.Context, a *app.App, q
 		}
 	}
 	act, err := a.Stores.Actions.GetByKey(ctx, key)
-	if err != nil || !act.Said() || act.AddresseeID != question.ActorID || act.ReplyToEventID != question.ID ||
+	if err != nil || !ok || !act.Said() || act.AddresseeID != question.ActorID || act.ReplyToEventID != question.ID ||
 		after.Sent != before.Sent+1 || after.Attempts != before.Attempts+1 {
 		t.Fatalf("回复未通过 dry-run 正确确认并绑定 UID：事件=%s，%+v，%v", question.ID, after, err)
 	}

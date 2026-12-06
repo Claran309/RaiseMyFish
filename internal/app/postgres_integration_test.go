@@ -53,7 +53,6 @@ func TestPostgresAppEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer a.Close(ctx)
-	sender := a.Sender.(*dryrun.Sender)
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	threadID := "room-pg-app-" + now.Format("20060102150405.000000")
 	if _, err := a.Ingest(ctx, event.Event{
@@ -75,8 +74,8 @@ func TestPostgresAppEndToEnd(t *testing.T) {
 	if _, err := a.Tick(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if sender.Stats().Sent != 1 {
-		t.Fatalf("PG 全链路应发送一条：%+v", sender.Stats())
+	if stats := requireDryRunStats(t, a); stats.Sent != 1 || stats.Attempts != 1 {
+		t.Fatalf("PG 全链路应发送一条：%+v", stats)
 	}
 	snaps, err := a.Stores.Contexts.ListSnapshots(ctx, threadID, 1)
 	if err != nil || len(snaps) == 0 {
@@ -99,7 +98,6 @@ func TestPostgresHistoricalDMsDoNotSend(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer a.Close(ctx)
-	sender := a.Sender.(*dryrun.Sender)
 	now := time.Now().UTC()
 	peer := "viewer-" + now.Format("150405.000000000")
 	threadID := "dm:" + cfg.Identity.SelfID + ":" + peer
@@ -122,8 +120,11 @@ func TestPostgresHistoricalDMsDoNotSend(t *testing.T) {
 	}
 	oldID := threadID + "-history"
 	ingest(oldID, now.Add(-24*time.Hour))
-	if _, err := a.Stores.Events.Get(ctx, oldID); err != nil || sender.Stats().Sent != 0 {
-		t.Fatalf("补拉历史消息应落库且不投递：发送数=%d，读取事件=%v", sender.Stats().Sent, err)
+	if _, err := a.Stores.Events.Get(ctx, oldID); err != nil {
+		t.Fatalf("补拉历史消息应落库：%v", err)
+	}
+	if stats := requireDryRunStats(t, a); stats.Attempts != 0 {
+		t.Fatalf("补拉历史消息不应投递：%+v", stats)
 	}
 	freshID := threadID + "-fresh"
 	ingest(freshID, now)
@@ -132,12 +133,22 @@ func TestPostgresHistoricalDMsDoNotSend(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	stats := requireDryRunStats(t, a)
 	for _, act := range confirmed {
-		if act.ThreadID == threadID && act.ReplyToEventID == freshID && sender.Stats().Sent == 1 {
+		if act.ThreadID == threadID && act.ReplyToEventID == freshID && stats.Sent == 1 && stats.Attempts == 1 {
 			return
 		}
 	}
-	t.Fatalf("新私信应仅模拟投递一次：发送数=%d", sender.Stats().Sent)
+	t.Fatalf("新私信应仅模拟投递一次：%+v", stats)
+}
+
+func requireDryRunStats(t *testing.T, a *App) dryrun.Stats {
+	t.Helper()
+	stats, ok := a.DryRunStats()
+	if !ok {
+		t.Fatal("应用未装配模拟发送器")
+	}
+	return stats
 }
 
 func TestPostgresRestartDoesNotResend(t *testing.T) {
@@ -277,6 +288,7 @@ func TestPostgresViewerMemoryExtractAndContextInjection(t *testing.T) {
 	cfg := postgresTestConfig(t)
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	threadID := "room-pg-viewer-" + now.Format("20060102150405.000000")
+	viewerID := threadID + "-viewer"
 	a, err := New(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -292,7 +304,7 @@ func TestPostgresViewerMemoryExtractAndContextInjection(t *testing.T) {
 		}
 	}
 	for _, e := range []event.Event{
-		{ID: threadID + "-pref", ThreadID: threadID, Channel: event.ChannelLive, ActorID: "u-pg",
+		{ID: threadID + "-pref", ThreadID: threadID, Channel: event.ChannelLive, ActorID: viewerID,
 			ActorName: "猫猫", Kind: event.KindMessage, Text: "我喜欢猫", OccurredAt: now, ReceivedAt: now},
 	} {
 		if _, err := a.Ingest(ctx, e); err != nil {
@@ -306,7 +318,7 @@ func TestPostgresViewerMemoryExtractAndContextInjection(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := a.Ingest(ctx, event.Event{
-		ID: threadID + "-q", ThreadID: threadID, Channel: event.ChannelLive, ActorID: "u-pg",
+		ID: threadID + "-q", ThreadID: threadID, Channel: event.ChannelLive, ActorID: viewerID,
 		ActorName: "猫猫", AddresseeID: "fish", Kind: event.KindMessage,
 		Text: "我喜欢什么？", OccurredAt: now.Add(time.Second), ReceivedAt: now.Add(time.Second),
 	}); err != nil {
@@ -332,7 +344,7 @@ func TestPostgresViewerMemoryExtractAndContextInjection(t *testing.T) {
 	if !found {
 		t.Fatalf("PG 提炼偏好未回注上下文：%+v", snaps)
 	}
-	profile, err := a.Stores.Viewer.GetProfile(ctx, event.ScopeRoom, threadID, "u-pg")
+	profile, err := a.Stores.Viewer.GetProfile(ctx, event.ScopeRoom, threadID, viewerID)
 	if err != nil || !strings.Contains(profile.Summary, "喜欢猫") {
 		t.Fatalf("PG 观众档案未更新：%+v %v", profile, err)
 	}
