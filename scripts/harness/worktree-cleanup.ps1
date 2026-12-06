@@ -61,21 +61,31 @@ function Extract-PgDataDirFromCommandLine([string]$cmdLine) {
   }
   if ($hasToken) { $tokens.Add($sb.ToString()) }
 
+  $foundDir = ""
+  $matchCount = 0
   for ($idx = 1; $idx -lt $tokens.Count; $idx++) {
     $tok = $tokens[$idx]
     if ($tok -eq "-D") {
-      if (($idx + 1) -lt $tokens.Count) { return $tokens[$idx + 1] }
-      return ""
+      if (($idx + 1) -ge $tokens.Count) { return "" }
+      $foundDir = $tokens[$idx + 1]
+      $matchCount++
+      $idx++
     } elseif ($tok.StartsWith("-D") -and $tok.Length -gt 2) {
-      return $tok.Substring(2)
+      $foundDir = $tok.Substring(2)
+      $matchCount++
     } elseif ($tok -eq "--pgdata") {
-      if (($idx + 1) -lt $tokens.Count) { return $tokens[$idx + 1] }
-      return ""
+      if (($idx + 1) -ge $tokens.Count) { return "" }
+      $foundDir = $tokens[$idx + 1]
+      $matchCount++
+      $idx++
     } elseif ($tok.StartsWith("--pgdata=")) {
-      return $tok.Substring("--pgdata=".Length)
+      $foundDir = $tok.Substring("--pgdata=".Length)
+      $matchCount++
     }
+    if ($matchCount -gt 1) { return "" }
   }
-  return ""
+  if ($matchCount -ne 1) { return "" }
+  return $foundDir
 }
 
 function Get-WorktreeLockPath([string]$rootDir) {
@@ -198,6 +208,17 @@ function Verify-NativePgOwnership([string]$safePgData, [object]$runRecord, [stri
 
   $keepHandle = $false
   try {
+    # Pin the native OS process handle BEFORE reading StartTime / HasExited / CIM so Kill() & WaitForExit() reuse the exact handle
+    $safeHandle = $null
+    try {
+      $safeHandle = $proc.SafeHandle
+    } catch {
+      return [PSCustomObject]@{ State = "unverified"; Reason = ("Failed pinning native SafeHandle for PID {0}: {1}" -f $pidNum, $_.Exception.Message) }
+    }
+    if ($null -eq $safeHandle -or $safeHandle.IsInvalid -or $safeHandle.IsClosed) {
+      return [PSCustomObject]@{ State = "unverified"; Reason = ("Invalid or closed SafeHandle for PID {0}" -f $pidNum) }
+    }
+
     if ($proc.HasExited) {
       return [PSCustomObject]@{ State = "not_running"; Reason = "PID $pidNum already exited" }
     }

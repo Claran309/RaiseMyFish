@@ -75,21 +75,31 @@ function Extract-PgDataDirFromCommandLine([string]$cmdLine) {
   }
   if ($hasToken) { $tokens.Add($sb.ToString()) }
 
+  $foundDir = ""
+  $matchCount = 0
   for ($idx = 1; $idx -lt $tokens.Count; $idx++) {
     $tok = $tokens[$idx]
     if ($tok -eq "-D") {
-      if (($idx + 1) -lt $tokens.Count) { return $tokens[$idx + 1] }
-      return ""
+      if (($idx + 1) -ge $tokens.Count) { return "" }
+      $foundDir = $tokens[$idx + 1]
+      $matchCount++
+      $idx++
     } elseif ($tok.StartsWith("-D") -and $tok.Length -gt 2) {
-      return $tok.Substring(2)
+      $foundDir = $tok.Substring(2)
+      $matchCount++
     } elseif ($tok -eq "--pgdata") {
-      if (($idx + 1) -lt $tokens.Count) { return $tokens[$idx + 1] }
-      return ""
+      if (($idx + 1) -ge $tokens.Count) { return "" }
+      $foundDir = $tokens[$idx + 1]
+      $matchCount++
+      $idx++
     } elseif ($tok.StartsWith("--pgdata=")) {
-      return $tok.Substring("--pgdata=".Length)
+      $foundDir = $tok.Substring("--pgdata=".Length)
+      $matchCount++
     }
+    if ($matchCount -gt 1) { return "" }
   }
-  return ""
+  if ($matchCount -ne 1) { return "" }
+  return $foundDir
 }
 
 function Get-WorktreeLockPath([string]$rootDir) {
