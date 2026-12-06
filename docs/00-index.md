@@ -9,8 +9,8 @@
 
 | 文档 | 内容 | 状态 |
 |---|---|---|
-| [AGENTS.md](../AGENTS.md) | 仓库唯一顶层工程宪法（V2 边界、混合工作流、算力与权限红线） | `Active Constitution` |
-| [governance/harness-playbook.md](governance/harness-playbook.md) | Task Contract、Task Ledger、Review 模板与过渡启用条件 | `Active` |
+| [AGENTS.md](../AGENTS.md) | 仓库唯一顶层工程宪法（V2 边界、混合工作流、审查收敛、算力预留、环境发布与权限红线） | `Active Constitution` |
+| [governance/harness-playbook.md](governance/harness-playbook.md) | Task Contract、Task Ledger、Review 模板、本地 PG17 策略、发布实操与 DSH 实验登记 | `Active` |
 | [governance/lessons.md](governance/lessons.md) | 已验证工程教训与跨项目复用候选清单 | `Active Living` |
 | `.agents/skills/rmf-*/SKILL.md` | 5 个跨 Provider 可自动发现的项目级工程 Skills（`planner`/`worker`/`reviewer`/`integrator`/`knowledge`） | `Active` |
 

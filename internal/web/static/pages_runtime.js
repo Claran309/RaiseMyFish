@@ -397,7 +397,7 @@
       '<div id="cont-body" style="margin-top:10px"></div>' +
       "</div>" +
       '<div class="filter-bar">' +
-      '<div class="field"><label for="msg-thread">场景 Thread ID</label><input id="msg-thread" class="input mono" value="' + UI.esc(qsp.get("thread_id") || "") + '" placeholder="如 live:1992099976"></div>' +
+      '<div class="field"><label for="msg-thread">场景 Thread ID</label><input id="msg-thread" class="input mono" value="' + UI.esc(qsp.get("thread_id") || "") + '" placeholder="如 live:100001"></div>' +
       '<div class="field"><label for="msg-ch">通道</label><select id="msg-ch" class="select"><option value="">全部通道</option><option value="live">B站直播</option><option value="comment">B站评论</option><option value="dm">B站私信</option><option value="qq">QQ</option></select></div>' +
       '<div class="field"><label for="msg-scope">可见范围</label><select id="msg-scope" class="select"><option value="">全部范围</option><option value="public">公开 public</option><option value="room">房间 room</option><option value="user_private">私密 user_private</option></select></div>' +
       '<div class="field"><label for="msg-actor">观众 UID</label><input id="msg-actor" class="input mono" value="' + UI.esc(qsp.get("actor_id") || "") + '" placeholder="精确 UID"></div>' +

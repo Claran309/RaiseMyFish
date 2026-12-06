@@ -1,7 +1,7 @@
 # RaiseMyFish · 多 Agent 工程运行手册（Harness Playbook）
 
 > **状态**：`Active` · 与 [AGENTS.md](../../AGENTS.md) 及 `.agents/skills/*` 配套使用。
-> 本手册承接具体模板、台账格式与过渡启用条件；强制规则与模型调度边界以 `AGENTS.md` 与 `rmf-planner`/`rmf-reviewer` Skills 为准。
+> 本手册承接具体模板、台账格式、环境发布细则、个人算力预留实操与治理阶段状态；强制红线以 `AGENTS.md` 与对应 Skills 为准。
 
 ---
 
@@ -11,14 +11,16 @@
 ### Task Contract · <TASK_ID>
 - 基线分支与完整 SHA：<integration-branch> @ <40-char-sha>
 - 前置依赖：<前置 Task ID 或无>
-- 任务分支、Worktree 与独立运行资源：<branch-name> / <worktree-slug> / GOTMPDIR=<path> / 端口=<port> / 隔离PG库=<db_name_test>
-- 目标、背景与验收标准：<清晰可验证目标 + Exit Criteria>
+- 任务分支、Worktree 与独立运行资源：<branch-name> / <worktree-slug> / GOTMPDIR=<path> / 端口范围=56000..58999 / 隔离PG库=<db_name_test>
+- 目标、背景与验收标准：<清晰可验证目标 + Exit Criteria / DoD>
 - 非目标边界：<明确禁止触碰的范围>
 - 文件所有权（仅允许修改）：<路径列表>
 - 风险等级：R0 / R1 / R2 / R3
-- 选定执行配置：<provider/model> · <thinking> · <mode>（附选择理由）
+- Review Focus（动态审查焦点，供执行自查与审查优先核对，不限制缺陷发现范围）：
+  - <结合任务性质列出 2–5 条核心检查方向，如事务/幂等/并发、查询层隔离、门禁有效性、需求与回归覆盖>
+- 选定执行配置：<provider/model> · <thinking> · <mode>（附选择理由与派单前额度余量核查结果）
 - 先红后绿要求：是（Bug 修复）/ 否
-- 必须执行的验证命令：<具体命令，含是否需要隔离 PG17>
+- 必须执行的验证命令：<具体命令，如 scripts/harness/verify.ps1 或 -WithPG -PgBackend local>
 - 停止条件与失败处理：完成本地 Commit、隐私自检与自证汇报即停；同根因失败超 2 次标 blocked 上报
 ```
 
@@ -35,59 +37,110 @@
 | `Owner Files` | 独占修改路径或预分配的 SQL 迁移序号（如 `0011`） |
 | `Dependencies` | 前置任务 ID |
 | `Risk` | `R0` / `R1` / `R2` / `R3` |
+| `Review Focus` | 本任务动态审查焦点摘要 |
 | `Execution Config` | 选定模型、推理等级、选择理由及交付后实际表现评估 |
 | `Status` | `queued` / `active` / `in_review` / `changes_requested` / `integrated` / `blocked` / `archived` |
 | `Reviewer` | `Planner`（R0/部分 R1）或 `Independent Reviewer (<provider/model/thinking>)`（R1/R2/R3） |
-| `Reviewed Commit` | 签发 `APPROVE` 绑定的 **40 位完整 Commit SHA**（rebase 后须复审更新） |
+| `Reviewed Commit` | 签发 `APPROVE` 绑定的 **40 位完整 Commit SHA**（前向同步后须复审更新） |
 | `Integration Commit` | 合入本地集成分支后的 **40 位完整 Commit SHA** + 合并后回归结果 |
-| `Evidence` | 实测命令摘要（含 pass/fail/skip 计数与未验证边界） |
+| `Evidence` | 实测命令摘要（区分本地 PASS / SKIP-TOOL / 夹具 SKIP / 未验证边界） |
 
 ---
 
-## 三、Review Report（独立审查输出格式）
+## 三、Review Report（独立审查输出格式与收敛口径）
 
 ```markdown
 ## Review Header
 - 任务：<TASK_ID>
 - 分支：<branch>
-- 被审 Commit：<40-char-sha>
-- 基线 Commit：<40-char-base-sha>
+- 原始派单基线：<40-char-origin-base-sha>
+- 本轮复审基线（如有前向同步）：<40-char-review-base-sha>
+- 被审 Commit：<40-char-sha>（增量复审须附上一轮 SHA）
 - 风险级别：R0 / R1 / R2 / R3
+- Review Focus：<本轮优先核查方向摘要>
 - 结论：APPROVE / REQUEST_CHANGES / BLOCKED
 
-## Findings（按 P0 → P1 → P2）
-1. **[P0/P1/P2] 简要标题。** `path:line` — 缺陷机理、触发条件与最小修复建议。（无缺陷则写「未发现阻塞性缺陷」）
+## Findings（阻塞项：P0 → P1 及影响当前验收标准的缺陷）
+1. **[P0/P1] 简要标题。** `path:line`
+   - 违反要求：<对应需求、契约或正确性要求>
+   - 缺陷机制与触发场景：<具体机制与可达路径>
+   - 实际影响：<后果与严重程度依据>
+   - 证据：<源码分析 / 测试 / 复现或静态分析证据>
+   - 为何必须本任务处理与最小修复建议：<闭环理由与最小改动>
+（无阻塞缺陷则写「未发现阻塞性缺陷」）
+
+## Non-blocking Notes / Backlog Candidates（非阻塞改进与超范围历史债）
+- 仅记录不阻塞本轮交付的优化建议或既有历史技术债，供登记 Backlog，不强制本轮完成。
 
 ## Verification Audit
-- 核对 HEAD SHA、工作区洁净度、文件所有权、测试有效性、隐藏 skip、增量隐私门禁与文档/Web 同步
+- 核对 HEAD SHA、工作区洁净度、文件所有权、测试有效性（区分 PASS / SKIP-TOOL / 夹具 SKIP）、隐私门禁与文档/Web 同步
 
 ## Residual Risks
 - 尚未验证的环境、外部平台或遗留基线边界
 ```
 
+### 审查焦点与收敛补充细则（模型无关）
+
+- **按任务动态给出 Review Focus**（优先方向，而非排他范围）：
+  - **数据库任务**：事务边界、幂等、并发锁、迁移单调性、状态一致性；
+  - **隐私任务**：查询层隔离、权限绕过、缓存/日志/回退读泄漏；
+  - **Harness / CI 任务**：门禁有效性、环境隔离、资源所有权、失败与部分启动恢复；
+  - **常规开发任务**：需求符合性、行为正确性、异常处理、回归测试覆盖。
+- **增量复审**：首轮覆盖完整范围与相关影响面；后续复审优先聚焦原 Findings 关闭情况、修复 Diff 是否引入回归、受影响依赖及既定验收标准；仅当发生重大设计调整、审查基线失效、影响范围明显扩大或暴露新系统性风险时，重新开展更广泛审查。
+- **收敛判定**：不设机械轮数或 Findings 数量上限；连续多轮未收敛时，由 Planner 判定主因属「实际缺陷复杂 / Worker 修复引入回归 / 任务契约不清晰 / 验收范围无依据扩张」并采取对应措施；达到全部**合并前验收条件**且无阻塞项即及时签发 `APPROVE`（不以理论上的绝对完美作为交付门槛），随后由 Integrator 完成合入与合并后回归并登记完整任务级 DoD。
+
 ---
 
-## 四、Bootstrap Waiver、规则切换与过渡启用条件
+## 四、治理机制落地状态与遗留衔接表
 
-为防止不同 Worktree 同时遵守互相冲突的规则，同时避免在治理工具尚未全部就绪前出现「规则悬空」：
-
-1. **宪法优先集成**：`R1-1`（新版 `AGENTS.md` + `.agents/skills/*` + 本手册）在本地治理集成分支 `rehab/harness-v1` 中最先完成审查并集成。
-2. **Waiver 收口**：`R1-1` 合入 `rehab/harness-v1` 后，过渡期旧规范豁免在集成分支内立即失效，后续所有治理 Worktree 一律从已含 `R1-1` 的 `rehab/harness-v1` 派生；若存在在途旧分支，须先同步最新集成分支再继续交付。涉及 `master` 的远程推送与合并仍须等待里程碑 PR 经远程 CI 与主人授权。
-3. **治理阶段依赖启用表（过渡期明确回退入口）**：
-
-| 正式机制 / 文件 | 落地任务 | 落地前过渡替代入口 |
+| 正式机制 / 文件 | 归属任务 | 当前状态与现行入口 |
 |---|---|---|
-| `docs/00-index.md` 纳入治理文档 | `R1-2` | 本阶段 `docs/governance/*` 已记录待接入清单，由 `R1-2` 独占更新 `docs/00-index.md`（不在 `R1-1` 越界改动） |
-| `docs/status.md` 与 `plans/roadmap.md` | `R1-2` / `R3-1` | 落地前以 `plans/companion-experience-refactor.md`、`plans/engineering-foundation-backlog.md` 与当前治理 DAG 对账 |
-| `scripts/harness/{worktree-init,verify,worktree-cleanup}.ps1` 与 `paseo.json` | `R2-2` | 落地前显式运行 `gofmt`/`go vet`/`go test` 与 UTF-8 过渡隐私自检（**禁用旧 `scripts/privacy-audit.ps1`**：提交前扫 `git -c core.quotepath=false diff --cached`，审查/集成扫 `<review_base_sha>..<head_full_sha>` 并计算被忽略已跟踪路径的**集合差集** `待审版本命中路径集合 − 基线命中路径集合`，外层脚本显式将敏感命中 > 0、差集非空或执行异常转为**非零退出码**且仅输出路径与计数）；并手工核验临时目录清理 |
-| `.gitattributes` 统一 `.ps1` 为 LF | `R1-3` | 落地前当前基线 `.ps1` 检出为 CRLF |
-| `.github/workflows/ci.yml` 增加 `pull_request` 触发 | `R2-3` | 作为里程碑 PR 交付的硬前置条件，未完成 `R2-3` 前不得发起最终里程碑 PR |
-| `EF-09` 内部离线原因仅主人可见代码实现 | Stage 4 Track A | 已确立为不可违背的隐私目标政策；修复前严禁新增或扩展普通私聊读取内部原因的路径 |
+| `AGENTS.md`、`.agents/skills/*`、本手册 | `R1-1` + `R2-4` | `R1-1` 已合入 `rehab/harness-v1`；`R2-4` 收口增量待独立审查与集成 |
+| `docs/00-index.md` 与 `docs/status.md` | `R1-2` + `R2-4` | `R1-2` 已合入（63 份治理文档 0 断链）；`R2-4` 收口增量待独立审查与集成 |
+| `.gitattributes` 统一 LF 与 32 份忽略文件停跟踪 | `R1-3` | **已落地**（`git ls-files -ci --exclude-standard` = `0`） |
+| `internal/account` / `internal/metrics` 清理与 `EF-04`/`EF-05`/`gofmt` | `R1-4` / `R2-1` / `R2-1b` / `R2-1c` | **已落地**（本地全量单测 + 4 库 PG17 集成全绿） |
+| `scripts/harness/{worktree-init,verify,worktree-cleanup}.ps1` 与 `paseo.json` | `R2-2` | **已落地**（旧 `scripts/privacy-audit.ps1` 与 `scripts/arch-check.sh` 已退役） |
+| `.github/workflows/ci.yml` 增加 `pull_request` 触发与四库 PG17 | `R2-3` | **已落地**（待里程碑 PR 推送后触发首轮远端 CI 验收） |
+| `plans/roadmap.md` | Stage 3 | **待建**（启动正式 Global Planner 后整合产出） |
+| `EF-09` 内部离线原因仅主人可见代码实现 | Stage 4 Track A | **待实施**（目标政策已生效；修复前严禁新增普通私聊读取内部原因的路径） |
 
 ---
 
-## 五、Worktree 隔离与资源规范
+## 五、Worktree 隔离与本地数据库验证策略
 
-- **`GOTMPDIR` 隔离**：指向 `<worktree>/.worktree-tmp/go`，消除 Windows 下并发 Go 编译/测试锁冲突。
-- **隔离 PG17 测试后端**：优先采用本机原生 PG17 独立临时集群或独立 Docker PG17 容器，分配隔离端口与含 `_test` 后缀库名（如 `rmf_wt_<slug>_test`），严格满足基线迁移库名护栏，绝不触碰主工作区生产/LIVE 数据库。
-- **失败与换代**：同一根因自动重试上限 **2 次**；不静默跳过测试；规划者换代前更新状态页与 Task Ledger（完整 SHA、活跃 Worktree、算力消耗与待裁决项）。
+- **临时目录与锁隔离**：`scripts/harness/worktree-init.ps1` 将 `GOTMPDIR`、`GOCACHE` 指向 `<worktree>/.worktree-tmp/{go,gocache}`，`verify.ps1` 同步隔离 `TMP`/`TEMP` 并在 `finally` 还原；Worktree 串行锁外置于 `$(git rev-parse --git-dir)/rmf-harness.lock`，完整覆盖初始化、验证与清理。
+- **本地优先原生 PG17 + `pgvector`**：因本机 Docker 依赖 WSL2 与 Docker Desktop 启动成本较高，本地开发及集成测试**优先使用原生 PostgreSQL 17 + `pgvector` 独立临时集群**（端口范围 `56000..58999`，按运行分配独立目录与 4 个 `_test` 库，避开生产 `55432`）。本地首选命令为 `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/harness/verify.ps1 -WithPG -PgBackend local`（因默认 `-PgBackend auto` 在 Docker daemon 可用时会先选 Docker，显式指定 `-PgBackend local` 可确保始终走原生 PG17）。
+- **Docker 作为可选后端**：保留现有 Docker 支持与 CI 所需配置（`pgvector/pgvector:pg17`），但 Docker 不是产品运行或本地开发的强制依赖；当前如实标注 Docker 后端尚未完成实际启停与回收验证，不得宣称已验证。
+- **不可削弱的安全护栏**：原生 PG 启动前核验端口响应的 `data_directory`/`port`/`postmaster.pid`，停库前强制钉住 `SafeHandle` 并核验运行记录、`ExecutablePath`、`StartTime`/CIM `CreationDate` 与命令行唯一 `-D` 精确路径；身份不明或停库失败一律保留状态并返回非零。
+
+---
+
+## 六、生产环境、开发环境与里程碑发布实操守则
+
+对应 `AGENTS.md` 第五节 10 条正式原则，所有开发、集成与发版任务必须遵循：
+
+1. **环境与数据隔离**：Production 拥有唯一权威生产库；Development / Worktree Test 仅使用独立测试库与合成数据/确定性夹具，不要求迁移或持续同步生产库；开发环境模拟记忆、关系与运行状态**绝不反向合入生产库**。
+2. **记忆边界**：当前稳定版维持现有库与记忆现状，不做主动历史记忆治理；历史记忆污染、语义筛选、归并与重建留待新版认知架构阶段系统处理，**不得仅凭长度、访问频率等元数据淘汰真实记忆**。
+3. **里程碑发布与迁移解耦**：日常开发不要求立即发版；无库表结构变更的更新不机械做全量迁移；涉及结构或数据语义变更时，须先在受控的生产数据副本上完成迁移演练、完整性校验与回滚评估。
+4. **切流与目录隔离**：稳定运行目录与代码仓库、Paseo Worktree、测试目录严格分离；正式切换时确保单实例拥有真实平台外发与生产库写入权限，保护切换期新增真实经历。
+
+---
+
+## 七、个人算力预留与候选资源分层（含 DSH 后续接入计划）
+
+### 7.1 个人算力预留实操（轻量规范，不建复杂预算系统）
+
+- Codex 与 Gemini 额度独立核算，绝不跨 Provider 等价换算百分比。
+- 各自默认预留完整周额度的 **15%**，**10%** 为不可越过的最低保护红线；未经主人授权不得主动消耗保留额度。
+- 每次派单前估算当前在途任务、后续独立审查、集成回归与合理返工成本，并兼顾短周期限流窗口；若预计触及保留区，则收缩并行度、切换余量充裕的常规资源、延期或请示主人授权；若无法获取可靠额度数据，则显式说明并采取保守派单策略。
+
+### 7.2 候选资源分层与 DSH 独立实验登记（未启用，不改当前白名单）
+
+| 层级 | 候选资源 | 定位与适用场景 | 当前状态 |
+|---|---|---|---|
+| L1 | **确定性脚本** | 无需模型判断的校验、打包、构建、清洗与测试门禁 | **现役**（`scripts/harness/*`） |
+| L2 | **DSH（DeepSeek Harness）** | 低判断难度、高执行工作量、易客观验证的机械/批处理任务 | **规划中独立实验（未入常规白名单）** |
+| L3 | **GPT-6.2 Sol / Gemini 4 Neon** | 常规实现、复杂判断、架构设计与独立审查（按需 Medium/High） | **现役常规模型池** |
+| L4 | **非常规模型 / 最高推理档位** | 高风险难解问题的受控升级 | **人工逐次授权** |
+
+- **DSH 后续接入实验计划**：本轮治理交付完成后，计划优先开展独立的 **DeepSeek Harness 接入 Paseo** 验证实验，重点评估 Provider 兼容性、原生插件、Skills 加载、权限隔离、Task Contract 遵循度、交付质量及综合返工成本。实验通过后再尝试由 DSH 主导稳定版打包；若接入遇到实际阻塞，则回退至独立 DSH 打包方案。**实验通过并获主人批准前，不修改当前 Sol / Neon 常规模型白名单，不提前安装插件或启动实验。**
