@@ -1,0 +1,18 @@
+{
+  "worktree": {
+    "setup": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/harness/worktree-init.ps1",
+    "teardown": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/harness/worktree-cleanup.ps1",
+    "teardownTimeoutMs": 120000
+  },
+  "scripts": {
+    "verify": {
+      "command": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/harness/verify.ps1"
+    },
+    "verify-pg": {
+      "command": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/harness/verify.ps1 -WithPG"
+    },
+    "cleanup": {
+      "command": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/harness/worktree-cleanup.ps1"
+    }
+  }
+}
