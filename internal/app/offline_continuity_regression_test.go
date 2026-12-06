@@ -936,11 +936,11 @@ func findRepoPersonaDir(t *testing.T) string {
 	}
 	dir := t.TempDir()
 	files := map[string]string{
-		"meta.yaml":  "name: 测试鱼\nversion: v-test\nchannels: [live, comment, dm, qq]\n",
+		"meta.yaml":  "name: 测试鱼\nversion: v-test\nchannels: [live, comment, dm, qq_private, qq_group]\n",
 		"soul.md":    "一条用于隔离集成测试的合成肥鱼。\n",
 		"rules.md":   "不编造未验证事实；尊重隐私边界。\n",
 		"samples.md": "收到啦，先记下来。\n",
-		"context.md": "## live\n简短自然。\n## comment\n礼貌回应。\n## dm\n一对一耐心。\n## qq\n自然聊天。\n",
+		"context.md": "## live\n简短自然。\n## comment\n礼貌回应。\n## dm\n一对一耐心。\n## qq_private\n自然私聊。\n## qq_group\n自然群聊。\n",
 	}
 	for name, body := range files {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
