@@ -153,8 +153,17 @@ function Verify-NativePgOwnership([string]$safePgData, [object]$runRecord, [stri
     return [PSCustomObject]@{ State = "unverified"; Reason = "run record pgDataDir mismatch ($recDataDir != $safePgData)" }
   }
 
-  $wmi = Get-CimInstance Win32_Process -Filter ("ProcessId = " + $pidNum) -ErrorAction SilentlyContinue
+  $wmi = $null
+  try {
+    $wmi = Get-CimInstance Win32_Process -Filter ("ProcessId = " + $pidNum) -ErrorAction Stop
+  } catch {
+    return [PSCustomObject]@{ State = "unverified"; Reason = ("CIM query failed for PID {0}: {1}" -f $pidNum, $_.Exception.Message) }
+  }
   if (-not $wmi) {
+    $stillAlive = Get-Process -Id $pidNum -ErrorAction SilentlyContinue
+    if ($stillAlive) {
+      return [PSCustomObject]@{ State = "unverified"; Reason = ("PID {0} is alive but CIM returned no process row" -f $pidNum) }
+    }
     return [PSCustomObject]@{ State = "not_running"; Reason = "process $pidNum exited during verification" }
   }
   $recExe = Normalize-CanonicalPath ([string]$runRecord.exePath)
@@ -268,6 +277,18 @@ try {
           }
           if ($stopCode -ne 0) {
             $errors.Add("Failed to stop owned native PG PID $($own.Pid) at $safePgData (exit=$stopCode)")
+            continue
+          }
+          $exited = $false
+          for ($w = 0; $w -lt 20; $w++) {
+            if (-not (Get-Process -Id $own.Pid -ErrorAction SilentlyContinue)) {
+              $exited = $true
+              break
+            }
+            Start-Sleep -Milliseconds 250
+          }
+          if (-not $exited) {
+            $errors.Add("Owned native PG PID $($own.Pid) at $safePgData still alive after stop; keeping state.")
             continue
           }
         }

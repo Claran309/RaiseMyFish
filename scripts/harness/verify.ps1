@@ -164,7 +164,7 @@ function Split-NullUtf8([byte[]]$bytes) {
   if ($start -lt $bytes.Length) {
     $list.Add([Text.Encoding]::UTF8.GetString($bytes, $start, $bytes.Length - $start))
   }
-  return $list
+  return ,$list
 }
 
 # Evaluate ignored tracked paths strictly using the target snapshot's OWN .gitignore files (never mixed with working tree rules)
@@ -214,7 +214,7 @@ function Get-IgnoredPathsForSnapshot([string]$SnapshotKind, [string]$RefName, [s
         $null = $set.Add($hit)
       }
     }
-    return $set
+    return [PSCustomObject]@{ Set = $set }
   } finally {
     if (Test-Path -LiteralPath $evalDir) {
       Remove-Item -LiteralPath $evalDir -Recurse -Force -ErrorAction SilentlyContinue
@@ -239,7 +239,7 @@ function Find-LocalPgBin {
 function Verify-NativePgOwnership([string]$safePgData, [int]$expectedPid, [int64]$expectedStartTicks, [string]$expectedExePath) {
   $pidFile = Join-Path $safePgData "postmaster.pid"
   if (-not (Test-Path -LiteralPath $pidFile)) {
-    return [PSCustomObject]@{ State = "not_running"; Reason = "no postmaster.pid" }
+    return [PSCustomObject]@{ State = "no_pidfile"; Reason = "no postmaster.pid" }
   }
   $lines = @(Get-Content -LiteralPath $pidFile -ErrorAction Stop)
   if ($lines.Count -lt 2) {
@@ -260,8 +260,17 @@ function Verify-NativePgOwnership([string]$safePgData, [int]$expectedPid, [int64
   if ($expectedPid -le 0 -or $pidNum -ne $expectedPid) {
     return [PSCustomObject]@{ State = "unverified"; Reason = "PID mismatch ($pidNum != $expectedPid)" }
   }
-  $wmi = Get-CimInstance Win32_Process -Filter ("ProcessId = " + $pidNum) -ErrorAction SilentlyContinue
+  $wmi = $null
+  try {
+    $wmi = Get-CimInstance Win32_Process -Filter ("ProcessId = " + $pidNum) -ErrorAction Stop
+  } catch {
+    return [PSCustomObject]@{ State = "unverified"; Reason = ("CIM query failed for PID {0}: {1}" -f $pidNum, $_.Exception.Message) }
+  }
   if (-not $wmi) {
+    $stillAlive = Get-Process -Id $pidNum -ErrorAction SilentlyContinue
+    if ($stillAlive) {
+      return [PSCustomObject]@{ State = "unverified"; Reason = ("PID {0} is alive but CIM returned no process row" -f $pidNum) }
+    }
     return [PSCustomObject]@{ State = "not_running"; Reason = "process exited" }
   }
   $actualExe = Normalize-CanonicalPath ([string]$wmi.ExecutablePath)
@@ -432,12 +441,12 @@ try {
   # 5. Lossless UTF-8 Privacy & Index Hygiene Gate (snapshot-aligned rules for HEAD, index, and BaseRef)
   Step-Log ("5/8 UTF-8 privacy & index hygiene gate (mode={0})..." -f $ScanMode)
   if ($ScanMode -eq "head") {
-    $targetIgSet = Get-IgnoredPathsForSnapshot "ref" "HEAD" $tmpRoot
+    $targetIgSet = (Get-IgnoredPathsForSnapshot "ref" "HEAD" $tmpRoot).Set
   } elseif ($ScanMode -eq "index") {
-    $targetIgSet = Get-IgnoredPathsForSnapshot "index" "" $tmpRoot
+    $targetIgSet = (Get-IgnoredPathsForSnapshot "index" "" $tmpRoot).Set
   } else {
     # auto mode: check index paths against index's own .gitignore AND current working tree .gitignore (union)
-    $targetIgSet = Get-IgnoredPathsForSnapshot "index" "" $tmpRoot
+    $targetIgSet = (Get-IgnoredPathsForSnapshot "index" "" $tmpRoot).Set
     $wtIgRes = Invoke-GitRaw @("-c", "core.quotepath=false", "-c", "core.excludesFile=", "ls-files", "-z", "-ci", "--exclude-standard")
     if ($wtIgRes.ExitCode -ne 0) {
       Fail-Gate ("git ls-files -z -ci failed (exit={0}): {1}" -f $wtIgRes.ExitCode, $wtIgRes.Stderr)
@@ -450,7 +459,7 @@ try {
     if ($verifyBase.ExitCode -ne 0) {
       Fail-Gate ("Invalid -BaseRef commit: {0}" -f $BaseRef)
     }
-    $baseIgSet = Get-IgnoredPathsForSnapshot "ref" $BaseRef $tmpRoot
+    $baseIgSet = (Get-IgnoredPathsForSnapshot "ref" $BaseRef $tmpRoot).Set
     $addedIg = [Collections.Generic.List[string]]::new()
     foreach ($p in $targetIgSet) {
       if (-not $baseIgSet.Contains($p)) { $addedIg.Add($p) }
@@ -895,10 +904,13 @@ try {
         if ($own.State -eq "unverified") {
           $stoppedOK = $false
           $cleanupErrors.Add("Refusing to stop unverified native PG at $safePgDataDir : $($own.Reason)")
-        } elseif ($own.State -eq "not_running" -and $localPgProc -and -not $localPgProc.HasExited) {
+        } elseif ($own.State -eq "no_pidfile" -and $localPgProc -and -not $localPgProc.HasExited) {
           try {
             $localPgProc.Kill()
-            $null = $localPgProc.WaitForExit(5000)
+            if (-not $localPgProc.WaitForExit(5000)) {
+              $stoppedOK = $false
+              $cleanupErrors.Add("Pre-pidfile native PG handle did not exit within 5s after Kill()")
+            }
           } catch {
             $stoppedOK = $false
             $cleanupErrors.Add("Failed terminating pre-pidfile native PG handle: $($_.Exception.Message)")
@@ -926,10 +938,13 @@ try {
             }
           }
         }
-        if ($stoppedOK) {
-          if ($localPgProc -and -not $localPgProc.HasExited) {
-            $null = $localPgProc.WaitForExit(5000)
+        if ($stoppedOK -and $localPgProc -and -not $localPgProc.HasExited) {
+          if (-not $localPgProc.WaitForExit(5000)) {
+            $stoppedOK = $false
+            $cleanupErrors.Add("Native PG process PID $localPgPid did not exit within 5s; preserving state and data dir.")
           }
+        }
+        if ($stoppedOK) {
           try {
             if (Test-Path -LiteralPath $safeRunPgRoot) {
               Remove-Item -LiteralPath $safeRunPgRoot -Recurse -Force
