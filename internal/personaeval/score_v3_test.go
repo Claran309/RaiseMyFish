@@ -70,6 +70,7 @@ func TestV3IdentityAndListFollowActualIntent(t *testing.T) {
 }
 
 func TestV2SnapshotStillExactAfterV3(t *testing.T) {
+	requireLocalFixture(t, "../../plans/reports/persona-eval/20261031T121041Z-bcd11c0e/rules.json")
 	s, err := NewScorerVersion("persona-lexical-v2")
 	if err != nil {
 		t.Fatal(err)

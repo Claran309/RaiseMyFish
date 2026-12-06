@@ -245,7 +245,7 @@ func TestChannelModeDMOffAllowsLiveReplyAndStopsCollector(t *testing.T) {
 	}
 	if _, err := a.Ingest(ctx, event.Event{
 		ID: "live-on-1", DedupeKey: "live-on-1", Source: "bilibili-live",
-		Channel: event.ChannelLive, ThreadID: "live:1992099976",
+		Channel: event.ChannelLive, ThreadID: "live:100001",
 		ActorID: "3001", ActorName: "观众甲", AddresseeID: "1000",
 		Kind: event.KindMessage, Text: "@肥鱼 今天精神怎么样？",
 		Scope: event.ScopeRoom, OccurredAt: tNow, ReceivedAt: tNow,
@@ -255,7 +255,7 @@ func TestChannelModeDMOffAllowsLiveReplyAndStopsCollector(t *testing.T) {
 	if err := a.Room.Wait(ctx, "dm:1000:2001"); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.Room.Wait(ctx, "live:1992099976"); err != nil {
+	if err := a.Room.Wait(ctx, "live:100001"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := a.Tick(ctx); err != nil {
@@ -639,7 +639,7 @@ func TestChannelModePersistsAcrossRestartAndNoBackfillOnReenable(t *testing.T) {
 	}
 	if _, err := a2.Ingest(ctx, event.Event{
 		ID: "live-during-pause", DedupeKey: "live-during-pause", Source: "bilibili-live",
-		Channel: event.ChannelLive, ThreadID: "live:1992099976",
+		Channel: event.ChannelLive, ThreadID: "live:100001",
 		ActorID: "3002", ActorName: "暂停观众", AddresseeID: "1000",
 		Kind: event.KindMessage, Text: "@肥鱼 暂停时发弹幕？",
 		Scope: event.ScopeRoom, OccurredAt: tPause, ReceivedAt: tPause,
@@ -649,7 +649,7 @@ func TestChannelModePersistsAcrossRestartAndNoBackfillOnReenable(t *testing.T) {
 	if err := a2.Room.Wait(ctx, "dm:1000:2022"); err != nil {
 		t.Fatal(err)
 	}
-	if err := a2.Room.Wait(ctx, "live:1992099976"); err != nil {
+	if err := a2.Room.Wait(ctx, "live:100001"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := a2.Tick(ctx); err != nil {
@@ -679,7 +679,7 @@ func TestChannelModeRoomOnlyForbidsDMAndUnconfiguredShowsReason(t *testing.T) {
 	cfg.Identity = configv2.Identity{SelfID: "1000", SelfName: "肥鱼"}
 	cfg.Attention.LiveDirectOnly = true
 	cfg.Channels.Live.Enabled = true
-	cfg.Channels.Live.RoomID = "1992099976"
+	cfg.Channels.Live.RoomID = "100001"
 	cfg.Channels.DM.Enabled = false
 	cfg.Channels.Comment.Enabled = false
 
@@ -907,7 +907,7 @@ func buildConcurrencyTestApp(
 	cfg := configv2.Default()
 	cfg.Identity = configv2.Identity{SelfID: "1000", SelfName: "肥鱼"}
 	cfg.Channels.Live.Enabled = true
-	cfg.Channels.Live.RoomID = "1992099976"
+	cfg.Channels.Live.RoomID = "100001"
 	cfg.Channels.DM.Enabled = true
 	cfg.Channels.DM.SelfID = "1000"
 	cfg.Action.DryRun = false

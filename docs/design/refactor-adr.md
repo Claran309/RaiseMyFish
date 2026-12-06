@@ -4,6 +4,8 @@
 > 日期：2026-11-25  
 > 范围：`D:\CodeStudy\RaiseMyFish` 全量认知层重构  
 > 真源：`docs/design/goal-refactor.md` 优先于本文件
+>
+> **编者注（2026-12-07）**：保留原 ADR 标题、范围与正文不改写。过程提示词 `docs/design/goal-refactor.md` 已于仓库治理阶段退场（留存于 Git 历史），当前验收场景与现行证据入口请参见 [docs/testing.md](../testing.md)、[docs/evidence/v2-refactor/refactor-log.md](../evidence/v2-refactor/refactor-log.md) 与 [docs/status.md](../status.md)。
 
 ## 1. 背景
 

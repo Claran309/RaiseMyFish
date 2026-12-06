@@ -1,210 +1,179 @@
-# AGENTS.md · RaiseMyFish 项目开发规则
+# AGENTS.md · RaiseMyFish 工程宪法（v2+）
 
-> 本文件适用于整个 RaiseMyFish 仓库，由 Codex、Antigravity（AGY）、Claude Code 等开发 Agent 共用。
-> 当前任务和工作状态见根目录的 `HANDOFF.md`。
+> 本文件是 `RaiseMyFish` 仓库唯一顶层工程规范，适用于 Codex、Antigravity 等所有接入 Paseo 的开发、审查与规划 Agent。
+> 详细运行模板见 `docs/governance/harness-playbook.md`；实时项目状态见 `docs/status.md`；文档索引见 `docs/00-index.md`。
 
 ---
 
-## 一、项目概况
+## 一、项目定位与当前真实架构
 
-一条 AI 肥鱼的多通道陪伴系统，事件驱动：
+**一条 AI 肥鱼的多通道单主体陪伴系统**（B站直播弹幕、B站评论、B站私信、QQ）：同一主体共享场景、自我状态、长期记忆与动作账本，不是四个各自为政的机器人。
 
+当前运行主链（V2 认知核心）：
+
+```text
+Channel Adapter → event_log (幂等+全局seq) → Room/Thread Actor (单写者更新Scene)
+  → Attention (产出0..N ReplyOpportunity) → WorkerPool (同用户串行/跨用户并行)
+  → ContextCompiler (唯一 ContextSnapshot) → Fast 单步 / ReAct ToolLoop
+  → ActionProposal → Policy / Approval → ActionLedger → Sender → Verified Receipt
+  → 场景动作事件 / Memory / Self Narrative
 ```
-采集(Collector) → 事件总线(Event Bus) → 调度(Scheduler) → 记忆/大脑(Memory/Brain) → 发送(Sender)
-```
 
-目标：无人值守下持续在 B站直播弹幕、B站评论、B站私信、QQ 上互动，
-**是同一条鱼**（共享人格与记忆），而不是四个机器人。
+### 目录结构（V2 真实布局）
 
-先读：`README.md` → `docs/02-architecture.md` → `contracts/` → 当前 Phase 计划。
-
-## 二、技术栈（锁定）
-
-| 项 | 值 |
-|---|---|
-| 语言 | Go **1.25+** |
-| 模块名 | `RaiseMyFish`（与 ClaranAIM / ClaranCloudDisk 一致，直接项目名） |
-| 数据库 | PostgreSQL 17+（pgvector 备用） |
-| 数据访问 | **GORM 为主**（参数化查询）+ pgx 驱动；幂等/状态机/锁用 `Raw`/`Exec` 手写 SQL |
-| 日志 | zap（跟随既有项目习惯；JSON，落文件 + stderr） |
-| HTTP | 标准库 `net/http`（P5 面板之前不需要 HTTP 框架） |
-| WebSocket | P3 QQ 通道需要时再选型（可参考 lanmei 的 `lxzan/gws`），P0 不锁 |
-| LLM 编排 | **P0 自写 OpenAI 兼容客户端 + Provider 抽象**；换模型只改配置；eino 按需引入（ADR-0016） |
-| 部署 | Docker Compose |
-
-**禁止引入**：Redis、Kafka/RabbitMQ/NATS、Milvus、服务发现、K8s、微服务拆分。
-详见 `docs/14-decisions.md`。
-
-## 三、目录结构
-
-```
+```text
 cmd/
-  fishd/             主服务入口
-  fishctl/           运维 CLI
+  fishd/                主服务入口（只依赖 internal/app）
+  fishctl/              运维/主人 CLI
+  mockllm/              离线/压测假模型服务
 internal/
-  event/             事件模型与总线
-  scheduler/         调度器
-  brain/             大脑接口与实现
-  memory/            记忆系统
-  collector/         采集器（bili-live / bili-comment / bili-dm / qq）
-  sender/            发送器
-  persona/           人格包加载与回归
-  gateway/           QQ 协议端网关（OneBot 11/12）
-  infra/             基础设施统一管理（PG、协议端连接，Setup/Close）
-  model/             数据模型
-  store/             repository 接口
-  database/          GORM 初始化与迁移（repository 实现）
-  config/            配置加载
-pkg/                 可复用包（如 OneBot 客户端）
-docs/                设计文档
-contracts/           接口契约
-plans/               阶段计划
-scripts/             开发脚本（dev.ps1 等）
-deployment/          docker-compose 等交付物
+  core/                 纯领域层：event/scene/attention/context/action/policy/self/memory/persona/channel/reasoner/account/viewer/perception/social/id
+  runtime/              运行时编排：room/worker/jobs/toolruntime/contextproviders
+  adapters/             基础设施与通道适配：postgres(含 schema/0001+ 迁移)/inmem/llm/bilibili/qq/dryrun/embedding/knowledgefile/perception/legacy
+  app/                  依赖装配与进程生命周期
+  operator/             主人控制面、事实检测、工具网关
+  obs/                  指标、用量账本、审计与 zap 日志
+  web/                  最小运维面板与 API（HTML 由 pages.go 生成；static/ 为 JS/CSS 资源）
+  config/               v2 配置加载（DisallowUnknownFields，不兼容旧 key）
+  bili/ collector/ sender/ watch/ knowledge/ embedding/ conversation/ event/ llmmeta/ webtools/  # 外围复用资产
+  personaeval/          离线人格/坏回复/反思/轨迹评测引擎
+  watchdog/ logview/ trace/ gift/ skills/  # 待接入/可选离线运维与外围包
+tools/bili-whale/       Node.js 直播弹幕采集与两阶段发送子进程及离线测试
+contracts/              模块接口契约（改接口前先改契约）
+docs/                   权威文档（00-index / status / 正式设计 / governance / research / evidence）
+plans/                  现役路线、任务台账与缺陷清单
+scripts/harness/        Worktree 隔离初始化、一键验证与资源清理脚本
+.agents/skills/         跨 Provider 可自动发现的项目级工程 Skills
 ```
 
-## 四、约定（沿用主人既有项目风格）
+---
 
-- **语言**：代码注释、文档、commit message 用中文
-- **数据库表名/字段**：英文蛇形（snake_case）
-- **Go 导出符号**：大驼峰
-- **错误处理**：`fmt.Errorf` 带 `%w` 包装，zap 记录，不吞错
-- **SQL 安全**：GORM 参数化查询，绝不拼接用户输入；幂等用 `clause.OnConflict`，状态机用条件更新，`FOR UPDATE SKIP LOCKED` 用 `Raw`/`Exec`
-- **依赖注入**：构造函数注入（`NewXxx`），不用全局变量
-- **基础设施**：统一放 `internal/infra/`，`Setup()/Close()` 生命周期
-- **日志**：zap；不打印完整 prompt、cookie、token
-- **并发**：每个 goroutine 有明确退出路径；共享状态用 channel 或 mutex
-- **超时**：所有外部调用（B站、LLM、协议端）必须设超时
-- **重试**：指数退避 + 上限，重试必须幂等
+## 二、锁定技术栈与不可违背的架构边界
 
-## 五、架构边界（违反即打回）
-
-1. **分层不跨层**：handler/scheduler 不直接写 SQL，走 repository
-2. **依赖接口**：内部模块不 import 具体实现，`cmd/fishd` 统一装配
-3. **内部调用不用 MCP**：MCP 只对外
-4. **不提前抽象**：Phase 0 不实现 Phase 2 的功能
-5. **事件必须幂等**：消费前查重（`contracts/event.md`）
-6. **发送必须「投递→确认→记账」**
-7. **公开/私密隔离在查询层**：不靠 prompt 自觉
-
-## 六、跨 Agent 开发与任务接力
-
-### 任务开始前
-
-1. 阅读根目录的 `AGENTS.md` 和 `HANDOFF.md`（若存在），以及当前任务对应的架构、契约和计划。若本机有 `plans/assignment.md` 或 `plans/coordination.md`，可补查本轮分工。
-2. 用 `git branch --show-current`、`git status`、`git diff` 和 `git diff --cached` 检查当前分支、未跟踪文件、未暂存及已暂存的改动。
-3. 对照代码、差异和可用的测试结果核实上一位 Agent 的进度。优先接续用户当前授权范围内的未完成工作，沿用已经确定的设计。
-
-### 开发过程中
-
-- 同一工作目录同一时间只由一位 Agent 写入。接手前确认上一位已停止写入。如需并行，使用不同的工作目录。
-- 每完成一个实质性阶段就更新根目录的 `HANDOFF.md`，让下一位 Agent 能从最近一个检查点接手。
-- 保留已有未提交的改动。交接时指出接力文件所在的工作目录或工作树，并说明有哪些未提交变更需要接续。
-- 依照当前任务范围工作，遵守已确定的架构决策，避免重复实现或无故推翻现有设计。
-
-### HANDOFF.md 内容要求
-
-记录更新日期、当前分支、任务状态（进行中、待接力或已完成），并包含以下八项。
-
-- 当前任务目标
-- 已完成事项
-- 关键设计决策及原因
-- 主要修改文件
-- 测试执行情况及实际结果
-- 未完成事项
-- 已知问题与风险
-- 下一步具体操作
-
-`HANDOFF.md` 仅保留当前任务的最新状态。新任务开始时更新为新任务的记录。测试项写明实际命令、通过或失败的结果，以及尚未执行的验证。交付达到验收条件后标为「已完成」。
-
-### 安全约束
-
-- 所有开发 Agent 均执行只读 Git 检查。未经用户明确授权，不执行 commit 或 push。
-- 禁止擅自执行会丢失工作或改写历史的 Git 操作，包括 `reset --hard`、`clean` 和强制推送。
-- 未经验证的功能保持待验收。交接记录和日志使用脱敏信息。
-
-### 项目工作方式
-
-- 每次只做一个 Phase 内的任务；跨 Phase 需用户明确授权
-- 开始前读当前 Phase 计划，完成后勾掉任务、写一句结果
-- 实现与文档冲突：以文档为准，或先改文档并说明原因
-- 设计缺口：记在计划文档「待定」区，不自行发明方向
-- 不修改 `docs/14-decisions.md` 既有决策，除非用户明确要求
-
-## 七、测试与验收
-
-功能开发任务完成前必须：
-
-1. 对应单元测试通过（`go test ./...`）
-2. 关键路径集成测试（真实 PG）
-3. 该 Phase 退出标准逐条满足
-4. 更新计划任务状态
-
-**没有测试的功能视为未完成。**
-
-## 八、硬性禁止清单
-
-- ❌ 引入 Redis / MQ / Milvus / 分布式中间件
-- ❌ 内部模块调用写成 MCP / HTTP / gRPC
-- ❌ 靠 prompt 做隐私隔离
-- ❌ 调用方直接写 SQL 绕过 repository
-- ❌ 提前实现后续 Phase
-- ❌ 无测试交付
-- ❌ 凭据写进代码或日志
-- ❌ 强制 PR 流程（单人项目直接 push）
-
-## 九、环境变量
-
-见 `.env.example`。关键项：
-
-| 变量 | 说明 |
+| 项 | 锁定值 |
 |---|---|
-| `FISH_DB_DSN` | PostgreSQL 连接串 |
-| `FISH_LLM_KEY` | LLM API Key |
-| `FISH_BILI_COOKIE` / `_FILE` | B站凭据 |
-| `FISH_QQ_TOKEN` | QQ 协议端 token |
-| `FISH_LOG_LEVEL` | 日志级别 |
+| 语言 | Go（`go.mod` 最低版本 `1.25.0`；当前 CI 与本机工具链固定 `1.27`） |
+| 模块名 | `RaiseMyFish` |
+| 存储 | PostgreSQL 17+（`pgvector` + `pg_trgm`），GORM（pgx）为主，幂等/状态机/锁用 `Raw`/`Exec` 手写 SQL |
+| 日志与 HTTP | `zap`（不打印完整 prompt/cookie/token）；标准库 `net/http` |
+| 部署 | 本地直跑 / 独立便携稳定包 / Docker Compose（单机模块化单体） |
 
-## 十、仓库卫生与 Git 约定（2026-11-23 主人新增）
+### 架构与工程硬边界（违反即打回）
 
-> 目标：仓库只保留**源码、测试、契约、设计文档、构建配置**；不把工作区垃圾、私人记忆、协作过程文件传到远端。
+1. **领域纯净性**：`internal/core/*` 严禁 import `adapters`、GORM、pgx、`net/http` 或平台 SDK（CI 与本地门禁按 `go list std` 白名单校验，仅允许标准库（除 `net/http*`）、`RaiseMyFish/internal/core/*` 与 `go.yaml.in/yaml/v3`）。
+2. **适配器边界**：`internal/adapters/*` 只实现 `core` 端口及运行时存储端口（如 `runtime/jobs.Store`），不写认知决策；`cmd/fishd` 只依赖标准库与 `internal/app`。
+3. **分层不跨层**：调用方不直接写 SQL 绕过 repository；生产禁用 `AutoMigrate`，迁移只用递增编号 SQL 文件，且基线迁移校验数据库名包含 `_refactor` 或 `_test`（作为纵深防御之一，须与进程/数据目录所有权及环境隔离共同生效）。
+4. **隐私在查询层强制**：`public / room / user_private / system` 隔离在 SQL/Repository 层落实，绝不靠 prompt 自觉。
+   - **已裁决隐私政策（`EF-09`）**：内部离线原因默认限定为主人及授权控制面，不允许直接向普通私聊暴露。注：当前基线代码仍存在普通 DM 读取内部原因的既有行为（见 `plans/engineering-foundation-backlog.md#EF-09`），已排入后续地基止血任务修复；修复前严禁新增依赖普通私聊读取内部原因的功能或测试。
+5. **动作幂等与回执真相**：外发必须「提案 → 策略/审批 → 账本 → 投递 → Verified Receipt → 记账」；结果 `unknown` 只做只读核验，绝不盲目重发。
+6. **禁止引入重型中间件与内部协议化**：禁止引入 Redis、Kafka/RabbitMQ/NATS、Milvus、K8s、微服务拆分；内部模块调用绝不写成 MCP/HTTP/gRPC（MCP 仅限对外）。
+7. **Web 面板同步跟进**：新增可观测数据（统计/状态/列表/开关）时同步更新 `internal/web` API 与页面，新 API 必配 `httptest`，页面改动必配页面内容断言测试。
+8. **风格与错误处理**：中文注释与中文 commit message；`fmt.Errorf("...: %w", err)` 包装不吞错；构造函数注入（`NewXxx`），不用全局变量；每个外部调用设超时，每个 goroutine 有明确退出路径；新 Go 文件软上限 500 行。
 
-### 10.1 可以提交什么
+---
 
-- `cmd/`、`internal/`、`pkg/`、`migrations/`、`contracts/`、`docs/`、`deployment/`、`scripts/` 等源码与文档
-- 可复现的测试、示例配置（`config/*.toml` 的脱敏示例、`.env.example`）
-- `README`、`CHANGELOG`、`SECURITY`、`Makefile`、`go.mod`/`go.sum` 等工程文件
-- 根目录的 `AGENTS.md` 是共享项目规则，可随仓库同步
-- 计划文档（`plans/*.md`，不含协作看板与个人报告）
+## 三、混合 Git 工作流与审查收敛机制
 
-### 10.2 不要提交什么
+本项目采用**本地优先、PR 按需、里程碑级交付**的混合工作流。**风险等级（R0–R3）决定审查强度，交付规模与协作需求决定是否采用远程 PR**，二者不得混淆。
 
-- **Agent 本地规则**：`CLAUDE.md`
-- **本地接力和协作记录**：根目录 `HANDOFF.md`、`plans/coordination.md`、`plans/assignment.md`、`plans/reports/`、`prompts/`
-- **临时产物**：根目录 `tmp*`、`*.log`、`in*.txt`、`out*.txt`、`la*.txt`、`result*.txt`、`missing.txt`、`replymeta.txt`、`.chk*.txt`
-- **构建产物**：`bin/`、`dist/`、`*.exe`、`fishd-stable*.zip`
-- **本地配置/凭据**：`.env`、`config.local.*`、`*.cookie`、`*.session`、`*.pem`、`*.key`
-- **运行时数据**：`data/`、`state/`、`logs/`、`tmp/`、`*.db`、`*.sqlite`
-- 真实观众昵称、聊天原文、弹幕导出、记忆/档案导出等隐私数据
+### 3.1 任务级开发（默认本地闭环）
 
-### 10.3 Git 操作规范
+1. 规划者按 DAG、依赖与文件所有权派发任务；独立开发任务原则上使用独立 **Branch + Paseo Worktree**。
+2. 执行者在独立 Worktree 内完成实现、自证测试与本地 Commit（严禁 `git add .`，须逐路径确认暂存区）。
+3. 按风险等级 `R0–R3` 执行规划者审查或独立上下文 Reviewer 审查（直接审查本地 Git Diff 与具体 Commit，审查结论强制绑定 **40 位完整 Commit SHA**）。
+4. 审查通过后，由规划者按合并顺序直接基于已审 **40 位完整 Commit SHA** 以 `--no-ff` 集成至本地集成分支（避免使用可移动分支名；冲突须回任务分支前向解决并就新 SHA 增量复审，且严禁未经授权改写历史）并跑合并后回归。
+5. 普通任务**无需**推送临时分支或创建 GitHub PR。
+6. 规划者确认集成回归通过、被忽略/未跟踪有效资产已核查且隔离测试资源回收成功后，归档对应 Worktree。
 
-- 用户授权提交或推送时，按授权的操作和目标分支执行。项目默认使用直接提交与推送流程。
-- 一次提交只做一件事，提交前先 `git status` 核对；**禁止 `git add .`** 把无关文件混进来。
-- commit message 用中文：`type: 做了什么（验证方式）`，例如 `feat: 原生 tool calling 第一批（provider+reasoning 测试通过）`。
-- 提交前跑对应测试；全仓测试有既有红项时，必须在提交说明/回复里写清「既有失败，不是本次引入」。
-- 发现本地文件已被跟踪时，记录受影响路径。获用户授权后，可用 `git rm --cached -- <路径>` 配合 `.gitignore` 停止跟踪，同时保留本地文件。
-- 发现凭据误入代码/日志：立即停止提交，先清理并在本地轮换密钥，再报告主人。
+### 3.2 里程碑级交付（远程 GitHub PR）
 
-### 10.4 根目录标准
+完整功能交付、阶段性工程治理、重大架构调整、需远程 CI 门禁的重要变更或多人协作，先在本地集成分支完成整体验收，再统一推送并开设一个有实质意义的 GitHub PR，待远程 CI 全绿、最终独立审查通过并获主人授权后合入 `master`。
 
-根目录只留：`cmd/`、`internal/`、`pkg/`、`migrations/`、`contracts/`、`docs/`、`deployment/`、`scripts/`、`plans/`（计划）、`personas/`、`config/`、`skills/`、`tools/`、`agents/`、`cards/`、`shots/`、`bin/`、`dist/`、`data/`、`state/`、`logs/`、`tmp/`（按需使用及忽略）+ 工程文件（含 `AGENTS.md` 和 `HANDOFF.md`）。根目录不再新增 `in1.txt`、`out1.txt`、`la_result.txt` 这类临时文件。
+### 3.3 双层 Definition of Done
 
-## 十一、变更记录
+- **任务级 DoD**：符合任务契约与文件所有权 → 缺陷修复具备先红后绿证据 → 本地验证通过（`gofmt` / `go vet` / 受影响包测试 / 涉及存储时跑隔离 PG17）→ 同步受影响的 `contracts/`、`docs/` 与 Web 测试 → 增量隐私预检 0 命中（失败即返回非零）→ 满足 `R0–R3` 对应审查并绑定完整 Commit SHA → 成功集成至本地集成分支且合并回归绿。
+- **里程碑级 DoD**：全部子任务达到任务级 DoD → 本地集成分支全量门禁通过（格式/静态检查/全仓 unit+race/Node 协议测试/隔离 PG17 全包/架构边界/迁移序号唯一性/全量隐私门禁）→ 更新 `docs/status.md`（发版时更新 `CHANGELOG.md`）→ 推送并创建里程碑 PR → 远程 CI 全绿 + 最终审查通过 + 主人明确授权合入 `master`。
 
-- 2026-10-31：初版，吸收 ClaranAIM / lanmei-dream / ClaranCloudDisk 的**码风**（中文注释、构造函数注入、`%w` 错误包装、zap 日志、infra 统一、目录结构、Makefile）。
-- 2026-10-31：提交改为直接 push，不走 PR 流程（个人项目）。
-- 2026-10-31：明确「码风参考，不照搬选型」——数据访问用 GORM（关键 SQL 手写），LLM 编排 P0 自写，WS 库与 eino 按需再评估。
-- 2026-11-04：**Web 面板（`internal/web`）必须随功能跟进**——新增可观测数据（统计/状态/列表）时同步更新面板页面与 API（`/api/*` + `static/*.html`），新 API 必须配 httptest；页面改动必须配「页面包含 X」断言（纯前端无编译期保护）。
-- 2026-11-23：新增仓库卫生、授权后直推及本地过程文件约定。
-- 2026-11-28：根目录 `AGENTS.md` 改为跨 Agent 共用规则，新增根目录 `HANDOFF.md` 接力流程。
+### 3.4 审查焦点与收敛机制（模型无关）
+
+适用于所有 Planner、Worker、Reviewer 与 Integrator（不绑定特定模型家族），目标是在**绝不降低工程质量、缺陷发现能力与既定验收标准**的前提下减少无价值重复迭代：
+
+- **动态 Review Focus**：Planner 按任务性质、风险与验收契约提供优先审查焦点；焦点用于引导优先检查方向，**绝不限制** Reviewer 沿相关依赖发现潜在缺陷，禁止以焦点为由忽略实际风险。
+- **Findings 质量与分级**：阻塞性 Finding 须明确违反的契约/正确性、缺陷机制与可达触发场景、实际影响与严重程度、充分证据（源码/测试/复现/静态分析）以及为何必须在本任务处理；不强制全部提供可执行复现，但禁止将缺少合理依据的理论担忧列为阻塞项。严格区分阻塞缺陷（P0/P1 实质缺陷及影响当前验收标准的缺陷）、非阻塞改进（登记 Backlog）与超范围历史技术债。
+- **增量复审与收敛**：首轮覆盖完整范围与影响面；后续复审优先聚焦原 Findings 关闭、修复 Diff 回归、受影响依赖与既定合并前验收标准，仅在重大设计调整、基线失效、影响面明显扩大或出现新系统性风险时扩审。不设机械轮数或 Findings 数量上限；连续多轮不收敛时，由 Planner 判定属「缺陷复杂 / 修复引入回归 / 契约不清 / 验收范围无依据扩张」并采取对应处置；**独立审查达到全部合并前验收条件且无阻塞项即及时签发 `APPROVE`，再由 Integrator 完成合并与合并后回归后登记完整任务级 DoD**。
+
+---
+
+## 四、模型资源调度、个人算力预留与权限治理
+
+详细调度流程、派单判断与 `R0–R3` 审查细则按需加载 `.agents/skills/rmf-planner/SKILL.md` 与 `rmf-reviewer/SKILL.md`。
+
+### 4.1 算力模型池与个人算力预留
+
+- **常规模型池**：当前仅使用 **GPT-6.2 Sol** 与 **Gemini 4 Neon**，两者不设僵化职责划分，由规划者结合任务适配度、风险、历史表现与剩余额度动态选择；不强制使用 Agent Profiles。（候选扩展如 DeepSeek Harness 须完成独立实验验收并获主人批准后方可变更白名单。）
+- **推理等级原则**：缺实现用 Medium，缺判断用 High，High 已有充分证据仍解不开再考虑升级；优先提高常规模型推理等级，再考虑换模型；Gemini 额度相对充裕可适度高一档，但严禁无必要挥霍。
+- **硬审批红线**：启用任一模型实际支持的**最高推理档位**，或切换至 **GPT-6.2 Astra、Gemini 4 Carbon** 等非常规模型，**必须先获得主人明确确认**。
+- **个人算力预留机制**（为主人的开源贡献、技术学习与其他项目留出订阅余量）：
+  - **按 Provider 独立核算**：Codex 与 Gemini 各自独立计算额度，**严禁**将不同 Provider 的剩余百分比视为等价算力。
+  - **预留与红线**：默认预留各自完整周额度的 **15%**；**10%** 为最低保护红线；**未经主人明确授权，严禁主动消耗个人保留额度**。
+  - **派单前全成本估算**：派单前须计入在途任务、审查、集成回归及必要返工的预期消耗，并同步关注短周期额度限制，避免在关键集成阶段耗尽可用资源。
+  - **触及保留区处置**：若预计完成后将侵入保留区，必须减少派单、切换合适资源、延期或向主人申请授权；额度数据不可用或不可靠时，采取保守策略并明确说明。
+
+### 4.2 权限分层与安全红线
+
+- **Worker 默认权限**：Codex Worker 默认 `auto-review`；Antigravity Worker 默认 `accept-edits`，由规划者核查并代审批任务边界内的普通开发/测试命令。
+- **Worktree 不等同于安全沙箱**：共享宿主机网络、磁盘与环境变量，严禁以 Worktree 为由放宽凭据与高危操作约束。
+- **必须人工授权**：破坏性 Git/磁盘操作（`reset --hard`、`clean`、`force-push`、重写 Git 历史）、访问真实凭据/账号/生产库/正在运行的 LIVE 实例、系统级安装与未授权联网下载、权限升级至 `full-access`、修改 GitHub 远端仓库设置、以及推送里程碑分支或合并 `master`。
+
+---
+
+## 五、生产环境、开发环境、本地验证与发布策略
+
+### 5.1 生产环境、开发环境与发布原则（10 条正式准则）
+
+1. **生产库唯一权威**：Production 为真实运行环境，拥有唯一权威的生产数据库，持续保存魔鱼真实经历、记忆、关系与运行状态。
+2. **开发与测试独立用库**：Development 与 Worktree Test 使用独立数据库，日常开发默认使用合成数据和确定性测试夹具，不要求迁移或持续同步生产数据库。
+3. **禁止模拟数据回流生产**：开发环境产生的模拟记忆、关系与运行状态，**严禁**反向合入生产数据库。
+4. **当前稳定版记忆保持现状**：当前稳定版保留现有数据库与记忆，不主动进行历史记忆质量治理。
+5. **历史记忆治理归属新认知阶段**：历史记忆污染、语义筛选、归并与长期记忆重建，留待新版认知架构阶段系统处理；**不得仅凭长度、访问频率等元数据淘汰真实记忆**。
+6. **里程碑级发布策略**：普通开发不要求立即发版；完整功能、重要修复及重大架构成果按需交付发布。
+7. **发布与数据迁移解耦**：程序发布与数据库迁移解耦；无数据库结构变化的更新不应机械执行全量数据迁移。
+8. **结构/语义变更必做副本演练**：涉及数据库结构或数据语义变更的发布，必须在受控的生产数据副本上完成迁移演练、完整性验证及回滚评估。
+9. **切换期单写单发护栏**：正式部署切换时确保只有一个实例拥有真实平台外发及生产数据写入权限，保护切换期间新增的真实经历。
+10. **稳定运行目录严格隔离**：稳定运行目录与代码仓库、Paseo Worktree 及测试资源严格隔离。
+
+### 5.2 本地数据库验证策略
+
+- 本机 Docker 依赖 WSL2 与 Docker Desktop 启动，运行成本较高；因此本地开发及集成测试**优先使用原生 PostgreSQL 17 + `pgvector` 独立临时集群**，本地首选命令为 `scripts/harness/verify.ps1 -WithPG -PgBackend local`（注：默认 `-PgBackend auto` 会先探测 Docker daemon，不可用时回退至 `local`，故本地要求原生 PG17 时须显式传 `-PgBackend local`）。
+- Docker 仅作为可选测试后端，非产品运行或本地开发的强制依赖；保留现有 Docker 支持与 CI 所需配置，但不得将未实跑的 Docker 后端宣称为已验证。
+- 严禁削弱原生 PG 测试的环境隔离、进程/数据目录所有权验证（`SafeHandle` + `-D` 精确匹配 + `data_directory`/`port` 就绪校验）及失败保留状态清理护栏。
+
+---
+
+## 六、仓库卫生、隐私红线与环境变量
+
+- **绝不入仓**：`.env`、`config/fishd.toml`、`*.cookie`、`*.session`、`*.pem`、`*.key`、`personas/dafeiyu*`、`cards/`、`shots/`、`data/`、`state/`、`logs/`、`tmp/`、`.codex-attachments/`、`.worktree-tmp/`、真实观众昵称与聊天原文。
+- **历史泄漏原则**：若扫描发现历史提交已含敏感信息，必须单独报告主人，**严禁擅自重写 Git 历史**；现役文档与测试中的非必要真实标识（如房间号）采用最小范围脱敏并保留证据与测试语义。
+- **关键环境变量（V2，见 `.env.example` 与 `docs/config.md`）**：
+  - `FISH_REFACTOR_DSN`：PG17+pgvector 主数据库 DSN（基线迁移库名须含 `_refactor` 或 `_test`）
+  - `FISH_CONTINUITY_TEST_DSN`：离线连续性端到端 PG 回归专用 DSN（须含 `_test` 且指向本机）
+  - `FISH_BILI_REPLAY_TEST_DSN`：B 站跨天 PG 回放集成测试专用 DSN
+  - `FISH_OPERATOR_TOKEN`：主人控制面 Token
+  - `FISH_LLM_KEY` / `FISH_EMBED_KEY`：模型与向量密钥
+  - `FISH_WEB_SEARCH_KEY`：只读搜索密钥（由配置 `[tools].web_search_key_env` 显式绑定，默认配置不启用）
+  - `FISH_BILI_COOKIE` / `FISH_BILI_COOKIE_FILE`：B 站凭据；`FISH_QQ_TOKEN`：OneBot Token
+- **行尾规范**：除 `.bat` / `.cmd` 保留 CRLF 外，其余源码、脚本（含 `.ps1` / `.sh`）、配置、SQL 与 Markdown 统一 **LF**（已由 `.gitattributes` 正式生效）。
+
+---
+
+## 七、项目级工程 Skills（按需加载）
+
+以下 Skills 位于 `.agents/skills/`，可被 Antigravity 与 Codex 自动发现，按当前职责按需加载：
+
+| Skill 名称 | 触发场景与角色 | 核心能力 |
+|---|---|---|
+| `rmf-planner` | 项目规划、DAG 调度、派单与权限代审批 | Roadmap/DAG/Task Ledger、动态 Review Focus 与收敛归因、Sol/Neon 选档与个人算力预留（15%/10%）、权限审批、Worktree 生命周期与换代 |
+| `rmf-worker` | 独立 Worktree 任务开发 | V2 边界、按 Review Focus 自查与先红后绿自证、本地门禁与原生 PG17 集成、失败五分类与收敛返工、任务级本地 Commit |
+| `rmf-reviewer` | 独立上下文审查（本地 Diff/Commit 或 PR） | `R0–R3` 风险分级、40 位 Commit SHA 绑定、Review Focus 优先检查、Findings 质量五要素与增量复审收敛 |
+| `rmf-integrator` | 本地集成、Worktree 回收与里程碑交付 | 合并准入、SHA 保真/前向复审、合并回归、四道门 Worktree 归档、生产/开发与里程碑发布守则 |
+| `rmf-knowledge` | 知识治理、文档养护与持续改进 | 五层权威分级、`00-index`/`status`/`contracts` 养护、验证口径区分、提案隔离与 `lessons.md` 沉淀 |

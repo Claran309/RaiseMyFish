@@ -111,9 +111,12 @@ type Local struct {
 	file  *jsonlWriter
 	now   func() time.Time
 	// exporter 是可选 OTLP 导出；nil 时只保留本地 trace。
-	exporter Exporter
-	exportCh chan Span
-	flushCh  chan chan struct{}
+	exportCh   chan Span
+	flushCh    chan chan struct{}
+	exportDone chan struct{}
+	closed     bool
+	closeOnce  sync.Once
+	closeErr   error
 }
 
 // NewLocal 创建本地 trace；max=0 用 5000，path 为空不落文件。
@@ -194,24 +197,23 @@ func (l *Local) End(span *Span, err error) {
 		l.spans = l.spans[len(l.spans)-l.max:]
 	}
 	writer := l.file
-	exportCh := l.exportCh
 	data := spanJSON(span)
-	// 只导出值拷贝：后台 goroutine 不持有业务 span 指针。
-	snapshot := Span{
-		TraceID: span.TraceID, SpanID: span.SpanID, ParentID: span.ParentID,
-		Name: span.Name, Start: span.Start, End: span.End,
-		Attributes: cloneAttrs(span.Attributes), Error: span.Error,
+	if l.exportCh != nil && !l.closed {
+		// 只导出值拷贝；在同一把锁内入队，避免与 Close 关闭队列并发。
+		snapshot := Span{
+			TraceID: span.TraceID, SpanID: span.SpanID, ParentID: span.ParentID,
+			Name: span.Name, Start: span.Start, End: span.End,
+			Attributes: cloneAttrs(span.Attributes), Error: span.Error,
+		}
+		select {
+		case l.exportCh <- snapshot:
+		default:
+			// 导出队列满时直接丢弃：可观测性不能反向阻塞业务。
+		}
 	}
 	l.mu.Unlock()
 	if writer != nil {
 		writer.write(data)
-	}
-	if exportCh != nil {
-		select {
-		case exportCh <- snapshot:
-		default:
-			// 导出队列满时直接丢弃：可观测性不能反向阻塞业务。
-		}
 	}
 }
 
@@ -223,20 +225,18 @@ func (l *Local) SetExporter(exporter Exporter) {
 		return
 	}
 	l.mu.Lock()
-	if l.exporter != nil {
-		l.mu.Unlock()
+	defer l.mu.Unlock()
+	if l.closed || l.exportCh != nil {
 		return
 	}
-	l.exporter = exporter
 	l.exportCh = make(chan Span, 256)
-	l.flushCh = make(chan chan struct{}, 4)
-	ch := l.exportCh
-	flushCh := l.flushCh
-	l.mu.Unlock()
-	go l.exportLoop(exporter, ch, flushCh)
+	l.flushCh = make(chan chan struct{})
+	l.exportDone = make(chan struct{})
+	go l.exportLoop(exporter, l.exportCh, l.flushCh, l.exportDone)
 }
 
-func (l *Local) exportLoop(exporter Exporter, ch <-chan Span, flushCh <-chan chan struct{}) {
+func (l *Local) exportLoop(exporter Exporter, ch <-chan Span, flushCh <-chan chan struct{}, done chan<- struct{}) {
+	defer close(done)
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	batch := make([]Span, 0, 32)
@@ -249,6 +249,12 @@ func (l *Local) exportLoop(exporter Exporter, ch <-chan Span, flushCh <-chan cha
 		cancel()
 		batch = batch[:0]
 	}
+	appendSpan := func(span Span) {
+		batch = append(batch, span)
+		if len(batch) >= 32 {
+			flush()
+		}
+	}
 	for {
 		select {
 		case span, ok := <-ch:
@@ -256,27 +262,37 @@ func (l *Local) exportLoop(exporter Exporter, ch <-chan Span, flushCh <-chan cha
 				flush()
 				return
 			}
-			batch = append(batch, span)
-			if len(batch) >= 32 {
-				flush()
-			}
+			appendSpan(span)
 		case <-ticker.C:
 			flush()
 		case ack := <-flushCh:
+			// 只有本循环消费队列。按接收 flush 时的长度读，覆盖此前已入队的
+			// span，同时让持续入队的新 span 留给下一轮。
+			for range len(ch) {
+				appendSpan(<-ch)
+			}
 			flush()
 			close(ack)
 		}
 	}
 }
 
-// FlushExporter 等待队列里的 span 写出一批，供测试/优雅退出使用。
+// FlushExporter 等待已入队的 span 完成导出尝试，或在上下文取消时返回。
 func (l *Local) FlushExporter(ctx context.Context) {
-	if l == nil || l.exportCh == nil {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	flushCh, done := l.flushCh, l.exportDone
+	l.mu.Unlock()
+	if done == nil {
 		return
 	}
 	ack := make(chan struct{})
 	select {
-	case l.flushCh <- ack:
+	case flushCh <- ack:
+	case <-done:
+		return
 	case <-ctx.Done():
 		return
 	}
@@ -297,12 +313,26 @@ func cloneAttrs(attrs map[string]any) map[string]any {
 	return out
 }
 
-// Close 关闭 JSONL 文件；重复调用安全。
+// Close 排空导出队列并关闭 JSONL 文件；重复调用安全。
 func (l *Local) Close() error {
-	if l == nil || l.file == nil {
+	if l == nil {
 		return nil
 	}
-	return l.file.close()
+	l.closeOnce.Do(func() {
+		l.mu.Lock()
+		l.closed = true
+		writer, done := l.file, l.exportDone
+		l.file = nil
+		if l.exportCh != nil {
+			close(l.exportCh)
+		}
+		l.mu.Unlock()
+		if done != nil {
+			<-done
+		}
+		l.closeErr = writer.close()
+	})
+	return l.closeErr
 }
 
 // TraceID 由事件 ID 稳定派生，便于跨阶段聚合；不暴露原始事件 ID。

@@ -1,29 +1,10 @@
-# 统一行尾：跨平台避免 CRLF/LF 噪音
+# 统一行尾：除 Windows 批处理（.bat/.cmd）外全部统一 LF，避免跨 Worktree 行尾噪音
 * text=auto eol=lf
 
-# Windows 脚本保留 CRLF
-*.ps1 text eol=crlf
+*.ps1 text eol=lf
+*.sh text eol=lf
 *.bat text eol=crlf
 *.cmd text eol=crlf
-
-# 评估证据按原始字节核验SHA256，禁止行尾自动转换。
-plans/reports/persona-eval/** -text
-plans/reports/persona-eval-rescore/** -text
-plans/reports/phase-0.7c-v2-manifest.json -text
-plans/reports/persona-intent-audit/** -text
-plans/reports/scene-assembly-preflight/** -text
-plans/reports/phase-0.7c-scene-a-manifest.json -text
-plans/reports/scene-assembly-archive/** -text
-plans/reports/scene-assembly-rollback/** -text
-plans/reports/p0b-v3-preflight/** -text
-plans/reports/p0h-cases/** -text
-plans/reports/p0h-old-persona-preflight/** -text
-plans/reports/persona-v4-preflight/** -text
-plans/reports/persona-v5-preflight/** -text
-plans/reports/persona-v5-ruling-preflight/** -text
-plans/reports/k0-5/** -text
-plans/reports/k0-6/** -text
-plans/reports/k0-7/** -text
 
 # 二进制文件不做转换
 *.exe binary

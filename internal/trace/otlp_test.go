@@ -93,6 +93,11 @@ func TestLocalExportsEndedSpans(t *testing.T) {
 	}
 	exp := &fakeExporter{}
 	local.SetExporter(exp)
+	t.Cleanup(func() {
+		if err := local.Close(); err != nil {
+			t.Error(err)
+		}
+	})
 	ctx, span := local.StartEvent(context.Background(), "comment:1:2", "generate", A("channel", "comment"))
 	_, child := local.Start(ctx, "llm.step", A("model", "m"))
 	local.End(child, nil)
@@ -109,5 +114,40 @@ func TestLocalExportsEndedSpans(t *testing.T) {
 		if span.TraceID == "" || span.End.IsZero() {
 			t.Fatalf("导出 span 缺字段：%+v", span)
 		}
+	}
+}
+
+func TestLocalCloseDrainsExporter(t *testing.T) {
+	local, err := NewLocal(100, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	exp := &fakeExporter{}
+	local.SetExporter(exp)
+	for range 40 {
+		_, span := local.Start(context.Background(), "close")
+		local.End(span, nil)
+	}
+	for range 2 {
+		if err := local.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	flushed := make(chan struct{})
+	go func() {
+		local.FlushExporter(ctx)
+		close(flushed)
+	}()
+	select {
+	case <-flushed:
+	case <-time.After(time.Second):
+		t.Fatal("关闭后 flush 未返回")
+	}
+	exp.mu.Lock()
+	defer exp.mu.Unlock()
+	if len(exp.spans) != 40 {
+		t.Fatalf("关闭后已导出 %d 条 span，期望 40", len(exp.spans))
 	}
 }

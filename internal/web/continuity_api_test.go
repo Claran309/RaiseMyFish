@@ -123,11 +123,11 @@ func TestContinuityAPIAndMessagesPageAssertions(t *testing.T) {
 		t.Fatalf("GET /api/continuity 状态码异常：%d", resp.StatusCode)
 	}
 	var body struct {
-		Enabled    bool                      `json:"enabled"`
-		Summary    map[string]int            `json:"summary"`
+		Enabled    bool                       `json:"enabled"`
+		Summary    map[string]int             `json:"summary"`
 		Items      []webv2.ContinuityItemView `json:"items"`
-		Cursors    []channel.CursorRecord    `json:"cursors"`
-		ReadStates []channel.ReadStateRecord `json:"read_states"`
+		Cursors    []channel.CursorRecord     `json:"cursors"`
+		ReadStates []channel.ReadStateRecord  `json:"read_states"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
 		t.Fatal(err)

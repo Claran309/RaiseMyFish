@@ -904,7 +904,7 @@
       '<div class="grid-2">' +
       '<div class="stack">' +
       '<div class="field"><label for="inj-thread-sel">选择已有场景</label><select id="inj-thread-sel" class="select"><option value="">正在加载场景列表…</option></select></div>' +
-      '<div class="field"><label for="inj-thread">适用房间或会话 Thread ID（必填，禁止通配）</label><input id="inj-thread" class="input mono" value="' + UI.esc(preThread) + '" placeholder="例如 live:1992099976 或 dm:12345"></div>' +
+      '<div class="field"><label for="inj-thread">适用房间或会话 Thread ID（必填，禁止通配）</label><input id="inj-thread" class="input mono" value="' + UI.esc(preThread) + '" placeholder="例如 live:100001 或 dm:12345"></div>' +
       '<div class="grid-2">' +
       '<div class="field"><label for="inj-kind">注入类别</label><select id="inj-kind" class="select"><option value="tone">临时语气 (tone)</option><option value="instruction">临时指令 (instruction)</option><option value="situation">临时情境 (situation)</option></select></div>' +
       '<div class="field"><label for="inj-ttl">有效期</label><select id="inj-ttl" class="select"><option value="15">15 分钟</option><option value="30" selected>30 分钟</option><option value="60">1 小时</option><option value="180">3 小时</option><option value="720">12 小时</option><option value="custom">自定义截止时间</option></select></div>' +

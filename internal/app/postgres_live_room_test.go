@@ -3,23 +3,28 @@ package app
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
-	"RaiseMyFish/internal/adapters/dryrun"
 	"RaiseMyFish/internal/core/attention"
 	"RaiseMyFish/internal/core/event"
 	"RaiseMyFish/internal/core/perception"
+	"github.com/jackc/pgx/v5"
 )
 
 func TestPostgresLiveRoomRestart(t *testing.T) {
-	if os.Getenv("FISH_REFACTOR_DSN") == "" {
+	dsn := os.Getenv("FISH_REFACTOR_DSN")
+	if dsn == "" {
 		t.Skip("未设置 PostgreSQL 测试库")
 	}
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
 	cfg := postgresTestConfig(t)
+	t.Setenv(cfg.DB.DSNEnv, liveRoomSchemaDSN(t, ctx, dsn))
 	cfg.Action.AutoApproveLive = true
 	cfg.Attention.LiveRoomProactive = true
 	cfg.Watch.Enabled = false
@@ -53,8 +58,11 @@ func TestPostgresLiveRoomRestart(t *testing.T) {
 	if err := first.Room.Wait(ctx, thread); err != nil {
 		t.Fatal(err)
 	}
-	if tick, err := first.Tick(ctx); err != nil || tick.Opportunities != 1 || first.Sender.(*dryrun.Sender).Stats().Sent != 1 {
+	if tick, err := first.Tick(ctx); err != nil || tick.Opportunities != 1 {
 		t.Fatalf("PostgreSQL 应确认一次房间发言：%+v，%v", tick, err)
+	}
+	if stats := requireDryRunStats(t, first); stats.Sent != 1 || stats.Attempts != 1 {
+		t.Fatalf("房间发言应仅投递一次：%+v", stats)
 	}
 	if err := first.Room.Wait(ctx, thread); err != nil {
 		t.Fatal(err)
@@ -95,7 +103,55 @@ func TestPostgresLiveRoomRestart(t *testing.T) {
 		t.Fatalf("重启读出的机会来源不符：%+v，%v", loaded, err)
 	}
 	if tick, err := restarted.Tick(ctx); err != nil || tick.Opportunities != 0 ||
-		restarted.Sender.(*dryrun.Sender).Stats().Attempts != 0 {
+		requireDryRunStats(t, restarted).Attempts != 0 {
 		t.Fatalf("同组证据重启后重复入队或投递：%+v，%v", tick, err)
 	}
+}
+
+// liveRoomSchemaDSN 隔离整包共享库里的单例自我状态与其他用例留下的待恢复线程。
+func liveRoomSchemaDSN(t *testing.T, ctx context.Context, dsn string) string {
+	t.Helper()
+	pgConfig, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal("无法解析 PostgreSQL 测试库连接配置")
+	}
+	if !strings.Contains(pgConfig.Database, "_test") && !strings.Contains(pgConfig.Database, "_refactor") {
+		t.Fatal("只在 _test 或 _refactor 库中建立测试 schema")
+	}
+	conn, err := pgx.ConnectConfig(ctx, pgConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema := fmt.Sprintf("live_restart_%d", time.Now().UnixNano())
+	name := pgx.Identifier{schema}.Sanitize()
+	cleanupParent := context.WithoutCancel(ctx)
+	t.Cleanup(func() {
+		cleanupCtx, cancel := context.WithTimeout(cleanupParent, 5*time.Second)
+		defer cancel()
+		if err := conn.Close(cleanupCtx); err != nil {
+			t.Error(err)
+		}
+	})
+	if _, err := conn.Exec(ctx, "CREATE SCHEMA "+name); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cleanupCtx, cancel := context.WithTimeout(cleanupParent, 5*time.Second)
+		defer cancel()
+		if _, err := conn.Exec(cleanupCtx, "DROP SCHEMA "+name+" CASCADE"); err != nil {
+			t.Error(err)
+		}
+	})
+	searchPath := schema + ",public"
+	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
+		u, err := url.Parse(dsn)
+		if err != nil {
+			t.Fatal("无法解析 PostgreSQL 测试库 URL")
+		}
+		q := u.Query()
+		q.Set("search_path", searchPath)
+		u.RawQuery = q.Encode()
+		return u.String()
+	}
+	return dsn + " search_path=" + searchPath
 }
