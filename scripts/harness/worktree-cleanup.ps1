@@ -31,17 +31,22 @@ function Assert-SafeContainedPath([string]$baseDir, [string]$targetPath) {
   return $fullTarget
 }
 
-function Find-LocalPgBin {
-  $candidates = @(
-    "C:\Program Files\PostgreSQL\17\bin",
-    "C:\Program Files\PostgreSQL\18\bin"
-  )
-  foreach ($c in $candidates) {
-    if (Test-Path (Join-Path $c "pg_ctl.exe")) { return $c }
+function Normalize-CanonicalPath([string]$p) {
+  if (-not $p) { return "" }
+  return [IO.Path]::GetFullPath($p.Replace('/', '\')).TrimEnd('\')
+}
+
+function Get-WorktreeLockPath([string]$rootDir) {
+  $gitDirRaw = (& git -C $rootDir rev-parse --git-dir 2>$null | Out-String).Trim()
+  if ($LASTEXITCODE -ne 0 -or $gitDirRaw -eq "") {
+    throw "Failed to resolve git admin dir for lock file in $rootDir"
   }
-  $cmd = Get-Command pg_ctl -ErrorAction SilentlyContinue
-  if ($cmd) { return (Split-Path -Parent $cmd.Source) }
-  return $null
+  if ([IO.Path]::IsPathRooted($gitDirRaw)) {
+    $gitDir = [IO.Path]::GetFullPath($gitDirRaw)
+  } else {
+    $gitDir = [IO.Path]::GetFullPath((Join-Path $rootDir $gitDirRaw))
+  }
+  return (Join-Path $gitDir "rmf-harness.lock")
 }
 
 function Acquire-WorktreeLock([string]$lockPath, [int]$timeoutSec = 10) {
@@ -63,6 +68,116 @@ function Acquire-WorktreeLock([string]$lockPath, [int]$timeoutSec = 10) {
   }
 }
 
+function Invoke-NativeRaw([string]$ExePath, [string[]]$ArgList, [string]$WorkDir) {
+  $psi = [Diagnostics.ProcessStartInfo]::new()
+  $psi.FileName = $ExePath
+  $escaped = foreach ($a in $ArgList) {
+    if ($a -match '[\s"]') { '"' + ($a -replace '"', '\"') + '"' } else { $a }
+  }
+  $psi.Arguments = ($escaped -join ' ')
+  $psi.WorkingDirectory = $WorkDir
+  $psi.UseShellExecute = $false
+  $psi.RedirectStandardOutput = $true
+  $psi.RedirectStandardError = $true
+  $psi.CreateNoWindow = $true
+
+  $proc = [Diagnostics.Process]::new()
+  $proc.StartInfo = $psi
+  $null = $proc.Start()
+  $stdoutMs = [IO.MemoryStream]::new()
+  $stderrMs = [IO.MemoryStream]::new()
+  $outTask = $proc.StandardOutput.BaseStream.CopyToAsync($stdoutMs)
+  $errTask = $proc.StandardError.BaseStream.CopyToAsync($stderrMs)
+  $proc.WaitForExit()
+  [Threading.Tasks.Task]::WaitAll(@($outTask, $errTask))
+
+  $res = [PSCustomObject]@{
+    ExitCode = $proc.ExitCode
+    Stdout   = [Text.Encoding]::UTF8.GetString($stdoutMs.ToArray())
+    Stderr   = [Text.Encoding]::UTF8.GetString($stderrMs.ToArray())
+  }
+  $stdoutMs.Dispose()
+  $stderrMs.Dispose()
+  $proc.Dispose()
+  return $res
+}
+
+function Find-LocalPgBin {
+  $candidates = @(
+    "C:\Program Files\PostgreSQL\17\bin",
+    "C:\Program Files\PostgreSQL\18\bin"
+  )
+  foreach ($c in $candidates) {
+    if (Test-Path (Join-Path $c "pg_ctl.exe")) { return $c }
+  }
+  $cmd = Get-Command pg_ctl -ErrorAction SilentlyContinue
+  if ($cmd) { return (Split-Path -Parent $cmd.Source) }
+  return $null
+}
+
+# Verify a native PG postmaster process truly belongs to this worktree before sending any stop signal
+function Verify-NativePgOwnership([string]$safePgData, [object]$runRecord, [string]$expectedWorktreeSha) {
+  $pidFile = Join-Path $safePgData "postmaster.pid"
+  if (-not (Test-Path -LiteralPath $pidFile)) {
+    return [PSCustomObject]@{ State = "not_running"; Reason = "no postmaster.pid" }
+  }
+  $lines = @(Get-Content -LiteralPath $pidFile -ErrorAction Stop)
+  if ($lines.Count -lt 2) {
+    return [PSCustomObject]@{ State = "unverified"; Reason = "postmaster.pid malformed (<2 lines)" }
+  }
+  $pidNum = 0
+  if (-not [int]::TryParse($lines[0].Trim(), [ref]$pidNum) -or $pidNum -le 0) {
+    return [PSCustomObject]@{ State = "unverified"; Reason = "postmaster.pid invalid PID" }
+  }
+  $pidDataDir = Normalize-CanonicalPath $lines[1].Trim()
+  if (-not $pidDataDir.Equals($safePgData, [StringComparison]::OrdinalIgnoreCase)) {
+    return [PSCustomObject]@{ State = "unverified"; Reason = "postmaster.pid data dir mismatch ($pidDataDir != $safePgData)" }
+  }
+
+  $proc = Get-Process -Id $pidNum -ErrorAction SilentlyContinue
+  if (-not $proc) {
+    return [PSCustomObject]@{ State = "not_running"; Reason = "stale postmaster.pid (PID $pidNum not running)" }
+  }
+
+  if ($null -eq $runRecord) {
+    return [PSCustomObject]@{ State = "unverified"; Reason = "missing active-run ownership record for live PID $pidNum at $safePgData" }
+  }
+  if ($runRecord.worktreeSha256 -ne $expectedWorktreeSha) {
+    return [PSCustomObject]@{ State = "unverified"; Reason = "run record worktreeSha256 mismatch" }
+  }
+  if ([int]$runRecord.pid -ne $pidNum) {
+    return [PSCustomObject]@{ State = "unverified"; Reason = "run record PID ($($runRecord.pid)) != postmaster.pid ($pidNum)" }
+  }
+  $recDataDir = Normalize-CanonicalPath ([string]$runRecord.pgDataDir)
+  if (-not $recDataDir.Equals($safePgData, [StringComparison]::OrdinalIgnoreCase)) {
+    return [PSCustomObject]@{ State = "unverified"; Reason = "run record pgDataDir mismatch ($recDataDir != $safePgData)" }
+  }
+
+  $wmi = Get-CimInstance Win32_Process -Filter ("ProcessId = " + $pidNum) -ErrorAction SilentlyContinue
+  if (-not $wmi) {
+    return [PSCustomObject]@{ State = "not_running"; Reason = "process $pidNum exited during verification" }
+  }
+  $recExe = Normalize-CanonicalPath ([string]$runRecord.exePath)
+  $actualExe = Normalize-CanonicalPath ([string]$wmi.ExecutablePath)
+  if ($actualExe -eq "" -or -not $actualExe.Equals($recExe, [StringComparison]::OrdinalIgnoreCase)) {
+    return [PSCustomObject]@{ State = "unverified"; Reason = "executable mismatch ($actualExe != $recExe)" }
+  }
+
+  $actualTicks = $wmi.CreationDate.ToUniversalTime().Ticks
+  $recTicks = [int64]$runRecord.processStartUtcTicks
+  $deltaSec = [Math]::Abs(($actualTicks - $recTicks) / [double][TimeSpan]::TicksPerSecond)
+  if ($deltaSec -gt 5.0) {
+    return [PSCustomObject]@{ State = "unverified"; Reason = ("process start time mismatch (delta={0:F2}s); refusing possible PID reuse" -f $deltaSec) }
+  }
+
+  $cmdNorm = ([string]$wmi.CommandLine).Replace('/', '\')
+  if ($cmdNorm.IndexOf($safePgData, [StringComparison]::OrdinalIgnoreCase) -lt 0) {
+    return [PSCustomObject]@{ State = "unverified"; Reason = "process command line does not reference $safePgData" }
+  }
+
+  return [PSCustomObject]@{ State = "owned_running"; Pid = $pidNum; Reason = "verified" }
+}
+
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 $tmpRoot = Join-Path $repoRoot ".worktree-tmp"
 $runsDir = Join-Path $tmpRoot "active-runs"
@@ -72,20 +187,42 @@ $sha = [Security.Cryptography.SHA256]::Create()
 $hashBytes = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($repoRoot.ToLowerInvariant()))
 $worktreeSha256 = ([BitConverter]::ToString($hashBytes)).Replace("-", "").ToLowerInvariant()
 
-if (Test-Path -LiteralPath $tmpRoot) {
-  $null = Assert-SafeContainedPath $repoRoot $tmpRoot
-}
-
+# Acquire lock outside .worktree-tmp (in git admin dir) so init, verify, and full removal of .worktree-tmp are serialized
+$lockStream = Acquire-WorktreeLock (Get-WorktreeLockPath $repoRoot) 10
 $errors = [Collections.Generic.List[string]]::new()
-$lockStream = $null
 
 try {
   if (Test-Path -LiteralPath $tmpRoot) {
-    $lockPath = Join-Path $tmpRoot "harness.lock"
-    $lockStream = Acquire-WorktreeLock $lockPath 10
+    $null = Assert-SafeContainedPath $repoRoot $tmpRoot
   }
 
-  # 1. Stop and remove native PG17 clusters strictly under $tmpRoot\pg17*
+  # 1. Load active-runs ownership records
+  $localRunsByDir = @{}
+  $trackedDockerIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+  $hasDockerRunState = $false
+  if (Test-Path -LiteralPath $runsDir) {
+    $stateFiles = @(Get-ChildItem -LiteralPath $runsDir -File -Filter "*.json" -ErrorAction SilentlyContinue)
+    foreach ($sf in $stateFiles) {
+      try {
+        $rec = Get-Content -Raw -Encoding UTF8 -LiteralPath $sf.FullName | ConvertFrom-Json
+        if ($rec.backend -eq "docker") {
+          $hasDockerRunState = $true
+          if ($rec.containerId -and ($rec.worktreeSha256 -eq $worktreeSha256)) {
+            $null = $trackedDockerIds.Add([string]$rec.containerId)
+          } elseif ($rec.worktreeSha256 -ne $worktreeSha256) {
+            $errors.Add("Docker run state $($sf.Name) belongs to another worktree; refusing cleanup.")
+          }
+        } elseif ($rec.backend -eq "local" -and $rec.pgDataDir) {
+          $normKey = (Normalize-CanonicalPath ([string]$rec.pgDataDir)).ToLowerInvariant()
+          $localRunsByDir[$normKey] = $rec
+        }
+      } catch {
+        $errors.Add("Unreadable run state file $($sf.Name): $($_.Exception.Message)")
+      }
+    }
+  }
+
+  # 2. Stop and remove native PG17 clusters strictly under $tmpRoot\pg17* AFTER full process ownership verification
   if (Test-Path -LiteralPath $tmpRoot) {
     $pgDirs = @(Get-ChildItem -LiteralPath $tmpRoot -Directory -Filter "pg17*" -ErrorAction SilentlyContinue)
     foreach ($dir in $pgDirs) {
@@ -104,31 +241,33 @@ try {
           $errors.Add("Unsafe PG data dir skipped: $($_.Exception.Message)")
           continue
         }
-        $pidFile = Join-Path $safePgData "postmaster.pid"
-        if (Test-Path -LiteralPath $pidFile) {
+        $recKey = $safePgData.ToLowerInvariant()
+        $runRec = if ($localRunsByDir.ContainsKey($recKey)) { $localRunsByDir[$recKey] } else { $null }
+        $own = Verify-NativePgOwnership $safePgData $runRec $worktreeSha256
+        if ($own.State -eq "unverified") {
+          $errors.Add("Refusing to stop unverified native PG at $safePgData : $($own.Reason)")
+          continue
+        }
+        if ($own.State -eq "owned_running") {
           $pgBin = Find-LocalPgBin
           if (-not $pgBin) {
-            $errors.Add("pg_ctl.exe not found; cannot stop running PG at $safePgData")
+            $errors.Add("pg_ctl.exe not found; cannot stop owned PG PID $($own.Pid) at $safePgData")
             continue
           }
           $pgCtl = Join-Path $pgBin "pg_ctl.exe"
-          $oldPref = $ErrorActionPreference
-          $ErrorActionPreference = "Continue"
-          & $pgCtl -D $safePgData -m fast stop 2>&1 | Out-Null
-          $stopCode = $LASTEXITCODE
+          $stopRes = Invoke-NativeRaw $pgCtl @("-D", $safePgData, "-m", "fast", "stop") $repoRoot
+          $stopCode = $stopRes.ExitCode
           if ($stopCode -ne 0) {
-            & $pgCtl -D $safePgData status 2>&1 | Out-Null
-            $statusCode = $LASTEXITCODE
-            if ($statusCode -eq 3) {
+            $statRes = Invoke-NativeRaw $pgCtl @("-D", $safePgData, "status") $repoRoot
+            if ($statRes.ExitCode -eq 3) {
               $stopCode = 0
             } else {
-              & $pgCtl -D $safePgData -m immediate stop 2>&1 | Out-Null
-              $stopCode = $LASTEXITCODE
+              $immRes = Invoke-NativeRaw $pgCtl @("-D", $safePgData, "-m", "immediate", "stop") $repoRoot
+              $stopCode = $immRes.ExitCode
             }
           }
-          $ErrorActionPreference = $oldPref
           if ($stopCode -ne 0) {
-            $errors.Add("Failed to stop native PG at $safePgData (exit=$stopCode)")
+            $errors.Add("Failed to stop owned native PG PID $($own.Pid) at $safePgData (exit=$stopCode)")
             continue
           }
         }
@@ -141,106 +280,89 @@ try {
     }
   }
 
-  # 2. Collect any tracked Docker container IDs from active-runs (verify worktreeSha256 match)
-  $trackedDockerIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-  $hasDockerRunState = $false
-  if (Test-Path -LiteralPath $runsDir) {
-    $stateFiles = @(Get-ChildItem -LiteralPath $runsDir -File -Filter "*.json" -ErrorAction SilentlyContinue)
-    foreach ($sf in $stateFiles) {
-      try {
-        $rec = Get-Content -Raw -Encoding UTF8 -LiteralPath $sf.FullName | ConvertFrom-Json
-        if ($rec.backend -eq "docker") {
-          $hasDockerRunState = $true
-          if ($rec.containerId -and ($rec.worktreeSha256 -eq $worktreeSha256)) {
-            $null = $trackedDockerIds.Add([string]$rec.containerId)
-          }
-        }
-      } catch {
-        $errors.Add("Unreadable run state file $($sf.Name): $($_.Exception.Message)")
-      }
-    }
-  }
-
-  # 3. Remove ONLY Docker containers carrying this worktree's exact SHA256 ownership label (with -v for anonymous volumes)
+  # 3. Remove ONLY Docker containers carrying this worktree's exact SHA256 ownership label (JSON inspect, -v removes anonymous volumes)
   $dockerCmd = Get-Command docker -ErrorAction SilentlyContinue
   $dockerReady = $false
   if ($dockerCmd) {
-    $oldPref = $ErrorActionPreference
-    $ErrorActionPreference = "Continue"
-    $null = & docker info 2>$null
-    if ($LASTEXITCODE -eq 0) { $dockerReady = $true }
-    $ErrorActionPreference = $oldPref
+    $infoRes = Invoke-NativeRaw $dockerCmd.Source @("info") $repoRoot
+    if ($infoRes.ExitCode -eq 0) { $dockerReady = $true }
   }
 
   if ($hasDockerRunState -and -not $dockerReady) {
     $errors.Add("Docker run state exists but Docker daemon is unavailable; keeping .worktree-tmp for retry.")
   } elseif ($dockerReady) {
-    $oldPref = $ErrorActionPreference
-    $ErrorActionPreference = "Continue"
-    $labelFilter1 = "label=rmf.managed=true"
-    $labelFilter2 = "label=rmf.worktree.sha256=$worktreeSha256"
-    $labeledIds = @(& docker ps -aq --filter $labelFilter1 --filter $labelFilter2 2>$null)
-    $psCode = $LASTEXITCODE
-    $ErrorActionPreference = $oldPref
-    if ($psCode -ne 0) {
-      $errors.Add("docker ps failed with exit code $psCode")
+    $psRes = Invoke-NativeRaw $dockerCmd.Source @(
+      "ps", "-aq",
+      "--filter", "label=rmf.managed=true",
+      "--filter", ("label=rmf.worktree.sha256=" + $worktreeSha256)
+    ) $repoRoot
+    if ($psRes.ExitCode -ne 0) {
+      $errors.Add("docker ps failed (exit=$($psRes.ExitCode)): $($psRes.Stderr.Trim())")
     } else {
       $allIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-      foreach ($cid in $labeledIds) {
+      foreach ($cid in ($psRes.Stdout -split "`r?`n")) {
         if ($cid -and $cid.Trim() -ne "") { $null = $allIds.Add($cid.Trim()) }
       }
       foreach ($cid in $trackedDockerIds) {
         $null = $allIds.Add($cid)
       }
       foreach ($cid in $allIds) {
-        $oldPref = $ErrorActionPreference
-        $ErrorActionPreference = "Continue"
-        $ownerLabel = (& docker inspect -f '{{index .Config.Labels "rmf.worktree.sha256"}}' $cid 2>$null)
-        $inspCode = $LASTEXITCODE
-        $ErrorActionPreference = $oldPref
-        if ($inspCode -ne 0) {
-          # Container no longer exists; skip
+        $inspRes = Invoke-NativeRaw $dockerCmd.Source @("inspect", "--type", "container", $cid) $repoRoot
+        if ($inspRes.ExitCode -ne 0) {
+          if ($inspRes.Stderr -match 'No such (container|object)') {
+            continue
+          }
+          $errors.Add("docker inspect failed for $cid (exit=$($inspRes.ExitCode)): $($inspRes.Stderr.Trim())")
           continue
         }
-        $ownerVal = ($ownerLabel -join "").Trim()
-        if ($ownerVal -ne $worktreeSha256) {
-          $errors.Add("Refusing to remove Docker container $cid : ownership label mismatch ($ownerVal != $worktreeSha256)")
+        try {
+          $inspObj = @($inspRes.Stdout | ConvertFrom-Json)
+          if ($inspObj.Count -lt 1 -or -not $inspObj[0].Config -or -not $inspObj[0].Config.Labels) {
+            $errors.Add("docker inspect returned no labels for $cid; refusing removal.")
+            continue
+          }
+          $labels = $inspObj[0].Config.Labels
+          $managed = [string]$labels.'rmf.managed'
+          $ownerVal = [string]$labels.'rmf.worktree.sha256'
+        } catch {
+          $errors.Add("Failed parsing docker inspect JSON for $cid : $($_.Exception.Message)")
           continue
         }
-        $oldPref = $ErrorActionPreference
-        $ErrorActionPreference = "Continue"
-        $null = & docker rm -fv $cid 2>$null
-        $rmCode = $LASTEXITCODE
-        $ErrorActionPreference = $oldPref
-        if ($rmCode -ne 0) {
-          $errors.Add("docker rm -fv $cid failed (exit=$rmCode)")
+        if ($managed -ne "true" -or $ownerVal -ne $worktreeSha256) {
+          $errors.Add("Refusing to remove Docker container $cid : ownership label mismatch (managed=$managed owner=$ownerVal)")
+          continue
+        }
+        $rmRes = Invoke-NativeRaw $dockerCmd.Source @("rm", "-fv", $cid) $repoRoot
+        if ($rmRes.ExitCode -ne 0) {
+          $errors.Add("docker rm -fv $cid failed (exit=$($rmRes.ExitCode)): $($rmRes.Stderr.Trim())")
         }
       }
     }
   }
+
+  if ($errors.Count -gt 0) {
+    foreach ($e in $errors) {
+      Write-Error ("[worktree-cleanup] " + $e)
+    }
+    exit 1
+  }
+
+  # Remove .worktree-tmp WHILE STILL HOLDING THE EXTERNAL LOCK
+  if (Test-Path -LiteralPath $tmpRoot) {
+    Remove-Item -LiteralPath $tmpRoot -Recurse -Force
+    if (Test-Path -LiteralPath $tmpRoot) {
+      Write-Error ("[worktree-cleanup] Failed to remove " + $tmpRoot)
+      exit 1
+    }
+  }
+
+  if (-not $Quiet) {
+    Write-Output ("[worktree-cleanup] Clean: removed {0}" -f $tmpRoot)
+  }
+  exit 0
 } finally {
   if ($lockStream) {
     $lockStream.Dispose()
     $lockStream = $null
   }
 }
-
-if ($errors.Count -gt 0) {
-  foreach ($e in $errors) {
-    Write-Error ("[worktree-cleanup] " + $e)
-  }
-  exit 1
-}
-
-if (Test-Path -LiteralPath $tmpRoot) {
-  Remove-Item -LiteralPath $tmpRoot -Recurse -Force
-  if (Test-Path -LiteralPath $tmpRoot) {
-    Write-Error ("[worktree-cleanup] Failed to remove " + $tmpRoot)
-    exit 1
-  }
-}
-
-if (-not $Quiet) {
-  Write-Output ("[worktree-cleanup] Clean: removed {0}" -f $tmpRoot)
-}
-exit 0

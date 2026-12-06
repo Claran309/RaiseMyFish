@@ -46,6 +46,24 @@ function Assert-SafeContainedPath([string]$baseDir, [string]$targetPath) {
   return $fullTarget
 }
 
+function Normalize-CanonicalPath([string]$p) {
+  if (-not $p) { return "" }
+  return [IO.Path]::GetFullPath($p.Replace('/', '\')).TrimEnd('\')
+}
+
+function Get-WorktreeLockPath([string]$rootDir) {
+  $gitDirRaw = (& git -C $rootDir rev-parse --git-dir 2>$null | Out-String).Trim()
+  if ($LASTEXITCODE -ne 0 -or $gitDirRaw -eq "") {
+    throw "Failed to resolve git admin dir for lock file in $rootDir"
+  }
+  if ([IO.Path]::IsPathRooted($gitDirRaw)) {
+    $gitDir = [IO.Path]::GetFullPath($gitDirRaw)
+  } else {
+    $gitDir = [IO.Path]::GetFullPath((Join-Path $rootDir $gitDirRaw))
+  }
+  return (Join-Path $gitDir "rmf-harness.lock")
+}
+
 function Acquire-WorktreeLock([string]$lockPath, [int]$timeoutSec = 10) {
   $deadline = (Get-Date).AddSeconds($timeoutSec)
   while ($true) {
@@ -78,15 +96,15 @@ function Test-PortInUse([int]$port) {
   }
 }
 
-# Lossless raw-bytes Git invocation helper (never mangles UTF-8 paths in PowerShell 5.1)
-function Invoke-GitRaw([string[]]$GitArgs, [byte[]]$StdinBytes = $null) {
+# Lossless raw-bytes native process runner (never mangles UTF-8 or quotes in PowerShell 5.1)
+function Invoke-NativeRaw([string]$ExePath, [string[]]$ArgList, [string]$WorkDir, [byte[]]$StdinBytes = $null) {
   $psi = [Diagnostics.ProcessStartInfo]::new()
-  $psi.FileName = (Get-Command git -ErrorAction Stop).Source
-  $escaped = foreach ($a in $GitArgs) {
-    if ($a -match '[\s"]') { '"' + ($a -replace '"', '\"') + '"' } else { $a }
+  $psi.FileName = $ExePath
+  $escaped = foreach ($a in $ArgList) {
+    if ($a -eq "" -or $a -match '[\s"]') { '"' + ($a -replace '"', '\"') + '"' } else { $a }
   }
   $psi.Arguments = ($escaped -join ' ')
-  $psi.WorkingDirectory = $repoRoot
+  $psi.WorkingDirectory = $WorkDir
   $psi.UseShellExecute = $false
   $psi.RedirectStandardOutput = $true
   $psi.RedirectStandardError = $true
@@ -112,15 +130,23 @@ function Invoke-GitRaw([string[]]$GitArgs, [byte[]]$StdinBytes = $null) {
   $proc.WaitForExit()
   [Threading.Tasks.Task]::WaitAll(@($outTask, $errTask))
 
+  $outBytes = $stdoutMs.ToArray()
   $res = [PSCustomObject]@{
     ExitCode    = $proc.ExitCode
-    StdoutBytes = $stdoutMs.ToArray()
+    StdoutBytes = $outBytes
+    Stdout      = [Text.Encoding]::UTF8.GetString($outBytes)
     Stderr      = [Text.Encoding]::UTF8.GetString($stderrMs.ToArray())
   }
   $stdoutMs.Dispose()
   $stderrMs.Dispose()
   $proc.Dispose()
   return $res
+}
+
+$gitExe = (Get-Command git -ErrorAction Stop).Source
+
+function Invoke-GitRaw([string[]]$GitArgs, [byte[]]$StdinBytes = $null, [string]$WorkDir = $repoRoot) {
+  return Invoke-NativeRaw $gitExe $GitArgs $WorkDir $StdinBytes
 }
 
 function Split-NullUtf8([byte[]]$bytes) {
@@ -141,6 +167,61 @@ function Split-NullUtf8([byte[]]$bytes) {
   return $list
 }
 
+# Evaluate ignored tracked paths strictly using the target snapshot's OWN .gitignore files (never mixed with working tree rules)
+function Get-IgnoredPathsForSnapshot([string]$SnapshotKind, [string]$RefName, [string]$EvalParentDir) {
+  $evalDir = Assert-SafeContainedPath $EvalParentDir (Join-Path $EvalParentDir ("gi-eval-" + [Guid]::NewGuid().ToString("N").Substring(0, 8)))
+  New-Item -ItemType Directory -Force -Path $evalDir | Out-Null
+  try {
+    $initRes = Invoke-GitRaw @("init", "-q") $null $evalDir
+    if ($initRes.ExitCode -ne 0) { throw ("git init for ignore eval failed: " + $initRes.Stderr) }
+
+    $pathsRes = $null
+    if ($SnapshotKind -eq "ref") {
+      $pathsRes = Invoke-GitRaw @("-c", "core.quotepath=false", "ls-tree", "-r", "-z", "--name-only", $RefName)
+    } elseif ($SnapshotKind -eq "index") {
+      $pathsRes = Invoke-GitRaw @("-c", "core.quotepath=false", "ls-files", "-z")
+    } else {
+      throw "Unsupported snapshot kind: $SnapshotKind"
+    }
+    if ($pathsRes.ExitCode -ne 0) {
+      throw ("Failed listing paths for $SnapshotKind $RefName : " + $pathsRes.Stderr)
+    }
+
+    $allPaths = Split-NullUtf8 $pathsRes.StdoutBytes
+    foreach ($p in $allPaths) {
+      if ($p -eq ".gitignore" -or $p.EndsWith("/.gitignore")) {
+        $objSpec = if ($SnapshotKind -eq "ref") { "${RefName}:${p}" } else { ":${p}" }
+        $blobRes = Invoke-GitRaw @("cat-file", "blob", $objSpec)
+        if ($blobRes.ExitCode -ne 0) {
+          throw ("Failed reading .gitignore blob $objSpec : " + $blobRes.Stderr)
+        }
+        $destPath = Assert-SafeContainedPath $evalDir (Join-Path $evalDir ($p.Replace('/', '\')))
+        $destDir = Split-Path -Parent $destPath
+        if ($destDir -and -not (Test-Path -LiteralPath $destDir)) {
+          New-Item -ItemType Directory -Force -Path $destDir | Out-Null
+        }
+        [IO.File]::WriteAllBytes($destPath, $blobRes.StdoutBytes)
+      }
+    }
+
+    $set = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    if ($pathsRes.StdoutBytes.Length -gt 0) {
+      $ciRes = Invoke-GitRaw @("-c", "core.quotepath=false", "-c", "core.excludesFile=", "check-ignore", "-z", "--stdin", "--no-index") $pathsRes.StdoutBytes $evalDir
+      if ($ciRes.ExitCode -ne 0 -and $ciRes.ExitCode -ne 1) {
+        throw ("git check-ignore failed for $SnapshotKind $RefName (exit=$($ciRes.ExitCode)): " + $ciRes.Stderr)
+      }
+      foreach ($hit in (Split-NullUtf8 $ciRes.StdoutBytes)) {
+        $null = $set.Add($hit)
+      }
+    }
+    return $set
+  } finally {
+    if (Test-Path -LiteralPath $evalDir) {
+      Remove-Item -LiteralPath $evalDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+  }
+}
+
 function Find-LocalPgBin {
   $candidates = @(
     "C:\Program Files\PostgreSQL\17\bin",
@@ -154,22 +235,54 @@ function Find-LocalPgBin {
   return $null
 }
 
-# 0. Initialize worktree temp workspace & acquire exclusive per-worktree lock
-$initScript = Join-Path $PSScriptRoot "worktree-init.ps1"
-& $initScript -Quiet
-if ($LASTEXITCODE -ne 0) { Fail-Gate "worktree-init.ps1 failed" }
+# Verify a native PG postmaster process truly belongs to this run before sending any stop signal
+function Verify-NativePgOwnership([string]$safePgData, [int]$expectedPid, [int64]$expectedStartTicks, [string]$expectedExePath) {
+  $pidFile = Join-Path $safePgData "postmaster.pid"
+  if (-not (Test-Path -LiteralPath $pidFile)) {
+    return [PSCustomObject]@{ State = "not_running"; Reason = "no postmaster.pid" }
+  }
+  $lines = @(Get-Content -LiteralPath $pidFile -ErrorAction Stop)
+  if ($lines.Count -lt 2) {
+    return [PSCustomObject]@{ State = "unverified"; Reason = "postmaster.pid malformed" }
+  }
+  $pidNum = 0
+  if (-not [int]::TryParse($lines[0].Trim(), [ref]$pidNum) -or $pidNum -le 0) {
+    return [PSCustomObject]@{ State = "unverified"; Reason = "postmaster.pid invalid PID" }
+  }
+  $pidDataDir = Normalize-CanonicalPath $lines[1].Trim()
+  if (-not $pidDataDir.Equals($safePgData, [StringComparison]::OrdinalIgnoreCase)) {
+    return [PSCustomObject]@{ State = "unverified"; Reason = "postmaster.pid data dir mismatch" }
+  }
+  $proc = Get-Process -Id $pidNum -ErrorAction SilentlyContinue
+  if (-not $proc) {
+    return [PSCustomObject]@{ State = "not_running"; Reason = "stale postmaster.pid" }
+  }
+  if ($expectedPid -le 0 -or $pidNum -ne $expectedPid) {
+    return [PSCustomObject]@{ State = "unverified"; Reason = "PID mismatch ($pidNum != $expectedPid)" }
+  }
+  $wmi = Get-CimInstance Win32_Process -Filter ("ProcessId = " + $pidNum) -ErrorAction SilentlyContinue
+  if (-not $wmi) {
+    return [PSCustomObject]@{ State = "not_running"; Reason = "process exited" }
+  }
+  $actualExe = Normalize-CanonicalPath ([string]$wmi.ExecutablePath)
+  $normExpectedExe = Normalize-CanonicalPath $expectedExePath
+  if ($actualExe -eq "" -or -not $actualExe.Equals($normExpectedExe, [StringComparison]::OrdinalIgnoreCase)) {
+    return [PSCustomObject]@{ State = "unverified"; Reason = "executable mismatch ($actualExe != $normExpectedExe)" }
+  }
+  $actualTicks = $wmi.CreationDate.ToUniversalTime().Ticks
+  $deltaSec = [Math]::Abs(($actualTicks - $expectedStartTicks) / [double][TimeSpan]::TicksPerSecond)
+  if ($deltaSec -gt 5.0) {
+    return [PSCustomObject]@{ State = "unverified"; Reason = ("start time mismatch (delta={0:F2}s)" -f $deltaSec) }
+  }
+  $cmdNorm = ([string]$wmi.CommandLine).Replace('/', '\')
+  if ($cmdNorm.IndexOf($safePgData, [StringComparison]::OrdinalIgnoreCase) -lt 0) {
+    return [PSCustomObject]@{ State = "unverified"; Reason = "command line does not reference $safePgData" }
+  }
+  return [PSCustomObject]@{ State = "owned_running"; Pid = $pidNum; Reason = "verified" }
+}
 
-$tmpRoot = Assert-SafeContainedPath $repoRoot (Join-Path $repoRoot ".worktree-tmp")
-$runsDir = Assert-SafeContainedPath $tmpRoot (Join-Path $tmpRoot "active-runs")
-$envInfo = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $tmpRoot "env.json") | ConvertFrom-Json
-
-# Derive canonical 256-bit ownership hash solely from current repoRoot
-$sha = [Security.Cryptography.SHA256]::Create()
-$hashBytes = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($repoRoot.ToLowerInvariant()))
-$worktreeSha256 = ([BitConverter]::ToString($hashBytes)).Replace("-", "").ToLowerInvariant()
-$shortHash = $worktreeSha256.Substring(0, 12)
-
-$lockStream = Acquire-WorktreeLock (Join-Path $tmpRoot "harness.lock") 10
+# 0. Acquire external lock FIRST (inside git admin dir) so init, verify, and cleanup are strictly serialized
+$lockStream = Acquire-WorktreeLock (Get-WorktreeLockPath $repoRoot) 10
 
 $savedTempEnv = @{
   GOTMPDIR = $env:GOTMPDIR
@@ -177,12 +290,6 @@ $savedTempEnv = @{
   TMP      = $env:TMP
   TEMP     = $env:TEMP
 }
-$env:GOTMPDIR = Assert-SafeContainedPath $tmpRoot (Join-Path $tmpRoot "go")
-$env:GOCACHE = Assert-SafeContainedPath $tmpRoot (Join-Path $tmpRoot "gocache")
-$env:TMP = $env:GOTMPDIR
-$env:TEMP = $env:GOTMPDIR
-
-# Clear host FISH_* variables to prevent accidental production/LIVE leakage
 $savedFishEnv = @{}
 foreach ($item in (Get-ChildItem env:FISH_* -ErrorAction SilentlyContinue)) {
   $savedFishEnv[$item.Name] = $item.Value
@@ -190,6 +297,24 @@ foreach ($item in (Get-ChildItem env:FISH_* -ErrorAction SilentlyContinue)) {
 }
 
 try {
+  $initScript = Join-Path $PSScriptRoot "worktree-init.ps1"
+  & $initScript -Quiet -SkipLock
+  if ($LASTEXITCODE -ne 0) { Fail-Gate "worktree-init.ps1 failed" }
+
+  $tmpRoot = Assert-SafeContainedPath $repoRoot (Join-Path $repoRoot ".worktree-tmp")
+  $runsDir = Assert-SafeContainedPath $tmpRoot (Join-Path $tmpRoot "active-runs")
+
+  # Derive canonical 256-bit ownership hash solely from current repoRoot
+  $sha = [Security.Cryptography.SHA256]::Create()
+  $hashBytes = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($repoRoot.ToLowerInvariant()))
+  $worktreeSha256 = ([BitConverter]::ToString($hashBytes)).Replace("-", "").ToLowerInvariant()
+  $shortHash = $worktreeSha256.Substring(0, 12)
+
+  $env:GOTMPDIR = Assert-SafeContainedPath $tmpRoot (Join-Path $tmpRoot "go")
+  $env:GOCACHE = Assert-SafeContainedPath $tmpRoot (Join-Path $tmpRoot "gocache")
+  $env:TMP = $env:GOTMPDIR
+  $env:TEMP = $env:GOTMPDIR
+
   # 1. gofmt check
   Step-Log "1/8 gofmt check..."
   $unfmtRaw = & gofmt -l cmd internal
@@ -217,7 +342,7 @@ try {
     Step-Log "3/8 golangci-lint [SKIP-TOOL: not installed in PATH]"
   }
 
-  # 4. V2 Architecture boundaries (exact go list std allowlists) & Go EmbedFiles migration check
+  # 4. V2 Architecture boundaries (exact go list std allowlists) & Go EmbedFiles JSON migration check
   Step-Log "4/8 architecture boundaries & migration sequence check..."
   $stdRaw = @(& go list std)
   if ($LASTEXITCODE -ne 0 -or $stdRaw.Count -eq 0) { Fail-Gate "go list std failed (exit=$LASTEXITCODE)" }
@@ -281,64 +406,62 @@ try {
     }
   }
 
-  # Validate Go's actual //go:embed schema/*.sql file list (catches hidden .sql files too)
-  $embedRaw = @(& go list -f '{{range .EmbedFiles}}{{.}} {{end}}' ./internal/adapters/postgres)
-  if ($LASTEXITCODE -ne 0) { Fail-Gate "go list EmbedFiles ./internal/adapters/postgres failed (exit=$LASTEXITCODE)" }
-  $migNames = @(($embedRaw -join " ").Trim() -split '\s+' | Where-Object { $_ -like 'schema/*.sql' } | Sort-Object)
+  # Use go list -json to preserve exact EmbedFiles array elements (handles spaces and hidden .sql files losslessly)
+  $pgPkgRaw = (& go list -json ./internal/adapters/postgres | Out-String)
+  if ($LASTEXITCODE -ne 0 -or $pgPkgRaw.Trim() -eq "") {
+    Fail-Gate "go list -json ./internal/adapters/postgres failed (exit=$LASTEXITCODE)"
+  }
+  $pgPkgObj = $pgPkgRaw | ConvertFrom-Json
+  $migNames = @($pgPkgObj.EmbedFiles | Where-Object { $_ -and $_ -like 'schema/*.sql' } | Sort-Object)
   if ($migNames.Count -eq 0) {
     Fail-Gate "No embedded schema/*.sql migration files found in ./internal/adapters/postgres"
   }
   $prevNum = 0
   $seenNums = @{}
   foreach ($mn in $migNames) {
-    $leaf = [IO.Path]::GetFileName($mn)
+    $leaf = $mn.Substring("schema/".Length)
     if ($leaf -notmatch '^(\d{4})_') { Fail-Gate ("Invalid embedded migration filename: " + $mn) }
     $num = [int]$Matches[1]
-    if ($seenNums.ContainsKey($num)) { Fail-Gate ("Duplicate migration sequence number: {0:D4}" -f $num) }
+    if ($seenNums.ContainsKey($num)) { Fail-Gate ("Duplicate migration sequence number: {0:D4} ({1} vs {2})" -f $num, $seenNums[$num], $mn) }
     if ($num -le $prevNum) { Fail-Gate ("Non-monotonic migration sequence: " + $mn) }
     $seenNums[$num] = $mn
     $prevNum = $num
   }
   Step-Log ("   arch boundaries OK; migrations monotonic 0001..{0:D4} ({1} embedded files)" -f $prevNum, $migNames.Count)
 
-  # 5. Lossless UTF-8 Privacy & Index Hygiene Gate
+  # 5. Lossless UTF-8 Privacy & Index Hygiene Gate (snapshot-aligned rules for HEAD, index, and BaseRef)
   Step-Log ("5/8 UTF-8 privacy & index hygiene gate (mode={0})..." -f $ScanMode)
-  $igRes = Invoke-GitRaw @("-c", "core.quotepath=false", "ls-files", "-z", "-ci", "--exclude-standard")
-  if ($igRes.ExitCode -ne 0) {
-    Fail-Gate ("git ls-files -z -ci failed (exit={0}): {1}" -f $igRes.ExitCode, $igRes.Stderr)
+  if ($ScanMode -eq "head") {
+    $targetIgSet = Get-IgnoredPathsForSnapshot "ref" "HEAD" $tmpRoot
+  } elseif ($ScanMode -eq "index") {
+    $targetIgSet = Get-IgnoredPathsForSnapshot "index" "" $tmpRoot
+  } else {
+    # auto mode: check index paths against index's own .gitignore AND current working tree .gitignore (union)
+    $targetIgSet = Get-IgnoredPathsForSnapshot "index" "" $tmpRoot
+    $wtIgRes = Invoke-GitRaw @("-c", "core.quotepath=false", "-c", "core.excludesFile=", "ls-files", "-z", "-ci", "--exclude-standard")
+    if ($wtIgRes.ExitCode -ne 0) {
+      Fail-Gate ("git ls-files -z -ci failed (exit={0}): {1}" -f $wtIgRes.ExitCode, $wtIgRes.Stderr)
+    }
+    foreach ($p in (Split-NullUtf8 $wtIgRes.StdoutBytes)) { $null = $targetIgSet.Add($p) }
   }
-  $igTracked = Split-NullUtf8 $igRes.StdoutBytes
 
   if ($BaseRef -ne "") {
     $verifyBase = Invoke-GitRaw @("rev-parse", "--verify", "--quiet", ($BaseRef + "^{commit}"))
     if ($verifyBase.ExitCode -ne 0) {
       Fail-Gate ("Invalid -BaseRef commit: {0}" -f $BaseRef)
     }
-    $baseTreeRes = Invoke-GitRaw @("-c", "core.quotepath=false", "ls-tree", "-r", "-z", "--name-only", $BaseRef)
-    if ($baseTreeRes.ExitCode -ne 0) {
-      Fail-Gate ("git ls-tree {0} failed (exit={1}): {2}" -f $BaseRef, $baseTreeRes.ExitCode, $baseTreeRes.Stderr)
-    }
-    $baseSet = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-    if ($baseTreeRes.StdoutBytes.Length -gt 0) {
-      $ciRes = Invoke-GitRaw @("-c", "core.quotepath=false", "check-ignore", "-z", "--stdin", "--no-index") $baseTreeRes.StdoutBytes
-      if ($ciRes.ExitCode -ne 0 -and $ciRes.ExitCode -ne 1) {
-        Fail-Gate ("git check-ignore failed (exit={0}): {1}" -f $ciRes.ExitCode, $ciRes.Stderr)
-      }
-      foreach ($bp in (Split-NullUtf8 $ciRes.StdoutBytes)) {
-        $null = $baseSet.Add($bp)
-      }
-    }
+    $baseIgSet = Get-IgnoredPathsForSnapshot "ref" $BaseRef $tmpRoot
     $addedIg = [Collections.Generic.List[string]]::new()
-    foreach ($p in $igTracked) {
-      if (-not $baseSet.Contains($p)) { $addedIg.Add($p) }
+    foreach ($p in $targetIgSet) {
+      if (-not $baseIgSet.Contains($p)) { $addedIg.Add($p) }
     }
     if ($addedIg.Count -gt 0) {
       foreach ($p in $addedIg) { Write-Output ("  [NEW-IGNORED-TRACKED] " + $p) }
-      Fail-Gate ("Detected {0} newly tracked ignored path(s) relative to {1}" -f $addedIg.Count, $BaseRef)
+      Fail-Gate ("Detected {0} newly tracked/ignored path(s) relative to {1}" -f $addedIg.Count, $BaseRef)
     }
-  } elseif ($igTracked.Count -gt 0) {
-    foreach ($p in $igTracked) { Write-Output ("  [IGNORED-TRACKED] " + $p) }
-    Fail-Gate ("Detected {0} tracked file(s) matching .gitignore" -f $igTracked.Count)
+  } elseif ($targetIgSet.Count -gt 0) {
+    foreach ($p in $targetIgSet) { Write-Output ("  [IGNORED-TRACKED] " + $p) }
+    Fail-Gate ("Detected {0} tracked file(s) matching .gitignore" -f $targetIgSet.Count)
   }
 
   $secretRx = [regex]::new('SESSDATA=[A-Za-z0-9%_,.-]{12,}|bili_jct=[A-Za-z0-9]{16,}|DedeUserID=[0-9]{5,}|sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY')
@@ -386,7 +509,6 @@ try {
     $scanTargets.Add($e)
   }
 
-  # Read all target Git blobs via a single cat-file --batch call (cannot be masked by clean working tree)
   $secretViolations = [Collections.Generic.List[string]]::new()
   if ($scanTargets.Count -gt 0) {
     $sb = [Text.StringBuilder]::new()
@@ -409,7 +531,7 @@ try {
       }
       $sz = [int]$hParts[2]
       $txt = [Text.Encoding]::UTF8.GetString($buf, $pos, $sz)
-      $pos += $sz + 1  # skip trailing LF
+      $pos += $sz + 1
       $realHits = 0
       foreach ($m in $secretRx.Matches($txt)) {
         if (-not $fakeExact.Contains($m.Value)) { $realHits++ }
@@ -421,7 +543,6 @@ try {
     }
   }
 
-  # In auto mode, also scan unstaged working-tree modifications so neither staged nor unstaged leaks slip past
   if ($ScanMode -eq "auto") {
     $wtDiffRes = Invoke-GitRaw @("-c", "core.quotepath=false", "diff", "--name-only", "-z")
     if ($wtDiffRes.ExitCode -ne 0) { Fail-Gate ("git diff --name-only -z failed: " + $wtDiffRes.Stderr) }
@@ -467,18 +588,15 @@ try {
   & go build ./...
   if ($LASTEXITCODE -ne 0) { Fail-Gate "go build ./... failed" }
 
-  # 8. Optional isolated PG17 integration suite (4 isolated _test DBs + run-scoped resources + bind retry)
+  # 8. Optional isolated PG17 integration suite
   if ($WithPG) {
+    $dockerCmd = Get-Command docker -ErrorAction SilentlyContinue
     $selectedBackend = $PgBackend
     if ($selectedBackend -eq "auto") {
       $dockerOK = $false
-      $dockerCmd = Get-Command docker -ErrorAction SilentlyContinue
       if ($dockerCmd) {
-        $oldPref = $ErrorActionPreference
-        $ErrorActionPreference = "Continue"
-        $null = & docker info 2>$null
-        if ($LASTEXITCODE -eq 0) { $dockerOK = $true }
-        $ErrorActionPreference = $oldPref
+        $infoRes = Invoke-NativeRaw $dockerCmd.Source @("info") $repoRoot
+        if ($infoRes.ExitCode -eq 0) { $dockerOK = $true }
       }
       if ($dockerOK) { $selectedBackend = "docker" } else { $selectedBackend = "local" }
     }
@@ -487,7 +605,6 @@ try {
     $runStateFile = Assert-SafeContainedPath $runsDir (Join-Path $runsDir ("$runId.json"))
     $runPgRoot = Assert-SafeContainedPath $tmpRoot (Join-Path $tmpRoot ("pg17-$runId"))
     $pgDataDir = Join-Path $runPgRoot "pgdata"
-    $pgLogFile = Join-Path $runPgRoot "pg.log"
     $runContainerName = "rmf-pg17-$shortHash-$runId"
 
     $dbPostgres = "rmf_pg_${shortHash}_test"
@@ -503,6 +620,9 @@ try {
     $localPgBin = Find-LocalPgBin
     $nativeDirCreated = $false
     $localPgProc = $null
+    $localPgPid = 0
+    $localPgStartTicks = [int64]0
+    $localPgExe = if ($localPgBin) { Normalize-CanonicalPath (Join-Path $localPgBin "postgres.exe") } else { "" }
     $containerId = ""
     $activePort = 0
     $cleanupErrors = [Collections.Generic.List[string]]::new()
@@ -519,21 +639,23 @@ try {
         if (Test-PortInUse $tryPort) { continue }
 
         if ($selectedBackend -eq "docker") {
-          $oldPref = $ErrorActionPreference
-          $ErrorActionPreference = "Continue"
-          $cidOut = & docker create --name $runContainerName `
-            --label "rmf.managed=true" `
-            --label ("rmf.worktree.sha256=" + $worktreeSha256) `
-            --label ("rmf.run.id=" + $runId) `
-            -e POSTGRES_USER=fish -e POSTGRES_PASSWORD=fish -e POSTGRES_DB=postgres `
-            -p ("127.0.0.1:{0}:5432" -f $tryPort) `
-            pgvector/pgvector:pg17 2>&1
-          $createCode = $LASTEXITCODE
-          $ErrorActionPreference = $oldPref
-          if ($createCode -ne 0) {
-            throw ("docker create failed (exit={0}): {1}" -f $createCode, ($cidOut -join " "))
+          if (-not $dockerCmd) { throw "docker CLI not found" }
+          $createRes = Invoke-NativeRaw $dockerCmd.Source @(
+            "create",
+            "--name", $runContainerName,
+            "--label", "rmf.managed=true",
+            "--label", ("rmf.worktree.sha256=" + $worktreeSha256),
+            "--label", ("rmf.run.id=" + $runId),
+            "-e", "POSTGRES_USER=fish",
+            "-e", "POSTGRES_PASSWORD=fish",
+            "-e", "POSTGRES_DB=postgres",
+            "-p", ("127.0.0.1:{0}:5432" -f $tryPort),
+            "pgvector/pgvector:pg17"
+          ) $repoRoot
+          if ($createRes.ExitCode -ne 0) {
+            throw ("docker create failed (exit={0}): {1}" -f $createRes.ExitCode, $createRes.Stderr.Trim())
           }
-          $containerId = ($cidOut | Select-Object -Last 1).ToString().Trim()
+          $containerId = ($createRes.Stdout -split "`r?`n" | Where-Object { $_ -and $_.Trim() -ne "" } | Select-Object -Last 1).Trim()
           $stateObj = [ordered]@{
             runId          = $runId
             backend        = "docker"
@@ -544,20 +666,12 @@ try {
           }
           [IO.File]::WriteAllText($runStateFile, ($stateObj | ConvertTo-Json -Depth 3), [Text.UTF8Encoding]::new($false))
 
-          $oldPref = $ErrorActionPreference
-          $ErrorActionPreference = "Continue"
-          $startOut = & docker start $containerId 2>&1
-          $startCode = $LASTEXITCODE
-          $ErrorActionPreference = $oldPref
-          if ($startCode -ne 0) {
-            $startMsg = ($startOut -join " ")
-            $oldPref = $ErrorActionPreference
-            $ErrorActionPreference = "Continue"
-            $null = & docker rm -fv $containerId 2>$null
-            $rmCode = $LASTEXITCODE
-            $ErrorActionPreference = $oldPref
-            if ($rmCode -ne 0) {
-              throw ("docker start failed ($startMsg) AND cleanup docker rm -fv $containerId failed (exit=$rmCode)")
+          $startRes = Invoke-NativeRaw $dockerCmd.Source @("start", $containerId) $repoRoot
+          if ($startRes.ExitCode -ne 0) {
+            $startMsg = ($startRes.Stderr + " " + $startRes.Stdout).Trim()
+            $rmRes = Invoke-NativeRaw $dockerCmd.Source @("rm", "-fv", $containerId) $repoRoot
+            if ($rmRes.ExitCode -ne 0) {
+              throw ("docker start failed ($startMsg) AND cleanup docker rm -fv $containerId failed (exit=$($rmRes.ExitCode))")
             }
             $containerId = ""
             Remove-Item -LiteralPath $runStateFile -Force -ErrorAction SilentlyContinue
@@ -565,17 +679,13 @@ try {
               Step-Log ("   port {0} bind conflict on Docker start, retrying next port..." -f $tryPort)
               continue
             }
-            throw ("docker start failed (exit={0}): {1}" -f $startCode, $startMsg)
+            throw ("docker start failed (exit={0}): {1}" -f $startRes.ExitCode, $startMsg)
           }
 
           $ready = $false
           for ($r = 0; $r -lt 30; $r++) {
-            $oldPref = $ErrorActionPreference
-            $ErrorActionPreference = "Continue"
-            & docker exec $containerId pg_isready -h 127.0.0.1 -U fish -d postgres 2>$null | Out-Null
-            $ok = ($LASTEXITCODE -eq 0)
-            $ErrorActionPreference = $oldPref
-            if ($ok) { $ready = $true; break }
+            $rRes = Invoke-NativeRaw $dockerCmd.Source @("exec", $containerId, "pg_isready", "-h", "127.0.0.1", "-U", "fish", "-d", "postgres") $repoRoot
+            if ($rRes.ExitCode -eq 0) { $ready = $true; break }
             Start-Sleep -Seconds 1
           }
           if (-not $ready) { throw "Docker PG17 container $containerId did not become ready in time" }
@@ -589,54 +699,104 @@ try {
           }
           New-Item -ItemType Directory -Force -Path $runPgRoot | Out-Null
           $nativeDirCreated = $true
+          $safeRunPgRoot = Assert-SafeContainedPath $tmpRoot $runPgRoot
+          $safePgDataDir = Normalize-CanonicalPath (Join-Path $safeRunPgRoot "pgdata")
+
+          $initDbRes = Invoke-NativeRaw (Join-Path $localPgBin "initdb.exe") @("-D", $safePgDataDir, "-U", "postgres", "-A", "trust", "-E", "UTF8", "--no-locale") $repoRoot
+          if ($initDbRes.ExitCode -ne 0) { throw ("initdb failed (exit={0}): {1}" -f $initDbRes.ExitCode, $initDbRes.Stderr.Trim()) }
+
+          $pgStdOut = Join-Path $safeRunPgRoot "pg.out.log"
+          $pgStdErr = Join-Path $safeRunPgRoot "pg.err.log"
+          $pgArgs = ('-D "{0}" -h 127.0.0.1 -p {1}' -f $safePgDataDir, $tryPort)
+          $localPgProc = Start-Process -FilePath $localPgExe -ArgumentList $pgArgs -RedirectStandardOutput $pgStdOut -RedirectStandardError $pgStdErr -WindowStyle Hidden -PassThru
+          $localPgPid = $localPgProc.Id
+          $localPgStartTicks = $localPgProc.StartTime.ToUniversalTime().Ticks
+
+          # Record exact process ownership immediately after spawn
           $stateObj = [ordered]@{
-            runId          = $runId
-            backend        = "local"
-            worktreeSha256 = $worktreeSha256
-            port           = $tryPort
-            createdAt      = (Get-Date).ToString("o")
+            runId                = $runId
+            backend              = "local"
+            worktreeSha256       = $worktreeSha256
+            pid                  = $localPgPid
+            processStartUtcTicks = $localPgStartTicks
+            exePath              = $localPgExe
+            pgDataDir            = $safePgDataDir
+            port                 = $tryPort
+            createdAt            = (Get-Date).ToString("o")
           }
           [IO.File]::WriteAllText($runStateFile, ($stateObj | ConvertTo-Json -Depth 3), [Text.UTF8Encoding]::new($false))
 
-          & (Join-Path $localPgBin "initdb.exe") -D $pgDataDir -U postgres -A trust -E UTF8 --no-locale | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw "initdb failed (exit=$LASTEXITCODE)" }
-
-          $pgStdOut = Join-Path $runPgRoot "pg.out.log"
-          $pgStdErr = Join-Path $runPgRoot "pg.err.log"
-          $pgArgs = ('-D "{0}" -h 127.0.0.1 -p {1}' -f $pgDataDir, $tryPort)
-          $localPgProc = Start-Process -FilePath (Join-Path $localPgBin "postgres.exe") -ArgumentList $pgArgs -RedirectStandardOutput $pgStdOut -RedirectStandardError $pgStdErr -WindowStyle Hidden -PassThru
           $ready = $false
+          $portConflict = $false
           $exitedEarly = $false
+          $psqlExe = Join-Path $localPgBin "psql.exe"
+          $readyExe = Join-Path $localPgBin "pg_isready.exe"
           for ($r = 0; $r -lt 60; $r++) {
             if ($localPgProc.HasExited) {
               $exitedEarly = $true
               break
             }
-            $oldPref = $ErrorActionPreference
-            $ErrorActionPreference = "Continue"
-            & (Join-Path $localPgBin "pg_isready.exe") -h 127.0.0.1 -p $tryPort -U postgres -d postgres 2>$null | Out-Null
-            $ok = ($LASTEXITCODE -eq 0)
-            $ErrorActionPreference = $oldPref
-            if ($ok) { $ready = $true; break }
+            $rRes = Invoke-NativeRaw $readyExe @("-h", "127.0.0.1", "-p", "$tryPort", "-U", "postgres", "-d", "postgres") $repoRoot
+            if ($rRes.ExitCode -eq 0) {
+              # Verify the responder is THIS exact postmaster (data_directory, port, and postmaster.pid PID match)
+              $pidFile = Join-Path $safePgDataDir "postmaster.pid"
+              $pidMatches = $false
+              if (Test-Path -LiteralPath $pidFile) {
+                $pLines = @(Get-Content -LiteralPath $pidFile -ErrorAction SilentlyContinue)
+                if ($pLines.Count -ge 2 -and $pLines[0].Trim() -eq "$localPgPid") {
+                  $pidMatches = $true
+                }
+              }
+              $idRes = Invoke-NativeRaw $psqlExe @("-tA", "-F", "|", "-h", "127.0.0.1", "-p", "$tryPort", "-U", "postgres", "-d", "postgres", "-c", "SELECT current_setting('data_directory'), current_setting('port');") $repoRoot
+              if ($idRes.ExitCode -eq 0) {
+                $idLine = ($idRes.Stdout -split "`r?`n" | Where-Object { $_ -and $_.Trim() -ne "" } | Select-Object -First 1)
+                if ($idLine -and $idLine.Contains("|")) {
+                  $idParts = $idLine.Split("|")
+                  $respDir = Normalize-CanonicalPath $idParts[0].Trim()
+                  $respPort = $idParts[1].Trim()
+                  if ($respDir.Equals($safePgDataDir, [StringComparison]::OrdinalIgnoreCase) -and $respPort -eq "$tryPort" -and $pidMatches -and (-not $localPgProc.HasExited)) {
+                    $ready = $true
+                    break
+                  }
+                  if (-not $respDir.Equals($safePgDataDir, [StringComparison]::OrdinalIgnoreCase)) {
+                    # Another PostgreSQL instance already owns $tryPort! Never write to it!
+                    $portConflict = $true
+                    break
+                  }
+                }
+              }
+            }
             Start-Sleep -Milliseconds 500
           }
+
           if (-not $ready) {
             $logTail = ""
-            if (Test-Path -LiteralPath $pgStdErr) {
-              $logTail += Get-Content -Raw -LiteralPath $pgStdErr -ErrorAction SilentlyContinue
+            if (Test-Path -LiteralPath $pgStdErr) { $logTail += Get-Content -Raw -LiteralPath $pgStdErr -ErrorAction SilentlyContinue }
+            if (Test-Path -LiteralPath $pgStdOut) { $logTail += "`n" + (Get-Content -Raw -LiteralPath $pgStdOut -ErrorAction SilentlyContinue) }
+            if ($portConflict -or ($exitedEarly -and ($logTail -match 'could not bind|Address already in use|already in use'))) {
+              # Wait briefly for our own failed postgres.exe to exit before cleaning up our temp dir
+              if (-not $localPgProc.HasExited) {
+                $null = $localPgProc.WaitForExit(3000)
+                if (-not $localPgProc.HasExited) {
+                  $ownCheck = Verify-NativePgOwnership $safePgDataDir $localPgPid $localPgStartTicks $localPgExe
+                  if ($ownCheck.State -eq "owned_running") {
+                    $null = Invoke-NativeRaw (Join-Path $localPgBin "pg_ctl.exe") @("-D", $safePgDataDir, "-m", "immediate", "stop") $repoRoot
+                    $null = $localPgProc.WaitForExit(5000)
+                  }
+                }
+              }
+              if ($localPgProc.HasExited) {
+                Remove-Item -LiteralPath $safeRunPgRoot -Recurse -Force -ErrorAction SilentlyContinue
+                $nativeDirCreated = $false
+                $localPgProc = $null
+                $localPgPid = 0
+                $localPgStartTicks = [int64]0
+                Remove-Item -LiteralPath $runStateFile -Force -ErrorAction SilentlyContinue
+                Step-Log ("   port {0} conflict detected before DB setup, retrying next port..." -f $tryPort)
+                continue
+              }
             }
-            if (Test-Path -LiteralPath $pgStdOut) {
-              $logTail += "`n" + (Get-Content -Raw -LiteralPath $pgStdOut -ErrorAction SilentlyContinue)
-            }
-            if ($exitedEarly -and ($logTail -match 'could not bind|Address already in use|already in use')) {
-              Remove-Item -LiteralPath $runPgRoot -Recurse -Force -ErrorAction SilentlyContinue
-              $nativeDirCreated = $false
-              $localPgProc = $null
-              Remove-Item -LiteralPath $runStateFile -Force -ErrorAction SilentlyContinue
-              Step-Log ("   port {0} bind conflict on local PG start, retrying next port..." -f $tryPort)
-              continue
-            }
-            throw ("local postgres.exe did not become ready (exitedEarly={0}): {1}" -f $exitedEarly, $logTail)
+            throw ("local postgres.exe did not become verified-ready (exitedEarly={0}, portConflict={1}): {2}" -f $exitedEarly, $portConflict, $logTail)
           }
 
           $activePort = $tryPort
@@ -649,27 +809,28 @@ try {
         throw "Failed to start isolated PG17 after $maxPortAttempts port attempts in $portRangeStart..$portRangeEnd"
       }
 
-      Step-Log ("   isolated PG17 ready on 127.0.0.1:{0} (backend={1})" -f $activePort, $selectedBackend)
+      Step-Log ("   isolated PG17 verified ready on 127.0.0.1:{0} (backend={1})" -f $activePort, $selectedBackend)
 
       # Verify required extensions (vector, pg_trgm) and create 4 isolated _test databases
       if ($selectedBackend -eq "docker") {
-        $extCount = (& docker exec $containerId psql -tA -U fish -d postgres -c "SELECT count(*) FROM pg_available_extensions WHERE name IN ('vector','pg_trgm');" | Out-String).Trim()
-        if ($LASTEXITCODE -ne 0 -or $extCount -ne "2") {
-          throw ("Required extensions vector/pg_trgm missing in Docker PG17 (count={0})" -f $extCount)
+        $extRes = Invoke-NativeRaw $dockerCmd.Source @("exec", $containerId, "psql", "-tA", "-U", "fish", "-d", "postgres", "-c", "SELECT count(*) FROM pg_available_extensions WHERE name IN ('vector','pg_trgm');") $repoRoot
+        if ($extRes.ExitCode -ne 0 -or $extRes.Stdout.Trim() -ne "2") {
+          throw ("Required extensions vector/pg_trgm missing in Docker PG17 (count={0})" -f $extRes.Stdout.Trim())
         }
         foreach ($dbName in @($dbPostgres, $dbApp, $dbContinuity, $dbBili)) {
-          & docker exec $containerId psql -U fish -d postgres -c ("CREATE DATABASE " + $dbName + ";") | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw ("Failed creating DB " + $dbName) }
+          $cRes = Invoke-NativeRaw $dockerCmd.Source @("exec", $containerId, "psql", "-U", "fish", "-d", "postgres", "-c", ("CREATE DATABASE " + $dbName + ";")) $repoRoot
+          if ($cRes.ExitCode -ne 0) { throw ("Failed creating DB " + $dbName + ": " + $cRes.Stderr.Trim()) }
         }
         $dsnUserPass = "fish:fish"
       } else {
-        $extCount = (& (Join-Path $localPgBin "psql.exe") -tA -h 127.0.0.1 -p $activePort -U postgres -d postgres -c "SELECT count(*) FROM pg_available_extensions WHERE name IN ('vector','pg_trgm');" | Out-String).Trim()
-        if ($LASTEXITCODE -ne 0 -or $extCount -ne "2") {
-          throw ("Required extensions vector/pg_trgm missing in local PG17 (count={0})" -f $extCount)
+        $psqlExe = Join-Path $localPgBin "psql.exe"
+        $extRes = Invoke-NativeRaw $psqlExe @("-tA", "-h", "127.0.0.1", "-p", "$activePort", "-U", "postgres", "-d", "postgres", "-c", "SELECT count(*) FROM pg_available_extensions WHERE name IN ('vector','pg_trgm');") $repoRoot
+        if ($extRes.ExitCode -ne 0 -or $extRes.Stdout.Trim() -ne "2") {
+          throw ("Required extensions vector/pg_trgm missing in local PG17 (count={0})" -f $extRes.Stdout.Trim())
         }
         foreach ($dbName in @($dbPostgres, $dbApp, $dbContinuity, $dbBili)) {
-          & (Join-Path $localPgBin "psql.exe") -h 127.0.0.1 -p $activePort -U postgres -d postgres -c ("CREATE DATABASE " + $dbName + ";") | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw ("Failed creating DB " + $dbName) }
+          $cRes = Invoke-NativeRaw $psqlExe @("-h", "127.0.0.1", "-p", "$activePort", "-U", "postgres", "-d", "postgres", "-c", ("CREATE DATABASE " + $dbName + ";")) $repoRoot
+          if ($cRes.ExitCode -ne 0) { throw ("Failed creating DB " + $dbName + ": " + $cRes.Stderr.Trim()) }
         }
         $dsnUserPass = "postgres"
       }
@@ -729,31 +890,39 @@ try {
       if ($nativeDirCreated) {
         $stoppedOK = $true
         $safeRunPgRoot = Assert-SafeContainedPath $tmpRoot $runPgRoot
-        $safePgDataDir = Assert-SafeContainedPath $safeRunPgRoot $pgDataDir
-        $pidFile = Join-Path $safePgDataDir "postmaster.pid"
-        if (Test-Path -LiteralPath $pidFile) {
+        $safePgDataDir = Normalize-CanonicalPath (Assert-SafeContainedPath $safeRunPgRoot $pgDataDir)
+        $own = Verify-NativePgOwnership $safePgDataDir $localPgPid $localPgStartTicks $localPgExe
+        if ($own.State -eq "unverified") {
+          $stoppedOK = $false
+          $cleanupErrors.Add("Refusing to stop unverified native PG at $safePgDataDir : $($own.Reason)")
+        } elseif ($own.State -eq "not_running" -and $localPgProc -and -not $localPgProc.HasExited) {
+          try {
+            $localPgProc.Kill()
+            $null = $localPgProc.WaitForExit(5000)
+          } catch {
+            $stoppedOK = $false
+            $cleanupErrors.Add("Failed terminating pre-pidfile native PG handle: $($_.Exception.Message)")
+          }
+        } elseif ($own.State -eq "owned_running") {
           if (-not $localPgBin) {
             $stoppedOK = $false
             $cleanupErrors.Add("pg_ctl.exe not found during cleanup for $safePgDataDir")
           } else {
             $pgCtl = Join-Path $localPgBin "pg_ctl.exe"
-            $oldPref = $ErrorActionPreference
-            $ErrorActionPreference = "Continue"
-            & $pgCtl -D $safePgDataDir -m fast stop 2>&1 | Out-Null
-            $stopCode = $LASTEXITCODE
+            $stopRes = Invoke-NativeRaw $pgCtl @("-D", $safePgDataDir, "-m", "fast", "stop") $repoRoot
+            $stopCode = $stopRes.ExitCode
             if ($stopCode -ne 0) {
-              & $pgCtl -D $safePgDataDir status 2>&1 | Out-Null
-              if ($LASTEXITCODE -eq 3) {
+              $statRes = Invoke-NativeRaw $pgCtl @("-D", $safePgDataDir, "status") $repoRoot
+              if ($statRes.ExitCode -eq 3) {
                 $stopCode = 0
               } else {
-                & $pgCtl -D $safePgDataDir -m immediate stop 2>&1 | Out-Null
-                $stopCode = $LASTEXITCODE
+                $immRes = Invoke-NativeRaw $pgCtl @("-D", $safePgDataDir, "-m", "immediate", "stop") $repoRoot
+                $stopCode = $immRes.ExitCode
               }
             }
-            $ErrorActionPreference = $oldPref
             if ($stopCode -ne 0) {
               $stoppedOK = $false
-              $cleanupErrors.Add("pg_ctl stop failed for $safePgDataDir (exit=$stopCode)")
+              $cleanupErrors.Add("pg_ctl stop failed for owned PID $($own.Pid) at $safePgDataDir (exit=$stopCode)")
             }
           }
         }
@@ -775,29 +944,42 @@ try {
       }
 
       if ($containerId -ne "") {
-        $oldPref = $ErrorActionPreference
-        $ErrorActionPreference = "Continue"
-        $ownerLabel = (& docker inspect -f '{{index .Config.Labels "rmf.worktree.sha256"}}' $containerId 2>$null)
-        $inspCode = $LASTEXITCODE
-        $ErrorActionPreference = $oldPref
-        if ($inspCode -eq 0) {
-          $ownerVal = ($ownerLabel -join "").Trim()
-          if ($ownerVal -ne $worktreeSha256) {
-            $cleanupErrors.Add("Refusing to remove container $containerId : ownership label mismatch")
+        if (-not $dockerCmd) {
+          $cleanupErrors.Add("docker CLI missing during cleanup for container $containerId")
+        } else {
+          $inspRes = Invoke-NativeRaw $dockerCmd.Source @("inspect", "--type", "container", $containerId) $repoRoot
+          if ($inspRes.ExitCode -ne 0) {
+            if ($inspRes.Stderr -match 'No such (container|object)') {
+              if (Test-Path -LiteralPath $runStateFile) {
+                Remove-Item -LiteralPath $runStateFile -Force -ErrorAction SilentlyContinue
+              }
+            } else {
+              $cleanupErrors.Add("docker inspect failed for $containerId (exit=$($inspRes.ExitCode)): $($inspRes.Stderr.Trim())")
+            }
           } else {
-            $oldPref = $ErrorActionPreference
-            $ErrorActionPreference = "Continue"
-            $null = & docker rm -fv $containerId 2>$null
-            $rmCode = $LASTEXITCODE
-            $ErrorActionPreference = $oldPref
-            if ($rmCode -ne 0) {
-              $cleanupErrors.Add("docker rm -fv $containerId failed (exit=$rmCode)")
-            } elseif (Test-Path -LiteralPath $runStateFile) {
-              Remove-Item -LiteralPath $runStateFile -Force -ErrorAction SilentlyContinue
+            try {
+              $inspObj = @($inspRes.Stdout | ConvertFrom-Json)
+              if ($inspObj.Count -lt 1 -or -not $inspObj[0].Config -or -not $inspObj[0].Config.Labels) {
+                $cleanupErrors.Add("docker inspect returned no labels for $containerId")
+              } else {
+                $labels = $inspObj[0].Config.Labels
+                $managed = [string]$labels.'rmf.managed'
+                $ownerVal = [string]$labels.'rmf.worktree.sha256'
+                if ($managed -ne "true" -or $ownerVal -ne $worktreeSha256) {
+                  $cleanupErrors.Add("Refusing to remove container $containerId : ownership label mismatch (managed=$managed owner=$ownerVal)")
+                } else {
+                  $rmRes = Invoke-NativeRaw $dockerCmd.Source @("rm", "-fv", $containerId) $repoRoot
+                  if ($rmRes.ExitCode -ne 0) {
+                    $cleanupErrors.Add("docker rm -fv $containerId failed (exit=$($rmRes.ExitCode)): $($rmRes.Stderr.Trim())")
+                  } elseif (Test-Path -LiteralPath $runStateFile) {
+                    Remove-Item -LiteralPath $runStateFile -Force -ErrorAction SilentlyContinue
+                  }
+                }
+              }
+            } catch {
+              $cleanupErrors.Add("Failed parsing docker inspect JSON for $containerId : $($_.Exception.Message)")
             }
           }
-        } elseif (Test-Path -LiteralPath $runStateFile) {
-          Remove-Item -LiteralPath $runStateFile -Force -ErrorAction SilentlyContinue
         }
       }
     }
@@ -817,10 +999,6 @@ try {
   Step-Log "ALL VERIFICATION GATES PASSED."
   exit 0
 } finally {
-  if ($lockStream) {
-    $lockStream.Dispose()
-    $lockStream = $null
-  }
   foreach ($k in $savedTempEnv.Keys) {
     if ($null -eq $savedTempEnv[$k]) {
       Remove-Item ("env:" + $k) -ErrorAction SilentlyContinue
@@ -830,5 +1008,9 @@ try {
   }
   foreach ($k in $savedFishEnv.Keys) {
     Set-Item ("env:" + $k) $savedFishEnv[$k]
+  }
+  if ($lockStream) {
+    $lockStream.Dispose()
+    $lockStream = $null
   }
 }
