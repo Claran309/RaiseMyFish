@@ -269,3 +269,23 @@ Confirmed 表示可复现或从代码足以推出；Suspected 表示影响仍需
 | 代码与数据流 | `internal/runtime/contextproviders/perception_provider.go:18-50` 仅在 2 小时窗口读取 `perception_observation`；看播/ASR 观察不进入情绪评价或长期情景记忆提炼。 |
 | 建议修复 | 引入体验投影（Experience Envelope）将高显著观察接通长期记忆与状态评价。 |
 | 优先级与依赖 | P2 · 排入 Stage 3/4 认知演进路线统一评估。 |
+
+---
+
+## EF-18 清零历史 `golangci-lint v2.15.0` 技术债并恢复全仓强制门禁
+
+> **来源与口径**：2026-12-07 PR #7 首轮远端 CI（[Run #47690104406](https://github.com/Claran309/RaiseMyFish/actions/runs/47690104406)，在 PR 合成提交上以默认 `uniq-by-line=true` 扫描）共报 62 条问题，其中 2 条属 `R2-1` 新增（`internal/app/postgres_live_room_test.go:127,137` `contextcheck`，已在 `R2-5` 清零），其余 **60 条** 为该次全仓扫描剩余项（精确 `master` 对照基线及 `--uniq-by-line=false` 完整存量以后续棘轮 CI 实跑输出为准）。当前 CI 保留全部 `.golangci.yml` 规则并采用**棘轮式增量门禁 + 全仓可观测报告**（关闭 `uniq-by-line`，按 `(FromLinter, Filename, Text)` 多重集阻断诊断键计数增加，不局限修改行），待本项在 Stage 4 Track A 清零后立即恢复全仓强制 0-issue lint 门禁。
+
+### 风险分类与安全核查摘要（首轮 Run #47690104406 剩余 60 条基线清单）
+
+| 风险层级 | 类别与计数 | 涉及文件与轻量源码核查结论 |
+|---|---|---|
+| **安全与鉴权核查（P1 复核项）** | `gosec` **9 条** | **2026-12-07 源码级轻量安全核查结论：当前单机回环部署下未发现实质性高危可利用漏洞。** 逐项明细：① `internal/web/auth.go:133`（G710）与 `:138`（G705）均经固定白名单 `sanitizeNextPath` 校验且 `:138` 经 `html.EscapeString` 转义，属静态污点误报；② `internal/web/auth.go:175,195`（G124）已设 `HttpOnly` + `SameSite=Strict`，`Secure: r.TLS != nil` 在本机回环 HTTP 合理，但**若未来置于 HTTPS 反向代理后需补 `Secure` 标志或可信代理识别加固**；③ `internal/app/channels.go:685`（G703）仅对运维配置环境变量路径做只读 `os.Stat`，不读取/回传文件内容；④ `internal/app/temporary_injection_test.go:149`、`internal/web/channel_mode_api_test.go:87`、`internal/web/dashboard_api_test.go:126`（G101）均为测试标签字面量误报；⑤ `internal/web/watch_modality_test.go:52`（G104）为测试 `t.Cleanup` 未处理 `Close` 返回值。 |
+| **正确性与隐私语义复核（P1）** | `staticcheck SA9003` **1 条**、`ineffassign` **2 条**、`errcheck` **7 条** | `internal/web/actions_enrich.go:221`（`SA9003` 空 `if !includePrivate && e.Scope == event.ScopeUserPrivate && scope == ""` 分支，建议随 `EF-09` 一并核实预期语义）；`internal/adapters/postgres/actions.go:188`、`internal/adapters/postgres/channel_modes_migration_test.go:66`（`ineffassign`）；`internal/app/{channel_mode,lifecycle,watch_runtime}_test.go`（7 处未检查 `<-runDone`/`<-runErr` 错误返回）。 |
+| **上下文传播与取消语义（P2）** | `contextcheck` **13 条** | `internal/app/{app,channel_modes,channels,tools,watch_runtime}.go`（9 处）、`internal/obs/usage.go:104`（1 处）、`internal/adapters/{bilibili/postgres_continuity_test.go,postgres/channel_modes_migration_test.go}`（3 处测试 `t.Cleanup`）。 |
+| **代码简洁度与可维护性（P3）** | `gocritic` **10 条**、`staticcheck QF/S` **9 条**、`unparam` **6 条**、`wastedassign` **3 条** | 分布于 `internal/app/{channel_modes,channels,continuity,demo,memory_extract,prod,watch_modalities,watch_runtime}.go`、`internal/core/{attention/attention,channel/continuity,event/dm,self/state}.go`、`internal/runtime/{worker/worker,toolruntime/toolruntime}.go`、`internal/adapters/legacy/importer.go`、`internal/web/{memory_api.go,server_test.go}` 及 `internal/app/{channel_mode,offline_continuity_regression}_test.go`。 |
+
+| 项目 | 记录 |
+|---|---|
+| 优先级与排期 | P1（安全/语义项优先）+ P2/P3（批量清零）；由 Stage 3 Global Planner 排入 **Stage 4 Track A** |
+| 退出条件（恢复全仓强门禁） | 60 条历史债逐类真实修复（禁止通过放宽 `.golangci.yml` 或滥加 `//nolint` 消音）→ 全仓 `golangci-lint run --timeout=5m` 实测 `0 issues` → 将 `.github/workflows/ci.yml` 切回全仓强制 0-issue 门禁并经独立审查与 CI 验证通过 |
