@@ -39,7 +39,7 @@ linters:
       - std-error-handling
     rules:
       # 保留的平台协议/外围资产沿用旧实现，其历史 lint 债不阻塞 v2 认知核心门禁。
-      - path: ^internal[\\/](account|bili|collector|embedding|gift|knowledge|logview|llmmeta|skills|trace|watch|watchdog|webtools)([\\/]|$)
+      - path: ^internal[\\/](bili|collector|embedding|gift|knowledge|logview|llmmeta|skills|trace|watch|watchdog|webtools)([\\/]|$)
         linters:
           - contextcheck
           - errcheck
