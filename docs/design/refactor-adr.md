@@ -158,7 +158,7 @@ internal/adapters/postgres + internal/app  PG/HTTP/lifecycle
 
 ## 7. 验收
 
-以 `docs/design/goal-refactor.md` 第 11 节十个场景为准（编者注：原文件已留存于 Git 历史，现行验收场景清单见 `docs/testing.md`）。每个阶段还必须满足：
+以 `docs/design/goal-refactor.md` 第 11 节十个场景为准。每个阶段还必须满足：
 
 ```text
 gofmt -l .
@@ -168,4 +168,4 @@ go test -race ./internal/core/... ./internal/runtime/...
 go build ./...
 ```
 
-阶段证据、基线、已知红项与风险写入 `docs/design/refactor-log.md`（编者注：现已归档至 `docs/evidence/v2-refactor/refactor-log.md`，实时状态见 `docs/status.md`）。
+阶段证据、基线、已知红项与风险写入 `docs/design/refactor-log.md`。
