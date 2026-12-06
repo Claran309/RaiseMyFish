@@ -4,7 +4,7 @@
 
 回放通过 `App.Ingest`、`App.Tick/Evaluate` 和后台采集使用的 `observeWatchOnce`，运行房间 actor、注意力评估、worker、上下文编译和动作账本。回放使用内存仓储、现有假模型、假感知源和 dry-run 发送器。场景通过 `Room.Wait` 同步，生成通过 `WaitIdle` 收口，唯一 worker 的排队点由模型入口的 channel 控制。
 
-每轮从新实例开始。测试从场景和仓储回查来源，再把快照与假模型实际收到的请求核对。详细轨迹记录弹幕序号、感知 ID、机会理由、模型实际收到的触发、近期原文和感知段，以及系统与用户输入的联合 SHA-256。动作时间取账本投递尝试与 `action_sent` 的逻辑时间，回执检查 `Verified`。dry-run 回执的墙钟和运行时生成的随机标识不参与比较。可用下方命令查看两轮逐步轨迹。[回放用例](../internal/app/companion_live_replay_test.go) · [取证与断言](../internal/app/companion_live_replay_evidence_test.go)
+每轮从新实例开始。测试从场景和仓储回查来源，再把快照与假模型实际收到的请求核对。详细轨迹记录弹幕序号、感知 ID、机会理由、模型实际收到的触发、近期原文和感知段，以及系统与用户输入的联合 SHA-256。动作时间取账本投递尝试与 `action_sent` 的逻辑时间，回执检查 `Verified`。dry-run 回执的墙钟和运行时生成的随机标识不参与比较。可用下方命令查看两轮逐步轨迹。[回放用例](../../../internal/app/companion_live_replay_test.go) · [取证与断言](../../../internal/app/companion_live_replay_evidence_test.go)
 
 ## 五段对照
 
