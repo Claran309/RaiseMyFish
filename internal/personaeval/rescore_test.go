@@ -7,6 +7,7 @@ import (
 )
 
 func TestRescoreOldRunDoesNotCallModelOrAlterOriginal(t *testing.T) {
+	requireLocalFixture(t, "../../plans/reports/persona-eval/20261031T105248Z-501d0282/report.json")
 	s, err := NewScorerVersion("persona-lexical-v2")
 	if err != nil {
 		t.Fatal(err)
@@ -25,6 +26,7 @@ func TestRescoreOldRunDoesNotCallModelOrAlterOriginal(t *testing.T) {
 }
 
 func TestTestSourceCannotBecomeRealRescore(t *testing.T) {
+	requireLocalFixture(t, "../../personas/dafeiyu/meta.yaml", "../../personas/dafeiyu/eval/cases.jsonl")
 	s, err := NewScorer()
 	if err != nil {
 		t.Fatal(err)

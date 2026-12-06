@@ -8,6 +8,7 @@ import (
 )
 
 func TestLoadReflectionCasesFromRepo(t *testing.T) {
+	requireLocalFixture(t, "../../personas/dafeiyu/eval/reflection-cases.jsonl")
 	cases, err := LoadReflectionCases("../../personas/dafeiyu/eval/reflection-cases.jsonl")
 	if err != nil {
 		t.Fatal(err)

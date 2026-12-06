@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -933,6 +934,18 @@ func findRepoPersonaDir(t *testing.T) string {
 			return p
 		}
 	}
-	t.Fatal("未找到测试人格目录 personas/dafeiyu")
-	return ""
+	dir := t.TempDir()
+	files := map[string]string{
+		"meta.yaml":  "name: 测试鱼\nversion: v-test\nchannels: [live, comment, dm, qq]\n",
+		"soul.md":    "一条用于隔离集成测试的合成肥鱼。\n",
+		"rules.md":   "不编造未验证事实；尊重隐私边界。\n",
+		"samples.md": "收到啦，先记下来。\n",
+		"context.md": "## live\n简短自然。\n## comment\n礼貌回应。\n## dm\n一对一耐心。\n## qq\n自然聊天。\n",
+	}
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatalf("写入合成人格文件 %s 失败：%v", name, err)
+		}
+	}
+	return dir
 }

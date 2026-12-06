@@ -6,6 +6,7 @@ import (
 )
 
 func TestV1SnapshotRemainsByteExact(t *testing.T) {
+	requireLocalFixture(t, "../../plans/reports/persona-eval/20261031T105248Z-501d0282/rules.json")
 	s, err := NewScorerVersion("persona-lexical-v1")
 	if err != nil {
 		t.Fatal(err)
