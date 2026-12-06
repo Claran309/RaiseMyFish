@@ -39,32 +39,62 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # 1. internal/core/* 严禁依赖基础设施/适配器/HTTP/SQL驱动
-          bad_core=$(go list -f '{{.ImportPath}}|{{range .Imports}}{{.}} {{end}}' ./internal/core/... | awk -F'|' '
-            $2 ~ /(RaiseMyFish\/internal\/(adapters|bili|collector|sender)|gorm\.io|pgx|net\/http)/ { print $0 }
+          # 1. internal/core/* 白名单约束：仅允许标准库（禁止 net/http）、RaiseMyFish/internal/core/* 与 go.yaml.in/yaml/v3
+          core_list=$(go list -f '{{.ImportPath}}|{{range .Imports}}{{.}} {{end}}' ./internal/core/...)
+          bad_core=$(printf '%s\n' "$core_list" | python3 -c '
+          import sys
+          violations = []
+          for line in sys.stdin:
+              line = line.strip()
+              if not line:
+                  continue
+              pkg, imps = line.split("|", 1)
+              for imp in imps.split():
+                  if imp == "net/http" or imp.startswith("net/http/"):
+                      violations.append(f"{pkg} -> {imp}")
+                  elif imp.startswith("RaiseMyFish/"):
+                      if not imp.startswith("RaiseMyFish/internal/core/"):
+                          violations.append(f"{pkg} -> {imp}")
+                  elif "." in imp:
+                      if imp != "go.yaml.in/yaml/v3":
+                          violations.append(f"{pkg} -> {imp}")
+          if violations:
+              print("\n".join(violations))
           ')
           if [ -n "$bad_core" ]; then
             echo "[FAIL] internal/core boundary violation:"
             echo "$bad_core"
             exit 1
           fi
-          # 2. cmd/fishd 只允许依赖 internal/app
-          bad_fishd=$(go list -f '{{range .Imports}}{{.}}{{"\n"}}{{end}}' ./cmd/fishd | grep '^RaiseMyFish/internal/' | grep -v '^RaiseMyFish/internal/app$' || true)
+
+          # 2. cmd/fishd 只允许依赖 internal/app（先校验 go list 退出码，不吞错）
+          fishd_imps=$(go list -f '{{range .Imports}}{{.}}{{"\n"}}{{end}}' ./cmd/fishd)
+          bad_fishd=$(printf '%s\n' "$fishd_imps" | awk '/^RaiseMyFish\/internal\// && $0 != "RaiseMyFish/internal/app" { print }')
           if [ -n "$bad_fishd" ]; then
             echo "[FAIL] cmd/fishd direct internal import violation:"
             echo "$bad_fishd"
             exit 1
           fi
+
           # 3. internal/* 严禁反向依赖 cmd/*
-          bad_int=$(go list -f '{{.ImportPath}}|{{range .Imports}}{{.}} {{end}}' ./internal/... | grep 'RaiseMyFish/cmd/' || true)
+          int_list=$(go list -f '{{.ImportPath}}|{{range .Imports}}{{.}} {{end}}' ./internal/...)
+          bad_int=$(printf '%s\n' "$int_list" | awk -F'|' '$2 ~ /RaiseMyFish\/cmd\// { print $1 }')
           if [ -n "$bad_int" ]; then
             echo "[FAIL] internal imports cmd violation:"
             echo "$bad_int"
             exit 1
           fi
-          # 4. SQL 迁移序号严格递增无重号
+
+          # 4. SQL 迁移序号严格单调递增无重号，显式拒绝空集合
+          shopt -s nullglob
+          mig_files=(internal/adapters/postgres/schema/*.sql)
+          if [ "${#mig_files[@]}" -eq 0 ]; then
+            echo "[FAIL] no migration SQL files found"
+            exit 1
+          fi
+          mapfile -t sorted_migs < <(printf '%s\n' "${mig_files[@]}" | LC_ALL=C sort)
           prev=0
-          for f in $(ls internal/adapters/postgres/schema/*.sql | sort); do
+          for f in "${sorted_migs[@]}"; do
             base=$(basename "$f")
             if [[ ! "$base" =~ ^([0-9]{4})_ ]]; then
               echo "[FAIL] invalid migration filename: $base"
@@ -77,7 +107,7 @@ jobs:
             fi
             prev=$num
           done
-          echo "[PASS] Architecture boundaries & migration sequence OK (up to $(printf '%04d' $prev))."
+          echo "[PASS] Architecture boundaries & migration sequence OK (${#sorted_migs[@]} files, 0001..$(printf '%04d' $prev))."
       - name: UTF-8 索引卫生与隐私凭据门禁
         shell: bash
         run: |
@@ -89,21 +119,39 @@ jobs:
             echo "$ig_tracked"
             exit 1
           fi
-          # 2. 扫描真实凭据/私钥模式（排除明显合成测试夹具，不回显凭据正文）
+          # 2. 使用 -z 零字节分隔精确遍历所有跟踪文本文件，对合成夹具做完整匹配而非子串误豁免
           python3 - <<'PY'
           import pathlib, re, subprocess, sys
-          secret_rx = re.compile(r'SESSDATA=[A-Za-z0-9%_,.-]{12,}|bili_jct=[A-Za-z0-9]{16,}|DedeUserID=[0-9]{5,}|sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY')
-          fake_rx = re.compile(r'SESSDATA=(?:test|fake|abc|123|mock|xxx|dummy|val|cookie|file|cred|fixt|explicit)|bili_jct=(?:test|fake|abc|123|csrf|mock|xxx|file|fixt)|DedeUserID=(?:12345|10001|99999)|sk-1234')
-          files = subprocess.check_output(['git', '-c', 'core.quotepath=false', 'ls-files'], text=True).splitlines()
+          secret_rx = re.compile(
+              r'SESSDATA=[A-Za-z0-9%_,.-]{12,}'
+              r'|bili_jct=[A-Za-z0-9]{16,}'
+              r'|DedeUserID=[0-9]{5,}'
+              r'|sk-[A-Za-z0-9]{20,}'
+              r'|ghp_[A-Za-z0-9]{20,}'
+              r'|github_pat_[A-Za-z0-9_]{20,}'
+              r'|BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY'
+          )
+          FAKE_EXACT = {
+              'SESSDATA=file-session',
+              'SESSDATA=credential-canary',
+              'SESSDATA=fixture-session',
+              'bili_jct=abcdef0123456789abcdef0123456789',
+              'sk-1234567890abcdefghijklmnop',
+          }
+          raw = subprocess.check_output(['git', 'ls-files', '-z'])
+          files = [x.decode('utf-8', errors='surrogateescape') for x in raw.split(b'\x00') if x]
+          scanned = 0
           bad = []
           for rel in files:
               if re.search(r'\.(png|jpg|jpeg|gif|ico|svg|exe|zip|pdf)$', rel, re.I):
                   continue
               p = pathlib.Path(rel)
               if not p.is_file():
-                  continue
+                  print(f"[FAIL] Tracked path unreadable as file: {rel}")
+                  sys.exit(1)
+              scanned += 1
               text = p.read_text(encoding='utf-8', errors='ignore')
-              hits = [m.group(0) for m in secret_rx.finditer(text) if not fake_rx.search(m.group(0))]
+              hits = [m.group(0) for m in secret_rx.finditer(text) if m.group(0) not in FAKE_EXACT]
               if hits:
                   bad.append(f"{rel}: {len(hits)} hit(s)")
           if bad:
@@ -111,7 +159,7 @@ jobs:
               for b in bad:
                   print("  ", b)
               sys.exit(1)
-          print(f"[PASS] Privacy & index hygiene gate OK ({len(files)} tracked files scanned, 0 hits).")
+          print(f"[PASS] Privacy & index hygiene gate OK ({scanned}/{len(files)} tracked text files scanned, 0 hits).")
           PY
 
   test:
@@ -159,7 +207,7 @@ jobs:
           POSTGRES_DB: postgres
         ports: ["5432:5432"]
         options: >-
-          --health-cmd pg_isready
+          --health-cmd "pg_isready -h 127.0.0.1 -U fish -d postgres"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
@@ -169,21 +217,23 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
-      - name: 创建三个独立空测试库
+      - name: 创建四个独立空测试库
         env:
           PGPASSWORD: fish
         run: |
           command -v psql >/dev/null 2>&1 || (sudo apt-get update && sudo apt-get install -y postgresql-client)
           psql -h 127.0.0.1 -U fish -d postgres -c "CREATE DATABASE rmf_ci_postgres_test;"
           psql -h 127.0.0.1 -U fish -d postgres -c "CREATE DATABASE rmf_ci_app_test;"
+          psql -h 127.0.0.1 -U fish -d postgres -c "CREATE DATABASE rmf_ci_continuity_test;"
           psql -h 127.0.0.1 -U fish -d postgres -c "CREATE DATABASE rmf_ci_bili_test;"
       - name: adapters/postgres 隔离集成
         env:
           FISH_REFACTOR_DSN: postgres://fish:fish@127.0.0.1:5432/rmf_ci_postgres_test?sslmode=disable
         run: go test -timeout 15m -count=1 ./internal/adapters/postgres
-      - name: internal/app 隔离集成
+      - name: internal/app 隔离集成（含离线接续专用库）
         env:
           FISH_REFACTOR_DSN: postgres://fish:fish@127.0.0.1:5432/rmf_ci_app_test?sslmode=disable
+          FISH_CONTINUITY_TEST_DSN: postgres://fish:fish@127.0.0.1:5432/rmf_ci_continuity_test?sslmode=disable
         run: go test -timeout 15m -count=1 ./internal/app
       - name: adapters/bilibili 跨天回放隔离集成
         env:
