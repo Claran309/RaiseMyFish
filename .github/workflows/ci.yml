@@ -222,10 +222,10 @@ jobs:
           "$lint_bin" version
           "$lint_bin" config verify
 
-          # 2. 在 HEAD 上跑全仓 golangci-lint（输出完整 JSON 与可观测日志）
+          # 2. 在 HEAD 上跑全仓 golangci-lint（关闭 uniq-by-line 避免同行新增诊断被既有诊断掩盖，输出完整 JSON 与可观测日志）
           head_json="$RUNNER_TEMP/lint-head.json"
           set +e
-          "$lint_bin" run --timeout=5m --output.json.path="$head_json" --output.text.path=stdout
+          "$lint_bin" run --timeout=5m --uniq-by-line=false --output.json.path="$head_json" --output.text.path=stdout
           head_rc=$?
           set -e
           if [ "$head_rc" -ne 0 ] && [ "$head_rc" -ne 1 ]; then
@@ -237,12 +237,12 @@ jobs:
             exit 1
           fi
 
-          # 3. 若 HEAD 存在历史问题，在精确 merge-base 上用同一份 .golangci.yml 跑基线快照做真棘轮对比（不局限修改行）
+          # 3. 若 HEAD 存在历史问题，在精确 merge-base 上用同一份 .golangci.yml 与 --uniq-by-line=false 跑基线快照做真棘轮对比
           base_json="$RUNNER_TEMP/lint-base.json"
           base_sha=""
           if [ "$head_rc" -eq 1 ]; then
             if [ "$EVENT_NAME" = "pull_request" ]; then
-              git fetch --no-tags --depth=0 origin "$PR_BASE_REF"
+              git fetch --no-tags origin "${PR_BASE_REF}:refs/remotes/origin/${PR_BASE_REF}"
               base_sha=$(git merge-base "origin/${PR_BASE_REF}" HEAD)
             elif [ -n "$PUSH_BEFORE" ] && [ "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
               base_sha=$(git merge-base "$PUSH_BEFORE" HEAD)
@@ -266,7 +266,7 @@ jobs:
             cp .golangci.yml "$base_wt/.golangci.yml"
 
             set +e
-            (cd "$base_wt" && "$lint_bin" run --timeout=5m --output.json.path="$base_json" --output.text.path=/dev/null)
+            (cd "$base_wt" && "$lint_bin" run --timeout=5m --uniq-by-line=false --output.json.path="$base_json" --output.text.path=/dev/null)
             base_rc=$?
             set -e
             if [ "$base_rc" -ne 0 ] && [ "$base_rc" -ne 1 ]; then

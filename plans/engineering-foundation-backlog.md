@@ -272,11 +272,11 @@ Confirmed 表示可复现或从代码足以推出；Suspected 表示影响仍需
 
 ---
 
-## EF-18 基线既有 60 条 `golangci-lint v2.15.0` 历史技术债清零与恢复全仓强制门禁
+## EF-18 清零历史 `golangci-lint v2.15.0` 技术债并恢复全仓强制门禁
 
-> **来源**：2026-12-07 PR #7 首轮远端 CI（Run `#47690104406`）全仓 `golangci-lint v2.15.0` 实测。原 62 条中 2 条属 `R2-1` 新增（`internal/app/postgres_live_room_test.go:127,137` `contextcheck`，已在 `R2-5` 当轮清零）；其余 **60 条** 全部为 `master@6ed9237` 既有历史业务代码债。当前 CI 保留全部 `.golangci.yml` 规则并采用**棘轮式增量门禁 + 全仓可观测报告**（阻断任何新增 lint 问题，包括跨行/未改行触发），待本项在 Stage 4 Track A 清零后立即恢复全仓强制 0-issue lint 门禁。
+> **来源与口径**：2026-12-07 PR #7 首轮远端 CI（[Run #47690104406](https://github.com/Claran309/RaiseMyFish/actions/runs/47690104406)，在 PR 合成提交上以默认 `uniq-by-line=true` 扫描）共报 62 条问题，其中 2 条属 `R2-1` 新增（`internal/app/postgres_live_room_test.go:127,137` `contextcheck`，已在 `R2-5` 清零），其余 **60 条** 为该次全仓扫描剩余项（精确 `master` 对照基线及 `--uniq-by-line=false` 完整存量以后续棘轮 CI 实跑输出为准）。当前 CI 保留全部 `.golangci.yml` 规则并采用**棘轮式增量门禁 + 全仓可观测报告**（关闭 `uniq-by-line`，按 `(FromLinter, Filename, Text)` 多重集阻断诊断键计数增加，不局限修改行），待本项在 Stage 4 Track A 清零后立即恢复全仓强制 0-issue lint 门禁。
 
-### 风险分类与安全核查摘要（共 60 条）
+### 风险分类与安全核查摘要（首轮 Run #47690104406 剩余 60 条基线清单）
 
 | 风险层级 | 类别与计数 | 涉及文件与轻量源码核查结论 |
 |---|---|---|

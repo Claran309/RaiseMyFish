@@ -42,10 +42,10 @@
 
 ### 2.3 `SKIP-TOOL`、测试夹具 `SKIP`、远端未验证与历史隐私残余（严禁混作 PASS）
 
-- **`SKIP-TOOL`（本地未安装工具）与远端棘轮门禁**：宿主机 PATH 当前未安装 `golangci-lint`，`verify.ps1` 如实标注 `SKIP-TOOL`；远端 CI 固定 `golangci-lint v2.15.0` 并保留全部 `.golangci.yml` 规则，针对 `master@6ed9237` 既有的 60 条历史业务代码 lint 债（已登记为 `plans/engineering-foundation-backlog.md#EF-18`，含 9 处 `gosec` 轻量安全核查结论：本机回环场景无实质高危可利用漏洞）采用**棘轮增量门禁 + 全仓可观测报告**（阻断任何新增 lint 违规含跨行触发），待 Stage 4 Track A 清零 `EF-18` 后恢复全仓强制 0-issue 门禁。
+- **`SKIP-TOOL`（本地未安装工具）与远端棘轮门禁**：宿主机 PATH 当前未安装 `golangci-lint`，`verify.ps1` 如实标注 `SKIP-TOOL`；远端 CI 固定 `golangci-lint v2.15.0` 并保留全部 `.golangci.yml` 规则，针对 PR #7 首轮全仓扫描剩余的 60 条历史 lint 债（详见 `plans/engineering-foundation-backlog.md#EF-18`，含 9 处 `gosec` 轻量源码核查结论：本机回环场景无实质高危可利用漏洞）采用**棘轮增量门禁（`--uniq-by-line=false`，按 `(FromLinter, Filename, Text)` 多重集阻断诊断键计数增加）+ 全仓可观测报告**，待 Stage 4 Track A 清零 `EF-18` 后恢复全仓强制 0-issue 门禁。
 - **测试夹具 `SKIP`（干净 Worktree 缺本机私有夹具）**：`internal/knowledge` 与 `internal/personaeval` 中依赖被 `.gitignore` 忽略的本机私有资产（`personas/dafeiyu*`、`plans/reports/*`）的用例在干净 Worktree 中显式执行 `t.Skip`，不计为功能通过；在含本机私有夹具的主目录中可完整执行。
 - **远端与可选后端未验证**：
-  - GitHub Actions（Ubuntu + `golangci-lint v2.15.0` + 4 库 Docker PG17）尚未经 PR 远端实跑；
+  - GitHub Actions：PR #7 首轮实跑（Run `#47690104406`）中 `test`、`build`、`integration`（Ubuntu 四库 PG17）已 `SUCCESS`，`lint` 作业的 `gofmt`/`go vet` 已通过、`golangci-lint` 因历史债失败导致架构与隐私步骤被 `skipped`；`R2-5` 已将五步解耦独立执行并接入 `--uniq-by-line=false` 棘轮门禁，待推送完成全量远端 CI 验收；
   - 本机 **Docker PG17 测试后端**（因依赖 WSL2/Docker Desktop 成本高，本地开发已明确优先使用原生 PG17 独立临时集群）尚未完成实际启停与匿名卷回收验证，不得宣称已验证；
   - B 站真实新私信（含手机已读/手机已回交错）的长期无人值守增量接续；
   - QQ OneBot 真实协议端（NapCat/LLBot）连接、断线补拉与 B 站↔QQ 跨通道身份绑定；
