@@ -118,25 +118,36 @@ function Find-LocalPgBin {
 # Verify a native PG postmaster process truly belongs to this worktree before sending any stop signal
 function Verify-NativePgOwnership([string]$safePgData, [object]$runRecord, [string]$expectedWorktreeSha) {
   $pidFile = Join-Path $safePgData "postmaster.pid"
-  if (-not (Test-Path -LiteralPath $pidFile)) {
-    return [PSCustomObject]@{ State = "not_running"; Reason = "no postmaster.pid" }
-  }
-  $lines = @(Get-Content -LiteralPath $pidFile -ErrorAction Stop)
-  if ($lines.Count -lt 2) {
-    return [PSCustomObject]@{ State = "unverified"; Reason = "postmaster.pid malformed (<2 lines)" }
-  }
+  $hasPidFile = Test-Path -LiteralPath $pidFile
   $pidNum = 0
-  if (-not [int]::TryParse($lines[0].Trim(), [ref]$pidNum) -or $pidNum -le 0) {
-    return [PSCustomObject]@{ State = "unverified"; Reason = "postmaster.pid invalid PID" }
-  }
-  $pidDataDir = Normalize-CanonicalPath $lines[1].Trim()
-  if (-not $pidDataDir.Equals($safePgData, [StringComparison]::OrdinalIgnoreCase)) {
-    return [PSCustomObject]@{ State = "unverified"; Reason = "postmaster.pid data dir mismatch ($pidDataDir != $safePgData)" }
+
+  if ($hasPidFile) {
+    $lines = @(Get-Content -LiteralPath $pidFile -ErrorAction Stop)
+    if ($lines.Count -lt 2) {
+      return [PSCustomObject]@{ State = "unverified"; Reason = "postmaster.pid malformed (<2 lines)" }
+    }
+    if (-not [int]::TryParse($lines[0].Trim(), [ref]$pidNum) -or $pidNum -le 0) {
+      return [PSCustomObject]@{ State = "unverified"; Reason = "postmaster.pid invalid PID" }
+    }
+    $pidDataDir = Normalize-CanonicalPath $lines[1].Trim()
+    if (-not $pidDataDir.Equals($safePgData, [StringComparison]::OrdinalIgnoreCase)) {
+      return [PSCustomObject]@{ State = "unverified"; Reason = "postmaster.pid data dir mismatch ($pidDataDir != $safePgData)" }
+    }
+  } else {
+    if ($null -eq $runRecord) {
+      return [PSCustomObject]@{ State = "not_running"; Reason = "no postmaster.pid and no active-run record" }
+    }
+    if ($runRecord.worktreeSha256 -ne $expectedWorktreeSha) {
+      return [PSCustomObject]@{ State = "unverified"; Reason = "no postmaster.pid and run record worktreeSha256 mismatch" }
+    }
+    if (-not [int]::TryParse(([string]$runRecord.pid).Trim(), [ref]$pidNum) -or $pidNum -le 0) {
+      return [PSCustomObject]@{ State = "unverified"; Reason = "no postmaster.pid and run record PID invalid" }
+    }
   }
 
   $proc = Get-Process -Id $pidNum -ErrorAction SilentlyContinue
   if (-not $proc) {
-    return [PSCustomObject]@{ State = "not_running"; Reason = "stale postmaster.pid (PID $pidNum not running)" }
+    return [PSCustomObject]@{ State = "not_running"; Reason = "PID $pidNum not running" }
   }
 
   if ($null -eq $runRecord) {
@@ -184,6 +195,9 @@ function Verify-NativePgOwnership([string]$safePgData, [object]$runRecord, [stri
     return [PSCustomObject]@{ State = "unverified"; Reason = "process command line does not reference $safePgData" }
   }
 
+  if (-not $hasPidFile) {
+    return [PSCustomObject]@{ State = "owned_running_no_pidfile"; Pid = $pidNum; Reason = "verified pre-pidfile owned process" }
+  }
   return [PSCustomObject]@{ State = "owned_running"; Pid = $pidNum; Reason = "verified" }
 }
 
@@ -221,9 +235,15 @@ try {
           } elseif ($rec.worktreeSha256 -ne $worktreeSha256) {
             $errors.Add("Docker run state $($sf.Name) belongs to another worktree; refusing cleanup.")
           }
-        } elseif ($rec.backend -eq "local" -and $rec.pgDataDir) {
-          $normKey = (Normalize-CanonicalPath ([string]$rec.pgDataDir)).ToLowerInvariant()
-          $localRunsByDir[$normKey] = $rec
+        } elseif ($rec.backend -eq "local") {
+          if ($rec.worktreeSha256 -ne $worktreeSha256) {
+            $errors.Add("Local run state $($sf.Name) belongs to another worktree; refusing cleanup.")
+          } elseif ($rec.pgDataDir) {
+            $normKey = (Normalize-CanonicalPath ([string]$rec.pgDataDir)).ToLowerInvariant()
+            $localRunsByDir[$normKey] = $rec
+          } else {
+            $errors.Add("Local run state $($sf.Name) missing pgDataDir; refusing cleanup.")
+          }
         }
       } catch {
         $errors.Add("Unreadable run state file $($sf.Name): $($_.Exception.Message)")
@@ -232,6 +252,7 @@ try {
   }
 
   # 2. Stop and remove native PG17 clusters strictly under $tmpRoot\pg17* AFTER full process ownership verification
+  $handledLocalKeys = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
   if (Test-Path -LiteralPath $tmpRoot) {
     $pgDirs = @(Get-ChildItem -LiteralPath $tmpRoot -Directory -Filter "pg17*" -ErrorAction SilentlyContinue)
     foreach ($dir in $pgDirs) {
@@ -243,21 +264,41 @@ try {
         continue
       }
       $pgData = Join-Path $safePgDir "pgdata"
-      if (Test-Path -LiteralPath $pgData) {
-        try {
-          $safePgData = Assert-SafeContainedPath $safePgDir $pgData
-        } catch {
-          $errors.Add("Unsafe PG data dir skipped: $($_.Exception.Message)")
-          continue
-        }
-        $recKey = $safePgData.ToLowerInvariant()
-        $runRec = if ($localRunsByDir.ContainsKey($recKey)) { $localRunsByDir[$recKey] } else { $null }
+      try {
+        $safePgData = Assert-SafeContainedPath $safePgDir $pgData
+      } catch {
+        $errors.Add("Unsafe PG data dir skipped: $($_.Exception.Message)")
+        continue
+      }
+      $recKey = $safePgData.ToLowerInvariant()
+      $null = $handledLocalKeys.Add($recKey)
+      $runRec = if ($localRunsByDir.ContainsKey($recKey)) { $localRunsByDir[$recKey] } else { $null }
+      if ((Test-Path -LiteralPath $safePgData) -or ($null -ne $runRec)) {
         $own = Verify-NativePgOwnership $safePgData $runRec $worktreeSha256
         if ($own.State -eq "unverified") {
           $errors.Add("Refusing to stop unverified native PG at $safePgData : $($own.Reason)")
           continue
         }
-        if ($own.State -eq "owned_running") {
+        if ($own.State -eq "owned_running_no_pidfile") {
+          try {
+            Stop-Process -Id $own.Pid -Force -ErrorAction Stop
+          } catch {
+            $errors.Add("Failed stopping pre-pidfile owned PG PID $($own.Pid) at $safePgData : $($_.Exception.Message)")
+            continue
+          }
+          $exited = $false
+          for ($w = 0; $w -lt 20; $w++) {
+            if (-not (Get-Process -Id $own.Pid -ErrorAction SilentlyContinue)) {
+              $exited = $true
+              break
+            }
+            Start-Sleep -Milliseconds 250
+          }
+          if (-not $exited) {
+            $errors.Add("Pre-pidfile owned native PG PID $($own.Pid) at $safePgData still alive after stop; keeping state.")
+            continue
+          }
+        } elseif ($own.State -eq "owned_running") {
           $pgBin = Find-LocalPgBin
           if (-not $pgBin) {
             $errors.Add("pg_ctl.exe not found; cannot stop owned PG PID $($own.Pid) at $safePgData")
@@ -297,6 +338,17 @@ try {
         Remove-Item -LiteralPath $safePgDir -Recurse -Force
       } catch {
         $errors.Add("Failed to remove $safePgDir : $($_.Exception.Message)")
+      }
+    }
+  }
+  foreach ($lk in $localRunsByDir.Keys) {
+    if (-not $handledLocalKeys.Contains($lk)) {
+      $orphanRec = $localRunsByDir[$lk]
+      $orphanPid = 0
+      if ([int]::TryParse(([string]$orphanRec.pid).Trim(), [ref]$orphanPid) -and $orphanPid -gt 0) {
+        if (Get-Process -Id $orphanPid -ErrorAction SilentlyContinue) {
+          $errors.Add("Orphan local run record references live PID $orphanPid outside current pg17* dirs; keeping state.")
+        }
       }
     }
   }

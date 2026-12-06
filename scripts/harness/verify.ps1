@@ -151,7 +151,7 @@ function Invoke-GitRaw([string[]]$GitArgs, [byte[]]$StdinBytes = $null, [string]
 
 function Split-NullUtf8([byte[]]$bytes) {
   $list = [Collections.Generic.List[string]]::new()
-  if ($null -eq $bytes -or $bytes.Length -eq 0) { return $list }
+  if ($null -eq $bytes -or $bytes.Length -eq 0) { return ,$list }
   $start = 0
   for ($i = 0; $i -lt $bytes.Length; $i++) {
     if ($bytes[$i] -eq 0) {
