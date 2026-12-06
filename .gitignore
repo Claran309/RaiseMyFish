@@ -97,8 +97,7 @@ tmp/
 /shots/
 /cards/
 /agents/
-/personas/dafeiyu/
-/personas/dafeiyu-v2/
+/personas/dafeiyu*
 /personas/*/eval/
 
 # ── persona 运行时学习数据（含真实观众档案与鱼的私人记忆，只留本地）──
