@@ -20,14 +20,19 @@ description: >-
 ## 2. 合并顺序、SHA 保真与冲突处理
 
 1. **合并顺序**：先宪法/Skills/契约/迁移/共享接口，再业务与工具模块，最后索引与状态页。
-2. **默认 `--no-ff` 保真合并**：优先在本地集成分支 Worktree 执行 `git merge --no-ff <task_branch>`，完整保留已审 Commit SHA 与任务边界。
-3. **Rebase 复审红线**：仅在确需解决冲突或整理线性历史时允许在未推送本地任务分支执行 rebase；凡 rebase 或冲突解决**改变了待集成 Commit SHA**，原 `APPROVE` 自动失效，必须对**新的 40 位 SHA 执行增量复审**后再集成。严禁对已推送至远端的分支擅自改写历史。
-4. **合并后回归**：每次合并关键代码/脚本/配置分支后，在集成分支 Worktree 执行对应回归（`gofmt`、`go vet`、受影响包测试；涉及存储/核心时跑隔离 PG17），并将**集成 Commit SHA 与回归结果**登记进 Task Ledger。
+2. **强制按完整 SHA 执行 `--no-ff` 合并**：在本地集成分支 Worktree 中必须直接执行 `git merge --no-ff <reviewed_full_sha>`（**禁止使用可移动的分支名合并**），确保实际合入内容与已审 SHA 逐字节一致。
+3. **冲突处理与历史改写红线**：
+   - 若合并发生冲突，**禁止在集成分支的 merge commit 中直接落盘未经复审的人工解决代码**；须退回任务分支，优先通过前向合并最新集成分支（`git merge <integration_branch>`）在任务分支完成冲突解决，产生新的 **40 位完整 Commit SHA**，并经增量复审签发新 `APPROVE` 后，再按新 SHA 合入集成分支。
+   - **禁止擅自改写 Git 历史**：无论是已推送远端分支还是本地任务分支，凡 `rebase` 等改写已有提交历史的操作均受 `AGENTS.md` 人工授权红线约束；即便获授权改写，产生的新 SHA 也必须重新复审后方可集成。
+4. **合并后回归**：每次合并关键代码/脚本/配置分支后，在集成分支 Worktree 执行对应回归（`gofmt`、`go vet`、受影响包测试；涉及存储/核心时跑隔离 PG17），并将**实际合并产生的集成 Commit 40 位 SHA 与回归结果**登记进 Task Ledger。
 
 ## 3. Worktree 安全回收四道门
 
 取消「必须等远程 PR 合并」的旧前提，但必须**逐项通过四道门**后才允许归档 Worktree：
-1. **集成与回归已落账**：`git merge-base --is-ancestor <reviewed_full_sha> <integration_branch>` 返回 0，**且** Task Ledger 已记录该集成 Commit 的合并后回归通过；
+1. **当前 HEAD、集成与回归三重绑定**：
+   - 核实任务 Worktree 当前 `git rev-parse HEAD` **精确等于** Task Ledger 中已审且已集成的 40 位 `<reviewed_full_sha>`（防止合入后又产生未集成新提交被误归档）；
+   - 核实 `git merge-base --is-ancestor <reviewed_full_sha> <integration_branch>` 返回 `0`；
+   - 核实 Task Ledger 记录的合并后回归结果绑定到实际 `<integration_commit_sha>`，且 `git merge-base --is-ancestor <integration_commit_sha> <integration_branch>` 返回 `0`；
 2. **工作区与忽略资产盘点**：执行 `git -c core.quotepath=false status --porcelain --ignored=matching`，确认无未提交改动，**且逐项核查被忽略目录中无未备份的有效研究、夹具或配置资产**；
 3. **隔离资源回收成功**：运行 `scripts/harness/worktree-cleanup.ps1`（`R2-2` 落地前手工核验无残留测试容器/进程与 `.worktree-tmp`）并确认退出码为 `0`；
 4. **归档工作区**：调用 Paseo `archive_workspace` 释放 Worktree，按需删除已合入的本地临时任务分支。
