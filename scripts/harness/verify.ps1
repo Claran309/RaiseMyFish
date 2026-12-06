@@ -171,8 +171,16 @@ $shortHash = $worktreeSha256.Substring(0, 12)
 
 $lockStream = Acquire-WorktreeLock (Join-Path $tmpRoot "harness.lock") 10
 
+$savedTempEnv = @{
+  GOTMPDIR = $env:GOTMPDIR
+  GOCACHE  = $env:GOCACHE
+  TMP      = $env:TMP
+  TEMP     = $env:TEMP
+}
 $env:GOTMPDIR = Assert-SafeContainedPath $tmpRoot (Join-Path $tmpRoot "go")
 $env:GOCACHE = Assert-SafeContainedPath $tmpRoot (Join-Path $tmpRoot "gocache")
+$env:TMP = $env:GOTMPDIR
+$env:TEMP = $env:GOTMPDIR
 
 # Clear host FISH_* variables to prevent accidental production/LIVE leakage
 $savedFishEnv = @{}
@@ -812,6 +820,13 @@ try {
   if ($lockStream) {
     $lockStream.Dispose()
     $lockStream = $null
+  }
+  foreach ($k in $savedTempEnv.Keys) {
+    if ($null -eq $savedTempEnv[$k]) {
+      Remove-Item ("env:" + $k) -ErrorAction SilentlyContinue
+    } else {
+      Set-Item ("env:" + $k) $savedTempEnv[$k]
+    }
   }
   foreach ($k in $savedFishEnv.Keys) {
     Set-Item ("env:" + $k) $savedFishEnv[$k]
