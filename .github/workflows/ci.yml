@@ -1,16 +1,22 @@
 name: CI
 
-# 个人项目：直接 push，不走 PR 流程。
+# 混合 Git 工作流：日常任务在本地验证与集成；里程碑交付通过 pull_request 与主干 push 触发远程全量门禁。
 on:
   push:
     branches: [main, master, dev]
+  pull_request:
+    branches: [main, master]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   GO_VERSION: "1.27"
 
 jobs:
   lint:
-    name: 格式与静态检查
+    name: 格式、静态检查、架构边界与隐私门禁
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -20,7 +26,7 @@ jobs:
           cache: true
       - name: gofmt
         run: |
-          diff=$(gofmt -l .)
+          diff=$(gofmt -l cmd internal)
           if [ -n "$diff" ]; then echo "$diff"; exit 1; fi
       - name: go vet
         run: go vet ./...
@@ -29,9 +35,169 @@ jobs:
         with:
           version: v2.15.0
           args: --timeout=5m
+      - name: V2 架构边界与 SQL 迁移序号唯一性
+        shell: bash
+        run: |
+          set -euo pipefail
+          # 0. 获取当前 Go 工具链精确标准库集合（避免用“是否含点号”误放行无点号第三方模块）
+          std_pkgs=$(go list std)
+          if [ -z "$std_pkgs" ]; then
+            echo "[FAIL] go list std returned empty set"
+            exit 1
+          fi
+
+          # 1. internal/core/* 白名单约束：仅允许标准库（禁止 net/http）、RaiseMyFish/internal/core/* 与 go.yaml.in/yaml/v3
+          core_list=$(go list -f '{{.ImportPath}}|{{range .Imports}}{{.}} {{end}}' ./internal/core/...)
+          if [ -z "$core_list" ]; then
+            echo "[FAIL] go list ./internal/core/... returned empty set"
+            exit 1
+          fi
+          STD_PKGS="$std_pkgs" python3 - "$core_list" <<'PY'
+          import os, sys
+          std = set(x.strip() for x in os.environ["STD_PKGS"].splitlines() if x.strip())
+          violations = []
+          for line in sys.argv[1].splitlines():
+              line = line.strip()
+              if not line:
+                  continue
+              pkg, imps = line.split("|", 1)
+              for imp in imps.split():
+                  if imp == "net/http" or imp.startswith("net/http/"):
+                      violations.append(f"{pkg} -> {imp}")
+                  elif imp in std:
+                      continue
+                  elif imp.startswith("RaiseMyFish/internal/core/"):
+                      continue
+                  elif imp == "go.yaml.in/yaml/v3":
+                      continue
+                  else:
+                      violations.append(f"{pkg} -> {imp}")
+          if violations:
+              print("[FAIL] internal/core boundary violation:")
+              print("\n".join(violations))
+              sys.exit(1)
+          PY
+
+          # 2. cmd/fishd 只允许依赖标准库与 RaiseMyFish/internal/app（禁止其他 internal/*、cmd/* 或第三方 SDK）
+          fishd_imps=$(go list -f '{{range .Imports}}{{.}}{{"\n"}}{{end}}' ./cmd/fishd)
+          STD_PKGS="$std_pkgs" python3 - "$fishd_imps" <<'PY'
+          import os, sys
+          std = set(x.strip() for x in os.environ["STD_PKGS"].splitlines() if x.strip())
+          bad = []
+          for imp in sys.argv[1].splitlines():
+              imp = imp.strip()
+              if not imp:
+                  continue
+              if imp in std or imp == "RaiseMyFish/internal/app":
+                  continue
+              bad.append(imp)
+          if bad:
+              print("[FAIL] cmd/fishd direct import boundary violation:")
+              print("\n".join(bad))
+              sys.exit(1)
+          PY
+
+          # 3. internal/* 严禁反向依赖 cmd/*
+          int_list=$(go list -f '{{.ImportPath}}|{{range .Imports}}{{.}} {{end}}' ./internal/...)
+          if [ -z "$int_list" ]; then
+            echo "[FAIL] go list ./internal/... returned empty set"
+            exit 1
+          fi
+          python3 - "$int_list" <<'PY'
+          import sys
+          bad = []
+          for line in sys.argv[1].splitlines():
+              line = line.strip()
+              if not line:
+                  continue
+              pkg, imps = line.split("|", 1)
+              for imp in imps.split():
+                  if imp == "RaiseMyFish/cmd" or imp.startswith("RaiseMyFish/cmd/"):
+                      bad.append(f"{pkg} -> {imp}")
+          if bad:
+              print("[FAIL] internal imports cmd violation:")
+              print("\n".join(bad))
+              sys.exit(1)
+          PY
+
+          # 4. SQL 迁移序号：直接校验 Go //go:embed 实际嵌入的文件清单（含隐藏 .sql），并在 Python 内排序，杜绝进程替换吞错
+          embed_files=$(go list -f '{{range .EmbedFiles}}{{.}}{{"\n"}}{{end}}' ./internal/adapters/postgres)
+          python3 - "$embed_files" <<'PY'
+          import os, re, sys
+          files = sorted(f.strip() for f in sys.argv[1].splitlines() if f.strip().startswith("schema/") and f.strip().endswith(".sql"))
+          if not files:
+              print("[FAIL] no embedded schema/*.sql migration files found in ./internal/adapters/postgres")
+              sys.exit(1)
+          prev = 0
+          for f in files:
+              base = os.path.basename(f)
+              m = re.match(r'^([0-9]{4})_', base)
+              if not m:
+                  print(f"[FAIL] invalid embedded migration filename: {f}")
+                  sys.exit(1)
+              num = int(m.group(1), 10)
+              if num <= prev:
+                  print(f"[FAIL] non-monotonic or duplicate migration number: {f}")
+                  sys.exit(1)
+              prev = num
+          print(f"[PASS] Architecture boundaries & migration sequence OK ({len(files)} embedded files, 0001..{prev:04d}).")
+          PY
+      - name: UTF-8 索引卫生与隐私凭据门禁
+        shell: bash
+        run: |
+          set -euo pipefail
+          # 1. 禁止索引中保留命中 .gitignore 的文件
+          ig_tracked=$(git -c core.quotepath=false ls-files -ci --exclude-standard)
+          if [ -n "$ig_tracked" ]; then
+            echo "[FAIL] Tracked files matching .gitignore detected:"
+            echo "$ig_tracked"
+            exit 1
+          fi
+          # 2. 使用 -z 零字节分隔精确遍历所有跟踪文本文件，对合成夹具做完整匹配而非子串误豁免
+          python3 - <<'PY'
+          import pathlib, re, subprocess, sys
+          secret_rx = re.compile(
+              r'SESSDATA=[A-Za-z0-9%_,.-]{12,}'
+              r'|bili_jct=[A-Za-z0-9]{16,}'
+              r'|DedeUserID=[0-9]{5,}'
+              r'|sk-[A-Za-z0-9]{20,}'
+              r'|ghp_[A-Za-z0-9]{20,}'
+              r'|github_pat_[A-Za-z0-9_]{20,}'
+              r'|BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY'
+          )
+          FAKE_EXACT = {
+              'SESSDATA=file-session',
+              'SESSDATA=credential-canary',
+              'SESSDATA=fixture-session',
+              'bili_jct=abcdef0123456789abcdef0123456789',
+              'sk-1234567890abcdefghijklmnop',
+          }
+          raw = subprocess.check_output(['git', 'ls-files', '-z'])
+          files = [x.decode('utf-8', errors='surrogateescape') for x in raw.split(b'\x00') if x]
+          scanned = 0
+          bad = []
+          for rel in files:
+              if re.search(r'\.(png|jpg|jpeg|gif|ico|svg|exe|zip|pdf)$', rel, re.I):
+                  continue
+              p = pathlib.Path(rel)
+              if not p.is_file():
+                  print(f"[FAIL] Tracked path unreadable as file: {rel}")
+                  sys.exit(1)
+              scanned += 1
+              text = p.read_text(encoding='utf-8', errors='ignore')
+              hits = [m.group(0) for m in secret_rx.finditer(text) if m.group(0) not in FAKE_EXACT]
+              if hits:
+                  bad.append(f"{rel}: {len(hits)} hit(s)")
+          if bad:
+              print("[FAIL] Potential secrets detected:")
+              for b in bad:
+                  print("  ", b)
+              sys.exit(1)
+          print(f"[PASS] Privacy & index hygiene gate OK ({scanned}/{len(files)} tracked text files scanned, 0 hits).")
+          PY
 
   test:
-    name: 单元/场景测试
+    name: 单元、协议与并发竞态测试
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -42,12 +208,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
-      - name: 直播协议离线测试
-        run: node --test tools/bili-whale/protocol.test.mjs tools/bili-whale/sender.test.mjs
+      - name: 直播协议全量离线测试
+        run: node --test tools/bili-whale/protocol.test.mjs tools/bili-whale/sender.test.mjs tools/bili-whale/gift.test.mjs
       - name: 全仓测试
-        run: go test -timeout 20m ./...
-      - name: 核心 race
-        run: go test -timeout 20m -race ./internal/core/... ./internal/runtime/...
+        run: go test -timeout 20m -count=1 ./...
+      - name: 核心与追踪 race
+        run: go test -timeout 20m -race -count=1 ./internal/core/... ./internal/runtime/... ./internal/trace/...
 
   build:
     name: 构建
@@ -64,7 +230,7 @@ jobs:
           go build -trimpath -o bin/fishctl ./cmd/fishctl
 
   integration:
-    name: PostgreSQL17+pgvector 集成
+    name: PostgreSQL17+pgvector 隔离全包集成
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -72,10 +238,10 @@ jobs:
         env:
           POSTGRES_USER: fish
           POSTGRES_PASSWORD: fish
-          POSTGRES_DB: raisemyfish_refactor
+          POSTGRES_DB: postgres
         ports: ["5432:5432"]
         options: >-
-          --health-cmd pg_isready
+          --health-cmd "pg_isready -h 127.0.0.1 -U fish -d postgres"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
@@ -85,9 +251,25 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
-      - name: 新 baseline 与新架构集成
+      - name: 创建四个独立空测试库
         env:
-          FISH_REFACTOR_DSN: postgres://fish:fish@127.0.0.1:5432/raisemyfish_refactor?sslmode=disable
+          PGPASSWORD: fish
         run: |
-          go test ./internal/adapters/postgres -count=1
-          go test ./internal/app -count=1
+          command -v psql >/dev/null 2>&1 || (sudo apt-get update && sudo apt-get install -y postgresql-client)
+          psql -h 127.0.0.1 -U fish -d postgres -c "CREATE DATABASE rmf_ci_postgres_test;"
+          psql -h 127.0.0.1 -U fish -d postgres -c "CREATE DATABASE rmf_ci_app_test;"
+          psql -h 127.0.0.1 -U fish -d postgres -c "CREATE DATABASE rmf_ci_continuity_test;"
+          psql -h 127.0.0.1 -U fish -d postgres -c "CREATE DATABASE rmf_ci_bili_test;"
+      - name: adapters/postgres 隔离集成
+        env:
+          FISH_REFACTOR_DSN: postgres://fish:fish@127.0.0.1:5432/rmf_ci_postgres_test?sslmode=disable
+        run: go test -timeout 15m -count=1 ./internal/adapters/postgres
+      - name: internal/app 隔离集成（含离线接续专用库）
+        env:
+          FISH_REFACTOR_DSN: postgres://fish:fish@127.0.0.1:5432/rmf_ci_app_test?sslmode=disable
+          FISH_CONTINUITY_TEST_DSN: postgres://fish:fish@127.0.0.1:5432/rmf_ci_continuity_test?sslmode=disable
+        run: go test -timeout 15m -count=1 ./internal/app
+      - name: adapters/bilibili 跨天回放隔离集成
+        env:
+          FISH_BILI_REPLAY_TEST_DSN: postgres://fish:fish@127.0.0.1:5432/rmf_ci_bili_test?sslmode=disable
+        run: go test -timeout 15m -count=1 ./internal/adapters/bilibili
