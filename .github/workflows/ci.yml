@@ -39,12 +39,24 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # 0. 获取当前 Go 工具链精确标准库集合（避免用“是否含点号”误放行无点号第三方模块）
+          std_pkgs=$(go list std)
+          if [ -z "$std_pkgs" ]; then
+            echo "[FAIL] go list std returned empty set"
+            exit 1
+          fi
+
           # 1. internal/core/* 白名单约束：仅允许标准库（禁止 net/http）、RaiseMyFish/internal/core/* 与 go.yaml.in/yaml/v3
           core_list=$(go list -f '{{.ImportPath}}|{{range .Imports}}{{.}} {{end}}' ./internal/core/...)
-          bad_core=$(printf '%s\n' "$core_list" | python3 -c '
-          import sys
+          if [ -z "$core_list" ]; then
+            echo "[FAIL] go list ./internal/core/... returned empty set"
+            exit 1
+          fi
+          STD_PKGS="$std_pkgs" python3 - "$core_list" <<'PY'
+          import os, sys
+          std = set(x.strip() for x in os.environ["STD_PKGS"].splitlines() if x.strip())
           violations = []
-          for line in sys.stdin:
+          for line in sys.argv[1].splitlines():
               line = line.strip()
               if not line:
                   continue
@@ -52,62 +64,84 @@ jobs:
               for imp in imps.split():
                   if imp == "net/http" or imp.startswith("net/http/"):
                       violations.append(f"{pkg} -> {imp}")
-                  elif imp.startswith("RaiseMyFish/"):
-                      if not imp.startswith("RaiseMyFish/internal/core/"):
-                          violations.append(f"{pkg} -> {imp}")
-                  elif "." in imp:
-                      if imp != "go.yaml.in/yaml/v3":
-                          violations.append(f"{pkg} -> {imp}")
+                  elif imp in std:
+                      continue
+                  elif imp.startswith("RaiseMyFish/internal/core/"):
+                      continue
+                  elif imp == "go.yaml.in/yaml/v3":
+                      continue
+                  else:
+                      violations.append(f"{pkg} -> {imp}")
           if violations:
+              print("[FAIL] internal/core boundary violation:")
               print("\n".join(violations))
-          ')
-          if [ -n "$bad_core" ]; then
-            echo "[FAIL] internal/core boundary violation:"
-            echo "$bad_core"
-            exit 1
-          fi
+              sys.exit(1)
+          PY
 
-          # 2. cmd/fishd 只允许依赖 internal/app（先校验 go list 退出码，不吞错）
+          # 2. cmd/fishd 只允许依赖标准库与 RaiseMyFish/internal/app（禁止其他 internal/*、cmd/* 或第三方 SDK）
           fishd_imps=$(go list -f '{{range .Imports}}{{.}}{{"\n"}}{{end}}' ./cmd/fishd)
-          bad_fishd=$(printf '%s\n' "$fishd_imps" | awk '/^RaiseMyFish\/internal\// && $0 != "RaiseMyFish/internal/app" { print }')
-          if [ -n "$bad_fishd" ]; then
-            echo "[FAIL] cmd/fishd direct internal import violation:"
-            echo "$bad_fishd"
-            exit 1
-          fi
+          STD_PKGS="$std_pkgs" python3 - "$fishd_imps" <<'PY'
+          import os, sys
+          std = set(x.strip() for x in os.environ["STD_PKGS"].splitlines() if x.strip())
+          bad = []
+          for imp in sys.argv[1].splitlines():
+              imp = imp.strip()
+              if not imp:
+                  continue
+              if imp in std or imp == "RaiseMyFish/internal/app":
+                  continue
+              bad.append(imp)
+          if bad:
+              print("[FAIL] cmd/fishd direct import boundary violation:")
+              print("\n".join(bad))
+              sys.exit(1)
+          PY
 
           # 3. internal/* 严禁反向依赖 cmd/*
           int_list=$(go list -f '{{.ImportPath}}|{{range .Imports}}{{.}} {{end}}' ./internal/...)
-          bad_int=$(printf '%s\n' "$int_list" | awk -F'|' '$2 ~ /RaiseMyFish\/cmd\// { print $1 }')
-          if [ -n "$bad_int" ]; then
-            echo "[FAIL] internal imports cmd violation:"
-            echo "$bad_int"
+          if [ -z "$int_list" ]; then
+            echo "[FAIL] go list ./internal/... returned empty set"
             exit 1
           fi
+          python3 - "$int_list" <<'PY'
+          import sys
+          bad = []
+          for line in sys.argv[1].splitlines():
+              line = line.strip()
+              if not line:
+                  continue
+              pkg, imps = line.split("|", 1)
+              for imp in imps.split():
+                  if imp == "RaiseMyFish/cmd" or imp.startswith("RaiseMyFish/cmd/"):
+                      bad.append(f"{pkg} -> {imp}")
+          if bad:
+              print("[FAIL] internal imports cmd violation:")
+              print("\n".join(bad))
+              sys.exit(1)
+          PY
 
-          # 4. SQL 迁移序号严格单调递增无重号，显式拒绝空集合
-          shopt -s nullglob
-          mig_files=(internal/adapters/postgres/schema/*.sql)
-          if [ "${#mig_files[@]}" -eq 0 ]; then
-            echo "[FAIL] no migration SQL files found"
-            exit 1
-          fi
-          mapfile -t sorted_migs < <(printf '%s\n' "${mig_files[@]}" | LC_ALL=C sort)
-          prev=0
-          for f in "${sorted_migs[@]}"; do
-            base=$(basename "$f")
-            if [[ ! "$base" =~ ^([0-9]{4})_ ]]; then
-              echo "[FAIL] invalid migration filename: $base"
-              exit 1
-            fi
-            num=$((10#${BASH_REMATCH[1]}))
-            if [ "$num" -le "$prev" ]; then
-              echo "[FAIL] non-monotonic or duplicate migration number: $base"
-              exit 1
-            fi
-            prev=$num
-          done
-          echo "[PASS] Architecture boundaries & migration sequence OK (${#sorted_migs[@]} files, 0001..$(printf '%04d' $prev))."
+          # 4. SQL 迁移序号：直接校验 Go //go:embed 实际嵌入的文件清单（含隐藏 .sql），并在 Python 内排序，杜绝进程替换吞错
+          embed_files=$(go list -f '{{range .EmbedFiles}}{{.}}{{"\n"}}{{end}}' ./internal/adapters/postgres)
+          python3 - "$embed_files" <<'PY'
+          import os, re, sys
+          files = sorted(f.strip() for f in sys.argv[1].splitlines() if f.strip().startswith("schema/") and f.strip().endswith(".sql"))
+          if not files:
+              print("[FAIL] no embedded schema/*.sql migration files found in ./internal/adapters/postgres")
+              sys.exit(1)
+          prev = 0
+          for f in files:
+              base = os.path.basename(f)
+              m = re.match(r'^([0-9]{4})_', base)
+              if not m:
+                  print(f"[FAIL] invalid embedded migration filename: {f}")
+                  sys.exit(1)
+              num = int(m.group(1), 10)
+              if num <= prev:
+                  print(f"[FAIL] non-monotonic or duplicate migration number: {f}")
+                  sys.exit(1)
+              prev = num
+          print(f"[PASS] Architecture boundaries & migration sequence OK ({len(files)} embedded files, 0001..{prev:04d}).")
+          PY
       - name: UTF-8 索引卫生与隐私凭据门禁
         shell: bash
         run: |
