@@ -95,8 +95,8 @@
 
 | 正式机制 / 文件 | 归属任务 | 当前状态与现行入口 |
 |---|---|---|
-| `AGENTS.md`、`.agents/skills/*`、本手册 | `R1-1` + `R2-4` | `R1-1` 已合入 `rehab/harness-v1`；`R2-4` 收口增量待独立审查与集成 |
-| `docs/00-index.md` 与 `docs/status.md` | `R1-2` + `R2-4` | `R1-2` 已合入（63 份治理文档 0 断链）；`R2-4` 收口增量待独立审查与集成 |
+| `AGENTS.md`、`.agents/skills/*`、本手册 | `R1-1` + `R2-4` | **已落地**（`rehab/harness-v1`，`R2-4` `00d55578` 经 Codex 审查 `APPROVE` 并合入 `c6d37971`） |
+| `docs/00-index.md` 与 `docs/status.md` | `R1-2` + `R2-4` | **已落地**（63 份治理文档 0 断链，`c6d37971` 全量原生 PG17 验收通过） |
 | `.gitattributes` 统一 LF 与 32 份忽略文件停跟踪 | `R1-3` | **已落地**（`git ls-files -ci --exclude-standard` = `0`） |
 | `internal/account` / `internal/metrics` 清理与 `EF-04`/`EF-05`/`gofmt` | `R1-4` / `R2-1` / `R2-1b` / `R2-1c` | **已落地**（本地全量单测 + 4 库 PG17 集成全绿） |
 | `scripts/harness/{worktree-init,verify,worktree-cleanup}.ps1` 与 `paseo.json` | `R2-2` | **已落地**（旧 `scripts/privacy-audit.ps1` 与 `scripts/arch-check.sh` 已退役） |
