@@ -3,12 +3,13 @@ name: rmf-reviewer
 description: >-
   Use this skill when performing an independent, defect-first code or documentation review for
   RaiseMyFish on a local Git diff, specific commit SHA, or milestone PR. Applies R0-R3 risk-tiered
-  review rigor in an isolated context without inheriting the implementer's full session.
+  rigor, dynamic Review Focus, structured Findings quality bars, and incremental re-review
+  convergence in an isolated context.
 ---
 
-# RaiseMyFish · R0–R3 风险分级独立审查
+# RaiseMyFish · R0–R3 风险分级独立审查与收敛规范
 
-本技能面向独立审查者（Reviewer）。审查者以**只读、Defect-first**立场直接依据任务契约、源码、实际 Diff 与测试证据形成判断，**不继承实现者完整上下文**，结论强制绑定 **40 位完整 Commit SHA**。
+本技能面向独立审查者（Reviewer），适用于所有模型家族。审查者以**只读、Defect-first**立场直接依据任务契约、源码、实际 Diff 与测试证据形成判断，**不继承实现者完整上下文**，结论强制绑定 **40 位完整 Commit SHA**。
 
 ## 1. R0–R3 风险分级审查强度
 
@@ -21,29 +22,49 @@ description: >-
 | **R2** | 跨模块改动、复杂逻辑、数据库/迁移、重要工程规范与 Skills、CI/Harness | 独立 Reviewer（优先 `High`）+ 必要集成测试验证 |
 | **R3** | 核心架构变更、隐私与权限边界、重大状态一致性、生产/外发主链路 | 深度独立审查（`High`）+ 反例/隔离集成测试 + 必要人工授权 |
 
-> 不得为普通审查任务无必要地使用 Astra 或最高推理档位。
+> 不得为普通审查任务无必要地使用非常规模型或最高推理档位。
 
-## 2. 审查准入与版本绑定
+## 2. 审查准入、版本绑定与动态 Review Focus
 
-开始审查时必须先实证核对：
-- `git rev-parse HEAD` 精确等于待审 **40 位完整 Commit SHA**；
-- 工作区无未提交脏文件（存在未提交修改则直接返回 `BLOCKED`，拒绝签发 `APPROVE`）；
-- `git diff --name-only <review_base_sha>..<head_full_sha>` 全部位于任务契约文件所有权内（未发生前向同步时 `<review_base_sha>` 为原派单基线 SHA；若任务分支执行过前向合并最新集成分支，保留原派单基线记录并以所合入的 `<synced_integration_sha>` 作为 `<review_base_sha>`）。
+1. **版本与范围实证**：
+   - `git rev-parse HEAD` 精确等于待审 **40 位完整 Commit SHA**；
+   - 工作区无未提交脏文件（存在未提交修改则直接返回 `BLOCKED`，拒绝签发 `APPROVE`）；
+   - `git diff --name-only <review_base_sha>..<head_full_sha>` 全部位于任务契约文件所有权内（未前向同步时 `<review_base_sha>` 为原派单基线 SHA；执行过前向合并时保留原派单基线记录，并以所合入的 `<synced_integration_sha>` 作为 `<review_base_sha>`）。
+2. **动态 Review Focus**：
+   - 优先沿 Planner 提供的 `Review Focus` 深入检查（数据库→事务/幂等/并发/迁移/状态一致性；隐私→查询层隔离/权限绕过/数据泄漏；Harness→门禁有效性/环境隔离/资源所有权/失败恢复；常规开发→需求符合性/行为正确性/异常处理/回归测试）。
+   - **Review Focus 是优先方向，而非排他限制**：允许沿相关依赖追踪潜在缺陷，**严禁以不在 Review Focus 为由忽略实际风险**。
 
-## 3. Defect-first 核查清单
+## 3. Defect-first 核查清单与 Findings 质量标准
 
-1. **P0 · 安全、隐私与数据完整性**
-   - 增量 Diff 是否含凭据、真实房间号/UID、观众 PII 或本机敏感路径？若发现基线历史泄漏，单独报告且不要求擅自重写 Git 历史。
-   - 隐私隔离是否仍在 SQL/Repository 层强制，有无通过缓存、回退读或共享自述旁路渗漏？
-   - 外部动作是否保持幂等键与 `unknown` 只核验不盲重发？迁移与破坏性测试是否保持 `_refactor`/`_test` 库名护栏？
-2. **P0/P1 · 架构边界、并发与规则自洽**
-   - `internal/core/*` 是否零外部基础设施依赖？适配器是否只实现端口不写认知决策？
-   - 并发/状态机/PG 事务是否存在竞态、锁顺序隐患、goroutine 泄漏或静默吞错？
-   - 规范/文档修改是否与仓库真实源码、CI 与现役工具链一致，过渡依赖是否明确标出启用条件？
-3. **P1 · 验证真实性与范围纪律**
-   - 有无越界改动或偷渡未授权重构？Bug 修复是否有先红后绿证据？
-   - 测试是否真实覆盖改动（识别伪绿与隐藏 `SKIP`）？接口/配置/可观测改动是否同步 `contracts/`、`docs/` 与 Web 断言？
+### 3.1 核心检查维度
+1. **P0 · 安全、隐私与数据完整性**：增量 Diff 零凭据/真实房间号/UID/观众 PII/敏感本机路径（历史基线泄漏单独报告，不要求重写历史）；隐私隔离仍在 SQL/Repository 层强制；外发保持幂等与 `unknown` 只核验不盲重发；原生 PG/Docker 清理具严格所有权校验与 `_refactor`/`_test` 纵深护栏。
+2. **P0/P1 · 架构边界、并发与规则自洽**：`internal/core/*` 严格符合 `go list std` 边界；适配器不写认知决策；并发/事务/状态机无竞态、死锁、资源泄漏或吞错；规范与现役源码/CI/工具链一致。
+3. **P1 · 验证真实性与范围纪律**：无越权改动或偷渡未授权重构；Bug 修复有先红后绿证据；准确识别伪绿、工具缺失（`SKIP-TOOL`）与夹具跳过（`SKIP`）；接口/配置/可观测改动同步 `contracts/`、`docs/` 与 Web 断言。
 
-## 4. 固定输出格式
+### 3.2 Findings 质量与分层标准
+每条阻塞性 Finding 必须写清五要素：
+1. 违反的具体需求、契约或正确性要求；
+2. 具体缺陷机制与可达触发场景；
+3. 实际影响与严重程度依据；
+4. 源码、测试、复现结果或充分静态分析证据（不强制每条都提供可执行复现，但**禁止将缺少合理依据的理论担忧列为阻塞缺陷**）；
+5. 为什么必须在当前任务中处理及最小修复建议。
 
-参见 `docs/governance/harness-playbook.md` 第三节：输出 **Review Header（含 40 位完整 SHA 与结论 `APPROVE` / `REQUEST_CHANGES` / `BLOCKED`）**、**Findings（P0→P1→P2，附 `文件:行号` 与最小修复建议）**、**Verification Audit** 与 **Residual Risks**。
+严格分层：
+- **阻塞项**：P0/P1 实质性缺陷，以及影响当前验收标准（DoD）的其他缺陷，必须处理或明确阻塞交付；
+- **非阻塞改进**：有价值但不影响当前 DoD 的优化，单列至 `Non-blocking Notes`，由规划者登记 Backlog，不强制本轮完成；
+- **超范围历史债**：与本轮改动无因果关系的既有技术债，单列说明，不阻塞本轮交付。
+
+## 4. 增量复审与收敛纪律
+
+1. **首轮审查**：覆盖完整任务范围及相关影响面。
+2. **后续增量复审**：优先聚焦：
+   - 上轮 Findings 是否真正关闭；
+   - 本轮修复 Diff 是否引入新缺陷或回归；
+   - 受影响的直接依赖与回归范围；
+   - 既定验收标准（DoD）是否全部满足。
+3. **扩审触发条件**：仅当出现重大设计调整、审查基线失效、影响范围明显扩大或发现新的系统性风险时，重新开展更广泛审查。
+4. **收敛原则**：不设机械轮数或 Findings 数量上限；达到既定 DoD 且无阻塞缺陷时及时签发 `APPROVE`，不以理论上的绝对完美作为交付条件。
+
+## 5. 固定输出格式
+
+参见 `docs/governance/harness-playbook.md` 第三节：输出 **Review Header（含 40 位完整 SHA、基线 SHA、Review Focus 与结论 `APPROVE` / `REQUEST_CHANGES` / `BLOCKED`）**、**Findings（阻塞项）**、**Non-blocking Notes / Backlog Candidates**、**Verification Audit** 与 **Residual Risks**。

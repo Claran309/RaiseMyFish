@@ -198,7 +198,7 @@ func TestLiveRoomProactiveReenableChecksOriginalOpportunityAtSend(t *testing.T) 
 func TestLiveRoomProactiveDefaultOffPreservesDirectAndRoomOnlyDMBlock(t *testing.T) {
 	ctx := context.Background()
 	clk := newTestClock(time.Date(2026, 11, 29, 17, 0, 0, 0, time.UTC))
-	const threadID = "live:1992099976"
+	const threadID = "live:100001"
 
 	spy := &spyChannelSender{}
 	autoTrue := true
@@ -254,7 +254,7 @@ func TestLiveRoomProactiveDefaultOffPreservesDirectAndRoomOnlyDMBlock(t *testing
 	cfg.Attention.LiveDirectOnly = true
 	cfg.Attention.LiveRoomProactive = true
 	cfg.Channels.Live.Enabled = true
-	cfg.Channels.Live.RoomID = "1992099976"
+	cfg.Channels.Live.RoomID = "100001"
 	cfg.Channels.DM.Enabled = false
 	liveCh := newControllableChannel(event.ChannelLive)
 	ctrl, err := newChannelModeController(ctx, cfg, []channel.Channel{liveCh}, inmem.New().ChannelModes, clk.Now, false)
@@ -277,7 +277,7 @@ func TestLiveRoomProactiveDefaultOffPreservesDirectAndRoomOnlyDMBlock(t *testing
 func TestLiveRoomProactiveFourCoreScenarios(t *testing.T) {
 	ctx := context.Background()
 	clk := newTestClock(time.Date(2026, 11, 29, 17, 10, 0, 0, time.UTC))
-	const threadID = "live:1992099976"
+	const threadID = "live:100001"
 
 	shared := inmem.New()
 	spy := &spyChannelSender{}

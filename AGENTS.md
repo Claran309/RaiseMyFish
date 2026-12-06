@@ -1,7 +1,7 @@
 # AGENTS.md · RaiseMyFish 工程宪法（v2+）
 
 > 本文件是 `RaiseMyFish` 仓库唯一顶层工程规范，适用于 Codex、Antigravity 等所有接入 Paseo 的开发、审查与规划 Agent。
-> 详细运行模板见 `docs/governance/harness-playbook.md`；实时项目状态见 `docs/status.md`（`R1-2` 落地前参见 `plans/companion-experience-refactor.md`）；文档索引见 `docs/00-index.md`。
+> 详细运行模板见 `docs/governance/harness-playbook.md`；实时项目状态见 `docs/status.md`；文档索引见 `docs/00-index.md`。
 
 ---
 
@@ -42,7 +42,7 @@ tools/bili-whale/       Node.js 直播弹幕采集与两阶段发送子进程及
 contracts/              模块接口契约（改接口前先改契约）
 docs/                   权威文档（00-index / status / 正式设计 / governance / research / evidence）
 plans/                  现役路线、任务台账与缺陷清单
-scripts/harness/        Worktree 隔离初始化、一键验证与资源清理脚本（R2-2 落地）
+scripts/harness/        Worktree 隔离初始化、一键验证与资源清理脚本
 .agents/skills/         跨 Provider 可自动发现的项目级工程 Skills
 ```
 
@@ -60,9 +60,9 @@ scripts/harness/        Worktree 隔离初始化、一键验证与资源清理�
 
 ### 架构与工程硬边界（违反即打回）
 
-1. **领域纯净性**：`internal/core/*` 严禁 import `adapters`、GORM、pgx、`net/http` 或平台 SDK。
-2. **适配器边界**：`internal/adapters/*` 只实现 `core` 端口及运行时存储端口（如 `runtime/jobs.Store`），不写认知决策；`cmd/fishd` 只调用 `internal/app`。
-3. **分层不跨层**：调用方不直接写 SQL 绕过 repository；生产禁用 `AutoMigrate`，迁移只用递增编号 SQL 文件，且基线迁移强制校验数据库名包含 `_refactor` 或 `_test`。
+1. **领域纯净性**：`internal/core/*` 严禁 import `adapters`、GORM、pgx、`net/http` 或平台 SDK（CI 与本地门禁按 `go list std` 白名单校验，仅允许标准库（除 `net/http*`）、`RaiseMyFish/internal/core/*` 与 `go.yaml.in/yaml/v3`）。
+2. **适配器边界**：`internal/adapters/*` 只实现 `core` 端口及运行时存储端口（如 `runtime/jobs.Store`），不写认知决策；`cmd/fishd` 只依赖标准库与 `internal/app`。
+3. **分层不跨层**：调用方不直接写 SQL 绕过 repository；生产禁用 `AutoMigrate`，迁移只用递增编号 SQL 文件，且基线迁移校验数据库名包含 `_refactor` 或 `_test`（作为纵深防御之一，须与进程/数据目录所有权及环境隔离共同生效）。
 4. **隐私在查询层强制**：`public / room / user_private / system` 隔离在 SQL/Repository 层落实，绝不靠 prompt 自觉。
    - **已裁决隐私政策（`EF-09`）**：内部离线原因默认限定为主人及授权控制面，不允许直接向普通私聊暴露。注：当前基线代码仍存在普通 DM 读取内部原因的既有行为（见 `plans/engineering-foundation-backlog.md#EF-09`），已排入后续地基止血任务修复；修复前严禁新增依赖普通私聊读取内部原因的功能或测试。
 5. **动作幂等与回执真相**：外发必须「提案 → 策略/审批 → 账本 → 投递 → Verified Receipt → 记账」；结果 `unknown` 只做只读核验，绝不盲目重发。
@@ -72,7 +72,7 @@ scripts/harness/        Worktree 隔离初始化、一键验证与资源清理�
 
 ---
 
-## 三、混合 Git 工作流（Local-first · PR-optional · Milestone-based）
+## 三、混合 Git 工作流与审查收敛机制
 
 本项目采用**本地优先、PR 按需、里程碑级交付**的混合工作流。**风险等级（R0–R3）决定审查强度，交付规模与协作需求决定是否采用远程 PR**，二者不得混淆。
 
@@ -87,24 +87,37 @@ scripts/harness/        Worktree 隔离初始化、一键验证与资源清理�
 
 ### 3.2 里程碑级交付（远程 GitHub PR）
 
-完整功能交付、阶段性工程治理、重大架构调整、需远程 CI 门禁的重要变更或多人协作，先在本地集成分支完成整体验收，再统一推送并开设一个有实质意义的 GitHub PR（须以 `pull_request` CI 触发已就绪为前置条件，见 `R2-3`），待远程 CI 全绿、最终独立审查通过并获主人授权后合入 `master`。
+完整功能交付、阶段性工程治理、重大架构调整、需远程 CI 门禁的重要变更或多人协作，先在本地集成分支完成整体验收，再统一推送并开设一个有实质意义的 GitHub PR，待远程 CI 全绿、最终独立审查通过并获主人授权后合入 `master`。
 
 ### 3.3 双层 Definition of Done
 
 - **任务级 DoD**：符合任务契约与文件所有权 → 缺陷修复具备先红后绿证据 → 本地验证通过（`gofmt` / `go vet` / 受影响包测试 / 涉及存储时跑隔离 PG17）→ 同步受影响的 `contracts/`、`docs/` 与 Web 测试 → 增量隐私预检 0 命中（失败即返回非零）→ 满足 `R0–R3` 对应审查并绑定完整 Commit SHA → 成功集成至本地集成分支且合并回归绿。
 - **里程碑级 DoD**：全部子任务达到任务级 DoD → 本地集成分支全量门禁通过（格式/静态检查/全仓 unit+race/Node 协议测试/隔离 PG17 全包/架构边界/迁移序号唯一性/全量隐私门禁）→ 更新 `docs/status.md`（发版时更新 `CHANGELOG.md`）→ 推送并创建里程碑 PR → 远程 CI 全绿 + 最终审查通过 + 主人明确授权合入 `master`。
 
+### 3.4 审查焦点与收敛机制（模型无关）
+
+适用于所有 Planner、Worker、Reviewer 与 Integrator（不绑定特定模型家族），目标是在**绝不降低工程质量、缺陷发现能力与既定验收标准**的前提下减少无价值重复迭代：
+
+- **动态 Review Focus**：Planner 按任务性质、风险与验收契约提供优先审查焦点；焦点用于引导优先检查方向，**绝不限制** Reviewer 沿相关依赖发现潜在缺陷，禁止以焦点为由忽略实际风险。
+- **Findings 质量与分级**：阻塞性 Finding 须明确违反的契约/正确性、缺陷机制与可达触发场景、实际影响与严重程度、充分证据（源码/测试/复现/静态分析）以及为何必须在本任务处理；不强制全部提供可执行复现，但禁止将缺少合理依据的理论担忧列为阻塞项。严格区分阻塞缺陷（P0/P1 实质缺陷及影响当前验收标准的缺陷）、非阻塞改进（登记 Backlog）与超范围历史技术债。
+- **增量复审与收敛**：首轮覆盖完整范围与影响面；后续复审优先聚焦原 Findings 关闭、修复 Diff 回归、受影响依赖与既定验收标准，仅在重大设计调整、基线失效、影响面明显扩大或出现新系统性风险时扩审。不设机械轮数或 Findings 数量上限；连续多轮不收敛时，由 Planner 判定属「缺陷复杂 / 修复引入回归 / 契约不清 / 验收范围无依据扩张」并采取对应处置；达到既定 DoD 即及时收敛结束。
+
 ---
 
-## 四、模型资源调度与权限治理（强制边界）
+## 四、模型资源调度、个人算力预留与权限治理
 
 详细调度流程、派单判断与 `R0–R3` 审查细则按需加载 `.agents/skills/rmf-planner/SKILL.md` 与 `rmf-reviewer/SKILL.md`。
 
-### 4.1 算力与模型红线
+### 4.1 算力模型池与个人算力预留
 
-- **常规模型池**：仅使用 **GPT-6.2 Sol** 与 **Gemini 4 Neon**，两者均不设僵化职责划分，由规划者结合任务适配度、风险、历史表现与剩余额度动态选择；不强制使用 Agent Profiles。
+- **常规模型池**：当前仅使用 **GPT-6.2 Sol** 与 **Gemini 4 Neon**，两者不设僵化职责划分，由规划者结合任务适配度、风险、历史表现与剩余额度动态选择；不强制使用 Agent Profiles。（候选扩展如 DeepSeek Harness 须完成独立实验验收并获主人批准后方可变更白名单。）
 - **推理等级原则**：缺实现用 Medium，缺判断用 High，High 已有充分证据仍解不开再考虑升级；优先提高常规模型推理等级，再考虑换模型；Gemini 额度相对充裕可适度高一档，但严禁无必要挥霍。
 - **硬审批红线**：启用任一模型实际支持的**最高推理档位**，或切换至 **GPT-6.2 Astra、Gemini 4 Carbon** 等非常规模型，**必须先获得主人明确确认**。
+- **个人算力预留机制**（为主人的开源贡献、技术学习与其他项目留出订阅余量）：
+  - **按 Provider 独立核算**：Codex 与 Gemini 各自独立计算额度，**严禁**将不同 Provider 的剩余百分比视为等价算力。
+  - **预留与红线**：默认预留各自完整周额度的 **15%**；**10%** 为最低保护红线；**未经主人明确授权，严禁主动消耗个人保留额度**。
+  - **派单前全成本估算**：派单前须计入在途任务、审查、集成回归及必要返工的预期消耗，并同步关注短周期额度限制，避免在关键集成阶段耗尽可用资源。
+  - **触及保留区处置**：若预计完成后将侵入保留区，必须减少派单、切换合适资源、延期或向主人申请授权；额度数据不可用或不可靠时，采取保守策略并明确说明。
 
 ### 4.2 权限分层与安全红线
 
@@ -114,29 +127,53 @@ scripts/harness/        Worktree 隔离初始化、一键验证与资源清理�
 
 ---
 
-## 五、仓库卫生、隐私红线与环境变量
+## 五、生产环境、开发环境、本地验证与发布策略
 
-- **绝不入仓**：`.env`、`config/fishd.toml`、`*.cookie`、`*.session`、`*.pem`、`*.key`、`personas/dafeiyu*`、`cards/`、`shots/`、`data/`、`state/`、`logs/`、`tmp/`、`.codex-attachments/`、真实观众昵称与聊天原文。
-- **历史泄漏原则**：若扫描发现历史提交已含敏感信息，必须单独报告主人，**严禁擅自重写 Git 历史**。
+### 5.1 生产环境、开发环境与发布原则（10 条正式准则）
+
+1. **生产库唯一权威**：Production 为真实运行环境，拥有唯一权威的生产数据库，持续保存魔鱼真实经历、记忆、关系与运行状态。
+2. **开发与测试独立用库**：Development 与 Worktree Test 使用独立数据库，日常开发默认使用合成数据和确定性测试夹具，不要求迁移或持续同步生产数据库。
+3. **禁止模拟数据回流生产**：开发环境产生的模拟记忆、关系与运行状态，**严禁**反向合入生产数据库。
+4. **当前稳定版记忆保持现状**：当前稳定版保留现有数据库与记忆，不主动进行历史记忆质量治理。
+5. **历史记忆治理归属新认知阶段**：历史记忆污染、语义筛选、归并与长期记忆重建，留待新版认知架构阶段系统处理；**不得仅凭长度、访问频率等元数据淘汰真实记忆**。
+6. **里程碑级发布策略**：普通开发不要求立即发版；完整功能、重要修复及重大架构成果按需交付发布。
+7. **发布与数据迁移解耦**：程序发布与数据库迁移解耦；无数据库结构变化的更新不应机械执行全量数据迁移。
+8. **结构/语义变更必做副本演练**：涉及数据库结构或数据语义变更的发布，必须在受控的生产数据副本上完成迁移演练、完整性验证及回滚评估。
+9. **切换期单写单发护栏**：正式部署切换时确保只有一个实例拥有真实平台外发及生产数据写入权限，保护切换期间新增的真实经历。
+10. **稳定运行目录严格隔离**：稳定运行目录与代码仓库、Paseo Worktree 及测试资源严格隔离。
+
+### 5.2 本地数据库验证策略
+
+- 本机 Docker 依赖 WSL2 与 Docker Desktop 启动，运行成本较高；因此本地开发及集成测试**优先使用原生 PostgreSQL 17 + `pgvector` 独立临时集群**（`scripts/harness/verify.ps1 -WithPG` 自动检测并回退原生后端）。
+- Docker 仅作为可选测试后端，非产品运行或本地开发的强制依赖；保留现有 Docker 支持与 CI 所需配置，但不得将未实跑的 Docker 后端宣称为已验证。
+- 严禁削弱原生 PG 测试的环境隔离、进程/数据目录所有权验证（`SafeHandle` + `-D` 精确匹配 + `data_directory`/`port` 就绪校验）及失败保留状态清理护栏。
+
+---
+
+## 六、仓库卫生、隐私红线与环境变量
+
+- **绝不入仓**：`.env`、`config/fishd.toml`、`*.cookie`、`*.session`、`*.pem`、`*.key`、`personas/dafeiyu*`、`cards/`、`shots/`、`data/`、`state/`、`logs/`、`tmp/`、`.codex-attachments/`、`.worktree-tmp/`、真实观众昵称与聊天原文。
+- **历史泄漏原则**：若扫描发现历史提交已含敏感信息，必须单独报告主人，**严禁擅自重写 Git 历史**；现役文档与测试中的非必要真实标识（如房间号）采用最小范围脱敏并保留证据与测试语义。
 - **关键环境变量（V2，见 `.env.example` 与 `docs/config.md`）**：
   - `FISH_REFACTOR_DSN`：PG17+pgvector 主数据库 DSN（基线迁移库名须含 `_refactor` 或 `_test`）
+  - `FISH_CONTINUITY_TEST_DSN`：离线连续性端到端 PG 回归专用 DSN（须含 `_test` 且指向本机）
   - `FISH_BILI_REPLAY_TEST_DSN`：B 站跨天 PG 回放集成测试专用 DSN
   - `FISH_OPERATOR_TOKEN`：主人控制面 Token
   - `FISH_LLM_KEY` / `FISH_EMBED_KEY`：模型与向量密钥
   - `FISH_WEB_SEARCH_KEY`：只读搜索密钥（由配置 `[tools].web_search_key_env` 显式绑定，默认配置不启用）
   - `FISH_BILI_COOKIE` / `FISH_BILI_COOKIE_FILE`：B 站凭据；`FISH_QQ_TOKEN`：OneBot Token
-- **行尾规范**：目标规范为除 `.bat` / `.cmd` 保留 CRLF 外，其余源码、脚本（含 `.ps1` / `.sh`）、配置、SQL 与 Markdown 统一 **LF**（由 `R1-3` 更新 `.gitattributes` 正式生效；生效前当前基线 `.ps1` 仍为 CRLF）。
+- **行尾规范**：除 `.bat` / `.cmd` 保留 CRLF 外，其余源码、脚本（含 `.ps1` / `.sh`）、配置、SQL 与 Markdown 统一 **LF**（已由 `.gitattributes` 正式生效）。
 
 ---
 
-## 六、项目级工程 Skills（按需加载）
+## 七、项目级工程 Skills（按需加载）
 
 以下 Skills 位于 `.agents/skills/`，可被 Antigravity 与 Codex 自动发现，按当前职责按需加载：
 
 | Skill 名称 | 触发场景与角色 | 核心能力 |
 |---|---|---|
-| `rmf-planner` | 项目规划、DAG 调度、派单与权限代审批 | Roadmap/DAG/Task Ledger、Sol/Neon 动态选档与 Usage 检查、派单并行原则、权限审批、Worktree 生命周期与换代 |
-| `rmf-worker` | 独立 Worktree 任务开发 | V2 边界、先红后绿自证、本地门禁、失败五分类与有限重试、任务级本地 Commit |
-| `rmf-reviewer` | 独立上下文审查（本地 Diff/Commit 或 PR） | `R0–R3` 风险分级审查、40 位 Commit SHA 绑定、Defect-first 核查清单 |
-| `rmf-integrator` | 本地集成、Worktree 回收与里程碑交付 | 合并准入、SHA 保真/rebase 复审、合并回归、四道门 Worktree 归档与里程碑 PR |
-| `rmf-knowledge` | 知识治理、文档养护与持续改进 | 五层权威分级、`00-index`/`status`/`contracts` 养护、提案隔离与 `lessons.md` 沉淀 |
+| `rmf-planner` | 项目规划、DAG 调度、派单与权限代审批 | Roadmap/DAG/Task Ledger、动态 Review Focus 与收敛归因、Sol/Neon 选档与个人算力预留（15%/10%）、权限审批、Worktree 生命周期与换代 |
+| `rmf-worker` | 独立 Worktree 任务开发 | V2 边界、按 Review Focus 自查与先红后绿自证、本地门禁与原生 PG17 集成、失败五分类与收敛返工、任务级本地 Commit |
+| `rmf-reviewer` | 独立上下文审查（本地 Diff/Commit 或 PR） | `R0–R3` 风险分级、40 位 Commit SHA 绑定、Review Focus 优先检查、Findings 质量五要素与增量复审收敛 |
+| `rmf-integrator` | 本地集成、Worktree 回收与里程碑交付 | 合并准入、SHA 保真/前向复审、合并回归、四道门 Worktree 归档、生产/开发与里程碑发布守则 |
+| `rmf-knowledge` | 知识治理、文档养护与持续改进 | 五层权威分级、`00-index`/`status`/`contracts` 养护、验证口径区分、提案隔离与 `lessons.md` 沉淀 |

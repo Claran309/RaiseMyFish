@@ -43,7 +43,7 @@ func TestAppStartStopWatchAndGracefulShutdown(t *testing.T) {
 
 	src := &stubWatchSource{}
 	a, err := NewDemo(ctx, DemoOptions{
-		SelfID: "fish", SelfName: "鱼", WatchSource: src, WatchStreamID: "1992099976",
+		SelfID: "fish", SelfName: "鱼", WatchSource: src, WatchStreamID: "100001",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -52,13 +52,13 @@ func TestAppStartStopWatchAndGracefulShutdown(t *testing.T) {
 
 	a.Config.Watch.Enabled = true
 	a.Config.Watch.AutoStart = false
-	a.Config.Watch.RoomID = "1992099976"
+	a.Config.Watch.RoomID = "100001"
 	a.Config.Watch.IntervalSeconds = 1
 	a.Config.Watch.VisionEnabled = true
 	a.Config.Watch.AudioEnabled = false
 	a.watch = newWatchRuntime(WatchStatus{
 		Enabled: true, CanStart: true, AutoStart: false,
-		RoomID: "1992099976", State: "stopped", Modalities: "vision_only",
+		RoomID: "100001", State: "stopped", Modalities: "vision_only",
 	})
 
 	runDone := make(chan error, 1)
@@ -204,7 +204,7 @@ func TestAppWatchStopRestartInterleavingDoesNotOverwriteNewGeneration(t *testing
 		gen2Saved:    make(chan struct{}),
 	}
 	a, err := NewDemo(ctx, DemoOptions{
-		SelfID: "fish", SelfName: "鱼", WatchSource: src, WatchStreamID: "1992099976",
+		SelfID: "fish", SelfName: "鱼", WatchSource: src, WatchStreamID: "100001",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -213,13 +213,13 @@ func TestAppWatchStopRestartInterleavingDoesNotOverwriteNewGeneration(t *testing
 
 	a.Config.Watch.Enabled = true
 	a.Config.Watch.AutoStart = false
-	a.Config.Watch.RoomID = "1992099976"
+	a.Config.Watch.RoomID = "100001"
 	a.Config.Watch.IntervalSeconds = 1
 	a.Config.Watch.VisionEnabled = true
 	a.Config.Watch.AudioEnabled = false
 	a.watch = newWatchRuntime(WatchStatus{
 		Enabled: true, CanStart: true, AutoStart: false,
-		RoomID: "1992099976", State: "stopped", Modalities: "vision+audio",
+		RoomID: "100001", State: "stopped", Modalities: "vision+audio",
 	})
 
 	runDone := make(chan error, 1)
@@ -295,7 +295,7 @@ func TestAppWatchStopRestartInterleavingDoesNotOverwriteNewGeneration(t *testing
 	if len(st.LastObservationIDs) == 0 || st.LastObservationIDs[0] != "obs-gen2-2" {
 		t.Fatalf("第 2 代看播观察未更新到状态：%+v", st)
 	}
-	savedObs, err := a.Stores.Perception.RecentObservations(ctx, perception.LiveThreadID("1992099976"), time.Now().UTC().Add(-time.Minute), 10)
+	savedObs, err := a.Stores.Perception.RecentObservations(ctx, perception.LiveThreadID("100001"), time.Now().UTC().Add(-time.Minute), 10)
 	if err != nil || len(savedObs) == 0 || savedObs[0].ID != "obs-gen2-2" {
 		t.Fatalf("第 2 代看播观察未持久化写入：%v %+v", err, savedObs)
 	}

@@ -88,7 +88,7 @@ func TestAccountsChannelModeAPIAndPageAssertions(t *testing.T) {
 				ID: "live", Channel: "live", Platform: "bilibili", DisplayName: "B站直播",
 				Configured: true, CanControl: true, RunMode: "auto_reply",
 				Status: "active", ChannelStatus: "active", LoginStatus: "authenticated",
-				CredentialSource: "凭据文件 FISH_BILI_COOKIE_FILE（已配置）", RoomID: "1992099976",
+				CredentialSource: "凭据文件 FISH_BILI_COOKIE_FILE（已配置）", RoomID: "100001",
 			},
 			event.ChannelDM: {
 				ID: "dm", Channel: "dm", Platform: "bilibili", DisplayName: "B站私信",

@@ -127,7 +127,7 @@ func TestDashboardMemoryViewerKnowledgeAccountsAndInjections(t *testing.T) {
 			ID: "live", Platform: "bilibili", DisplayName: "B站直播",
 			Status: "active", ChannelStatus: "active", LoginStatus: "authenticated",
 			CredentialSource: "环境变量 FISH_BILI_COOKIE（已配置）",
-			RoomID:           "1992099976", LastCheckedAt: &checkedAt, Reconnects: 0,
+			RoomID:           "100001", LastCheckedAt: &checkedAt, Reconnects: 0,
 		}}},
 	})
 	if err != nil {
