@@ -274,9 +274,9 @@ Confirmed 表示可复现或从代码足以推出；Suspected 表示影响仍需
 
 ## EF-18 清零历史 `golangci-lint v2.15.0` 技术债并恢复全仓强制门禁
 
-> **来源与口径**：2026-12-07 PR #7 首轮远端 CI（[Run #47690104406](https://github.com/Claran309/RaiseMyFish/actions/runs/47690104406)，在 PR 合成提交上以默认 `uniq-by-line=true` 扫描）共报 62 条问题，其中 2 条属 `R2-1` 新增（`internal/app/postgres_live_room_test.go:127,137` `contextcheck`，已在 `R2-5` 清零），其余 **60 条** 为该次全仓扫描剩余项（精确 `master` 对照基线及 `--uniq-by-line=false` 完整存量以后续棘轮 CI 实跑输出为准）。当前 CI 保留全部 `.golangci.yml` 规则并采用**棘轮式增量门禁 + 全仓可观测报告**（关闭 `uniq-by-line`，按 `(FromLinter, Filename, Text)` 多重集阻断诊断键计数增加，不局限修改行），待本项在 Stage 4 Track A 清零后立即恢复全仓强制 0-issue lint 门禁。
+> **来源与口径**：按 R2-5 最终远端交付采用 `--uniq-by-line=false` 的统计口径，EF-18 历史 lint 债统一为 **63 条**：**68 → 63，净减 5，新增 0**。2026-12-07 PR #7 首轮远端 CI（[Run #47690104406](https://github.com/Claran309/RaiseMyFish/actions/runs/47690104406)，默认 `uniq-by-line=true`）的 60 条仅作为首轮分类基线；最终总量以 63 为准，差集 3 条待 Stage 4 Track A 按远端棘轮输出补充分类，本轮不清债。当前 CI 保留全部 `.golangci.yml` 规则并采用**棘轮式增量门禁 + 全仓可观测报告**（关闭 `uniq-by-line`，按 `(FromLinter, Filename, Text)` 多重集阻断诊断键计数增加，不局限修改行），待本项在 Stage 4 Track A 清零后立即恢复全仓强制 0-issue lint 门禁。
 
-### 风险分类与安全核查摘要（首轮 Run #47690104406 剩余 60 条基线清单）
+### 风险分类与安全核查摘要（首轮 Run #47690104406 分类基线；最终口径 63 条，差集 3 条待补充分类）
 
 | 风险层级 | 类别与计数 | 涉及文件与轻量源码核查结论 |
 |---|---|---|
@@ -288,4 +288,4 @@ Confirmed 表示可复现或从代码足以推出；Suspected 表示影响仍需
 | 项目 | 记录 |
 |---|---|
 | 优先级与排期 | P1（安全/语义项优先）+ P2/P3（批量清零）；由 Stage 3 Global Planner 排入 **Stage 4 Track A** |
-| 退出条件（恢复全仓强门禁） | 60 条历史债逐类真实修复（禁止通过放宽 `.golangci.yml` 或滥加 `//nolint` 消音）→ 全仓 `golangci-lint run --timeout=5m` 实测 `0 issues` → 将 `.github/workflows/ci.yml` 切回全仓强制 0-issue 门禁并经独立审查与 CI 验证通过 |
+| 退出条件（恢复全仓强门禁） | **63 条**历史债逐类真实修复（禁止通过放宽 `.golangci.yml` 或滥加 `//nolint` 消音）→ 全仓 `golangci-lint run --timeout=5m` 实测 `0 issues` → 将 `.github/workflows/ci.yml` 切回全仓强制 0-issue 门禁并经独立审查与 CI 验证通过 |
