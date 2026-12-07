@@ -4,7 +4,26 @@
 
 ## [Unreleased]
 
+### Added
+- Stage 2.5 稳定版发布链路：Windows 原生 `scripts/build-dist.ps1`（版本化包 + `RUNTIME.json` + `MANIFEST.json` + `SHA256SUMS`）、`scripts/dist-start.ps1`（`.env` 显式加载、版本指针、`RUNTIME.json`/直播脚本/配置/人格/环境校验、健康等待）与 `scripts/dist-smoke.ps1` + runner（隔离原生 PG17 新安装、合成升级/回滚、TOML 单引号/空主机与脚本错配回归）。
+- 发行包加入 `tools/bili-whale/LICENSE` 与 `RUNTIME.json`（fishd/fishctl/直播脚本/第三方 LICENSE 哈希）。
+- `plans/stage-2.5-stable-release.md`：`SR-01` Task Contract 与 Task Ledger；候选版本 `v2.0.3-rc.1`。
+
+### Fixed
+- 修复稳定包启动器使用不存在的 `--env-file`、未加载 `.env`、未指定 `run` 子命令的问题。
+- 修复 `fishctl` 未注入发布版本的问题；`fishd`/`fishctl` 均断言 `v2.0.3-rc.1`。
+- 修复版本化运行目录中直播脚本与二进制版本可能错配的问题：`RUNTIME.json` 校验脚本/License 哈希，`-SetVersion` 错配时拒绝切换。
+- 修复 TOML 单引号路径、必要转义与空监听主机名解析。
+- 强化隔离冒烟的临时 PG 与目录清理护栏：固定自有进程句柄，身份无法确认时拒绝强制终止，正常停机使用 `pg_ctl`；目录清理核验归属、祖先链和整树 reparse point 后逐项非递归删除，失败返回非零并保留现场。 `-SecuritySelfTest` 覆盖进程失败策略和真实 Junction 夹具。
+- 修复 `Makefile` 在 Windows 生成无扩展名 `bin/fishd` / `bin/fishctl` 的问题，并新增 `dist` 目标。
+- `paseo.json` 的 `verify-pg` 显式使用 `-PgBackend local`。
+- Git 命令失败或 ZIP 写入/条目校验失败时显式失败，不再生成来源不明的兜底发行包。
+
 ### Changed
+- 稳定包只包含运行白名单资产；不再打包真实 `config/fishd.toml`、`.env`、人格/记忆、日志或运行数据；旧 `scripts/build-dist.sh` 由 Windows 原生 `scripts/build-dist.ps1` 取代。
+- 停机验收改为面板或 HTTP `/api/operator/shutdown` 的退出码 0 + 端口释放 + 资源清理；Windows `Ctrl+C` 仅保留人工路径。
+- EF-18 历史 lint 债按最终远端口径统一为 63 条（68 → 63，净减 5，新增 0；不清债）。
+- 明确区分 `v2.0.2-synthetic` 合成版本回滚与真实历史 v2.0.2 二进制兼容性。
 - 启动 Repository Rehabilitation：确立混合 Git 工作流（Local-first / PR-optional / Milestone-based Delivery）、重写 V2+ `AGENTS.md`、落地 `.agents/skills/` 项目级工程 Skills、重构五层文档权威索引与 `docs/status.md`，清理历史 V1 过程产物与废弃包。
 
 ## [2.0.2] - 2026-12-03
