@@ -2,14 +2,14 @@
 
 > **状态**：`Active Ledger` · 最后更新：2026-12-07  
 > **当前发布版本**：`v2.0.2`（`master@6ed9237`）  
-> **当前工程阶段**：Stage 2.5 · Stable Release 实现完成，待独立审查（候选 `v2.0.3-rc.1`；基线 `5c7d2f0d`）
+> **当前工程阶段**：Stage 2.5 · Stable Release Round 2 返工完成，待增量复审（候选 `v2.0.3-rc.1`；基线 `5c7d2f0d`）
 
 ---
 
 ## 一、当前阶段与停止边界
 
 - **当前状态**：Stage 1 + Stage 2 主体任务（`R1-1`～`R1-4`、`R2-1`～`R2-3`）与最终收口增量 `R2-4`（`00d55578` 获 Codex 独立审查 `APPROVE`，合入 SHA `c6d37971c118e5052aef739b9aa89ea6114ca5c0`）均已集成至 `rehab/harness-v1`，PR #7 已合入 `master@5c7d2f0d`，远端四项 CI 全绿。
-- **Stage 2.5（SR-01）**：已完成稳定版 Windows 打包、启动器/`.env` 注入、版本清单、隔离原生 PG17 新安装与升级/回滚冒烟；候选 `v2.0.3-rc.1`，待独立 Reviewer 审查。**未推送、未合并 `master`、未创建正式 Release、未切换 LIVE、未读取真实人格/记忆/生产库**。
+- **Stage 2.5（SR-01）**：Round 1 独立 Reviewer（Gemini 4 Neon，`1933ade…`）签发 `REQUEST_CHANGES`（F1–F5）；Round 2 已关闭 fishctl 版本注入、直播脚本/版本一致性、临时 PG 护栏、TOML 单引号/转义/空主机、验收契约与台账边界，并补入第三方 LICENSE 与严格 Git/ZIP 失败策略。候选 `v2.0.3-rc.1`，待增量复审。**未推送、未合并 `master`、未创建正式 Release、未切换 LIVE、未读取真实人格/记忆/生产库**。
 - **后续演进顺序与严格边界**：
   1. Stage 2.5 候选包经独立审查后，由主人决定正式 LIVE 路径、数据复制与切换窗口；正式切换前另做受控生产副本备份/恢复演练。
   2. DSH 接入 Paseo 的独立实验仍按原约定另行开展；未通过前不修改 Sol / Neon 白名单。
@@ -43,7 +43,7 @@
 
 ### 2.3 `SKIP-TOOL`、测试夹具 `SKIP`、远端未验证与历史隐私残余（严禁混作 PASS）
 
-- **`SKIP-TOOL`（本地未安装工具）与远端棘轮门禁**：宿主机 PATH 当前未安装 `golangci-lint`，`verify.ps1` 如实标注 `SKIP-TOOL`；远端 CI 固定 `golangci-lint v2.15.0` 并保留全部 `.golangci.yml` 规则，针对 PR #7 首轮全仓扫描剩余的 60 条历史 lint 债（详见 `plans/engineering-foundation-backlog.md#EF-18`，含 9 处 `gosec` 轻量源码核查结论：本机回环场景无实质高危可利用漏洞）采用**棘轮增量门禁（`--uniq-by-line=false`，按 `(FromLinter, Filename, Text)` 多重集阻断诊断键计数增加）+ 全仓可观测报告**，待 Stage 4 Track A 清零 `EF-18` 后恢复全仓强制 0-issue 门禁。
+- **`SKIP-TOOL`（本地未安装工具）与远端棘轮门禁**：宿主机 PATH 当前未安装 `golangci-lint`，`verify.ps1` 如实标注 `SKIP-TOOL`；远端 CI 固定 `golangci-lint v2.15.0` 并保留全部 `.golangci.yml` 规则。EF-18 历史 lint 债按 R2-5 最终远端 `--uniq-by-line=false` 口径统一为 **63 条**（68 → 63，净减 5，新增 0；详见 `plans/engineering-foundation-backlog.md#EF-18`，含 9 处 `gosec` 轻量源码核查结论：本机回环场景无实质高危可利用漏洞）。当前采用**棘轮增量门禁（`--uniq-by-line=false`，按 `(FromLinter, Filename, Text)` 多重集阻断诊断键计数增加）+ 全仓可观测报告**，待 Stage 4 Track A 清零 `EF-18` 后恢复全仓强制 0-issue 门禁；本轮不清债。
 - **测试夹具 `SKIP`（干净 Worktree 缺本机私有夹具）**：`internal/knowledge` 与 `internal/personaeval` 中依赖被 `.gitignore` 忽略的本机私有资产（`personas/dafeiyu*`、`plans/reports/*`）的用例在干净 Worktree 中显式执行 `t.Skip`，不计为功能通过；在含本机私有夹具的主目录中可完整执行。
 - **远端与可选后端未验证**：
   - GitHub Actions：PR #7 合入后 master push（Run `47692493873`，HEAD `5c7d2f0d`）四项 job（构建 / 单元·协议·竞态 / 格式·静态·架构·隐私 / PG17 集成）全部 `SUCCESS`；Stage 2.5 任务分支尚未推送，远端 CI 未触发；
@@ -57,16 +57,18 @@
   - 现役跟踪文件中的非必要历史真实房间号（`docs/evidence/v2-live/companion-live-shadow-run-2026-11-28.md`、测试样例与前端 placeholder）已完成最小范围脱敏并保留原证据与测试语义；
   - 历史 Git 提交对象中仍留存曾被跟踪的 `shots/弹幕归档-2026-11-05.md` 与 `plans/failure-cases.md`（现役索引已清零），按安全红线不擅自重写 Git 历史。
 
-### 2.4 Stage 2.5 稳定版交付（`SR-01`，待独立验收）
+### 2.4 Stage 2.5 稳定版交付（`SR-01`，Round 2 待增量复审）
 
-> 任务分支 `stage2.5/stable-release`、本地提交 SHA 与完整 Diff 见本轮交付说明；候选包仅用于隔离验收，未发布。
+> 任务分支 `stage2.5/stable-release`、本地提交 SHA 与完整 Diff 见本轮交付说明；候选包仅用于隔离验收，未发布。Round 1 Reviewer：Gemini 4 Neon，Reviewed Commit `1933ade…`，结论 `REQUEST_CHANGES`（F1–F5）。
 
 | 能力 / 维度 | 口径 | 实测环境与结果 |
 |---|---|---|
-| Windows 可复现打包 | **本地 PASS** | `scripts/build-dist.ps1 -Version v2.0.3-rc.1`：15 个白名单文件；`fishd version` = `v2.0.3-rc.1`；`SHA256SUMS` 全通过；包内无真实 `config/fishd.toml`、`.env`、人格/记忆、日志或运行数据 |
-| 隔离新安装 | **本地 PASS** | `scripts/dist-smoke.ps1`：原生 PG17 临时集群 + 合成人格；`migrate` 两次均 `ok`，迁移账本 10 条；`/healthz`、`/readyz`、`/login` 均 `200`；运营端 shutdown 退出码 `0` |
-| 升级 / 回滚 | **本地 PASS** | 版本目录 `v2.0.3-rc.1` ↔ `v2.0.2-synthetic`；共享 `config/personas/data`；迁移账本仍为 10，合成标记行与标记文件均保持 |
-| 全量门禁 | **BLOCKED-ENV** | `verify.ps1` 未执行：Harness 外置锁位于主仓 `.git`，被 `workspace-write` 沙箱拒绝；Node 52 测试未执行：`spawn EPERM`；`go test ./...` 未全量执行；Docker 后端未验证。以上需在具备相应权限的环境补跑，禁止算作 PASS |
+| Windows 可复现打包 | **本地 PASS** | `scripts/build-dist.ps1 -Version v2.0.3-rc.1`：17 个文件（15 payload + MANIFEST/SHA）；`fishd version`/`fishctl version` = `v2.0.3-rc.1`；`RUNTIME.json`、`MANIFEST.json`、`SHA256SUMS` 全通过；含 `tools/bili-whale/LICENSE`；无真实 config/人格/凭据/日志/运行数据 |
+| 隔离新安装 | **本地 PASS** | `scripts/dist-smoke.ps1`：原生 PG17 临时集群 + 合成人格；`migrate` 两次均 `ok`，迁移账本 10 条；`/healthz`、`/readyz`、`/login` 均 `200`；面板/HTTP shutdown 退出码 `0`、端口释放、资源清理 |
+| 升级 / 回滚 | **本地 PASS（合成版本）** | `v2.0.3-rc.1` ↔ `v2.0.2-synthetic`；`RUNTIME.json`/直播脚本哈希一致才允许切换；迁移账本仍为 10，合成标记行/文件保持。**不代表真实历史 v2.0.2 二进制兼容** |
+| F1–F4 回归 | **本地 PASS（16/16 冒烟汇总）** | fishctl 版本断言；直播脚本哈希篡改/版本切换错配被拒绝；TOML 单引号 + 空监听主机实际健康 + 双引号转义自检；PG 的 PID/data_directory/port/可执行文件/启动时间/responder 身份校验与安全停止 |
+|  Reviewer 独立验证（Round 1） | **独立 Reviewer PASS** | Gemini 4 Neon 已补齐原生 PG17 集成、Node 52、Go 全量单测、竞态、构建及 Harness 门禁；本地 `golangci-lint` 为 `SKIP-TOOL`；远端 CI 未执行 |
+| 当前 Worker 沙箱门禁 | **BLOCKED-ENV** | `verify.ps1` 因外置锁在主仓 `.git` 被 `workspace-write` 拒绝；Node 52 因 `spawn EPERM` 未执行；`go test ./...` 未全量执行；Docker 后端未验证。以上不冒充 PASS |
 | 正式切换边界 | **未执行** | 未读取/复制真实 personas、知识库、游标或生产库；未停止或切换 LIVE；未推送/合并 `master`、未创建 Release |
 
 ---

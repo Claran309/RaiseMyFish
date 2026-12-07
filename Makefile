@@ -19,7 +19,7 @@ help: ## 显示所有命令
 
 build: ## 构建 fishd 与 fishctl
 	go build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o bin/$(BINARY)$(EXE) ./cmd/fishd
-	go build $(GOFLAGS) -o bin/$(CTL)$(EXE) ./cmd/fishctl
+	go build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o bin/$(CTL)$(EXE) ./cmd/fishctl
 
 dist: ## 打包 Windows 稳定版（VERSION=v2.0.3-rc.1）
 	powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-dist.ps1 -Version $(VERSION)

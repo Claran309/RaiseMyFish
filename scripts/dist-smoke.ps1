@@ -149,6 +149,28 @@ function New-SyntheticConfig([string]$Example, [string]$Dest, [string]$PersonaRe
   Write-Utf8 $Dest (($lines -join "`n") + "`n")
 }
 
+function New-SyntheticConfigSingleQuoted([string]$Example, [string]$Dest, [int]$WebPort) {
+  $lines = [IO.File]::ReadAllLines($Example, [Text.Encoding]::UTF8)
+  $lines = Set-TomlScalar $lines "persona" "dir" "'personas/synthetic'"
+  $lines = Set-TomlScalar $lines "web" "addr" ("':" + $WebPort + "'")
+  $lines = Set-TomlScalar $lines "channels.live" "script_path" "'tools/bili-whale/danmaku-await.mjs'"
+  $lines = Set-TomlScalar $lines "channels.live" "send_script_path" "'tools/bili-whale/danmaku.mjs'"
+  $lines = Set-TomlScalar $lines "watch" "enabled" "false"
+  $lines = Set-TomlScalar $lines "watch" "auto_start" "false"
+  Write-Utf8 $Dest (($lines -join "`n") + "`n")
+}
+
+function New-SyntheticConfigEscaped([string]$Example, [string]$Dest, [int]$WebPort) {
+  $lines = [IO.File]::ReadAllLines($Example, [Text.Encoding]::UTF8)
+  $lines = Set-TomlScalar $lines "persona" "dir" '"personas\\synthetic"'
+  $lines = Set-TomlScalar $lines "web" "addr" ('"127.0.0.1:' + $WebPort + '"')
+  $lines = Set-TomlScalar $lines "channels.live" "script_path" '"tools\\bili-whale\\danmaku-await.mjs"'
+  $lines = Set-TomlScalar $lines "channels.live" "send_script_path" '"tools\\bili-whale\\danmaku.mjs"'
+  $lines = Set-TomlScalar $lines "watch" "enabled" "false"
+  $lines = Set-TomlScalar $lines "watch" "auto_start" "false"
+  Write-Utf8 $Dest (($lines -join "`n") + "`n")
+}
+
 function Normalize-Path([string]$Path) {
   return ([IO.Path]::GetFullPath($Path)).TrimEnd('\').Replace('\', '/').ToLowerInvariant()
 }
@@ -169,8 +191,8 @@ function Assert-Package([string]$PackageDir, [string]$PackageZip, [string]$Expec
   }
   $expected = @(
     "fishd.exe", "fishctl.exe", "README.md", "LICENSE", ".env.example",
-    "MANIFEST.json", "SHA256SUMS", "start.bat", "start.ps1",
-    "config/fishd.example.toml", "personas/README.md"
+    "RUNTIME.json", "MANIFEST.json", "SHA256SUMS", "start.bat", "start.ps1",
+    "config/fishd.example.toml", "personas/README.md", "tools/bili-whale/LICENSE"
   )
   foreach ($rel in $actual) {
     if ($expected -contains $rel) { continue }
@@ -206,11 +228,42 @@ function Assert-Package([string]$PackageDir, [string]$PackageZip, [string]$Expec
   if ($versionRun.ExitCode -ne 0 -or $printed -ne $ExpectedVersion) {
     Fail ("fishd version mismatch: " + $printed + " " + $versionRun.Stderr)
   }
+  $ctlVersionOut = Join-Path $tmpRoot "package-fishctl-version.out"
+  $ctlVersionErr = Join-Path $tmpRoot "package-fishctl-version.err"
+  $ctlVersionRun = Invoke-Native (Join-Path $PackageDir "fishctl.exe") @("version") $ctlVersionOut $ctlVersionErr
+  $ctlPrinted = $ctlVersionRun.Stdout.Trim()
+  if ($ctlVersionRun.ExitCode -ne 0 -or $ctlPrinted -ne $ExpectedVersion) {
+    Fail ("fishctl version mismatch: expected " + $ExpectedVersion + " got " + $ctlPrinted + " " + $ctlVersionRun.Stderr)
+  }
 
   $manifest = Get-Content -LiteralPath (Join-Path $PackageDir "MANIFEST.json") -Raw | ConvertFrom-Json
   if ($manifest.version -ne $ExpectedVersion) { Fail "MANIFEST version mismatch" }
   if (($manifest.git_commit -notmatch '^[0-9a-f]{40}$')) { Fail "MANIFEST git_commit is not a 40-char SHA" }
+  if ($manifest.file_count -ne ($actual.Count - 2)) { Fail "MANIFEST file_count does not match payload files" }
   if (-not (Test-Path -LiteralPath $PackageZip)) { Fail ("ZIP is missing: " + $PackageZip) }
+
+  $runtimePath = Join-Path $PackageDir "RUNTIME.json"
+  if (-not (Test-Path -LiteralPath $runtimePath)) { Fail "RUNTIME.json is missing" }
+  $runtime = Get-Content -LiteralPath $runtimePath -Raw | ConvertFrom-Json
+  if ($runtime.version -ne $ExpectedVersion) { Fail "RUNTIME version mismatch" }
+  if ($runtime.git_commit -ne $manifest.git_commit) { Fail "RUNTIME git_commit does not match MANIFEST" }
+  $fishdHash = (Get-FileHash -LiteralPath (Join-Path $PackageDir "fishd.exe") -Algorithm SHA256).Hash.ToLowerInvariant()
+  $fishctlHash = (Get-FileHash -LiteralPath (Join-Path $PackageDir "fishctl.exe") -Algorithm SHA256).Hash.ToLowerInvariant()
+  $licenseHash = (Get-FileHash -LiteralPath (Join-Path $PackageDir "tools\bili-whale\LICENSE") -Algorithm SHA256).Hash.ToLowerInvariant()
+  if ($runtime.fishd_sha256 -ne $fishdHash) { Fail "RUNTIME fishd hash mismatch" }
+  if ($runtime.fishctl_sha256 -ne $fishctlHash) { Fail "RUNTIME fishctl hash mismatch" }
+  if ($runtime.live_license_sha256 -ne $licenseHash) { Fail "RUNTIME third-party license hash mismatch" }
+  $scriptCount = 0
+  foreach ($property in $runtime.live_scripts.PSObject.Properties) {
+    $scriptCount++
+    $rel = $property.Name
+    if ($rel -notmatch '^tools/bili-whale/[^/]+\.mjs$') { Fail ("RUNTIME unsupported live script path: " + $rel) }
+    $scriptPath = Join-Path $PackageDir ($rel -replace '/', '\')
+    if (-not (Test-Path -LiteralPath $scriptPath -PathType Leaf)) { Fail ("RUNTIME live script missing: " + $rel) }
+    $hash = (Get-FileHash -LiteralPath $scriptPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($hash -ne ([string]$property.Value).ToLowerInvariant()) { Fail ("RUNTIME live script hash mismatch: " + $rel) }
+  }
+  if ($scriptCount -lt 4) { Fail "RUNTIME live script manifest is incomplete" }
 }
 
 function Invoke-Psql([string]$Bin, [int]$Port, [string]$Db, [string]$Sql) {
@@ -221,22 +274,166 @@ function Invoke-Psql([string]$Bin, [int]$Port, [string]$Db, [string]$Sql) {
     "-tA", "-v", "ON_ERROR_STOP=1", "-c", $Sql
   ) $out $err
   if ($run.ExitCode -ne 0) {
-    Fail ("psql failed: " + $run.Stderr.Trim())
+    throw ("psql failed: " + $run.Stderr.Trim())
   }
   return $run.Stdout.Trim()
 }
 
+function Test-ReparsePoint([string]$Path) {
+  if (-not (Test-Path -LiteralPath $Path)) { return $false }
+  $attrs = [IO.File]::GetAttributes($Path)
+  return (($attrs -band [IO.FileAttributes]::ReparsePoint) -ne 0)
+}
+
+function Assert-SafeTempPath([string]$Base, [string]$Target) {
+  $baseFull = [IO.Path]::GetFullPath($Base).TrimEnd('\')
+  $targetFull = [IO.Path]::GetFullPath($Target).TrimEnd('\')
+  if ($targetFull -ne $baseFull -and
+      -not $targetFull.StartsWith($baseFull + '\', [StringComparison]::OrdinalIgnoreCase)) {
+    throw ("path escapes the smoke temp root: " + $targetFull)
+  }
+  if (Test-ReparsePoint $baseFull -or Test-ReparsePoint $targetFull) {
+    throw ("refusing to use a reparse point in the smoke temp path: " + $targetFull)
+  }
+}
+
+function Get-ProcessCommandLine([int]$ProcessId) {
+  try {
+    $cim = Get-CimInstance Win32_Process -Filter "ProcessId=$ProcessId" -ErrorAction Stop
+    if ($cim -and -not [string]::IsNullOrWhiteSpace([string]$cim.CommandLine)) {
+      return [pscustomobject]@{ Available = $true; CommandLine = [string]$cim.CommandLine }
+    }
+  } catch {
+    return [pscustomobject]@{ Available = $false; CommandLine = ""; Error = $_.Exception.Message }
+  }
+  return [pscustomobject]@{ Available = $false; CommandLine = ""; Error = "command line unavailable" }
+}
+
+function Test-PostgresIdentity {
+  param(
+    [object]$Pg,
+    [switch]$ForStart
+  )
+  $result = [ordered]@{
+    Ok                   = $false
+    Reason               = ""
+    PsqlVerified         = $false
+    CommandLineAvailable = $false
+    CommandLineVerified  = $false
+    Warnings             = @()
+  }
+  $proc = Get-Process -Id $Pg.Pid -ErrorAction SilentlyContinue
+  if (-not $proc) {
+    $result.Reason = "process not found"
+    return [pscustomobject]$result
+  }
+  try {
+    $actualExe = [IO.Path]::GetFullPath($proc.Path)
+    $expectedExe = [IO.Path]::GetFullPath((Join-Path $Pg.Bin "postgres.exe"))
+    if ($actualExe -ne $expectedExe) {
+      $result.Reason = "executable mismatch"
+      return [pscustomobject]$result
+    }
+    $ticks = $proc.StartTime.ToUniversalTime().Ticks
+    if ([Math]::Abs($ticks - $Pg.StartTicks) -gt (5 * [TimeSpan]::TicksPerSecond)) {
+      $result.Reason = "process start time mismatch"
+      return [pscustomobject]$result
+    }
+  } catch {
+    $result.Reason = "process identity query failed: " + $_.Exception.Message
+    return [pscustomobject]$result
+  }
+
+  $pidFile = Join-Path $Pg.Data "postmaster.pid"
+  if (-not (Test-Path -LiteralPath $pidFile)) {
+    $result.Reason = "postmaster.pid is missing"
+    return [pscustomobject]$result
+  }
+  $pidLines = @(Get-Content -LiteralPath $pidFile -TotalCount 4)
+  if ($pidLines.Count -lt 4) {
+    $result.Reason = "postmaster.pid is incomplete"
+    return [pscustomobject]$result
+  }
+  if ($pidLines[0].Trim() -ne "$($Pg.Pid)") {
+    $result.Reason = "postmaster.pid PID mismatch"
+    return [pscustomobject]$result
+  }
+  if ((Normalize-Path $pidLines[1].Trim()) -ne (Normalize-Path $Pg.Data)) {
+    $result.Reason = "postmaster.pid data_directory mismatch"
+    return [pscustomobject]$result
+  }
+  if ($pidLines[3].Trim() -ne "$($Pg.Port)") {
+    $result.Reason = "postmaster.pid port mismatch"
+    return [pscustomobject]$result
+  }
+
+  try {
+    $identity = Invoke-Psql $Pg.Bin $Pg.Port "postgres" "SELECT current_setting('data_directory'), current_setting('port');"
+    $identityParts = $identity -split '\|'
+    if ($identityParts.Count -ne 2 -or
+        (Normalize-Path $identityParts[0].Trim()) -ne (Normalize-Path $Pg.Data) -or
+        $identityParts[1].Trim() -ne "$($Pg.Port)") {
+      $result.Reason = "postgres responder identity mismatch: " + $identity
+      return [pscustomobject]$result
+    }
+    $result.PsqlVerified = $true
+  } catch {
+    if ($ForStart) {
+      $result.Reason = "postgres responder identity query failed: " + $_.Exception.Message
+      return [pscustomobject]$result
+    }
+    $result.Warnings += "psql identity unavailable during stop: " + $_.Exception.Message
+  }
+
+  $command = Get-ProcessCommandLine $Pg.Pid
+  $result.CommandLineAvailable = $command.Available
+  if ($command.Available) {
+    $dataArgs = [regex]::Matches($command.CommandLine, '(?i)(?:^|\s)-D\s+(?:"([^"]+)"|(\S+))')
+    if ($dataArgs.Count -ne 1) {
+      $result.Reason = "postgres command line -D is missing or duplicated"
+      return [pscustomobject]$result
+    }
+    if ($dataArgs[0].Groups[1].Success) {
+      $dataArg = $dataArgs[0].Groups[1].Value
+    } else {
+      $dataArg = $dataArgs[0].Groups[2].Value
+    }
+    if ((Normalize-Path $dataArg) -ne (Normalize-Path $Pg.Data)) {
+      $result.Reason = "postgres command line -D data_directory mismatch"
+      return [pscustomobject]$result
+    }
+    $result.CommandLineVerified = $true
+  } else {
+    $result.Warnings += "command line unavailable; relying on PID/data_directory/executable/start time/port checks"
+  }
+
+  $result.Ok = $true
+  return [pscustomobject]$result
+}
+
 function Start-TempPostgres([string]$Bin, [string]$Root, [int]$Port) {
   New-Item -ItemType Directory -Force -Path $Root | Out-Null
+  Assert-SafeTempPath $tmpRoot $Root
   $data = Join-Path $Root "pgdata"
+  Assert-SafeTempPath $Root $data
   $initOut = Join-Path $Root "initdb.out.log"
   $initErr = Join-Path $Root "initdb.err.log"
   $init = Invoke-Native (Join-Path $Bin "initdb.exe") @("-D", $data, "-A", "trust", "-U", "postgres", "--encoding=UTF8", "--no-locale") $initOut $initErr
-  if ($init.ExitCode -ne 0) { Fail ("initdb failed: " + $init.Stderr.Trim()) }
+  if ($init.ExitCode -ne 0) { throw ("initdb failed: " + $init.Stderr.Trim()) }
   $out = Join-Path $Root "postgres.out.log"
   $err = Join-Path $Root "postgres.err.log"
   $args = '-D "' + $data + '" -h 127.0.0.1 -p ' + $Port
   $proc = Start-Process -FilePath (Join-Path $Bin "postgres.exe") -ArgumentList $args -RedirectStandardOutput $out -RedirectStandardError $err -WindowStyle Hidden -PassThru
+  $script:pg = [pscustomobject]@{
+    Pid       = $proc.Id
+    Proc      = $proc
+    Data      = $data
+    Port      = $Port
+    Bin       = $Bin
+    StartTicks = $proc.StartTime.ToUniversalTime().Ticks
+    Out       = $out
+    Err       = $err
+  }
   $ready = $false
   for ($i = 0; $i -lt 80; $i++) {
     $proc.Refresh()
@@ -249,55 +446,48 @@ function Start-TempPostgres([string]$Bin, [string]$Root, [int]$Port) {
   }
   if (-not $ready) {
     $tail = (Get-Content -LiteralPath $err -Tail 20 -ErrorAction SilentlyContinue | Out-String).Trim()
-    Fail ("postgres did not become ready: " + $tail)
+    throw ("postgres did not become ready: " + $tail)
   }
-  $pidFile = Join-Path $data "postmaster.pid"
-  $pidLines = @(Get-Content -LiteralPath $pidFile -TotalCount 2)
-  if ($pidLines.Count -lt 2) { Fail "postmaster.pid is incomplete" }
-  if ($pidLines[0].Trim() -ne "$($proc.Id)") { Fail "postmaster.pid does not match the spawned postgres process" }
-  if ((Normalize-Path $pidLines[1].Trim()) -ne (Normalize-Path $data)) {
-    Fail "postmaster.pid data_directory does not match the spawned test cluster"
+  $identity = Test-PostgresIdentity $script:pg -ForStart
+  if (-not $identity.Ok) {
+    throw ("postgres identity verification failed: " + $identity.Reason)
   }
-  $identity = Invoke-Psql $Bin $Port "postgres" "SELECT current_setting('data_directory'), current_setting('port');"
-  $identityParts = $identity -split '\|'
-  if ($identityParts.Count -ne 2 -or
-      (Normalize-Path $identityParts[0].Trim()) -ne (Normalize-Path $data) -or
-      $identityParts[1].Trim() -ne "$Port") {
-    Fail ("postgres identity mismatch: " + $identity)
-  }
-  return [pscustomobject]@{ Proc = $proc; Data = $data; Port = $Port; Bin = $Bin; Out = $out; Err = $err }
+  return $script:pg
 }
 
 function Stop-TempPostgres() {
-  if (-not $script:pg) { return }
+  if (-not $script:pg) {
+    $script:pgStopped = $true
+    return
+  }
   $pg = $script:pg
-  $proc = Get-Process -Id $pg.Proc.Id -ErrorAction SilentlyContinue
+  $proc = Get-Process -Id $pg.Pid -ErrorAction SilentlyContinue
   if (-not $proc) {
     $script:pgStopped = $true
     return
   }
-  $pidFile = Join-Path $pg.Data "postmaster.pid"
-  if (-not (Test-Path -LiteralPath $pidFile)) { Fail "refusing to stop postgres: postmaster.pid is missing" }
-  $pidLines = @(Get-Content -LiteralPath $pidFile -TotalCount 2)
-  if ($pidLines.Count -lt 2) { Fail "refusing to stop postgres: postmaster.pid is incomplete" }
-  if ($pidLines[0].Trim() -ne "$($pg.Proc.Id)") { Fail "refusing to stop postgres: postmaster.pid mismatch" }
-  if ((Normalize-Path $pidLines[1].Trim()) -ne (Normalize-Path $pg.Data)) {
-    Fail "refusing to stop postgres: data_directory mismatch"
+  $identity = Test-PostgresIdentity $pg -ForStop
+  if (-not $identity.Ok) {
+    throw ("refusing to stop postgres: " + $identity.Reason)
   }
-  if ($proc.Path -ne (Join-Path $pg.Bin "postgres.exe")) { Fail "refusing to stop postgres: executable mismatch" }
+  foreach ($warning in $identity.Warnings) {
+    Write-Host ("[smoke] WARN " + $warning) -ForegroundColor Yellow
+  }
 
   $stopOut = Join-Path $tmpRoot "pg_ctl_stop.out"
   $stopErr = Join-Path $tmpRoot "pg_ctl_stop.err"
   $stopRun = Invoke-Native (Join-Path $pg.Bin "pg_ctl.exe") @("stop", "-D", $pg.Data, "-m", "fast", "-w", "-t", "20") $stopOut $stopErr
   if ($stopRun.ExitCode -ne 0) {
     Write-Host "[smoke] WARN pg_ctl stop is sandbox-blocked; stopping the verified test cluster process directly" -ForegroundColor Yellow
-    Stop-Process -Id $pg.Proc.Id -Force
+    Stop-Process -Id $pg.Pid -Force
   }
   $deadline = (Get-Date).AddSeconds(15)
-  while ((Get-Process -Id $pg.Proc.Id -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) {
+  while ((Get-Process -Id $pg.Pid -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) {
     Start-Sleep -Milliseconds 300
   }
-  if (Get-Process -Id $pg.Proc.Id -ErrorAction SilentlyContinue) { Fail "postgres did not stop" }
+  if (Get-Process -Id $pg.Pid -ErrorAction SilentlyContinue) {
+    throw "postgres did not stop"
+  }
   $script:pgStopped = $true
 }
 
@@ -349,7 +539,16 @@ function Remove-SmokeTemp {
   if (-not $full.StartsWith($guard + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
     Fail "refusing to remove an unexpected smoke temp path"
   }
-  if (Test-Path -LiteralPath $full) { Remove-Item -LiteralPath $full -Recurse -Force }
+  for ($i = 0; $i -lt 8; $i++) {
+    if (-not (Test-Path -LiteralPath $full)) { return }
+    try {
+      Remove-Item -LiteralPath $full -Recurse -Force -ErrorAction Stop
+      return
+    } catch {
+      Start-Sleep -Seconds 1
+    }
+  }
+  throw ("could not remove smoke temp path: " + $full)
 }
 
 if (Test-Path -LiteralPath $tmpRoot) { Remove-Item -LiteralPath $tmpRoot -Recurse -Force }
@@ -422,7 +621,7 @@ try {
   $installPersona = Join-Path $install "personas\synthetic"
   New-SyntheticPersona $installPersona
   New-SyntheticConfig (Join-Path $install "config\fishd.example.toml") $installCfg "personas/synthetic" $webPort
-  Write-Utf8 (Join-Path $install ".env") ("FISH_REFACTOR_DSN=" + $dsn + "`nFISH_OPERATOR_TOKEN=" + $token + "`n")
+  Write-Utf8 (Join-Path $install ".env") ('FISH_REFACTOR_DSN="' + $dsn + '"' + "`nFISH_OPERATOR_TOKEN='" + $token + "'`n")
 
   Step "fresh install check-only"
   Remove-Item Env:FISH_REFACTOR_DSN, Env:FISH_OPERATOR_TOKEN -ErrorAction SilentlyContinue
@@ -455,13 +654,16 @@ try {
 
   Step "versioned stable root and upgrade/rollback"
   $stable = Join-Path $tmpRoot "stable"
-  foreach ($dir in @("app\$Version", "app\$RollbackVersion", "config", "personas", "data", "logs", "state", "tmp")) {
+  foreach ($dir in @("app\$Version", "app\$RollbackVersion", "config", "personas", "tools\bili-whale", "data", "logs", "state", "tmp")) {
     New-Item -ItemType Directory -Force -Path (Join-Path $stable $dir) | Out-Null
   }
   Copy-Item -LiteralPath (Join-Path $pkg "fishd.exe") -Destination (Join-Path $stable ("app\" + $Version + "\fishd.exe")) -Force
   Copy-Item -LiteralPath (Join-Path $pkg "fishctl.exe") -Destination (Join-Path $stable ("app\" + $Version + "\fishctl.exe")) -Force
+  Copy-Item -LiteralPath (Join-Path $pkg "RUNTIME.json") -Destination (Join-Path $stable ("app\" + $Version + "\RUNTIME.json")) -Force
   Copy-Item -LiteralPath (Join-Path $rollbackPkg "fishd.exe") -Destination (Join-Path $stable ("app\" + $RollbackVersion + "\fishd.exe")) -Force
   Copy-Item -LiteralPath (Join-Path $rollbackPkg "fishctl.exe") -Destination (Join-Path $stable ("app\" + $RollbackVersion + "\fishctl.exe")) -Force
+  Copy-Item -LiteralPath (Join-Path $rollbackPkg "RUNTIME.json") -Destination (Join-Path $stable ("app\" + $RollbackVersion + "\RUNTIME.json")) -Force
+  Copy-Item -Path (Join-Path $pkg "tools\bili-whale\*") -Destination (Join-Path $stable "tools\bili-whale") -Recurse -Force
   Copy-Item -LiteralPath (Join-Path $install "start.ps1") -Destination (Join-Path $stable "start.ps1") -Force
   Copy-Item -LiteralPath (Join-Path $install "start.bat") -Destination (Join-Path $stable "start.bat") -Force
   Copy-Item -LiteralPath $installPersona -Destination (Join-Path $stable "personas\synthetic") -Recurse -Force
@@ -478,6 +680,66 @@ try {
   if ($stableCheck.ExitCode -ne 0) { Fail ("stable check-only failed: " + $stableCheck.Stdout.Trim() + " " + $stableCheck.Stderr.Trim()) }
   if ($stableCheck.Stdout -notmatch [regex]::Escape($Version)) { Fail "stable check-only output does not contain the version" }
   Pass "versioned pointer and check-only"
+
+  # F4: single-quoted TOML paths and an empty listen host must resolve to loopback.
+  $stableCfgBackup = [IO.File]::ReadAllText($stableCfg, [Text.Encoding]::UTF8)
+  try {
+    New-SyntheticConfigSingleQuoted (Join-Path $install "config\fishd.example.toml") $stableCfg $webPort
+    $singleCheck = Invoke-StartScript -Root $stable -CheckOnly -Label "check-single-quoted"
+    if ($singleCheck.ExitCode -ne 0) {
+      Fail ("single-quoted config check failed: " + $singleCheck.Stdout.Trim() + " " + $singleCheck.Stderr.Trim())
+    }
+    if ($singleCheck.Stdout -notmatch [regex]::Escape("127.0.0.1:" + $webPort)) {
+      Fail "empty listen host did not resolve to 127.0.0.1 in check-only output"
+    }
+    $null = Invoke-Runner (Join-Path $stable ("app\" + $Version + "\fishd.exe")) $stableCfg $stable $webPort "single-quoted"
+    Pass "single-quoted TOML paths, empty listen host and actual health"
+
+    New-SyntheticConfigEscaped (Join-Path $install "config\fishd.example.toml") $stableCfg $webPort
+    $escapedCheck = Invoke-StartScript -Root $stable -CheckOnly -Label "check-escaped"
+    if ($escapedCheck.ExitCode -ne 0) {
+      Fail ("escaped TOML config check failed: " + $escapedCheck.Stdout.Trim() + " " + $escapedCheck.Stderr.Trim())
+    }
+    Pass "double-quoted TOML escape handling"
+  } finally {
+    [IO.File]::WriteAllText($stableCfg, $stableCfgBackup, [Text.UTF8Encoding]::new($false))
+  }
+
+  # F2: live script hashes must match the current version RUNTIME.json.
+  $toolFile = Join-Path $stable "tools\bili-whale\danmaku.mjs"
+  $toolBytes = [IO.File]::ReadAllBytes($toolFile)
+  try {
+    $mutated = New-Object byte[] ($toolBytes.Length + 1)
+    [Array]::Copy($toolBytes, $mutated, $toolBytes.Length)
+    $mutated[$toolBytes.Length] = 10
+    [IO.File]::WriteAllBytes($toolFile, $mutated)
+    $badScript = Invoke-StartScript -Root $stable -CheckOnly -Label "check-script-mismatch"
+    if ($badScript.ExitCode -eq 0) { Fail "start.ps1 accepted a mismatched live script" }
+    Pass "live script hash mismatch rejected"
+  } finally {
+    [IO.File]::WriteAllBytes($toolFile, $toolBytes)
+  }
+  $restoredCheck = Invoke-StartScript -Root $stable -CheckOnly -Label "check-script-restored"
+  if ($restoredCheck.ExitCode -ne 0) {
+    Fail ("live script restore check failed: " + $restoredCheck.Stdout.Trim() + " " + $restoredCheck.Stderr.Trim())
+  }
+
+  # F2: switching versions must not silently pair a version with mismatched tools.
+  $rollbackRuntime = Join-Path $stable ("app\" + $RollbackVersion + "\RUNTIME.json")
+  $rollbackRuntimeBackup = [IO.File]::ReadAllText($rollbackRuntime, [Text.Encoding]::UTF8)
+  try {
+    $runtimeObject = $rollbackRuntimeBackup | ConvertFrom-Json
+    $firstKey = @($runtimeObject.live_scripts.PSObject.Properties)[0].Name
+    $runtimeObject.live_scripts.PSObject.Properties[$firstKey].Value = ('0' * 64)
+    [IO.File]::WriteAllText($rollbackRuntime, (($runtimeObject | ConvertTo-Json -Depth 6) + "`n"), [Text.UTF8Encoding]::new($false))
+    $badSwitch = Invoke-StartScript -Root $stable -SetVersion $RollbackVersion -Label "set-bad-runtime"
+    if ($badSwitch.ExitCode -eq 0) { Fail "SetVersion accepted a mismatched live runtime" }
+    $pointer = ([IO.File]::ReadAllText((Join-Path $stable "current.txt"), [Text.Encoding]::UTF8)).Trim()
+    if ($pointer -ne $Version) { Fail ("SetVersion changed current.txt despite a mismatched runtime: " + $pointer) }
+    Pass "version switch rejects mismatched runtime"
+  } finally {
+    [IO.File]::WriteAllText($rollbackRuntime, $rollbackRuntimeBackup, [Text.UTF8Encoding]::new($false))
+  }
 
   $null = Invoke-Runner (Join-Path $stable ("app\" + $Version + "\fishd.exe")) $stableCfg $stable $webPort "upgrade-current"
   $dbState = Invoke-Psql $pgBin $pgPort "rmf_dist_smoke_test" "SELECT (SELECT count(*) FROM refactor_schema_migrations) || '|' || (SELECT note FROM stage25_smoke_marker WHERE id=1);"

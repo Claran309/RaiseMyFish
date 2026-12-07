@@ -175,6 +175,8 @@ dead/unknown 不能静默删除；先核对平台回执与账本，再决定人�
 4. 写 presence shutdown 区间；
 5. 释放数据库连接。
 
+> Stage 2.5 稳定版验收使用面板或 HTTP `/api/operator/shutdown` 的优雅停机（退出码 0、端口释放、资源清理）。Windows 控制台 `Ctrl+C` 保留为人工操作路径，本轮不宣称已验证其自动化退出码。
+
 ---
 
 ## 8. 稳定版打包、隔离验收与回滚（Stage 2.5 / SR-01）
@@ -195,9 +197,11 @@ make dist VERSION=v2.0.3-rc.1
 
 - `dist/RaiseMyFish-v2.0.3-rc.1-windows-amd64/`
 - `dist/RaiseMyFish-v2.0.3-rc.1-windows-amd64.zip`
-- 包内 `MANIFEST.json`（版本、Git Commit、工具链、文件哈希）与 `SHA256SUMS`
+- 包内 `RUNTIME.json`（版本/Commit/fishd/fishctl/直播脚本/第三方 LICENSE 哈希）、`MANIFEST.json`（版本、Git Commit、工具链、文件哈希）与 `SHA256SUMS`
 
-包内只允许运行白名单：`fishd.exe`、`fishctl.exe`、示例配置、`.env.example`、启动器、运行所需 `tools/bili-whale/*.mjs`、README/LICENSE、`personas/README.md` 以及清单文件。**禁止**打入 `config/fishd.toml`、`.env`、真实人格/记忆、Cookie/Token、日志、`data/`、`state/`、`tmp/`。
+包内只允许运行白名单：`fishd.exe`、`fishctl.exe`、示例配置、`.env.example`、启动器、运行所需 `tools/bili-whale/*.mjs` 与 `tools/bili-whale/LICENSE`、README/LICENSE、`personas/README.md`、`RUNTIME.json` 以及清单文件。**禁止**打入 `config/fishd.toml`、`.env`、真实人格/记忆、Cookie/Token、日志、`data/`、`state/`、`tmp/`。
+
+Git 缺失、`rev-parse`/`status` 失败、非法 Commit SHA 或工作树不干净（未显式 `-AllowDirty`）时打包器必须失败；ZIP 写入或条目校验失败时删除半成品并失败，不生成兜底包。
 
 ### 8.2 隔离验收
 
@@ -207,13 +211,16 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/dist-smoke.ps1 -Vers
 
 前置：原生 PostgreSQL 17 二进制、Python 3（仅测试脚本）、Node 24（运行时依赖；本冒烟不启动真实平台通道）。脚本会：
 
-1. 从当前工作树构建候选包并校验白名单、版本、`SHA256SUMS`；
-2. 启动本机隔离 PG17 临时集群（库名含 `_test`，不连接生产库）；
-3. 用最小合成人格完成新安装、`migrate` 幂等、`/healthz`、`/readyz`、`/login` 与优雅停机；
-4. 在版本化目录中切换 `v2.0.3-rc.1` → `v2.0.2-synthetic` → `v2.0.3-rc.1`，校验迁移账本与合成标记数据不丢失；
-5. 结束后停止并清理临时集群；失败时保留目录供排查。
+1. 从当前工作树构建候选包并校验白名单、`fishd`/`fishctl` 版本、`RUNTIME.json`、`SHA256SUMS`；
+2. 启动本机隔离 PG17 临时集群（库名含 `_test`，不连接生产库），校验 `postmaster.pid`、`data_directory`/port、进程路径/启动时间与 responder 身份；
+3. 用最小合成人格完成新安装、`migrate` 幂等、`/healthz`、`/readyz`、`/login`，以面板/HTTP shutdown 验收退出码 0、端口释放与资源清理；
+4. 验证 TOML 单引号路径、空监听主机名、直播脚本哈希不匹配拒绝、`-SetVersion` 工具错配拒绝；
+5. 在版本化目录中切换 `v2.0.3-rc.1` → `v2.0.2-synthetic` → `v2.0.3-rc.1`，校验迁移账本与合成标记数据不丢失；
+6. 结束后停止并清理临时集群；失败或身份不明确时保留目录/现场供排查。
 
-沙箱内 `pg_ctl stop` 可能被拒绝；脚本只会在核对 `postmaster.pid` 与进程路径后，对本测试集群回退到 `Stop-Process`。生产 PostgreSQL 必须使用正常服务控制方式，绝不能套用该回退。
+当前冒烟汇总 **16 项断言**；只有全部通过才视为本地冒烟 PASS。
+
+沙箱内 `pg_ctl stop` 可能被拒绝；脚本只会在核对 PID、`data_directory`、port、可执行文件、启动时间与 `postmaster.pid` 后，对本测试集群回退到 `Stop-Process`。身份不明确时拒绝强制终止并保留现场。生产 PostgreSQL 必须使用正常服务控制方式，绝不能套用该回退。Windows `Ctrl+C` 退出码不作为验收口径。
 
 ### 8.3 稳定运行目录
 
@@ -221,6 +228,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/dist-smoke.ps1 -Vers
 <稳定根>/
   app/<version>/fishd.exe
   app/<version>/fishctl.exe
+  app/<version>/RUNTIME.json
+  tools/bili-whale/            # 与当前版本 RUNTIME.json 匹配的共享运行资产
   config/fishd.toml
   current.txt
   personas/
@@ -229,16 +238,18 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/dist-smoke.ps1 -Vers
 ```
 
 - `current.txt` 只保存版本目录名；`start.ps1 -SetVersion <version>` 切换。
-- 启动器先加载 `.env`，再校验配置、人格五件套与必需环境变量，最后以 `run -config` 启动。
+- 启动器先加载 `.env`，校验 `RUNTIME.json`（fishd/fishctl/直播脚本/第三方 LICENSE 哈希）、配置、人格五件套与必需环境变量，最后以 `run -config` 启动。
+- `RUNTIME.json` 与 `tools/bili-whale` 必须来自同一发行包；共享直播脚本哈希不匹配或配置路径未被当前版本清单覆盖时，启动/切换必须失败。
 - 程序目录与共享数据目录分离；升级/回滚不复制或迁移数据库。
 
 ### 8.4 升级与回滚
 
-1. 将新版本解压到 `app/<new-version>/`，保留旧版本目录。
+1. 将新版本的 `fishd.exe`、`fishctl.exe`、`RUNTIME.json` 放入 `app/<new-version>/`；把同一发行包的 `tools/bili-whale` 同步到稳定根；保留旧版本目录与旧运行数据。
 2. 正式切换前先停止旧实例，确保单写单发。
-3. `start.ps1 -SetVersion <new-version>`，再 `start.ps1 -CheckOnly`，最后启动。
-4. 回滚：停止新实例，`start.ps1 -SetVersion <old-version>`，启动旧版本；同库同数据，不执行 down migration。
+3. `start.ps1 -SetVersion <new-version>`（会先校验目标版本 `RUNTIME.json` 与当前共享工具哈希一致），再 `start.ps1 -CheckOnly`，最后启动。
+4. 回滚：停止新实例，恢复旧版本匹配的 `tools/bili-whale`，`start.ps1 -SetVersion <old-version>`，启动旧版本；同库同数据，不执行 down migration。
 5. 当前迁移基线为 `0001..0010`；Stage 2.5 不新增迁移。
+6. **兼容性边界**：本轮 `v2.0.2-synthetic` 由同一提交构建，仅验证版本指针/数据分离，不证明真实历史 v2.0.2 二进制或旧运行目录兼容；真实 v2.0.2 不含 `RUNTIME.json`，回滚到真实旧版必须使用其原启动器/目录或另立兼容性任务。
 
 ### 8.5 数据保护与正式切换前置
 
@@ -249,6 +260,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/dist-smoke.ps1 -Vers
 
 ### 8.6 本轮未验证边界
 
-- 全量 `scripts/harness/verify.ps1` 因 Worktree Harness 外置锁被当前沙箱拒绝而未执行；Node 52 测试因 `spawn EPERM` 未执行；两者需在具备相应权限的环境补跑。
+- 独立 Reviewer（Gemini 4 Neon，Round 1）已在授权环境补齐原生 PG17 集成、Node 52 项测试、Go 全量单测、竞态、构建及 Harness 门禁；本地 `golangci-lint` 为 `SKIP-TOOL`，远端 CI 尚未执行。
+- 当前 Worker 沙箱内全量 `verify.ps1` 因 Worktree Harness 外置锁被拒绝而未执行；Node 52 测试因 `spawn EPERM` 未执行；`go test ./...` 未全量执行。这些是沙箱边界，不得算作本地 PASS。
 - Docker PG17 后端未验证；正式 LIVE 切换、真实人格/记忆、生产库备份与恢复未执行。
+- 真实历史 v2.0.2 二进制兼容性未验证；本轮仅验证 `v2.0.2-synthetic` 合成版本回滚。
 - 远端 CI 需在任务分支推送后验证；未经授权不推送。
