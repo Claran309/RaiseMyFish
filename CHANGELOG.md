@@ -14,7 +14,7 @@
 - 修复 `fishctl` 未注入发布版本的问题；`fishd`/`fishctl` 均断言 `v2.0.3-rc.1`。
 - 修复版本化运行目录中直播脚本与二进制版本可能错配的问题：`RUNTIME.json` 校验脚本/License 哈希，`-SetVersion` 错配时拒绝切换。
 - 修复 TOML 单引号路径、必要转义与空监听主机名解析。
-- 强化临时 PG 护栏：PID/`postmaster.pid`/`data_directory`/port/可执行文件/启动时间/responder 身份校验；身份不明确时拒绝强制终止并保留现场。
+- 强化临时 PG 护栏（Round 3 fail-closed）：固定自有进程句柄；CIM/命令行/`postmaster.pid`/可执行文件/启动时间任一不可用或不匹配即拒绝强制终止；`owned_running` 仅用 `pg_ctl stop/status/immediate`；半启动仅用自有句柄；清理错误非零；递归删除前逐段拒绝 reparse point。新增 `-SecuritySelfTest` mock 回归。
 - 修复 `Makefile` 在 Windows 生成无扩展名 `bin/fishd` / `bin/fishctl` 的问题，并新增 `dist` 目标。
 - `paseo.json` 的 `verify-pg` 显式使用 `-PgBackend local`。
 - Git 命令失败或 ZIP 写入/条目校验失败时显式失败，不再生成来源不明的兜底发行包。

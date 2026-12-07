@@ -52,7 +52,7 @@
 
 | Task ID | Branch / Worktree | Owner Files | Dependencies | Risk | Review Focus | Execution Config | Status | Reviewer | Reviewed Commit | Integration Commit | Evidence |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| `SR-01` | `stage2.5/stable-release` / Paseo Worktree `hideous-leopard` | 见 Task Contract | `5c7d2f0` | R2 | 包白名单、启动器、版本清单、隔离/回滚、门禁如实性 | DSH Worker · R2 · workspace-write | `in_review`（Round 2 返工完成，待增量复审） | Gemini 4 Neon（Round 1） | `1933adede663a14487084a4a133bdf0102c1f6ff`（Round 1 `REQUEST_CHANGES`） | 待回填 | 17 文件（15 payload）/版本/哈希 PASS；隔离冒烟 16/16 PASS；F1–F5 见 §五 |
+| `SR-01` | `stage2.5/stable-release` / Paseo Worktree `hideous-leopard` | 见 Task Contract | `5c7d2f0` | R2 | 包白名单、启动器、版本清单、隔离/回滚、门禁如实性 | DSH Worker · R2 · workspace-write | `in_review`（Round 3 F3 单点收口，待增量复审） | Gemini 4 Neon（Round 2） | `282426ee8e3931fef7bfad512f480a6346e11e57`（仅 F3 `REQUEST_CHANGES`；F1/F2/F4/F5/license/Git-ZIP CLOSED） | 待回填 | 17 文件（15 payload）/版本/哈希 PASS；F1/F2/F4 16/16（Round 2）；F3 self-test 8 PASS/1 BLOCKED-ENV；真实 PG 启停 BLOCKED-ENV；见 §四/§七 |
 
 ---
 
@@ -68,10 +68,10 @@
 
 ---
 
-## 四、本地验收证据（Round 2，待增量复审）
+## 四、本地验收证据（Round 3 F3 收口，待增量复审）
 
 - **打包**：`scripts/build-dist.ps1 -Version v2.0.3-rc.1` 成功；包内 **17 个文件（15 个 payload + MANIFEST/SHA256SUMS）**；`fishd version` 与 `fishctl version` 均为 `v2.0.3-rc.1`；`RUNTIME.json`、`MANIFEST.json`、`SHA256SUMS` 全部通过；包内 `tools/bili-whale/LICENSE`。
-- **隔离冒烟**：`scripts/dist-smoke.ps1 -Version v2.0.3-rc.1` **16/16 PASS**：
+- **Round 2 功能回归（F1/F2/F4，保留证据）**：`scripts/dist-smoke.ps1 -Version v2.0.3-rc.1` 在 `282426e` 上 **16/16 PASS**：
   - 候选包/合成回滚包构建、白名单、版本、`RUNTIME.json`、SHA、ZIP 解压；
   - 原生 PG17 临时集群（`_test` 库）启动；`postmaster.pid`、进程路径/启动时间、`data_directory`/port 与 responder 身份校验；
   - 合成人格新安装 `start.bat -CheckOnly`；
@@ -88,7 +88,15 @@
   - Node 52 测试：沙箱禁止带管道 stdio 的子进程，`node --test` 报 `spawn EPERM`；
   - `go test ./...` 未全量执行；Docker PG17 后端未验证；
   - 远端 CI 未触发（未推送）；正式 LIVE 切换、真实数据复制、生产库备份/恢复未执行。
-- **残余风险**：当前沙箱 `pg_ctl stop` 被拒绝；冒烟仅在核对 PID、`data_directory`、port、可执行文件、启动时间与 `postmaster.pid` 后，对**本测试集群**回退 `Stop-Process`。CIM 命令不可用时记录警告并依赖上述身份校验；身份不明确时拒绝强制终止并保留现场。生产 PostgreSQL 必须使用正常服务控制方式。Windows 控制台 `Ctrl+C` 退出码不作为验收口径；已验证路径为面板/HTTP shutdown（exit 0）。
+- **Round 3 F3 安全自测**：`scripts/dist-smoke.ps1 -SecuritySelfTest` **8 PASS / 0 FAIL / 1 BLOCKED-ENV**：
+  - 正常 owned-running 身份 + mock `pg_ctl` + 固定进程句柄停止；
+  - 半启动（无 `postmaster.pid`）仅用自有句柄清理；
+  - 身份不一致拒绝强制终止；
+  - CIM 不可用 fail-closed；
+  - 清理失败返回非零且保留进程；
+  - reparse point 在递归删除前被拒绝；
+  - 真实 PG 启停因当前沙箱 CIM/`pg_ctl` 不可用标记 `BLOCKED-ENV`。
+- **残余风险**：真实原生 PG 的正常启动/停止在 fail-closed 策略下无法于当前 Worker 沙箱完成（CIM 与 `pg_ctl stop` 均被拒绝），必须由 Reviewer 在具备权限的环境重跑；不得以 mock 自测替代真实集成 PASS。生产 PostgreSQL 必须使用正常服务控制方式。Windows 控制台 `Ctrl+C` 退出码不作为验收口径；已验证路径为面板/HTTP shutdown（exit 0）。
 
 ---
 
@@ -98,7 +106,7 @@
 |---|---|
 | **F1 fishctl 版本注入及断言** | `build-dist.ps1` 对 `fishd` 与 `fishctl` 同时注入 `-X main.version`；`RUNTIME.json` 记录 `fishctl_sha256`；冒烟断言 `fishctl version == v2.0.3-rc.1`。 |
 | **F2 直播脚本路径与版本一致性** | 构建生成 `RUNTIME.json`（fishd/fishctl/4 个 live `.mjs`/第三方 LICENSE 哈希）；启动器与 `-SetVersion` 校验脚本哈希及配置路径覆盖；冒烟验证脚本篡改与切换错配均被拒绝。 |
-| **F3 临时 PG 护栏** | 启动后校验 PID、`postmaster.pid`（PID/data_directory/port）、可执行文件、启动时间、psql responder 身份；命令可用时校验 `-D` 唯一匹配；半启动由 finally 清理，身份不明确拒绝强制终止并保留现场；停止前重复校验。 |
+| **F3 临时 PG 护栏（Round 3 重开并收口）** | 采用固定自有进程句柄；`Get-PgOwnershipState` fail-closed：CIM/命令行/可执行文件/启动时间/`postmaster.pid` 任一不可用或不匹配即 `unverified`，禁止强制终止；`owned_running` 仅用 `pg_ctl stop/status/immediate`，失败即保留现场；`no_pidfile` 半启动仅允许对自有句柄 `Kill()`；清理错误汇总为非零退出；删除前完整路径 + 逐段 reparse point 校验。 |
 | **F4 TOML 单引号/转义/空主机** | `dist-start.ps1` 支持 TOML basic/literal 字符串与必要转义；`addr = ':port'` 解析为回环；冒烟以单引号 persona/脚本路径 + 空主机实际启动并完成健康检查。 |
 | **F5 验收契约/边界/台账一致性** | 停机验收改为面板/HTTP shutdown exit 0 + 端口释放/资源清理；EF-18 统一 63；Task Ledger 记录 Round 1 `REQUEST_CHANGES`；合成回滚与真实 v2.0.2 二进制兼容明确分离。 |
 | **第三方许可** | `tools/bili-whale/LICENSE` 进入发行包、白名单、`MANIFEST.json`、`SHA256SUMS`、`RUNTIME.json` 与冒烟断言。 |
@@ -111,3 +119,19 @@
 - 本轮升级/回滚使用 `v2.0.2-synthetic`：由**同一提交**构建、仅版本字符串不同；它验证版本指针、共享数据分离、迁移账本与合成标记数据保持，**不证明真实历史 v2.0.2 二进制、旧配置或旧运行目录兼容**。
 - 新启动器要求目标版本目录存在 `RUNTIME.json`；真实 v2.0.2 发行包不含该文件，因此不能直接接入新版版本化目录。回滚到真实 v2.0.2 必须使用其原启动器/目录，或另行完成兼容性任务。
 - 本轮未新增数据库迁移；基线仍为 `0001..0010`。
+
+---
+
+## 七、Round 3 F3 单点收口
+
+> Round 2 复审 Reviewed Commit `282426ee8e3931fef7bfad512f480a6346e11e57`，仅 F3 为阻塞；F1/F2/F4/F5、第三方 LICENSE、Git/ZIP 失败策略均 CLOSED。
+
+| 子项 | 修复 |
+|---|---|
+| **fail-closed** | `Get-PgOwnershipState` 要求 CIM 可用、可执行文件匹配、启动时间匹配、`postmaster.pid` PID/data_directory/port 匹配、命令行唯一 `-D` 匹配；任一不可用/不匹配即 `unverified`，停止器只返回错误、不发送任何终止信号。 |
+| **固定自有句柄** | `Start-TempPostgres` 保留 `Start-Process -PassThru` 的 `System.Diagnostics.Process` 句柄；正常停止只用 `pg_ctl stop/status/immediate`；`no_pidfile` 半启动仅允许 `$Pg.Proc.Kill()`；不再使用 `Stop-Process -Id -Force`。 |
+| **退出码** | 主流程不再在 try 中 `exit 0`；`finally` 汇总 PG/临时目录清理错误，`Get-SmokeExitCode` 在 body 失败或清理错误时返回非零，保留现场。 |
+| **删除前路径检查** | `Assert-SafeTempPath` 校验完整路径位于 `.worktree-tmp` 下，并逐段拒绝 reparse point；`Remove-SmokeTemp` 复用该检查后才递归删除。 |
+| **安全回归** | `-SecuritySelfTest` 使用 mock CIM、mock `pg_ctl` 与受控 dummy 进程，覆盖正常停、半启动、身份不一致、CIM 不可用、清理失败非零、reparse 拒绝；真实 PG 启停标记 `BLOCKED-ENV`。 |
+
+**证据边界**：mock 自测证明安全状态机与失败策略，不替代真实 PG 集成；Round 2 的 16/16 功能冒烟使用旧清理路径，F3 清理部分已被本轮安全实现取代。真实 PG 正常启动/停止必须在 Reviewer 环境重跑。

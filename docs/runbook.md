@@ -206,21 +206,25 @@ Git 缺失、`rev-parse`/`status` 失败、非法 Commit SHA 或工作树不干�
 ### 8.2 隔离验收
 
 ```powershell
+# 安全状态机 mock 回归（不启动真实 PG，可在受限沙箱运行）
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/dist-smoke.ps1 -SecuritySelfTest
+
+# 真实隔离 PG17 全链路（需要可用的 CIM 与 pg_ctl）
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/dist-smoke.ps1 -Version v2.0.3-rc.1
 ```
 
 前置：原生 PostgreSQL 17 二进制、Python 3（仅测试脚本）、Node 24（运行时依赖；本冒烟不启动真实平台通道）。脚本会：
 
 1. 从当前工作树构建候选包并校验白名单、`fishd`/`fishctl` 版本、`RUNTIME.json`、`SHA256SUMS`；
-2. 启动本机隔离 PG17 临时集群（库名含 `_test`，不连接生产库），校验 `postmaster.pid`、`data_directory`/port、进程路径/启动时间与 responder 身份；
+2. 启动本机隔离 PG17 临时集群（库名含 `_test`，不连接生产库），校验 `postmaster.pid`、`data_directory`/port、进程路径/启动时间、CIM 命令行与 responder 身份；
 3. 用最小合成人格完成新安装、`migrate` 幂等、`/healthz`、`/readyz`、`/login`，以面板/HTTP shutdown 验收退出码 0、端口释放与资源清理；
 4. 验证 TOML 单引号路径、空监听主机名、直播脚本哈希不匹配拒绝、`-SetVersion` 工具错配拒绝；
 5. 在版本化目录中切换 `v2.0.3-rc.1` → `v2.0.2-synthetic` → `v2.0.3-rc.1`，校验迁移账本与合成标记数据不丢失；
 6. 结束后停止并清理临时集群；失败或身份不明确时保留目录/现场供排查。
 
-当前冒烟汇总 **16 项断言**；只有全部通过才视为本地冒烟 PASS。
+真实 PG 清理采用 fail-closed：保留 `Start-Process -PassThru` 的自有进程句柄；CIM/命令行/可执行文件/启动时间/`postmaster.pid` 任一不可用或不匹配即 `unverified`，**拒绝任何强制终止**并保留现场；`owned_running` 只用 `pg_ctl stop`/`status`/`immediate stop`，失败即清理错误；仅 `no_pidfile` 半启动允许对自有句柄 `Kill()`。清理错误通过非零退出码返回，不允许 `try` 内提前 `exit 0` 掩盖。递归删除前校验完整路径并逐段拒绝 reparse point。
 
-沙箱内 `pg_ctl stop` 可能被拒绝；脚本只会在核对 PID、`data_directory`、port、可执行文件、启动时间与 `postmaster.pid` 后，对本测试集群回退到 `Stop-Process`。身份不明确时拒绝强制终止并保留现场。生产 PostgreSQL 必须使用正常服务控制方式，绝不能套用该回退。Windows `Ctrl+C` 退出码不作为验收口径。
+当前 Worker 沙箱 CIM 与 `pg_ctl stop` 均不可用，真实 PG 启停标记 `BLOCKED-ENV`；`-SecuritySelfTest` 以 mock CIM/`pg_ctl` 和受控 dummy 进程覆盖正常停、半启动、身份不一致、CIM 不可用、清理失败非零与 reparse 拒绝。Windows `Ctrl+C` 退出码不作为验收口径。
 
 ### 8.3 稳定运行目录
 
@@ -260,8 +264,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/dist-smoke.ps1 -Vers
 
 ### 8.6 本轮未验证边界
 
-- 独立 Reviewer（Gemini 4 Neon，Round 1）已在授权环境补齐原生 PG17 集成、Node 52 项测试、Go 全量单测、竞态、构建及 Harness 门禁；本地 `golangci-lint` 为 `SKIP-TOOL`，远端 CI 尚未执行。
+- 独立 Reviewer（Gemini 4 Neon）Round 1 已在授权环境补齐原生 PG17 集成、Node 52 项测试、Go 全量单测、竞态、构建及 Harness 门禁；Round 2 仅保留 F3；本地 `golangci-lint` 为 `SKIP-TOOL`，远端 CI 尚未执行。
 - 当前 Worker 沙箱内全量 `verify.ps1` 因 Worktree Harness 外置锁被拒绝而未执行；Node 52 测试因 `spawn EPERM` 未执行；`go test ./...` 未全量执行。这些是沙箱边界，不得算作本地 PASS。
+- F3 fail-closed 改造后，真实 PG 正常启动/停止需要可用的 CIM 与 `pg_ctl`；当前沙箱两者均不可用，真实 PG 集成标记 `BLOCKED-ENV`，必须由 Reviewer 在具备权限的环境重跑。mock 自测不替代真实集成 PASS。
 - Docker PG17 后端未验证；正式 LIVE 切换、真实人格/记忆、生产库备份与恢复未执行。
 - 真实历史 v2.0.2 二进制兼容性未验证；本轮仅验证 `v2.0.2-synthetic` 合成版本回滚。
 - 远端 CI 需在任务分支推送后验证；未经授权不推送。

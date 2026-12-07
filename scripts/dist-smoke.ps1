@@ -6,7 +6,8 @@ param(
   [string]$Version = "v2.0.3-rc.1",
   [string]$RollbackVersion = "v2.0.2-synthetic",
   [string]$PgBin = "",
-  [switch]$Keep
+  [switch]$Keep,
+  [switch]$SecuritySelfTest
 )
 $ErrorActionPreference = "Stop"
 
@@ -19,8 +20,10 @@ $buildScript = Join-Path $PSScriptRoot "build-dist.ps1"
 
 $script:passed = 0
 $script:failed = $false
+$script:bodyOk = $false
 $script:pg = $null
 $script:pgStopped = $false
+$script:cleanupErrors = @()
 
 function Step([string]$Message) {
   Write-Host ("[smoke] " + $Message)
@@ -34,6 +37,11 @@ function Pass([string]$Message) {
 function Fail([string]$Message) {
   $script:failed = $true
   throw ("[smoke] FAIL " + $Message)
+}
+
+function Get-SmokeExitCode([bool]$BodyOk, [string[]]$CleanupErrors) {
+  if ($BodyOk -and @($CleanupErrors).Count -eq 0) { return 0 }
+  return 1
 }
 
 function Get-FreePort {
@@ -307,64 +315,70 @@ function Assert-SafeTempPath([string]$Base, [string]$Target) {
   }
 }
 
-function Get-ProcessCommandLine([int]$ProcessId) {
+function Get-PgCimInfo([int]$ProcessId) {
   try {
     $cim = Get-CimInstance Win32_Process -Filter "ProcessId=$ProcessId" -ErrorAction Stop
-    if ($cim -and -not [string]::IsNullOrWhiteSpace([string]$cim.CommandLine)) {
-      return [pscustomobject]@{ Available = $true; CommandLine = [string]$cim.CommandLine }
+    if (-not $cim) {
+      return [pscustomobject]@{ Available = $false; Error = "CIM returned no process row" }
+    }
+    return [pscustomobject]@{
+      Available      = $true
+      ExecutablePath = [string]$cim.ExecutablePath
+      CreationDate   = $cim.CreationDate
+      CommandLine    = [string]$cim.CommandLine
+      Error          = ""
     }
   } catch {
-    return [pscustomobject]@{ Available = $false; CommandLine = ""; Error = $_.Exception.Message }
+    return [pscustomobject]@{ Available = $false; Error = $_.Exception.Message }
   }
-  return [pscustomobject]@{ Available = $false; CommandLine = ""; Error = "command line unavailable" }
 }
 
-function Test-PostgresIdentity {
+function Get-PgOwnershipState {
   param(
     [object]$Pg,
-    [switch]$ForStart
+    [scriptblock]$CimProvider = $null
   )
   $result = [ordered]@{
-    Ok                   = $false
-    Reason               = ""
-    PsqlVerified         = $false
-    CommandLineAvailable = $false
-    CommandLineVerified  = $false
-    Warnings             = @()
+    State               = "unverified"
+    Reason              = ""
+    Pid                 = 0
+    CimAvailable        = $false
+    CommandLineVerified = $false
   }
-  $proc = Get-Process -Id $Pg.Pid -ErrorAction SilentlyContinue
-  if (-not $proc) {
-    $result.Reason = "process not found"
+  if (-not $Pg -or -not $Pg.Proc) {
+    $result.Reason = "no pinned process handle"
     return [pscustomobject]$result
   }
   try {
-    $actualExe = [IO.Path]::GetFullPath($proc.Path)
-    $expectedExe = [IO.Path]::GetFullPath((Join-Path $Pg.Bin "postgres.exe"))
-    if ($actualExe -ne $expectedExe) {
-      $result.Reason = "executable mismatch"
-      return [pscustomobject]$result
-    }
-    $ticks = $proc.StartTime.ToUniversalTime().Ticks
-    if ([Math]::Abs($ticks - $Pg.StartTicks) -gt (5 * [TimeSpan]::TicksPerSecond)) {
-      $result.Reason = "process start time mismatch"
-      return [pscustomobject]$result
-    }
+    $Pg.Proc.Refresh()
   } catch {
-    $result.Reason = "process identity query failed: " + $_.Exception.Message
+    $result.Reason = "pinned process handle refresh failed: " + $_.Exception.Message
+    return [pscustomobject]$result
+  }
+  if ($Pg.Proc.HasExited) {
+    $result.State = "not_running"
+    $result.Reason = "process handle has exited"
     return [pscustomobject]$result
   }
 
   $pidFile = Join-Path $Pg.Data "postmaster.pid"
   if (-not (Test-Path -LiteralPath $pidFile)) {
+    $result.State = "no_pidfile"
     $result.Reason = "postmaster.pid is missing"
     return [pscustomobject]$result
   }
-  $pidLines = @(Get-Content -LiteralPath $pidFile -TotalCount 4)
+  $pidLines = @(Get-Content -LiteralPath $pidFile -TotalCount 4 -ErrorAction Stop)
   if ($pidLines.Count -lt 4) {
     $result.Reason = "postmaster.pid is incomplete"
     return [pscustomobject]$result
   }
-  if ($pidLines[0].Trim() -ne "$($Pg.Pid)") {
+  $pidNum = 0
+  if (-not [int]::TryParse($pidLines[0].Trim(), [ref]$pidNum) -or $pidNum -le 0) {
+    $result.Reason = "postmaster.pid invalid PID"
+    return [pscustomobject]$result
+  }
+  $result.Pid = $pidNum
+  if ($pidNum -ne $Pg.Pid) {
     $result.Reason = "postmaster.pid PID mismatch"
     return [pscustomobject]$result
   }
@@ -377,48 +391,130 @@ function Test-PostgresIdentity {
     return [pscustomobject]$result
   }
 
-  try {
-    $identity = Invoke-Psql $Pg.Bin $Pg.Port "postgres" "SELECT current_setting('data_directory'), current_setting('port');"
-    $identityParts = $identity -split '\|'
-    if ($identityParts.Count -ne 2 -or
-        (Normalize-Path $identityParts[0].Trim()) -ne (Normalize-Path $Pg.Data) -or
-        $identityParts[1].Trim() -ne "$($Pg.Port)") {
-      $result.Reason = "postgres responder identity mismatch: " + $identity
-      return [pscustomobject]$result
-    }
-    $result.PsqlVerified = $true
-  } catch {
-    if ($ForStart) {
-      $result.Reason = "postgres responder identity query failed: " + $_.Exception.Message
-      return [pscustomobject]$result
-    }
-    $result.Warnings += "psql identity unavailable during stop: " + $_.Exception.Message
-  }
-
-  $command = Get-ProcessCommandLine $Pg.Pid
-  $result.CommandLineAvailable = $command.Available
-  if ($command.Available) {
-    $dataArgs = [regex]::Matches($command.CommandLine, '(?i)(?:^|\s)-D\s+(?:"([^"]+)"|(\S+))')
-    if ($dataArgs.Count -ne 1) {
-      $result.Reason = "postgres command line -D is missing or duplicated"
-      return [pscustomobject]$result
-    }
-    if ($dataArgs[0].Groups[1].Success) {
-      $dataArg = $dataArgs[0].Groups[1].Value
-    } else {
-      $dataArg = $dataArgs[0].Groups[2].Value
-    }
-    if ((Normalize-Path $dataArg) -ne (Normalize-Path $Pg.Data)) {
-      $result.Reason = "postgres command line -D data_directory mismatch"
-      return [pscustomobject]$result
-    }
-    $result.CommandLineVerified = $true
+  if ($CimProvider) {
+    $cim = & $CimProvider $Pg.Pid
   } else {
-    $result.Warnings += "command line unavailable; relying on PID/data_directory/executable/start time/port checks"
+    $cim = Get-PgCimInfo $Pg.Pid
   }
-
-  $result.Ok = $true
+  $result.CimAvailable = [bool]$cim.Available
+  if (-not $cim.Available) {
+    $result.Reason = "CIM ownership query unavailable: " + [string]$cim.Error
+    return [pscustomobject]$result
+  }
+  if ([string]::IsNullOrWhiteSpace([string]$cim.ExecutablePath)) {
+    $result.Reason = "CIM returned no executable path"
+    return [pscustomobject]$result
+  }
+  if ((Normalize-Path ([string]$cim.ExecutablePath)) -ne (Normalize-Path $Pg.ExePath)) {
+    $result.Reason = "executable mismatch"
+    return [pscustomobject]$result
+  }
+  try {
+    $ticks = ([datetime]$cim.CreationDate).ToUniversalTime().Ticks
+  } catch {
+    $result.Reason = "CIM creation time unavailable"
+    return [pscustomobject]$result
+  }
+  if ([Math]::Abs($ticks - $Pg.StartTicks) -gt (5 * [TimeSpan]::TicksPerSecond)) {
+    $result.Reason = "start time mismatch"
+    return [pscustomobject]$result
+  }
+  $dataArgs = [regex]::Matches([string]$cim.CommandLine, '(?i)(?:^|\s)-D\s+(?:"([^"]+)"|(\S+))')
+  if ($dataArgs.Count -ne 1) {
+    $result.Reason = "command line -D is missing or duplicated"
+    return [pscustomobject]$result
+  }
+  if ($dataArgs[0].Groups[1].Success) {
+    $dataArg = $dataArgs[0].Groups[1].Value
+  } else {
+    $dataArg = $dataArgs[0].Groups[2].Value
+  }
+  if ((Normalize-Path $dataArg) -ne (Normalize-Path $Pg.Data)) {
+    $result.Reason = "command line -D data_directory mismatch"
+    return [pscustomobject]$result
+  }
+  $result.State = "owned_running"
+  $result.Reason = "verified"
+  $result.CommandLineVerified = $true
   return [pscustomobject]$result
+}
+
+function Invoke-PgCtlCommand([object]$Pg, [string]$Mode) {
+  if ($Mode -eq "status") {
+    $arguments = @("status", "-D", $Pg.Data)
+  } else {
+    $arguments = @("stop", "-D", $Pg.Data, "-m", $Mode, "-w", "-t", "20")
+  }
+  $out = Join-Path $tmpRoot ("pg_ctl_" + $Mode + ".out")
+  $err = Join-Path $tmpRoot ("pg_ctl_" + $Mode + ".err")
+  return Invoke-Native (Join-Path $Pg.Bin "pg_ctl.exe") $arguments $out $err
+}
+
+function Stop-OwnedPostgres {
+  param(
+    [object]$Pg,
+    [scriptblock]$PgCtlRunner = $null,
+    [scriptblock]$CimProvider = $null
+  )
+  $errors = New-Object System.Collections.Generic.List[string]
+  if (-not $Pg -or -not $Pg.Proc) { return @() }
+  try { $Pg.Proc.Refresh() } catch {
+    $errors.Add("pinned process handle refresh failed: " + $_.Exception.Message)
+    return @($errors.ToArray())
+  }
+  if ($Pg.Proc.HasExited) { return @() }
+
+  $state = Get-PgOwnershipState $Pg -CimProvider $CimProvider
+  switch ($state.State) {
+    "not_running" { return @() }
+    "no_pidfile" {
+      # Pre-pidfile half-start: only the pinned owned handle may be terminated.
+      try {
+        $Pg.Proc.Kill()
+        if (-not $Pg.Proc.WaitForExit(5000)) {
+          $errors.Add("pre-pidfile owned process handle did not exit within 5s")
+        }
+      } catch {
+        $errors.Add("failed terminating pre-pidfile owned process handle: " + $_.Exception.Message)
+      }
+      return @($errors.ToArray())
+    }
+    "unverified" {
+      $errors.Add("refusing to stop unverified postgres: " + $state.Reason)
+      return @($errors.ToArray())
+    }
+    "owned_running" {
+      $runner = $PgCtlRunner
+      if (-not $runner) { $runner = { param($P, $M) Invoke-PgCtlCommand $P $M } }
+      $stopRun = & $runner $Pg "fast"
+      $stopCode = $stopRun.ExitCode
+      if ($stopCode -ne 0) {
+        $statusRun = & $runner $Pg "status"
+        if ($statusRun.ExitCode -eq 3) {
+          $stopCode = 0
+        } else {
+          $immediateRun = & $runner $Pg "immediate"
+          $stopCode = $immediateRun.ExitCode
+        }
+      }
+      if ($stopCode -ne 0) {
+        $errors.Add("pg_ctl stop failed for owned PID $($Pg.Pid); refusing force termination")
+        return @($errors.ToArray())
+      }
+      try {
+        if (-not $Pg.Proc.WaitForExit(5000)) {
+          $errors.Add("owned postgres process handle did not exit within 5s")
+        }
+      } catch {
+        $errors.Add("failed waiting for owned postgres handle exit: " + $_.Exception.Message)
+      }
+      return @($errors.ToArray())
+    }
+    default {
+      $errors.Add("refusing to stop postgres in unknown ownership state: " + $state.State)
+      return @($errors.ToArray())
+    }
+  }
 }
 
 function Start-TempPostgres([string]$Bin, [string]$Root, [int]$Port) {
@@ -435,14 +531,15 @@ function Start-TempPostgres([string]$Bin, [string]$Root, [int]$Port) {
   $args = '-D "' + $data + '" -h 127.0.0.1 -p ' + $Port
   $proc = Start-Process -FilePath (Join-Path $Bin "postgres.exe") -ArgumentList $args -RedirectStandardOutput $out -RedirectStandardError $err -WindowStyle Hidden -PassThru
   $script:pg = [pscustomobject]@{
-    Pid       = $proc.Id
-    Proc      = $proc
-    Data      = $data
-    Port      = $Port
-    Bin       = $Bin
+    Pid        = $proc.Id
+    Proc       = $proc
+    Data       = $data
+    Port       = $Port
+    Bin        = $Bin
+    ExePath    = (Join-Path $Bin "postgres.exe")
     StartTicks = $proc.StartTime.ToUniversalTime().Ticks
-    Out       = $out
-    Err       = $err
+    Out        = $out
+    Err        = $err
   }
   $ready = $false
   for ($i = 0; $i -lt 80; $i++) {
@@ -458,47 +555,30 @@ function Start-TempPostgres([string]$Bin, [string]$Root, [int]$Port) {
     $tail = (Get-Content -LiteralPath $err -Tail 20 -ErrorAction SilentlyContinue | Out-String).Trim()
     throw ("postgres did not become ready: " + $tail)
   }
-  $identity = Test-PostgresIdentity $script:pg -ForStart
-  if (-not $identity.Ok) {
-    throw ("postgres identity verification failed: " + $identity.Reason)
+  $ownership = Get-PgOwnershipState $script:pg
+  if ($ownership.State -ne "owned_running") {
+    throw ("postgres ownership verification failed: " + $ownership.State + " / " + $ownership.Reason)
+  }
+  $identity = Invoke-Psql $Bin $Port "postgres" "SELECT current_setting('data_directory'), current_setting('port');"
+  $identityParts = $identity -split '\|'
+  if ($identityParts.Count -ne 2 -or
+      (Normalize-Path $identityParts[0].Trim()) -ne (Normalize-Path $data) -or
+      $identityParts[1].Trim() -ne "$Port") {
+    throw ("postgres responder identity mismatch: " + $identity)
   }
   return $script:pg
 }
 
-function Stop-TempPostgres() {
+function Stop-TempPostgres {
   if (-not $script:pg) {
     $script:pgStopped = $true
-    return
+    return @()
   }
-  $pg = $script:pg
-  $proc = Get-Process -Id $pg.Pid -ErrorAction SilentlyContinue
-  if (-not $proc) {
+  $errors = @(Stop-OwnedPostgres $script:pg)
+  if ($errors.Count -eq 0) {
     $script:pgStopped = $true
-    return
   }
-  $identity = Test-PostgresIdentity $pg -ForStop
-  if (-not $identity.Ok) {
-    throw ("refusing to stop postgres: " + $identity.Reason)
-  }
-  foreach ($warning in $identity.Warnings) {
-    Write-Host ("[smoke] WARN " + $warning) -ForegroundColor Yellow
-  }
-
-  $stopOut = Join-Path $tmpRoot "pg_ctl_stop.out"
-  $stopErr = Join-Path $tmpRoot "pg_ctl_stop.err"
-  $stopRun = Invoke-Native (Join-Path $pg.Bin "pg_ctl.exe") @("stop", "-D", $pg.Data, "-m", "fast", "-w", "-t", "20") $stopOut $stopErr
-  if ($stopRun.ExitCode -ne 0) {
-    Write-Host "[smoke] WARN pg_ctl stop is sandbox-blocked; stopping the verified test cluster process directly" -ForegroundColor Yellow
-    Stop-Process -Id $pg.Pid -Force
-  }
-  $deadline = (Get-Date).AddSeconds(15)
-  while ((Get-Process -Id $pg.Pid -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) {
-    Start-Sleep -Milliseconds 300
-  }
-  if (Get-Process -Id $pg.Pid -ErrorAction SilentlyContinue) {
-    throw "postgres did not stop"
-  }
-  $script:pgStopped = $true
+  return $errors
 }
 
 function Invoke-Runner([string]$Exe, [string]$Config, [string]$Cwd, [int]$Port, [string]$Label) {
@@ -560,6 +640,209 @@ function Remove-SmokeTemp {
     }
   }
   throw ("could not remove smoke temp path: " + $full)
+}
+
+$script:selfPass = 0
+$script:selfFail = 0
+$script:selfBlocked = 0
+function Pass-Self([string]$Message) {
+  $script:selfPass++
+  Write-Host ("[security] PASS " + $Message) -ForegroundColor Green
+}
+function Block-Self([string]$Message) {
+  $script:selfBlocked++
+  Write-Host ("[security] BLOCKED-ENV " + $Message) -ForegroundColor Yellow
+}
+function Fail-Self([string]$Message) {
+  $script:selfFail++
+  Write-Host ("[security] FAIL " + $Message) -ForegroundColor Red
+}
+
+function New-SelfTestProcess {
+  return Start-Process -FilePath $psExe -ArgumentList @("-NoProfile", "-Command", "Start-Sleep -Seconds 60") -WindowStyle Hidden -PassThru
+}
+
+function New-FakePg([object]$Proc, [string]$Data, [int]$Port) {
+  return [pscustomobject]@{
+    Pid        = $Proc.Id
+    Proc       = $Proc
+    Data       = $Data
+    Port       = $Port
+    Bin        = "C:\fake-pg\bin"
+    ExePath    = "C:\fake-pg\bin\postgres.exe"
+    StartTicks = $Proc.StartTime.ToUniversalTime().Ticks
+  }
+}
+
+function Write-FakePostmasterPid([string]$Data, [int]$ProcessId, [int]$Port) {
+  New-Item -ItemType Directory -Force -Path $Data | Out-Null
+  $lines = @(
+    "$ProcessId",
+    ($Data -replace '\\', '/'),
+    "0",
+    "$Port"
+  )
+  Write-Utf8 (Join-Path $Data "postmaster.pid") (($lines -join "`n") + "`n")
+}
+
+function New-FakeCimProvider([object]$Pg, [string]$ExeOverride = "", [string]$CommandOverride = "") {
+  $exe = $ExeOverride
+  if ([string]::IsNullOrWhiteSpace($exe)) { $exe = $Pg.ExePath }
+  $command = $CommandOverride
+  if ([string]::IsNullOrWhiteSpace($command)) {
+    $command = '-D "' + $Pg.Data + '" -h 127.0.0.1 -p ' + $Pg.Port
+  }
+  $start = $Pg.Proc.StartTime
+  return {
+    param($ProcessId)
+    [pscustomobject]@{
+      Available      = $true
+      ExecutablePath = $exe
+      CreationDate   = $start
+      CommandLine    = $command
+      Error          = ""
+    }
+  }.GetNewClosure()
+}
+
+function New-UnavailableCimProvider {
+  return {
+    param($ProcessId)
+    [pscustomobject]@{
+      Available = $false
+      Error     = "mock CIM unavailable"
+    }
+  }.GetNewClosure()
+}
+
+function Invoke-SecuritySelfTest {
+  $selfRoot = Join-Path $repoRoot ".worktree-tmp\sr01-security-selftest"
+  if (Test-Path -LiteralPath $selfRoot) { Remove-Item -LiteralPath $selfRoot -Recurse -Force }
+  New-Item -ItemType Directory -Force -Path $selfRoot | Out-Null
+  $dummies = New-Object System.Collections.Generic.List[object]
+  try {
+    # 1. Normal owned-running stop with a mock pg_ctl and a controlled process handle.
+    $p1 = New-SelfTestProcess
+    $dummies.Add($p1)
+    $d1 = Join-Path $selfRoot "normal-data"
+    Write-FakePostmasterPid $d1 $p1.Id 55991
+    $pg1 = New-FakePg $p1 $d1 55991
+    $cim1 = New-FakeCimProvider $pg1
+    $state1 = Get-PgOwnershipState -Pg $pg1 -CimProvider $cim1
+    if ($state1.State -eq "owned_running") { Pass-Self "normal PG identity accepted" } else { Fail-Self ("normal identity: " + $state1.State + " / " + $state1.Reason) }
+    $mockStop1 = { param($P, $M) $p1.Kill(); [pscustomobject]@{ ExitCode = 0; Stdout = ""; Stderr = "" } }.GetNewClosure()
+    $errors1 = @(Stop-OwnedPostgres -Pg $pg1 -PgCtlRunner $mockStop1 -CimProvider $cim1)
+    $p1.Refresh()
+    if ($errors1.Count -eq 0 -and $p1.HasExited) { Pass-Self "normal owned stop uses pg_ctl and pinned handle" } else { Fail-Self ("normal stop failed: " + ($errors1 -join "; ")) }
+
+    # 2. Half-start (no postmaster.pid) may terminate only the pinned owned handle.
+    $p2 = New-SelfTestProcess
+    $dummies.Add($p2)
+    $d2 = Join-Path $selfRoot "half-start-data"
+    New-Item -ItemType Directory -Force -Path $d2 | Out-Null
+    $pg2 = New-FakePg $p2 $d2 55992
+    $state2 = Get-PgOwnershipState -Pg $pg2
+    if ($state2.State -eq "no_pidfile") { Pass-Self "half-start state detected" } else { Fail-Self ("half-start state: " + $state2.State) }
+    $errors2 = @(Stop-OwnedPostgres -Pg $pg2)
+    $p2.Refresh()
+    if ($errors2.Count -eq 0 -and $p2.HasExited) { Pass-Self "half-start cleanup uses pinned owned handle" } else { Fail-Self ("half-start cleanup failed: " + ($errors2 -join "; ")) }
+
+    # 3. Identity mismatch must refuse force termination.
+    $p3 = New-SelfTestProcess
+    $dummies.Add($p3)
+    $d3 = Join-Path $selfRoot "mismatch-data"
+    Write-FakePostmasterPid $d3 $p3.Id 55993
+    $pg3 = New-FakePg $p3 $d3 55993
+    $cim3 = New-FakeCimProvider $pg3 -ExeOverride "C:\fake-pg\bin\wrong.exe"
+    $state3 = Get-PgOwnershipState -Pg $pg3 -CimProvider $cim3
+    $errors3 = @(Stop-OwnedPostgres -Pg $pg3 -CimProvider $cim3)
+    $p3.Refresh()
+    if ($state3.State -eq "unverified" -and $errors3.Count -gt 0 -and -not $p3.HasExited) {
+      Pass-Self "identity mismatch refuses force termination"
+    } else {
+      Fail-Self ("identity mismatch guard failed: state=" + $state3.State + " errors=" + ($errors3 -join "; "))
+    }
+
+    # 4. CIM unavailable must fail closed.
+    $p4 = New-SelfTestProcess
+    $dummies.Add($p4)
+    $d4 = Join-Path $selfRoot "cim-unavailable-data"
+    Write-FakePostmasterPid $d4 $p4.Id 55994
+    $pg4 = New-FakePg $p4 $d4 55994
+    $cim4 = New-UnavailableCimProvider
+    $state4 = Get-PgOwnershipState -Pg $pg4 -CimProvider $cim4
+    $errors4 = @(Stop-OwnedPostgres -Pg $pg4 -CimProvider $cim4)
+    $p4.Refresh()
+    if ($state4.State -eq "unverified" -and $errors4.Count -gt 0 -and -not $p4.HasExited) {
+      Pass-Self "CIM unavailable fails closed"
+    } else {
+      Fail-Self ("CIM unavailable guard failed: state=" + $state4.State + " errors=" + ($errors4 -join "; "))
+    }
+
+    # 5. Cleanup failure must produce a nonzero exit decision.
+    $p5 = New-SelfTestProcess
+    $dummies.Add($p5)
+    $d5 = Join-Path $selfRoot "cleanup-fail-data"
+    Write-FakePostmasterPid $d5 $p5.Id 55995
+    $pg5 = New-FakePg $p5 $d5 55995
+    $cim5 = New-FakeCimProvider $pg5
+    $mockStop5 = { param($P, $M) [pscustomobject]@{ ExitCode = 1; Stdout = ""; Stderr = "mock pg_ctl failure" } }.GetNewClosure()
+    $errors5 = @(Stop-OwnedPostgres -Pg $pg5 -PgCtlRunner $mockStop5 -CimProvider $cim5)
+    $exit5 = Get-SmokeExitCode $true $errors5
+    $p5.Refresh()
+    if ($errors5.Count -gt 0 -and $exit5 -eq 1 -and -not $p5.HasExited) {
+      Pass-Self "cleanup failure returns nonzero and preserves process"
+    } else {
+      Fail-Self ("cleanup failure exit guard failed: exit=" + $exit5 + " errors=" + ($errors5 -join "; "))
+    }
+
+    # 6. Recursive cleanup path must reject a reparse point.
+    $base = Join-Path $selfRoot "reparse-base"
+    $target = Join-Path $base "target"
+    $link = Join-Path $base "link"
+    New-Item -ItemType Directory -Force -Path $target | Out-Null
+    try {
+      New-Item -ItemType Junction -Path $link -Target $target -ErrorAction Stop | Out-Null
+      $rejected = $false
+      try {
+        Assert-SafeTempPath $base $link
+      } catch {
+        $rejected = $true
+      }
+      if ($rejected) { Pass-Self "reparse point rejected before recursive removal" } else { Fail-Self "reparse point was not rejected" }
+    } catch {
+      Block-Self ("junction creation unavailable in this sandbox: " + $_.Exception.Message)
+    }
+
+    # Real PG start/stop requires working CIM + pg_ctl; this sandbox marks it BLOCKED-ENV.
+    Block-Self "real PG start/stop under fail-closed CIM/pg_ctl (Reviewer environment required)"
+  } finally {
+    foreach ($dummy in $dummies) {
+      try {
+        $dummy.Refresh()
+        if (-not $dummy.HasExited) { $dummy.Kill() }
+      } catch {
+      }
+    }
+    if (Test-Path -LiteralPath $selfRoot) {
+      try { Remove-Item -LiteralPath $selfRoot -Recurse -Force } catch {
+        Write-Host ("[security] WARN self-test temp cleanup failed: " + $_.Exception.Message) -ForegroundColor Yellow
+      }
+    }
+  }
+  Write-Host ("[security] SUMMARY pass=" + $script:selfPass + " fail=" + $script:selfFail + " blocked_env=" + $script:selfBlocked)
+  if ($script:selfFail -gt 0) { return 1 }
+  return 0
+}
+
+if ($SecuritySelfTest) {
+  try {
+    $selfCode = Invoke-SecuritySelfTest
+  } catch {
+    Write-Host ("[security] ERROR " + $_.Exception.Message) -ForegroundColor Red
+    $selfCode = 1
+  }
+  exit $selfCode
 }
 
 if (Test-Path -LiteralPath $tmpRoot) { Remove-Item -LiteralPath $tmpRoot -Recurse -Force }
@@ -783,23 +1066,39 @@ try {
   if ($dbState -ne "10|synthetic-marker") { Fail ("DB state changed after upgrade-back: " + $dbState) }
   Pass "upgrade-back health and DB state"
 
+  $script:bodyOk = $true
   Write-Host ("[smoke] SUMMARY " + $script:passed + " checks passed") -ForegroundColor Green
-  exit 0
 } catch {
   $script:failed = $true
   Write-Host ("[smoke] ERROR " + $_.Exception.Message) -ForegroundColor Red
-  exit 1
 } finally {
   Set-Location -LiteralPath $repoRoot
-  try {
-    Stop-TempPostgres
-  } catch {
-    $script:failed = $true
-    Write-Host ("[smoke] WARN postgres cleanup failed: " + $_.Exception.Message) -ForegroundColor Yellow
+  $cleanupErrors = @()
+  if ($script:pg) {
+    try {
+      $cleanupErrors = @(Stop-TempPostgres)
+    } catch {
+      $cleanupErrors += ("postgres cleanup failed: " + $_.Exception.Message)
+    }
+  } else {
+    $script:pgStopped = $true
   }
-  if ($script:failed -or $Keep) {
+  if ($cleanupErrors.Count -eq 0 -and $script:pgStopped -and $script:bodyOk -and -not $Keep) {
+    try {
+      Remove-SmokeTemp
+    } catch {
+      $cleanupErrors += ("temp cleanup failed: " + $_.Exception.Message)
+    }
+  } elseif ($cleanupErrors.Count -eq 0 -and -not $script:pgStopped) {
+    $cleanupErrors += "postgres cleanup was not confirmed"
+  }
+  $script:cleanupErrors = $cleanupErrors
+  foreach ($cleanupError in $cleanupErrors) {
+    Write-Host ("[smoke] CLEANUP-FAIL " + $cleanupError) -ForegroundColor Red
+  }
+  if ($cleanupErrors.Count -gt 0 -or $script:failed -or $Keep) {
     Write-Host ("[smoke] temp retained: " + $tmpRoot) -ForegroundColor Yellow
-  } elseif ($script:pgStopped) {
-    try { Remove-SmokeTemp } catch { Write-Host ("[smoke] WARN temp cleanup failed: " + $_.Exception.Message) -ForegroundColor Yellow }
   }
 }
+$finalExitCode = Get-SmokeExitCode $script:bodyOk $script:cleanupErrors
+exit $finalExitCode
