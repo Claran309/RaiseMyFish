@@ -52,7 +52,7 @@
 
 | Task ID | Branch / Worktree | Owner Files | Dependencies | Risk | Review Focus | Execution Config | Status | Reviewer | Reviewed Commit | Integration Commit | Evidence |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| `SR-01` | `stage2.5/stable-release` / Paseo Worktree `hideous-leopard` | 见 Task Contract | `5c7d2f0` | R2 | 包白名单、启动器、版本清单、隔离/回滚、门禁如实性 | DSH Worker · R2 · workspace-write | `in_review`（Round 2 返工完成，待增量复审） | Gemini 4 Neon（Round 1） | `1933ade…`（Round 1 `REQUEST_CHANGES`） | 待回填 | 17 文件（15 payload）/版本/哈希 PASS；隔离冒烟 16/16 PASS；F1–F5 见 §五 |
+| `SR-01` | `stage2.5/stable-release` / Paseo Worktree `hideous-leopard` | 见 Task Contract | `5c7d2f0` | R2 | 包白名单、启动器、版本清单、隔离/回滚、门禁如实性 | DSH Worker · R2 · workspace-write | `in_review`（Round 2 返工完成，待增量复审） | Gemini 4 Neon（Round 1） | `1933adede663a14487084a4a133bdf0102c1f6ff`（Round 1 `REQUEST_CHANGES`） | 待回填 | 17 文件（15 payload）/版本/哈希 PASS；隔离冒烟 16/16 PASS；F1–F5 见 §五 |
 
 ---
 
@@ -92,7 +92,7 @@
 
 ---
 
-## 五、Round 1 Findings 关闭记录（Reviewer：Gemini 4 Neon · `1933ade…`）
+## 五、Round 1 Findings 关闭记录（Reviewer：Gemini 4 Neon · `1933adede663a14487084a4a133bdf0102c1f6ff`）
 
 | Finding | 修复与证据 |
 |---|---|

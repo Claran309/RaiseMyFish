@@ -9,7 +9,7 @@
 ## 一、当前阶段与停止边界
 
 - **当前状态**：Stage 1 + Stage 2 主体任务（`R1-1`～`R1-4`、`R2-1`～`R2-3`）与最终收口增量 `R2-4`（`00d55578` 获 Codex 独立审查 `APPROVE`，合入 SHA `c6d37971c118e5052aef739b9aa89ea6114ca5c0`）均已集成至 `rehab/harness-v1`，PR #7 已合入 `master@5c7d2f0d`，远端四项 CI 全绿。
-- **Stage 2.5（SR-01）**：Round 1 独立 Reviewer（Gemini 4 Neon，`1933ade…`）签发 `REQUEST_CHANGES`（F1–F5）；Round 2 已关闭 fishctl 版本注入、直播脚本/版本一致性、临时 PG 护栏、TOML 单引号/转义/空主机、验收契约与台账边界，并补入第三方 LICENSE 与严格 Git/ZIP 失败策略。候选 `v2.0.3-rc.1`，待增量复审。**未推送、未合并 `master`、未创建正式 Release、未切换 LIVE、未读取真实人格/记忆/生产库**。
+- **Stage 2.5（SR-01）**：Round 1 独立 Reviewer（Gemini 4 Neon，`1933adede663a14487084a4a133bdf0102c1f6ff`）签发 `REQUEST_CHANGES`（F1–F5）；Round 2 已关闭 fishctl 版本注入、直播脚本/版本一致性、临时 PG 护栏、TOML 单引号/转义/空主机、验收契约与台账边界，并补入第三方 LICENSE 与严格 Git/ZIP 失败策略。候选 `v2.0.3-rc.1`，待增量复审。**未推送、未合并 `master`、未创建正式 Release、未切换 LIVE、未读取真实人格/记忆/生产库**。
 - **后续演进顺序与严格边界**：
   1. Stage 2.5 候选包经独立审查后，由主人决定正式 LIVE 路径、数据复制与切换窗口；正式切换前另做受控生产副本备份/恢复演练。
   2. DSH 接入 Paseo 的独立实验仍按原约定另行开展；未通过前不修改 Sol / Neon 白名单。
@@ -59,7 +59,7 @@
 
 ### 2.4 Stage 2.5 稳定版交付（`SR-01`，Round 2 待增量复审）
 
-> 任务分支 `stage2.5/stable-release`、本地提交 SHA 与完整 Diff 见本轮交付说明；候选包仅用于隔离验收，未发布。Round 1 Reviewer：Gemini 4 Neon，Reviewed Commit `1933ade…`，结论 `REQUEST_CHANGES`（F1–F5）。
+> 任务分支 `stage2.5/stable-release`、本地提交 SHA 与完整 Diff 见本轮交付说明；候选包仅用于隔离验收，未发布。Round 1 Reviewer：Gemini 4 Neon，Reviewed Commit `1933adede663a14487084a4a133bdf0102c1f6ff`，结论 `REQUEST_CHANGES`（F1–F5）。
 
 | 能力 / 维度 | 口径 | 实测环境与结果 |
 |---|---|---|
