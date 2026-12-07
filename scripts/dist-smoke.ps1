@@ -149,6 +149,10 @@ function New-SyntheticConfig([string]$Example, [string]$Dest, [string]$PersonaRe
   Write-Utf8 $Dest (($lines -join "`n") + "`n")
 }
 
+function Normalize-Path([string]$Path) {
+  return ([IO.Path]::GetFullPath($Path)).TrimEnd('\').Replace('\', '/').ToLowerInvariant()
+}
+
 function Get-RelativePath([string]$BaseDir, [string]$Path) {
   $base = $BaseDir.TrimEnd('\')
   $full = $Path
@@ -247,8 +251,20 @@ function Start-TempPostgres([string]$Bin, [string]$Root, [int]$Port) {
     $tail = (Get-Content -LiteralPath $err -Tail 20 -ErrorAction SilentlyContinue | Out-String).Trim()
     Fail ("postgres did not become ready: " + $tail)
   }
-  $pidLine = (Get-Content -LiteralPath (Join-Path $data "postmaster.pid") -First 1).Trim()
-  if ($pidLine -ne "$($proc.Id)") { Fail "postmaster.pid does not match the spawned postgres process" }
+  $pidFile = Join-Path $data "postmaster.pid"
+  $pidLines = @(Get-Content -LiteralPath $pidFile -TotalCount 2)
+  if ($pidLines.Count -lt 2) { Fail "postmaster.pid is incomplete" }
+  if ($pidLines[0].Trim() -ne "$($proc.Id)") { Fail "postmaster.pid does not match the spawned postgres process" }
+  if ((Normalize-Path $pidLines[1].Trim()) -ne (Normalize-Path $data)) {
+    Fail "postmaster.pid data_directory does not match the spawned test cluster"
+  }
+  $identity = Invoke-Psql $Bin $Port "postgres" "SELECT current_setting('data_directory'), current_setting('port');"
+  $identityParts = $identity -split '\|'
+  if ($identityParts.Count -ne 2 -or
+      (Normalize-Path $identityParts[0].Trim()) -ne (Normalize-Path $data) -or
+      $identityParts[1].Trim() -ne "$Port") {
+    Fail ("postgres identity mismatch: " + $identity)
+  }
   return [pscustomobject]@{ Proc = $proc; Data = $data; Port = $Port; Bin = $Bin; Out = $out; Err = $err }
 }
 
@@ -262,8 +278,12 @@ function Stop-TempPostgres() {
   }
   $pidFile = Join-Path $pg.Data "postmaster.pid"
   if (-not (Test-Path -LiteralPath $pidFile)) { Fail "refusing to stop postgres: postmaster.pid is missing" }
-  $pidLine = (Get-Content -LiteralPath $pidFile -First 1).Trim()
-  if ($pidLine -ne "$($pg.Proc.Id)") { Fail "refusing to stop postgres: postmaster.pid mismatch" }
+  $pidLines = @(Get-Content -LiteralPath $pidFile -TotalCount 2)
+  if ($pidLines.Count -lt 2) { Fail "refusing to stop postgres: postmaster.pid is incomplete" }
+  if ($pidLines[0].Trim() -ne "$($pg.Proc.Id)") { Fail "refusing to stop postgres: postmaster.pid mismatch" }
+  if ((Normalize-Path $pidLines[1].Trim()) -ne (Normalize-Path $pg.Data)) {
+    Fail "refusing to stop postgres: data_directory mismatch"
+  }
   if ($proc.Path -ne (Join-Path $pg.Bin "postgres.exe")) { Fail "refusing to stop postgres: executable mismatch" }
 
   $stopOut = Join-Path $tmpRoot "pg_ctl_stop.out"
