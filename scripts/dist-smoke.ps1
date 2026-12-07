@@ -14,7 +14,6 @@ $ErrorActionPreference = "Stop"
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $tmpRoot = Join-Path $repoRoot ".worktree-tmp\dist-smoke"
 $psExe = (Get-Command powershell -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-$pythonExe = (Get-Command python -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 $runnerPath = Join-Path $PSScriptRoot "dist-smoke-runner.py"
 $buildScript = Join-Path $PSScriptRoot "build-dist.ps1"
 
@@ -623,23 +622,78 @@ function Invoke-Runner([string]$Exe, [string]$Config, [string]$Cwd, [int]$Port, 
   return $result
 }
 
-function Remove-SmokeTemp {
-  $full = [IO.Path]::GetFullPath($tmpRoot)
+function Get-SmokeCleanupAttributes([string]$Path) {
+  # Inspect ancestors from the volume root down, before accessing their children.
+  $chain = [Collections.Generic.Stack[string]]::new()
+  for ($part = $Path; $part; $part = [IO.Path]::GetDirectoryName($part)) {
+    $chain.Push($part)
+  }
+  while ($chain.Count -gt 0) {
+    $part = $chain.Pop()
+    try {
+      $attrs = [IO.File]::GetAttributes($part)
+    } catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] {
+      return $null
+    }
+    if ($attrs -band [IO.FileAttributes]::ReparsePoint) {
+      throw ("refusing smoke cleanup through reparse point: " + $part)
+    }
+    if ($chain.Count -gt 0 -and -not ($attrs -band [IO.FileAttributes]::Directory)) {
+      throw ("smoke cleanup ancestor is not a directory: " + $part)
+    }
+  }
+  return $attrs
+}
+
+function Remove-SmokeTemp([string]$Path) {
+  $full = [IO.Path]::GetFullPath($Path).TrimEnd('\')
   $guard = [IO.Path]::GetFullPath((Join-Path $repoRoot ".worktree-tmp"))
   if (-not $full.StartsWith($guard + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
-    Fail "refusing to remove an unexpected smoke temp path"
+    throw ("refusing to remove a path outside the smoke temp root: " + $full)
   }
-  Assert-SafeTempPath $guard $full
   for ($i = 0; $i -lt 8; $i++) {
-    if (-not (Test-Path -LiteralPath $full)) { return }
-    try {
-      Remove-Item -LiteralPath $full -Recurse -Force -ErrorAction Stop
-      return
-    } catch {
+    $attrs = Get-SmokeCleanupAttributes $full
+    if ($null -eq $attrs) { return }
+    if (-not ($attrs -band [IO.FileAttributes]::Directory)) {
+      throw ("smoke cleanup target is not a directory: " + $full)
+    }
+
+    # Check the entire tree before deleting anything. Never enumerate through a link.
+    $paths = [Collections.Generic.List[string]]::new()
+    $paths.Add($full)
+    for ($j = 0; $j -lt $paths.Count; $j++) {
+      $attrs = Get-SmokeCleanupAttributes $paths[$j]
+      if ($attrs -band [IO.FileAttributes]::Directory) {
+        $paths.AddRange([IO.Directory]::GetFileSystemEntries($paths[$j]))
+      }
+    }
+
+    # Recheck each path and delete leaves first with non-recursive APIs.
+    $deleteError = $null
+    for ($j = $paths.Count - 1; $j -ge 0; $j--) {
+      $entry = $paths[$j]
+      $attrs = Get-SmokeCleanupAttributes $entry
+      if ($null -eq $attrs) { continue }
+      try {
+        if ($attrs -band [IO.FileAttributes]::Directory) {
+          [IO.Directory]::Delete($entry, $false)
+        } else {
+          if ($attrs -band [IO.FileAttributes]::ReadOnly) {
+            [IO.File]::SetAttributes($entry, ($attrs -band (-bnot [IO.FileAttributes]::ReadOnly)))
+          }
+          [IO.File]::Delete($entry)
+        }
+      } catch {
+        $deleteError = $_.Exception.Message
+        break
+      }
+    }
+    if ($null -eq $deleteError) { return }
+    if ($i -lt 7) {
       Start-Sleep -Seconds 1
     }
   }
-  throw ("could not remove smoke temp path: " + $full)
+  throw ("could not remove smoke temp path: " + $full + " / " + $deleteError)
 }
 
 $script:selfPass = 0
@@ -717,9 +771,10 @@ function New-UnavailableCimProvider {
 
 function Invoke-SecuritySelfTest {
   $selfRoot = Join-Path $repoRoot ".worktree-tmp\sr01-security-selftest"
-  if (Test-Path -LiteralPath $selfRoot) { Remove-Item -LiteralPath $selfRoot -Recurse -Force }
+  Remove-SmokeTemp $selfRoot
   New-Item -ItemType Directory -Force -Path $selfRoot | Out-Null
   $dummies = New-Object System.Collections.Generic.List[object]
+  $bodyComplete = $false
   try {
     # 1. Normal owned-running stop with a mock pg_ctl and a controlled process handle.
     $p1 = New-SelfTestProcess
@@ -796,38 +851,77 @@ function Invoke-SecuritySelfTest {
       Fail-Self ("cleanup failure exit guard failed: exit=" + $exit5 + " errors=" + ($errors5 -join "; "))
     }
 
-    # 6. Recursive cleanup path must reject a reparse point.
-    $base = Join-Path $selfRoot "reparse-base"
-    $target = Join-Path $base "target"
-    $link = Join-Path $base "link"
-    New-Item -ItemType Directory -Force -Path $target | Out-Null
+    # 6. Exercise real cleanup against a junction at, above and below the target.
+    $tree = Join-Path $selfRoot "cleanup-tree"
+    $nested = Join-Path $tree "nested"
+    $outside = Join-Path $selfRoot "outside-cleanup-tree"
+    $outsideChild = Join-Path $outside "child"
+    $link = Join-Path $nested "junction"
+    $sentinel = Join-Path $outsideChild "sentinel.txt"
+    $localFile = Join-Path $tree "local.txt"
+    $marker = "synthetic smoke cleanup sentinel"
+    New-Item -ItemType Directory -Force -Path $nested, $outsideChild | Out-Null
+    Write-Utf8 $sentinel $marker
+    Write-Utf8 $localFile $marker
+    New-Item -ItemType Junction -Path $link -Target $outside -ErrorAction Stop | Out-Null
     try {
-      New-Item -ItemType Junction -Path $link -Target $target -ErrorAction Stop | Out-Null
-      $rejected = $false
-      try {
-        Assert-SafeTempPath $base $link
-      } catch {
-        $rejected = $true
+      foreach ($case in @(
+        @{ Path = $link; Name = "junction target" },
+        @{ Path = (Join-Path $link "child"); Name = "junction ancestor" },
+        @{ Path = $tree; Name = "nested junction" }
+      )) {
+        $rejected = $false
+        try {
+          Remove-SmokeTemp $case.Path
+        } catch {
+          if ($_.Exception.Message -ne ("refusing smoke cleanup through reparse point: " + $link)) {
+            throw
+          }
+          $rejected = $true
+        }
+        if ($rejected -and [IO.File]::Exists($sentinel) -and [IO.File]::ReadAllText($sentinel) -ceq $marker -and
+            [IO.File]::Exists($localFile) -and [IO.File]::ReadAllText($localFile) -ceq $marker) {
+          Pass-Self ("cleanup rejected " + $case.Name + " and preserved both sentinel files")
+        } else {
+          Fail-Self ("cleanup failed to reject " + $case.Name + " or preserve both sentinel files")
+        }
       }
-      if ($rejected) { Pass-Self "reparse point rejected before recursive removal" } else { Fail-Self "reparse point was not rejected" }
-    } catch {
-      Block-Self ("junction creation unavailable in this sandbox: " + $_.Exception.Message)
+    } finally {
+      $null = Get-SmokeCleanupAttributes $nested
+      # Non-recursive Directory.Delete removes the junction entry only.
+      [IO.Directory]::Delete($link, $false)
+    }
+    if ($script:selfFail -eq 0) {
+      Remove-SmokeTemp $tree
+      if (-not [IO.Directory]::Exists($tree) -and [IO.File]::ReadAllText($sentinel) -ceq $marker) {
+        Pass-Self "cleanup removes an ordinary tree after unlinking the junction intact"
+      } else {
+        Fail-Self "ordinary cleanup or junction unlink damaged the fixture"
+      }
     }
 
     # Real PG start/stop requires working CIM + pg_ctl; this sandbox marks it BLOCKED-ENV.
     Block-Self "real PG start/stop under fail-closed CIM/pg_ctl (Reviewer environment required)"
+    $bodyComplete = $true
   } finally {
     foreach ($dummy in $dummies) {
       try {
         $dummy.Refresh()
-        if (-not $dummy.HasExited) { $dummy.Kill() }
+        if (-not $dummy.HasExited) {
+          $dummy.Kill()
+          if (-not $dummy.WaitForExit(5000)) { throw "owned dummy did not exit within 5s" }
+        }
       } catch {
+        Fail-Self ("self-test process cleanup failed: " + $_.Exception.Message)
       }
     }
-    if (Test-Path -LiteralPath $selfRoot) {
-      try { Remove-Item -LiteralPath $selfRoot -Recurse -Force } catch {
-        Write-Host ("[security] WARN self-test temp cleanup failed: " + $_.Exception.Message) -ForegroundColor Yellow
+    if ($bodyComplete -and $script:selfFail -eq 0) {
+      try { Remove-SmokeTemp $selfRoot } catch {
+        Fail-Self ("self-test temp cleanup failed: " + $_.Exception.Message)
       }
+    }
+    if (-not $bodyComplete -or $script:selfFail -gt 0) {
+      Write-Host ("[security] temp retained: " + $selfRoot) -ForegroundColor Yellow
     }
   }
   Write-Host ("[security] SUMMARY pass=" + $script:selfPass + " fail=" + $script:selfFail + " blocked_env=" + $script:selfBlocked)
@@ -845,7 +939,14 @@ if ($SecuritySelfTest) {
   exit $selfCode
 }
 
-if (Test-Path -LiteralPath $tmpRoot) { Remove-Item -LiteralPath $tmpRoot -Recurse -Force }
+try {
+  Remove-SmokeTemp $tmpRoot
+} catch {
+  Write-Host ("[smoke] CLEANUP-FAIL " + $_.Exception.Message) -ForegroundColor Red
+  Write-Host ("[smoke] temp retained: " + $tmpRoot) -ForegroundColor Yellow
+  exit 1
+}
+$pythonExe = (Get-Command python -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 New-Item -ItemType Directory -Force -Path $tmpRoot | Out-Null
 $env:GOTMPDIR = Join-Path $repoRoot ".worktree-tmp\go"
 $env:GOCACHE = Join-Path $repoRoot ".worktree-tmp\gocache"
@@ -1085,7 +1186,7 @@ try {
   }
   if ($cleanupErrors.Count -eq 0 -and $script:pgStopped -and $script:bodyOk -and -not $Keep) {
     try {
-      Remove-SmokeTemp
+      Remove-SmokeTemp $tmpRoot
     } catch {
       $cleanupErrors += ("temp cleanup failed: " + $_.Exception.Message)
     }
