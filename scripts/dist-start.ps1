@@ -214,7 +214,7 @@ Write-Host ("[info] fishd " + $versionText + " started, PID " + $process.Id)
 
 if (-not $webEnabled) {
   Write-Host "[OK] web is disabled in config; fishd is running."
-  Write-Host "[info] stop it from its console window (Ctrl+C) for a graceful shutdown."
+  Write-Host "[info] stop it with the panel's shutdown button (when enabled) or close the fishd console window."
   exit 0
 }
 
@@ -231,6 +231,7 @@ while ((Get-Date) -lt $deadline) {
       $ready = $true
       break
     }
+    Start-Sleep -Milliseconds 500
   } catch {
     Start-Sleep -Milliseconds 500
   }
@@ -247,5 +248,5 @@ if (-not $NoBrowser) {
 }
 
 Write-Host ("[OK] fishd is ready: http://" + $webHost + ":" + $webPort + "/")
-Write-Host "[info] stop it from its console window (Ctrl+C) for a graceful shutdown."
+Write-Host "[info] stop it with the panel's shutdown button (verified graceful path) or close the fishd console window."
 exit 0

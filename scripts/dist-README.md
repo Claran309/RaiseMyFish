@@ -64,7 +64,7 @@
 
 - 版本：`fishd.exe version`
 - 健康：`/healthz`、`/readyz`；面板地址见 `config/fishd.toml` 的 `[web].addr`
-- 停止：在 fishd 控制台窗口按 `Ctrl+C`，等待优雅退出；不要直接强杀进程。
+- 停止：优先使用面板右上角一键关闭（已验证退出码 `0`）；也可关闭 fishd 控制台窗口。Windows 控制台 `Ctrl+C` 可能返回非零退出码，不作为验收口径；不要直接强杀进程。
 
 ## 升级与回滚（版本化目录）
 
