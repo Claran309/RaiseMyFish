@@ -172,6 +172,8 @@ $manifest = [ordered]@{
   built_at_utc  = (Get-Date).ToUniversalTime().ToString("o")
   go_version    = $goVersion
   node_version  = $nodeVersion
+  file_count    = $fileEntries.Count
+  manifest_note = "files lists payload files created before MANIFEST.json and SHA256SUMS; SHA256SUMS covers every packaged file including this manifest"
   files         = $fileEntries
 }
 $manifestJson = $manifest | ConvertTo-Json -Depth 8
@@ -248,9 +250,20 @@ foreach ($rel in $actual) {
 
 if (-not $SkipZip) {
   try {
+    Add-Type -AssemblyName System.IO.Compression | Out-Null
     Add-Type -AssemblyName System.IO.Compression.FileSystem | Out-Null
-    [IO.Compression.ZipFile]::CreateFromDirectory($stage, $zipPath, [IO.Compression.CompressionLevel]::Optimal, $false)
+    if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
+    $archive = [IO.Compression.ZipFile]::Open($zipPath, [IO.Compression.ZipArchiveMode]::Create)
+    try {
+      foreach ($file in @(Get-ChildItem -LiteralPath $stage -Recurse -File | Sort-Object FullName)) {
+        $rel = Get-RelativePath $stage $file.FullName
+        [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $file.FullName, $rel, [IO.Compression.CompressionLevel]::Optimal) | Out-Null
+      }
+    } finally {
+      $archive.Dispose()
+    }
   } catch {
+    Write-Host ("[build-dist] WARN zip entry writer failed, falling back to Compress-Archive: " + $_.Exception.Message) -ForegroundColor Yellow
     if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
     Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zipPath -CompressionLevel Optimal
   }
