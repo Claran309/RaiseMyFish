@@ -292,8 +292,18 @@ function Assert-SafeTempPath([string]$Base, [string]$Target) {
       -not $targetFull.StartsWith($baseFull + '\', [StringComparison]::OrdinalIgnoreCase)) {
     throw ("path escapes the smoke temp root: " + $targetFull)
   }
-  if (Test-ReparsePoint $baseFull -or Test-ReparsePoint $targetFull) {
-    throw ("refusing to use a reparse point in the smoke temp path: " + $targetFull)
+  if (Test-ReparsePoint $baseFull) {
+    throw ("refusing to use a reparse point base: " + $baseFull)
+  }
+  if ($targetFull.Length -gt $baseFull.Length) {
+    $relative = $targetFull.Substring($baseFull.Length).TrimStart('\')
+    $current = $baseFull
+    foreach ($segment in ($relative -split '\\')) {
+      $current = Join-Path $current $segment
+      if (Test-ReparsePoint $current) {
+        throw ("refusing to traverse a reparse point in the smoke temp path: " + $current)
+      }
+    }
   }
 }
 
@@ -539,6 +549,7 @@ function Remove-SmokeTemp {
   if (-not $full.StartsWith($guard + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
     Fail "refusing to remove an unexpected smoke temp path"
   }
+  Assert-SafeTempPath $guard $full
   for ($i = 0; $i -lt 8; $i++) {
     if (-not (Test-Path -LiteralPath $full)) { return }
     try {
