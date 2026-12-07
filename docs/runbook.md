@@ -222,9 +222,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/dist-smoke.ps1 -Vers
 5. 在版本化目录中切换 `v2.0.3-rc.1` → `v2.0.2-synthetic` → `v2.0.3-rc.1`，校验迁移账本与合成标记数据不丢失；
 6. 结束后停止并清理临时集群；失败或身份不明确时保留目录/现场供排查。
 
-真实 PG 清理采用 fail-closed：保留 `Start-Process -PassThru` 的自有进程句柄；CIM/命令行/可执行文件/启动时间/`postmaster.pid` 任一不可用或不匹配即 `unverified`，**拒绝任何强制终止**并保留现场；`owned_running` 只用 `pg_ctl stop`/`status`/`immediate stop`，失败即清理错误；仅 `no_pidfile` 半启动允许对自有句柄 `Kill()`。清理错误通过非零退出码返回，不允许 `try` 内提前 `exit 0` 掩盖。递归删除前校验完整路径并逐段拒绝 reparse point。
+真实 PG 清理采用 fail-closed：保留 `Start-Process -PassThru` 的自有进程句柄；CIM/命令行/可执行文件/启动时间/`postmaster.pid` 任一不可用或不匹配即 `unverified`，**拒绝任何强制终止**并保留现场；`owned_running` 只用 `pg_ctl stop`/`status`/`immediate stop`，失败即清理错误；仅 `no_pidfile` 半启动允许对自有句柄 `Kill()`。目录清理先核验归属、祖先链和整树 reparse point，再逐项非递归删除。清理失败返回非零并保留现场。
 
-当前 Worker 沙箱 CIM 与 `pg_ctl stop` 均不可用，真实 PG 启停标记 `BLOCKED-ENV`；`-SecuritySelfTest` 以 mock CIM/`pg_ctl` 和受控 dummy 进程覆盖正常停、半启动、身份不一致、CIM 不可用、清理失败非零与 reparse 拒绝。Windows `Ctrl+C` 退出码不作为验收口径。
+`-SecuritySelfTest` 使用 mock CIM/`pg_ctl`、受控进程和实际 Junction 验证失败策略与文件保留。真实 PG 启停由隔离功能冒烟验证。Windows `Ctrl+C` 退出码不作为验收口径。
 
 ### 8.3 稳定运行目录
 
@@ -264,9 +264,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/dist-smoke.ps1 -Vers
 
 ### 8.6 本轮未验证边界
 
-- 独立 Reviewer（Gemini 4 Neon）Round 1 已在授权环境补齐原生 PG17 集成、Node 52 项测试、Go 全量单测、竞态、构建及 Harness 门禁；Round 2 仅保留 F3；本地 `golangci-lint` 为 `SKIP-TOOL`，远端 CI 尚未执行。
-- 当前 Worker 沙箱内全量 `verify.ps1` 因 Worktree Harness 外置锁被拒绝而未执行；Node 52 测试因 `spawn EPERM` 未执行；`go test ./...` 未全量执行。这些是沙箱边界，不得算作本地 PASS。
-- F3 fail-closed 改造后，真实 PG 正常启动/停止需要可用的 CIM 与 `pg_ctl`；当前沙箱两者均不可用，真实 PG 集成标记 `BLOCKED-ENV`，必须由 Reviewer 在具备权限的环境重跑。mock 自测不替代真实集成 PASS。
+- Round 4 独立审查和本地集成均实跑真实隔离 PG17 启停，见 [SR-01 合并后验收](../plans/stage-2.5-stable-release.md#八round-4-审查与合并后验收)。`golangci-lint` 为 `SKIP-TOOL`。
 - Docker PG17 后端未验证；正式 LIVE 切换、真实人格/记忆、生产库备份与恢复未执行。
 - 真实历史 v2.0.2 二进制兼容性未验证；本轮仅验证 `v2.0.2-synthetic` 合成版本回滚。
 - 远端 CI 需在任务分支推送后验证；未经授权不推送。

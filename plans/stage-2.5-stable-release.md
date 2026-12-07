@@ -52,7 +52,7 @@
 
 | Task ID | Branch / Worktree | Owner Files | Dependencies | Risk | Review Focus | Execution Config | Status | Reviewer | Reviewed Commit | Integration Commit | Evidence |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| `SR-01` | `stage2.5/stable-release` / Paseo Worktree `hideous-leopard` | 见 Task Contract | `5c7d2f0` | R2 | 包白名单、启动器、版本清单、隔离/回滚、门禁如实性 | DSH Worker · R2 · workspace-write | `in_review`（Round 3 F3 单点收口，待增量复审） | Gemini 4 Neon（Round 2） | `282426ee8e3931fef7bfad512f480a6346e11e57`（仅 F3 `REQUEST_CHANGES`；F1/F2/F4/F5/license/Git-ZIP CLOSED） | 待回填 | 17 文件（15 payload）/版本/哈希 PASS；F1/F2/F4 16/16（Round 2）；F3 self-test 8 PASS/1 BLOCKED-ENV；真实 PG 启停 BLOCKED-ENV；见 §四/§七 |
+| `SR-01` | `stage2.5/stable-release` / `hideous-leopard`；Round 4 安全修复 / `pumped-warthog` 内独立仓库 | 见 Task Contract | `5c7d2f0dc4ed327839def7a02fb9329805110ddc` | R2 | 包白名单、启动器、版本清单、F3 清理边界、隔离/回滚、门禁如实性 | DSH Worker 主实现；Codex GPT-6.2 Sol / Medium 接管 F3 定点修复 | `integrated`（本地回归通过，远端交付待授权） | Independent Reviewer（Antigravity / Gemini 4 Neon / High，Round 4） | `8c7921b6bd33aac02c0f6c0dc0bc875c4a0dafd4`（`APPROVE`；F1–F5、许可和 Git/ZIP 均 CLOSED） | `75125dcd0e15d927f21524a32f7b5d41bca2c9f9`（`stage2.5/integration`，合并后门禁与清理均退出 0） | 安全自测 11 PASS / 0 FAIL / 1 BLOCKED-ENV；隔离 PG17 打包冒烟 16/16；Node 52/52；隐私 0 命中；详见 §八 |
 
 ---
 
@@ -68,7 +68,7 @@
 
 ---
 
-## 四、本地验收证据（Round 3 F3 收口，待增量复审）
+## 四、历史 Worker 验收证据（截至 Round 3）
 
 - **打包**：`scripts/build-dist.ps1 -Version v2.0.3-rc.1` 成功；包内 **17 个文件（15 个 payload + MANIFEST/SHA256SUMS）**；`fishd version` 与 `fishctl version` 均为 `v2.0.3-rc.1`；`RUNTIME.json`、`MANIFEST.json`、`SHA256SUMS` 全部通过；包内 `tools/bili-whale/LICENSE`。
 - **Round 2 功能回归（F1/F2/F4，保留证据）**：`scripts/dist-smoke.ps1 -Version v2.0.3-rc.1` 在 `282426e` 上 **16/16 PASS**：
@@ -135,3 +135,14 @@
 | **安全回归** | `-SecuritySelfTest` 使用 mock CIM、mock `pg_ctl` 与受控 dummy 进程，覆盖正常停、半启动、身份不一致、CIM 不可用、清理失败非零、reparse 拒绝；真实 PG 启停标记 `BLOCKED-ENV`。 |
 
 **证据边界**：mock 自测证明安全状态机与失败策略，不替代真实 PG 集成；Round 2 的 16/16 功能冒烟使用旧清理路径，F3 清理部分已被本轮安全实现取代。真实 PG 正常启动/停止必须在 Reviewer 环境重跑。
+
+---
+
+## 八、Round 4 审查与合并后验收
+
+- **独立审查**：原 Gemini 4 Neon Reviewer 在 Round 4 对 `8c7921b6bd33aac02c0f6c0dc0bc875c4a0dafd4` 签发 `APPROVE`。F3 覆盖全部清理入口、祖先和树内 reparse point 检查、逐项非递归删除、真实 Junction 夹具及失败退出。Reviewer 在该提交独立实跑原生 PG17 功能冒烟 16/16、全量 Harness 与临时资源清理。
+- **集成**：GitHub `master` 核对为原始基线 `5c7d2f0dc4ed327839def7a02fb9329805110ddc`。Bundle 原样导入任务分支，保留九个提交。按完整 Reviewed SHA 执行 `--no-ff`，集成提交 `75125dcd0e15d927f21524a32f7b5d41bca2c9f9` 的文件树与已审提交相同，无冲突。
+- **合并后实跑**：上述集成提交的 `verify.ps1 -WithPG -PgBackend local` 退出 0。格式、`go vet`、架构边界、迁移 `0001..0010`、Go 全仓单测、核心/运行时/trace 竞态和构建通过。Node 52 PASS / 0 FAIL / 0 SKIP。原生 PG17 四个隔离库覆盖 `adapters/postgres` 9/0/0、`internal/app` 102/0/0（连续性 E2E 通过）、`adapters/bilibili` 5/0/0。隐私/索引检查覆盖 663 份文本，0 敏感命中、0 新增被忽略跟踪路径。 `golangci-lint` 为 `SKIP-TOOL`。
+- **合并后发布链路实跑**：`dist-smoke.ps1 -SecuritySelfTest` 退出 0（11 PASS / 0 FAIL / 1 BLOCKED-ENV，自测内的真实 PG 项另由功能冒烟覆盖）；`dist-smoke.ps1 -Version v2.0.3-rc.1` 在隔离原生 PG17 上 16/16、退出 0；`worktree-cleanup.ps1` 对集成工作区退出 0。合成回滚与真实历史版本的兼容边界见 §六。
+- **候选包**：审查候选 `RaiseMyFish-v2.0.3-rc.1-windows-amd64.zip` 为 20,865,819 字节，SHA256 `dea06d8e4de4e2e17b840746d322b3383d8f5ad53d94a9eaf6e754662936ea1f`。17 个条目、16 条校验和通过，清单绑定已审提交，两条二进制版本均为 `v2.0.3-rc.1`。当前已发布版本仍为 `v2.0.2`，拟发布 `v2.0.3`。
+- **台账文档增量**：集成提交之后的回填只记录审查、验收和交付状态，按 R0 核对证据、链接与隐私；R2 独立审查仍绑定原实现 SHA。远端 PR CI、Docker 后端、真实历史二进制兼容与生产切换均待验证或授权。

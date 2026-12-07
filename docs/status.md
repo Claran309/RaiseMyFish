@@ -2,14 +2,14 @@
 
 > **状态**：`Active Ledger` · 最后更新：2026-12-07  
 > **当前发布版本**：`v2.0.2`（`master@6ed9237`）  
-> **当前工程阶段**：Stage 2.5 · Stable Release Round 3 F3 安全收口完成，待单点增量复审（候选 `v2.0.3-rc.1`；基线 `5c7d2f0d`）
+> **当前工程阶段**：Stage 2.5 · Stable Release 已完成本地集成与回归，候选 `v2.0.3-rc.1`，远端交付待授权。
 
 ---
 
 ## 一、当前阶段与停止边界
 
 - **当前状态**：Stage 1 + Stage 2 主体任务（`R1-1`～`R1-4`、`R2-1`～`R2-3`）与最终收口增量 `R2-4`（`00d55578` 获 Codex 独立审查 `APPROVE`，合入 SHA `c6d37971c118e5052aef739b9aa89ea6114ca5c0`）均已集成至 `rehab/harness-v1`，PR #7 已合入 `master@5c7d2f0d`，远端四项 CI 全绿。
-- **Stage 2.5（SR-01）**：Round 1 Reviewer（`1933ade…`）要求修复 F1–F5；Round 2 已关闭 F1/F2/F4/F5、第三方 LICENSE 与 Git/ZIP 失败策略。Round 2 Reviewer（`282426ee8e3931fef7bfad512f480a6346e11e57`）仅保留 F3 阻塞；Round 3 已将临时 PG 清理改为 fail-closed：固定自有进程句柄、CIM/命令行/身份不可用即拒绝强制终止、清理错误非零、删除前逐段 reparse 校验。候选 `v2.0.3-rc.1`，待单点增量复审。**未推送、未合并 `master`、未创建正式 Release、未切换 LIVE、未读取真实人格/记忆/生产库**。
+- **Stage 2.5（SR-01）**：Gemini 4 Neon Round 4 签发 `APPROVE`，F1–F5、许可与 Git/ZIP 均已关闭。已集成至 `stage2.5/integration`；正式发布及生产切换待单独授权。审查与实跑记录见 [SR-01 Task Ledger](../plans/stage-2.5-stable-release.md#二task-ledger)。
 - **后续演进顺序与严格边界**：
   1. Stage 2.5 候选包经独立审查后，由主人决定正式 LIVE 路径、数据复制与切换窗口；正式切换前另做受控生产副本备份/恢复演练。
   2. DSH 接入 Paseo 的独立实验仍按原约定另行开展；未通过前不修改 Sol / Neon 白名单。
@@ -57,20 +57,10 @@
   - 现役跟踪文件中的非必要历史真实房间号（`docs/evidence/v2-live/companion-live-shadow-run-2026-11-28.md`、测试样例与前端 placeholder）已完成最小范围脱敏并保留原证据与测试语义；
   - 历史 Git 提交对象中仍留存曾被跟踪的 `shots/弹幕归档-2026-11-05.md` 与 `plans/failure-cases.md`（现役索引已清零），按安全红线不擅自重写 Git 历史。
 
-### 2.4 Stage 2.5 稳定版交付（`SR-01`，Round 3 F3 待单点复审）
+### 2.4 Stage 2.5 稳定版交付（`SR-01`）
 
-> 任务分支 `stage2.5/stable-release`、本地提交 SHA 与完整 Diff 见本轮交付说明；候选包仅用于隔离验收，未发布。Round 2 Reviewer：Gemini 4 Neon，Reviewed Commit `282426ee8e3931fef7bfad512f480a6346e11e57`，仅 F3 `REQUEST_CHANGES`；F1/F2/F4/F5、license、Git/ZIP 已 CLOSED。
-
-| 能力 / 维度 | 口径 | 实测环境与结果 |
-|---|---|---|
-| Windows 可复现打包 | **本地 PASS** | `scripts/build-dist.ps1 -Version v2.0.3-rc.1`：17 个文件（15 payload + MANIFEST/SHA）；`fishd version`/`fishctl version` = `v2.0.3-rc.1`；`RUNTIME.json`、`MANIFEST.json`、`SHA256SUMS` 全通过；含 `tools/bili-whale/LICENSE`；无真实 config/人格/凭据/日志/运行数据 |
-| 隔离新安装 | **BLOCKED-ENV（Round 3 安全清理）** | Round 2 功能冒烟曾 PASS；fail-closed 改造后，真实 PG 启停因当前沙箱 CIM/`pg_ctl` 不可用未重跑，需 Reviewer 环境补齐 |
-| 升级 / 回滚 | **本地 PASS（合成版本，Round 2）** | `v2.0.3-rc.1` ↔ `v2.0.2-synthetic`；`RUNTIME.json`/直播脚本哈希一致才允许切换；迁移账本仍为 10，合成标记行/文件保持。**不代表真实历史 v2.0.2 二进制兼容；Round 3 安全清理未重跑** |
-| F1/F2/F4 回归 | **本地 PASS（Round 2，16/16 功能冒烟）** | fishctl 版本断言；直播脚本哈希篡改/版本切换错配被拒绝；TOML 单引号 + 空监听主机实际健康 + 双引号转义自检 |
-| F3 安全收口 | **自测 8 PASS / 1 BLOCKED-ENV** | fail-closed 身份校验；固定自有句柄；半启动仅用自有句柄；身份/CIM 不可用拒绝强制终止；清理失败非零；reparse 拒绝。真实 PG 启停 `BLOCKED-ENV` |
-| Reviewer 独立验证（Round 1/2） | **独立 Reviewer 已覆盖** | Round 1 补齐原生 PG17 集成、Node 52、Go 全量单测、竞态、构建及 Harness；Round 2 仅保留 F3；本地 `golangci-lint` 为 `SKIP-TOOL`；远端 CI 未执行 |
-| 当前 Worker 沙箱门禁 | **BLOCKED-ENV** | `verify.ps1` 因外置锁在主仓 `.git` 被 `workspace-write` 拒绝；CIM/`pg_ctl stop` 被拒绝，真实 PG 安全启停无法在本沙箱完成；Node 52 因 `spawn EPERM` 未执行；`go test ./...` 未全量执行；Docker 未验证。以上不冒充 PASS |
-| 正式切换边界 | **未执行** | 未读取/复制真实 personas、知识库、游标或生产库；未停止或切换 LIVE；未推送/合并 `master`、未创建 Release |
+- 独立审查 `APPROVE` 绑定 `8c7921b6bd33aac02c0f6c0dc0bc875c4a0dafd4`。本地集成提交 `75125dcd0e15d927f21524a32f7b5d41bca2c9f9` 的原生 PG17 全量 Harness、隔离打包冒烟（16/16）与临时资源清理均退出 0。
+- 候选包为 `v2.0.3-rc.1`，当前发布版本仍为 `v2.0.2`。真实历史二进制兼容、生产副本演练、LIVE 切换及本里程碑远端 CI 均待验证。详细口径见 [SR-01 合并后验收](../plans/stage-2.5-stable-release.md#八round-4-审查与合并后验收)。
 
 ---
 
