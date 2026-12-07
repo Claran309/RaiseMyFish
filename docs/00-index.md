@@ -45,6 +45,7 @@
 | [plans/README.md](../plans/README.md) | 全局计划总控入口、阶段边界与远期愿景线索 | `Active Ledger` |
 | [plans/companion-experience-refactor.md](../plans/companion-experience-refactor.md) | V2 现役陪伴体验交付、验收记录与剩余待办 | `Active Ledger` |
 | [plans/engineering-foundation-backlog.md](../plans/engineering-foundation-backlog.md) | 开放工程缺陷台账（`EF-01`–`EF-18` 与 `R2-F1`–`R2-F4`） | `Active Backlog` |
+| [plans/stage-2.5-stable-release.md](../plans/stage-2.5-stable-release.md) | Stage 2.5 稳定版交付 Task Contract / Ledger（`SR-01`，候选 `v2.0.3-rc.1`） | `Active Ledger` |
 
 ---
 

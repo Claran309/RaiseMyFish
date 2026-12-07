@@ -174,3 +174,81 @@ dead/unknown 不能静默删除；先核对平台回执与账本，再决定人�
 3. 关闭通道与 Web；
 4. 写 presence shutdown 区间；
 5. 释放数据库连接。
+
+---
+
+## 8. 稳定版打包、隔离验收与回滚（Stage 2.5 / SR-01）
+
+> 本节只使用隔离原生 PG17 与合成数据。正式 LIVE 路径、真实人格/记忆/游标和生产库切换必须另行获得主人授权，不在本流程内自动执行。
+
+### 8.1 打包
+
+```powershell
+# 推荐：Windows 原生脚本
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-dist.ps1 -Version v2.0.3-rc.1
+
+# 或 Makefile（Windows）
+make dist VERSION=v2.0.3-rc.1
+```
+
+输出：
+
+- `dist/RaiseMyFish-v2.0.3-rc.1-windows-amd64/`
+- `dist/RaiseMyFish-v2.0.3-rc.1-windows-amd64.zip`
+- 包内 `MANIFEST.json`（版本、Git Commit、工具链、文件哈希）与 `SHA256SUMS`
+
+包内只允许运行白名单：`fishd.exe`、`fishctl.exe`、示例配置、`.env.example`、启动器、运行所需 `tools/bili-whale/*.mjs`、README/LICENSE、`personas/README.md` 以及清单文件。**禁止**打入 `config/fishd.toml`、`.env`、真实人格/记忆、Cookie/Token、日志、`data/`、`state/`、`tmp/`。
+
+### 8.2 隔离验收
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/dist-smoke.ps1 -Version v2.0.3-rc.1
+```
+
+前置：原生 PostgreSQL 17 二进制、Python 3（仅测试脚本）、Node 24（运行时依赖；本冒烟不启动真实平台通道）。脚本会：
+
+1. 从当前工作树构建候选包并校验白名单、版本、`SHA256SUMS`；
+2. 启动本机隔离 PG17 临时集群（库名含 `_test`，不连接生产库）；
+3. 用最小合成人格完成新安装、`migrate` 幂等、`/healthz`、`/readyz`、`/login` 与优雅停机；
+4. 在版本化目录中切换 `v2.0.3-rc.1` → `v2.0.2-synthetic` → `v2.0.3-rc.1`，校验迁移账本与合成标记数据不丢失；
+5. 结束后停止并清理临时集群；失败时保留目录供排查。
+
+沙箱内 `pg_ctl stop` 可能被拒绝；脚本只会在核对 `postmaster.pid` 与进程路径后，对本测试集群回退到 `Stop-Process`。生产 PostgreSQL 必须使用正常服务控制方式，绝不能套用该回退。
+
+### 8.3 稳定运行目录
+
+```text
+<稳定根>/
+  app/<version>/fishd.exe
+  app/<version>/fishctl.exe
+  config/fishd.toml
+  current.txt
+  personas/
+  data/  logs/  state/  tmp/
+  start.bat  start.ps1
+```
+
+- `current.txt` 只保存版本目录名；`start.ps1 -SetVersion <version>` 切换。
+- 启动器先加载 `.env`，再校验配置、人格五件套与必需环境变量，最后以 `run -config` 启动。
+- 程序目录与共享数据目录分离；升级/回滚不复制或迁移数据库。
+
+### 8.4 升级与回滚
+
+1. 将新版本解压到 `app/<new-version>/`，保留旧版本目录。
+2. 正式切换前先停止旧实例，确保单写单发。
+3. `start.ps1 -SetVersion <new-version>`，再 `start.ps1 -CheckOnly`，最后启动。
+4. 回滚：停止新实例，`start.ps1 -SetVersion <old-version>`，启动旧版本；同库同数据，不执行 down migration。
+5. 当前迁移基线为 `0001..0010`；Stage 2.5 不新增迁移。
+
+### 8.5 数据保护与正式切换前置
+
+- 真实人格/知识/游标采用**复制而非移动**进入稳定根，原目录保留作为回滚；必须主人授权。
+- 正式切换前在生产库的受控副本上做 `pg_dump`/恢复演练与完整性校验；不得在开发/测试中直连生产库。
+- 切换窗口必须确认旧实例停止、只有新实例拥有平台外发与生产库写权限。
+- 本仓库本轮只验证合成数据；真实迁移、正式切换与回滚演练由主人在授权环境执行。
+
+### 8.6 本轮未验证边界
+
+- 全量 `scripts/harness/verify.ps1` 因 Worktree Harness 外置锁被当前沙箱拒绝而未执行；Node 52 测试因 `spawn EPERM` 未执行；两者需在具备相应权限的环境补跑。
+- Docker PG17 后端未验证；正式 LIVE 切换、真实人格/记忆、生产库备份与恢复未执行。
+- 远端 CI 需在任务分支推送后验证；未经授权不推送。

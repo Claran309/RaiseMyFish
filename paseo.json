@@ -9,7 +9,7 @@
       "command": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/harness/verify.ps1"
     },
     "verify-pg": {
-      "command": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/harness/verify.ps1 -WithPG"
+      "command": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/harness/verify.ps1 -WithPG -PgBackend local"
     },
     "cleanup": {
       "command": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/harness/worktree-cleanup.ps1"

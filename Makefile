@@ -6,14 +6,23 @@ GOFLAGS := -trimpath
 LDFLAGS := -X main.version=$(VERSION)
 COMPOSE := docker compose -f deployment/docker-compose.yml
 
-.PHONY: help build run test test-race vet fmt lint migrate-up dev-status clean docker-up docker-down docker-logs docker-migrate
+ifeq ($(OS),Windows_NT)
+EXE := .exe
+else
+EXE :=
+endif
+
+.PHONY: help build dist run test test-race vet fmt lint migrate-up dev-status clean docker-up docker-down docker-logs docker-migrate
 
 help: ## 显示所有命令
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
 
 build: ## 构建 fishd 与 fishctl
-	go build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o bin/$(BINARY) ./cmd/fishd
-	go build $(GOFLAGS) -o bin/$(CTL) ./cmd/fishctl
+	go build $(GOFLAGS) -ldflags "$(LDFLAGS)" -o bin/$(BINARY)$(EXE) ./cmd/fishd
+	go build $(GOFLAGS) -o bin/$(CTL)$(EXE) ./cmd/fishctl
+
+dist: ## 打包 Windows 稳定版（VERSION=v2.0.3-rc.1）
+	powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-dist.ps1 -Version $(VERSION)
 
 run: ## 本地运行
 	go run ./cmd/fishd -config config/fishd.toml run

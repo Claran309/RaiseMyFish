@@ -4,7 +4,17 @@
 
 ## [Unreleased]
 
+### Added
+- Stage 2.5 稳定版发布链路：Windows 原生 `scripts/build-dist.ps1`（版本化包 + `MANIFEST.json` + `SHA256SUMS`）、`scripts/dist-start.ps1`（`.env` 显式加载、版本指针、配置/人格/环境校验、健康等待）与 `scripts/dist-smoke.ps1` + runner（隔离原生 PG17 新安装、升级、回滚冒烟）。
+- `plans/stage-2.5-stable-release.md`：`SR-01` Task Contract 与 Task Ledger；候选版本 `v2.0.3-rc.1`。
+
+### Fixed
+- 修复稳定包启动器使用不存在的 `--env-file`、未加载 `.env`、未指定 `run` 子命令的问题。
+- 修复 `Makefile` 在 Windows 生成无扩展名 `bin/fishd` / `bin/fishctl` 的问题，并新增 `dist` 目标。
+- `paseo.json` 的 `verify-pg` 显式使用 `-PgBackend local`。
+
 ### Changed
+- 稳定包只包含运行白名单资产；不再打包真实 `config/fishd.toml`、`.env`、人格/记忆、日志或运行数据；旧 `scripts/build-dist.sh` 由 Windows 原生 `scripts/build-dist.ps1` 取代。
 - 启动 Repository Rehabilitation：确立混合 Git 工作流（Local-first / PR-optional / Milestone-based Delivery）、重写 V2+ `AGENTS.md`、落地 `.agents/skills/` 项目级工程 Skills、重构五层文档权威索引与 `docs/status.md`，清理历史 V1 过程产物与废弃包。
 
 ## [2.0.2] - 2026-12-03
