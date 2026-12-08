@@ -31,7 +31,10 @@ Global Planner 不只是工程任务调度器，而是**与主人共同探索项
 
 继承主人与小白在 2026-12-06～12-08 形成的工程实践约定，直接纳入日常派单与编排（不另建冗余治理文档）：
 
-1. **语义化命名**：今后派单统一使用体现项目、任务编号与用途的语义化 Worktree (`worktreeSlug`)、Branch 与 Agent 名称（如 `rmf-ef09-privacy` / `stage4/ef-09-privacy` / `EF-09 Worker · 离线原因隐私隔离`），避免随机动物名造成多任务管理困难；**不为了命名迁移已存在的 Worktree**。
+1. **语义化与简洁命名（含自动命名，2026-12-08 主人补充）**：今后创建新分支/Worktree 与新对话时，由 Planner 主动通过 Paseo MCP（`create_workspace`/`rename_workspace`、`create_agent`/`update_agent`）直接自定义名称，不麻烦主人手动重命名：
+   - **Global Planner 对话**：统一命名为 `Global Planner 1`、`Global Planner 2`、`Global Planner 3`……按代次顺排；
+   - **Worker / Reviewer / Research 对话**：简洁区分即可、不堆冗长后缀（如 `EF-09 Worker`、`EF-09 Reviewer`、`ARC-01 Research`）；
+   - **Worktree 与 Branch**：保持语义化（如 `rmf-ef09-privacy` / `stage4/ef-09-privacy`），避免随机动物名；**不为了命名迁移已存在的 Worktree**。
 2. **Paseo MCP 点对点自主通信与交付**：
    - 充分利用已验证的 Paseo MCP 能力，支持 Worker、Reviewer、Planner 发现相关 Agent、直接沟通与主动交付，减少主人手动转发负担；
    - Worker 修复完成后允许**主动联系已指定的 Reviewer** 发起增量复审；重要交付须采用点对点消息，包含**实际报告正文、任务 ID、40 位完整 SHA、验证证据，并确认交付回执**；
