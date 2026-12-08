@@ -25,7 +25,7 @@
 
 1. **Repository Rehabilitation（已完成）**：Stage 1 + Stage 2 主体及 `R2-4`/`R2-5` 收口增量经独立审查与本地全量原生 PG17 验收后，已通过 PR #7 合入 `master@5c7d2f0d`，远端四项 CI 全绿（`EF-04`/`EF-05` 关闭）。
 2. **Stage 2.5 · Stable Release（已合入 `master@b89c4cf` / Tag `v2.0.3`）**：[SR-01](stage-2.5-stable-release.md) 经 Round 4 独立审查与本地合并后回归，已通过 PR #8 合入 `master` 并打标 `v2.0.3`；主人已确认独立部署的 `v2.0.3 LIVE` 正在工作（PR #8 远端 CI Run ID 待补录）。
-3. **DSH 能力验证进展（白名单维持不变）**：Paseo `dsh` Provider 已在线、DSH Worker 已主实现 `SR-01`、DSH MCP 核心通信验证已完成（外部验证）；但在权限模式对等性与全量本地 Harness/PG17 沙箱兼容验证完成前，**常规模型白名单保持 Sol / Neon 不变**。
+3. **四档模型调度正式准入与能力边界（2026-12-08 主人批准）**：已同步更新 `AGENTS.md` §4.1 及 `rmf-planner`/`rmf-reviewer` Skills，正式批准 `DeepSeek V4.1 Flash`（经济档）与 `Gemini Hydrogen`（中间档，共享 Gemini 池）与主力 `Sol`/`Neon` 组成四档常规体系（非逐级试错、风险与推理分离、R2 按难度选 Medium/High、R3 暂保留 High、保留 DSH 未验证边界与 Astra/Carbon/最高推理档逐次授权红线）。
 4. **Stage 3 · `R3-1` Global Planner 初始化与协作规划收敛（独立 `R2` 审查收口中）**：已落盘 `AGENTS.md` 技术栈演进原则修订、产品知识层、[global-planner-handoff.md](global-planner-handoff.md)、[roadmap.md](roadmap.md)（V3.1）与 [bug-tracker.md](bug-tracker.md)；**Stage 4 Phase 1 待 `R3-1` 完成审查与集成后由主人另行授权启动**：
    - **Phase 1（留骨层最小地基 + 认知架构专项研究并行）**：优先修复 `EF-09`、`EF-02`、`EF-01+06`、`EF-08+16`；同步开展 `ARC-01` 专项研究（三时间尺度经历、长期记忆与七维睡眠巩固，不提前锁死存储结构与模型）。
    - **Phase 2（并行两翼）**：渐进替换新经历与长期记忆内核（`COG-MEM` + 认知观测 API/CLI）∥ 守住安全底线的 `QQ-Lite`，可选独立探索 Web 生活/工程双视角设计原型。

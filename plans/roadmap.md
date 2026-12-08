@@ -17,7 +17,7 @@
 | **PR #8 远端 CI Run ID** | 仓内尚未回填 PR #8 的远端 CI Run ID | `[待补录]` | `docs/status.md` |
 | **SQL 迁移基线** | `0001_baseline.sql` .. `0010_injection_history.sql`（10 份）；当前尚未为新认知层锁死具体存储结构或迁移编号 | `[已验证事实]` | `internal/adapters/postgres/schema/` |
 | **已关闭历史缺陷** | `EF-04`、`EF-05`（`R2-1` / PR #7 `5c7d2f0d`）、`EF-15`（`R1-2/R2-4`）已关闭核销 | `[已验证事实]` | `docs/status.md`、[engineering-foundation-backlog.md](engineering-foundation-backlog.md) |
-| **模型调度与 DSH / Hydrogen 边界** | 已继承目标 4 档模型定位与风险/推理分离原则（含 DSH MCP、`SR-01`、Hydrogen `H-001`、Growing 样本）；保留 DSH 自主建子 Agent、权限模式（`modes: []`）、复杂 Go/PG 及完整 Harness 沙箱未验证边界；**当前正式常规白名单仍仅限 GPT-6.2 Sol 与 Gemini 4 Neon** | `[已验证事实]` + `[既有输入]` | Paseo 探针、[global-planner-handoff.md](global-planner-handoff.md#四模型调度规范目标分层与现行授权边界) |
+| **模型调度与能力边界** | 2026-12-08 主人正式批准四档常规模型体系（DeepSeek V4.1 Flash / Gemini Hydrogen / Sol & Neon / Astra & Carbon 受控升级），非逐级试错，风险与推理分离；继承 `SR-01`/`Baseline v1`/`H-001`/`Growing` 样本，保留 DSH 自主建子 Agent、权限模式（`modes: []`）、复杂 Go/PG 及完整 Harness 沙箱未验证边界 | `[已验证事实]` + `[主人批准]` | `AGENTS.md` §4.1、[global-planner-handoff.md](global-planner-handoff.md#四模型调度规范已授权四档分层与能力边界) |
 
 ### 1.2 从 V3 初稿到 V3.1 的核心战略校准（2026-12-08 协作共识）
 
@@ -130,8 +130,8 @@ flowchart TD
 - **第二阶段（可选并行探索，不绑后端、不阻塞 Phase 4）**：围绕「生活视角（观察面）」与「工程视角（控制面）」独立讨论信息架构、视觉语言与原型设计；
 - **第三阶段（领域模型稳定后）**：结合松绑后的技术栈政策选择合适前端技术栈，实现完整产品界面与控制能力（如已完成 `WEB-P2` 原型则作为可选设计输入吸收，未完成时在 Phase 4 内一并设计）。
 
-### 4.5 护航轨道：模型调度准入边界与不可达包
-- **模型调度与正式白名单纪律**：已继承目标 4 档模型定位（DeepSeek V4.1 Flash / Gemini Hydrogen / Sol & Neon / Astra & Carbon）与风险/推理分离原则（详见 [global-planner-handoff.md §四](global-planner-handoff.md#四模型调度规范目标分层与现行授权边界)）；**当前正式常规白名单仍仅为 GPT-6.2 Sol 与 Gemini 4 Neon**，候选模型常规启用须经明确治理修订及主人准入授权落地。
+### 4.5 护航轨道：模型调度能力边界与不可达包
+- **四档模型与能力边界**：已于 2026-12-08 获主人正式批准四档常规调度体系（DeepSeek V4.1 Flash / Gemini Hydrogen / Sol & Neon / Astra & Carbon 受控升级，详见 [global-planner-handoff.md §四](global-planner-handoff.md#四模型调度规范已授权四档分层与能力边界)），严格遵守 DSH 未验证能力边界、Hydrogen 共享 Gemini 池与 15%/10% 预留红线。
 - **不可达 Go 包（`trace` / `gift` / `skills`）**：列为 `OQ-05`，不阻塞核心主线，待合适节点顺手确认去留。
 
 ---
@@ -142,7 +142,7 @@ flowchart TD
 
 | Task ID | 阶段 / 轨道 | Owner / 范围摘要 | Dependencies | Risk | Status | Execution / Reviewer 原则 |
 |---|---|---|---|---|---|---|
-| `R3-1` | Stage 3 · 控制面 | `AGENTS.md`, `README.md`, `docs/governance/harness-playbook.md`, `docs/product/*`, `plans/{roadmap,global-planner-handoff,bug-tracker,README,engineering-foundation-backlog,stage-2.5-stable-release}.md`, `docs/{status,00-index}.md` | PR #8 (`b89c4cf6`) | R2 | `in_review`（本地提交后交独立 Codex R2 审查） | Antigravity / Gemini 4 Neon / High → Codex GPT-6.2 Sol / High 独立审查 |
+| `R3-1` | Stage 3 · 控制面 | `AGENTS.md`, `.agents/skills/rmf-{planner,reviewer}/SKILL.md`, `README.md`, `docs/governance/harness-playbook.md`, `docs/product/*`, `plans/{roadmap,global-planner-handoff,bug-tracker,README,engineering-foundation-backlog,stage-2.5-stable-release}.md`, `docs/{status,00-index}.md` | PR #8 (`b89c4cf6`) | R2 | `in_review`（封版提交后交原 Codex Reviewer 降档 Medium 定向增量复审） | Antigravity / Gemini 4 Neon / High → Codex GPT-6.2 Sol 独立审查（最终定向复审降档 Medium） |
 | `EF-09` | Phase 1 · 留骨层 | `self_provider.go`、`web/actions_enrich.go`（离线原因仅主人/控制面可见） | `R3-1` 集成 + Stage 4 授权 | R3 | `proposed` | Sol/Neon High + 独立 Reviewer (High) |
 | `EF-02` | Phase 1 · 留骨层 | `runtime/jobs/*`、`adapters/postgres/jobs.go`（过期租约接管与代次校验） | `R3-1` 集成 + Stage 4 授权 | R3 | `proposed` | Sol/Neon High + 独立 Reviewer (High) |
 | `EF-01+06` | Phase 1 · 留骨层 | `runtime/room/actor.go`、`adapters/postgres/self.go`（投影事务化与关系写隔离） | `R3-1` 集成 + Stage 4 授权 | R3 | `proposed` | Sol/Neon High + 独立 Reviewer (High) |
