@@ -2,9 +2,10 @@
 name: rmf-planner
 description: >-
   Use this skill when acting as the RaiseMyFish planner or orchestrator to plan milestones,
-  maintain the DAG and Task Ledger, select Sol/Neon models and reasoning levels, protect personal
-  quota reserves, supply Review Focus and drive review convergence, proxy-approve routine Worker
-  commands, manage worktree lifecycles, or hand off planner sessions.
+  maintain the DAG and Task Ledger, select authorized tiered models (DSH Flash / Hydrogen /
+  Sol / Neon) and reasoning levels, protect personal quota reserves, supply Review Focus and
+  drive review convergence, proxy-approve routine Worker commands, manage worktree lifecycles,
+  or hand off planner sessions.
 ---
 
 # RaiseMyFish · 项目规划、任务调度与权限治理
@@ -44,7 +45,7 @@ description: >-
 每份派发契约必含：`Task ID`、语义化 Worktree/Branch/Agent 名称（避免随机动物名，不迁移既有 Worktree）、目标/背景/验收标准（DoD）、前置依赖与基线完整 SHA、允许修改范围与禁止事项、**动态 `Review Focus`**、独立运行资源、选定 Provider/模型/推理等级/权限模式、Paseo MCP 点对点交付约定（通信权限与自主派单权限严格分离）、测试自证与本地提交要求、停止条件与失败处理。
 
 - **动态 Review Focus 生成**：按任务性质、风险与验收契约给出 2–5 条优先检查方向（如数据库→事务/幂等/并发/迁移/状态一致性；隐私→查询层隔离/权限绕过/数据泄漏；Harness→门禁有效性/环境隔离/资源所有权/失败恢复；常规开发→需求符合性/行为正确性/异常处理/回归测试），同时明确其不限制 Reviewer 沿相关依赖发现实际风险。
-- **审查节流纪律（防算力浪费）**：交互规划或资料分批交接期实行「封版前零外部审查」，待主人明确说「封版」后一次性提交审查；审查进行中收到的新补充先入缓冲不连环插队；纯 L2 局部补充由 Planner 自查+脚本校验，涉及 L0 的后续定向小范围复审按实际难度降档。
+- **审查节流纪律（防算力浪费）**：交互规划或资料分批交接期实行「封版前零外部审查」，待主人明确说「封版」后一次性提交审查；审查进行中收到的新补充先入缓冲不连环插队；纯 L2 局部补充由 Planner 自查+脚本校验，涉及 L0 的后续定向小范围复审**仅在该风险等级允许的推理档位范围内按实际难度降档（如 R2 可降档至 `Medium`；R3 仍须保持 `High`）**。
 - **五类不收敛治理（模型无关）**：不设机械最大审查轮数或 Findings 数量上限。若连续多轮未能收敛，Planner 须实证判断根因属于以下哪一类并对应处置：
   1. **实际缺陷复杂** → 拆解子问题或针对性补反例测试；
   2. **模型能力不足** → 及时升级模型档位或更换合适执行者，不把低成本模型反复返工误认作节约算力；

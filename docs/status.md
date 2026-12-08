@@ -13,7 +13,7 @@
 - **Stage 3（`R3-1` Global Planner 初始化与协作规划收敛）**：已本地提交控制面与 L0 修订（含 [AGENTS.md](../AGENTS.md) 技术栈演进原则、产品知识层 [vision-and-principles.md](product/vision-and-principles.md) / [decisions-and-open-questions.md](product/decisions-and-open-questions.md)、双模式 [Global Planner 宪章与交接手册](../plans/global-planner-handoff.md)、[Roadmap V3.1](../plans/roadmap.md) 与 [日常 Bug 清单](../plans/bug-tracker.md)），当前处于独立 `R2` 审查收口中。
 - **后续演进顺序与严格边界**：
   1. **R3-1 独立审查与集成收口**：绑定 40 位完整 Commit SHA 交由独立 Codex Reviewer 完成 `R2` 审查与收敛；获 `APPROVE` 并完成 `R3-1` 本地集成后，再由主人**另行正式授权启动 Stage 4 Phase 1**。
-  2. **四档模型正式准入与能力边界**：主人已于 2026-12-08 正式批准 `DeepSeek V4.1 Flash`（经济档）与 `Gemini Hydrogen`（中间档，共享 Gemini 额度池）纳入常规分层体系，并同步修订 `AGENTS.md` §4.1 及 `rmf-planner`/`rmf-reviewer` Skills（非逐级试错、R2 审查按难度选 Medium/High、R3 暂保留 High、调度倾向非静态规则、保留 DSH 未验证边界与 Astra/Carbon/最高推理档人工授权红线）。
+  2. **三档常规模型池准入与受控升级边界**：主人已于 2026-12-08 正式批准 `DeepSeek V4.1 Flash`（经济档）与 `Gemini Hydrogen`（中间档，共享 Gemini 额度池）入池，与主力 `Sol`/`Neon` 组成三档常规池，第四档 `Astra`/`Carbon` 与最高推理档仍须逐次明确授权（已同步修订 `AGENTS.md` §4.1 及 `rmf-planner`/`rmf-reviewer` Skills；非逐级试错、R2 按难度选 Medium/High、R3 暂保留 High、调度倾向非静态规则、保留 DSH 未验证边界）。
   3. **严格停止边界**：`R3-1` 聚焦控制面与产品意图持久化，**不提前锁死具体新记忆存储/检索/模型选型，不擅自推送远端或合并 `master`**。
 
 ---
@@ -89,5 +89,5 @@
 2. **个人算力预留机制**：Codex 与 Gemini 各自独立核算，默认预留 15% 周额度，10% 为最低红线，未经授权不主动消耗保留额度。
 3. **生产/开发环境隔离与里程碑发布**：Production 唯一权威库与 Dev/Test 合成库严格隔离，模拟记忆不回流生产；当前稳定版保留现有记忆，历史记忆治理留待新版认知架构；里程碑发布与迁移解耦。
 4. **本地数据库验证策略**：本地优先使用原生 PG17 + `pgvector` 独立临时集群，Docker 为可选后端并保留 CI 配置。
-5. **模型调度策略与四档正式准入**：2026-12-08 主人已正式批准 `DeepSeek V4.1 Flash`（经济档）与 `Gemini Hydrogen`（中间档，共享 Gemini 池）与主力 `Sol`/`Neon` 组成四档常规调度体系（非逐级试错、风险与推理分离、R2 按难度选 Medium/High、R3 暂保留 High、全链路成本核算、保留 DSH 未验证边界与 Astra/Carbon/最高推理档人工逐次授权；详见 [Global Planner 交接手册 §四](../plans/global-planner-handoff.md#四模型调度规范已授权四档分层与能力边界)）。
+5. **模型调度策略与三档常规池准入**：2026-12-08 主人已正式批准 `DeepSeek V4.1 Flash`（经济档）与 `Gemini Hydrogen`（中间档，共享 Gemini 池）与主力 `Sol`/`Neon` 组成三档常规模型池，第四档 `Astra`/`Carbon` 与最高推理档位仍须人工逐次明确授权（非逐级试错、风险与推理分离、R2 按难度选 Medium/High、R3 暂保留 High、全链路成本核算、保留 DSH 未验证边界；详见 [Global Planner 交接手册 §四](../plans/global-planner-handoff.md#四模型调度规范三档常规模型池--受控升级档与能力边界)）。
 6. **产品意图与 Stage 3 协作共识**：已沉淀精简产品知识层（[docs/product/vision-and-principles.md](product/vision-and-principles.md) 与 [decisions-and-open-questions.md](product/decisions-and-open-questions.md)），确立「留骨换脑」渐进替换、三时间尺度候选原则、`QQ-Lite` 适度并行（不降安全底线）、Web 三阶段双视角重构与日常 Bug 独立台账，整合至 [plans/roadmap.md](../plans/roadmap.md)；当前按顺序推进 **`R3-1` 独立审查 `APPROVE` → `R3-1` 本地集成 → 主人另行授权启动 Stage 4 Phase 1**。

@@ -17,7 +17,7 @@
 | **PR #8 远端 CI Run ID** | 仓内尚未回填 PR #8 的远端 CI Run ID | `[待补录]` | `docs/status.md` |
 | **SQL 迁移基线** | `0001_baseline.sql` .. `0010_injection_history.sql`（10 份）；当前尚未为新认知层锁死具体存储结构或迁移编号 | `[已验证事实]` | `internal/adapters/postgres/schema/` |
 | **已关闭历史缺陷** | `EF-04`、`EF-05`（`R2-1` / PR #7 `5c7d2f0d`）、`EF-15`（`R1-2/R2-4`）已关闭核销 | `[已验证事实]` | `docs/status.md`、[engineering-foundation-backlog.md](engineering-foundation-backlog.md) |
-| **模型调度与能力边界** | 2026-12-08 主人正式批准四档常规模型体系（DeepSeek V4.1 Flash / Gemini Hydrogen / Sol & Neon / Astra & Carbon 受控升级），非逐级试错，风险与推理分离；继承 `SR-01`/`Baseline v1`/`H-001`/`Growing` 样本，保留 DSH 自主建子 Agent、权限模式（`modes: []`）、复杂 Go/PG 及完整 Harness 沙箱未验证边界 | `[已验证事实]` + `[主人批准]` | `AGENTS.md` §4.1、[global-planner-handoff.md](global-planner-handoff.md#四模型调度规范已授权四档分层与能力边界) |
+| **模型调度与能力边界** | 2026-12-08 主人正式批准三档常规模型池（经济档 DeepSeek V4.1 Flash / 中间档 Gemini Hydrogen / 主力档 Sol & Neon），第四档 Astra & Carbon 及最高推理档位继续维持逐次授权；非逐级试错，风险与推理分离；继承 `SR-01`/`Baseline v1`/`H-001`/`Growing` 样本，保留 DSH 自主建子 Agent、权限模式（`modes: []`）、复杂 Go/PG 及完整 Harness 沙箱未验证边界 | `[已验证事实]` + `[主人批准]` | `AGENTS.md` §4.1、[global-planner-handoff.md](global-planner-handoff.md#四模型调度规范三档常规模型池--受控升级档与能力边界) |
 
 ### 1.2 从 V3 初稿到 V3.1 的核心战略校准（2026-12-08 协作共识）
 
@@ -131,7 +131,7 @@ flowchart TD
 - **第三阶段（领域模型稳定后）**：结合松绑后的技术栈政策选择合适前端技术栈，实现完整产品界面与控制能力（如已完成 `WEB-P2` 原型则作为可选设计输入吸收，未完成时在 Phase 4 内一并设计）。
 
 ### 4.5 护航轨道：模型调度能力边界与不可达包
-- **四档模型与能力边界**：已于 2026-12-08 获主人正式批准四档常规调度体系（DeepSeek V4.1 Flash / Gemini Hydrogen / Sol & Neon / Astra & Carbon 受控升级，详见 [global-planner-handoff.md §四](global-planner-handoff.md#四模型调度规范已授权四档分层与能力边界)），严格遵守 DSH 未验证能力边界、Hydrogen 共享 Gemini 池与 15%/10% 预留红线。
+- **模型分层与能力边界**：已于 2026-12-08 获主人正式批准三档常规模型池（DeepSeek V4.1 Flash / Gemini Hydrogen / Sol & Neon），第四档 Astra & Carbon 及最高推理档位仍须逐次明确授权（详见 [global-planner-handoff.md §四](global-planner-handoff.md#四模型调度规范三档常规模型池--受控升级档与能力边界)），严格遵守 DSH 未验证能力边界、Hydrogen 共享 Gemini 池与 15%/10% 预留红线。
 - **不可达 Go 包（`trace` / `gift` / `skills`）**：列为 `OQ-05`，不阻塞核心主线，待合适节点顺手确认去留。
 
 ---
