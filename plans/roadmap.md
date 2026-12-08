@@ -58,9 +58,9 @@
 
 ```mermaid
 flowchart TD
-    subgraph S3["Stage 3 · 控制面收口与 R2 独立审查（当前阶段）"]
-        R3_1["R3-1: AGENTS.md 技术栈修订 + 产品知识层 + 双模式 Global Planner + Roadmap V3.1"]
-        GATE0["R3-1 独立 R2 审查 APPROVE + 集成 → 主人另行授权启动 Stage 4 Phase 1"]
+    subgraph S3["Stage 3 · 控制面收口与基础换代验收（已完成本地集成）"]
+        R3_1["R3-1: AGENTS.md 技术栈修订 + 产品知识层 + 双模式 Global Planner + Roadmap V3.1<br/>(Codex R2/Medium APPROVE f3664785 → stage3/integration e903e435 + Gen-1→Gen-2 基础换代 PASS)"]
+        GATE0["待主人另行正式授权启动 Stage 4 Phase 1（当前由 Gen-2 待命）"]
         R3_1 --> GATE0
     end
 
@@ -142,7 +142,7 @@ flowchart TD
 
 | Task ID | 阶段 / 轨道 | Owner / 范围摘要 | Dependencies | Risk | Status | Execution / Reviewer 原则 |
 |---|---|---|---|---|---|---|
-| `R3-1` | Stage 3 · 控制面 | `AGENTS.md`, `.agents/skills/rmf-{planner,reviewer}/SKILL.md`, `README.md`, `docs/governance/harness-playbook.md`, `docs/product/*`, `plans/{roadmap,global-planner-handoff,bug-tracker,README,engineering-foundation-backlog,stage-2.5-stable-release}.md`, `docs/{status,00-index}.md` | PR #8 (`b89c4cf6`) | R2 | `in_review`（封版提交后交原 Codex Reviewer 降档 Medium 定向增量复审） | Antigravity / Gemini 4 Neon / High → Codex GPT-6.2 Sol 独立审查（最终定向复审降档 Medium） |
+| `R3-1` | Stage 3 · 控制面 | `AGENTS.md`, `.agents/skills/rmf-{planner,reviewer}/SKILL.md`, `README.md`, `docs/governance/harness-playbook.md`, `docs/product/*`, `plans/{roadmap,global-planner-handoff,bug-tracker,README,engineering-foundation-backlog,stage-2.5-stable-release}.md`, `docs/{status,00-index}.md` | PR #8 (`b89c4cf6`) | R2 | `integrated`（Reviewed SHA `f36647852b038ab9cff9f71582e4937297ea2931` Codex `R2/Medium` `APPROVE`；本地 `--no-ff` 集成至 `stage3/integration @ e903e435e65db20d6ed04bda933b7945f161c1d9`；Gen-1 → Gen-2 无在途 Worker 主动换代基础验收 PASS，复杂在途接管待开发期验证） | Antigravity / Gemini 4 Neon / High → Codex GPT-6.2 Sol 独立审查（最终定向复审 `R2/Medium` `APPROVE`）；当前有效控制者 Gen-2（`3115d430-5e9c-4db6-b4ad-b9cf87bf6d6b`） |
 | `EF-09` | Phase 1 · 留骨层 | `self_provider.go`、`web/actions_enrich.go`（离线原因仅主人/控制面可见） | `R3-1` 集成 + Stage 4 授权 | R3 | `proposed` | Sol/Neon High + 独立 Reviewer (High) |
 | `EF-02` | Phase 1 · 留骨层 | `runtime/jobs/*`、`adapters/postgres/jobs.go`（过期租约接管与代次校验） | `R3-1` 集成 + Stage 4 授权 | R3 | `proposed` | Sol/Neon High + 独立 Reviewer (High) |
 | `EF-01+06` | Phase 1 · 留骨层 | `runtime/room/actor.go`、`adapters/postgres/self.go`（投影事务化与关系写隔离） | `R3-1` 集成 + Stage 4 授权 | R3 | `proposed` | Sol/Neon High + 独立 Reviewer (High) |
@@ -163,5 +163,5 @@ flowchart TD
    - 3 条补充产品原则正式转正（见 [vision-and-principles.md §4.1](../docs/product/vision-and-principles.md#41-已确认产品原则)）；
    - `AGENTS.md` 技术栈演进原则与护栏修订获准按 `R2` 流程落盘并接受独立审查。
 2. **严格执行边界**：
-   - `R3-1` 须先完成本地提交与独立 `R2` 审查（聚焦控制面与治理文档的正确性、一致性、历史决策继承与授权边界），通过后再完成集成；
-   - **Stage 4 Phase 1 不提前启动，须在 `R3-1` 完成集成后由主人另行正式授权**；本轮严禁擅自 `git push` 或合并 `master`。
+   - `R3-1` 已获独立 Codex `R2/Medium` 审查 `APPROVE`（`f36647852b038ab9cff9f71582e4937297ea2931`）并完成本地 `--no-ff` 集成（`stage3/integration @ e903e435e65db20d6ed04bda933b7945f161c1d9`），且已完成 Gen-1 → Gen-2 无在途 Worker 主动换代基础验收 PASS（复杂在途接管闭环尚待实际开发期验证）；
+   - **Stage 4 Phase 1 不提前启动，须由主人另行正式授权**；当前由 Gen-2 Global Planner（`3115d430-5e9c-4db6-b4ad-b9cf87bf6d6b`）待命，严禁擅自 `git push` 或合并 `master`。

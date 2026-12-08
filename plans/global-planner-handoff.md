@@ -47,6 +47,9 @@ Global Planner 不只是工程任务调度器，而是**与主人共同探索项
    - **封版前零外部审查**：处于交互规划或资料分批交接期时，所有修改先攒在本地工作区并用确定性脚本自检，**仅当主人明确说出「封版」后**再一次性提交并触发审查；
    - **审查中不连环插队**：独立审查运行中收到的新补充先入缓冲，绝不中途插队连发下一轮；
    - **触发分层与增量降档**：纯 L2 局部补充由 Planner 自查+脚本校验；涉及 L0 的后续小范围定向增量复审**仅在该风险等级允许的推理档位范围内按实际难度降档（如 R2 可降档至 `Medium`；R3 仍须保持 `High`）**。
+6. **收口范围冻结、最小充分修复与对 Reviewer Findings 的独立判断（2026-12-08 主人补充，`PD-16`）**：
+   - **收口范围冻结与最小充分修复**：针对现有 Findings 采用最小充分修复，不顺带扩展治理机制或新增设计；原阻塞项关闭、无新增实质回归且满足既定验收条件即应直接 `APPROVE` 交付，不追求理论完美；
+   - **Global Planner 对 Reviewer Findings 的独立判断**：警惕 GPT Reviewer 防御性工程倾向与 Gemini Planner 偏顺从整改倾向形成正反馈循环；Planner 应独立评估实际风险、任务契约、修复必要性、验证成本与长期维护成本，允许有依据地接受、部分接受、质疑或延期处理；对有充分证据的实质缺陷保持严格修复，对过度防御、低收益验证与非必要机制扩张主动提出异议，寻求最小充分方案。
 
 ---
 
@@ -119,7 +122,7 @@ Global Planner 是长期逻辑角色，而非永久运行的单个会话。旧 P
 6. **正式移交控制权与退出（Phase 2 · Handover Commit）**：旧 Planner 核验就绪回报无误后，向新 Planner 发出明确的**控制权移交确认（Handover Commit）**，随后旧 Planner 永久停止调度并退出；**新 Planner 仅在收到 Handover Commit 后**正式成为唯一有效调度者，方可执行派单、审批与集成。
 7. **失败降级与防双写铁律**：交接期间始终保持**唯一有效调度者**。若在发出 Handover Commit **之前**交接失败或超时，旧 Planner 须先确认继任者尚未获得写控制权（必要时取消或终止该继任会话），方可安全恢复原控制权；若 Handover Commit **发出后**确认状态不明，则新旧双方均不得擅自执行调度写操作，一律进入**安全暂停状态**上报主人裁决。
 
-> **验证边界声明（严禁把规范当成已验证能力）**：自动创建继任 Planner、无在途 Worker 基础换代、以及复杂在途任务接管与控制权交接的完整闭环，**均须经实际演练验证**，不得仅凭本节文档规定宣称为已验证能力。
+> **验证边界声明（严禁把规范当成已验证能力）**：自动创建继任 Planner 与**无在途 Worker 的基础换代**已于 2026-12-08 通过 Gen-1 → Gen-2 实证验收（**PASS**）；**复杂在途 Worker/Reviewer 任务接管与控制权交接的完整闭环仍须在实际开发期经实际演练验证**，不得仅凭本节文档规定或基础换代结果外推为已验证能力。
 
 ---
 
@@ -168,24 +171,24 @@ Global Planner 是长期逻辑角色，而非永久运行的单个会话。旧 P
   3. DSH 自主创建子 Agent 的闭环能力；
   4. Docker PostgreSQL 测试后端；
   5. DSH 会话权限模式对等性（当前 `modes: []`，仅 `features.auto_accept`）、项目 Skills（`.agents/skills/rmf-*`）自动发现、完整 Harness 沙箱运行（外部 `.git` 锁、CIM/`pg_ctl`、`node --test`）及复杂 Go/PG 并发开发能力；
-  6. Global Planner 主动上下文换代闭环（`R3-1` 集成后先验证无在途 Worker 基础换代；复杂在途任务接管留待实际开发期验证）。
+  6. 复杂在途 Worker/Reviewer 任务的 Global Planner 主动上下文换代接管闭环（注：无在途 Worker 基础换代已于 2026-12-08 通过 Gen-1 → Gen-2 实证验收 PASS；复杂在途任务接管留待实际开发期验证）。
 
 ---
 
-## 五、当前交接检查点（Checkpoint · 2026-12-08 封版）
+## 五、当前交接检查点（Checkpoint · 2026-12-08 `R3-1` 已集成 & Gen-2 接管待命）
 
-- **当前工作模式**：`Autonomous Execution Mode`（主人已于 2026-12-08 明确批准封版，并批准全部候选模型入池、审查节流 3 条铁律与主动换代机制；**Stage 4 Phase 1 待 `R3-1` 完成审查与集成后由主人另行正式授权启动**）。
-- **仓库与运行基线**：
-  - 当前控制面 Worktree：Paseo Worktree `dazzling-rhino`（`wks_bfb0fa075acfa6f8`，分支 `dazzling-rhino`，原派单基线 `b89c4cf680281acc6d829591d0272c396b06b99c`）
-  - 主仓库工作区：`master...origin/master @ b89c4cf680281acc6d829591d0272c396b06b99c`（洁净）
+- **当前有效控制者与工作模式**：
+  - **唯一有效 Global Planner**：Gen-2 Global Planner（Agent ID `3115d430-5e9c-4db6-b4ad-b9cf87bf6d6b`，Antigravity / Gemini 4 Neon / Medium）；Gen-1（`9b6aa02f-3601-4844-808d-6322d5ccd975`）已完成 Phase 2 `Handover Commit` 并停止调度；
+  - **工作模式**：`Autonomous Execution Mode`（待命收口态；**Stage 4 Phase 1 须待主人另行正式授权启动**）。
+- **仓库、集成与换代验收实证**：
+  - 当前控制面与本地集成 Worktree：Paseo Worktree `rmf-stage3-integration`（`wks_acf5863d851b5c18`，分支 `stage3/integration`）；
+  - **`R3-1` 独立审查 `APPROVE` 绑定 SHA**：`f36647852b038ab9cff9f71582e4937297ea2931`（Codex `R2/Medium` 独立审查 `APPROVE`）；
+  - **`R3-1` 本地 `--no-ff` 集成 SHA**：`e903e435e65db20d6ed04bda933b7945f161c1d9`（集成至 `stage3/integration`，双父为 `b89c4cf680281acc6d829591d0272c396b06b99c` 与 `f36647852b038ab9cff9f71582e4937297ea2931`）；
+  - **无在途 Worker 主动换代基础验收**：**PASS**（2026-12-08，Gen-1 `9b6aa02f-3601-4844-808d-6322d5ccd975` → Gen-2 `3115d430-5e9c-4db6-b4ad-b9cf87bf6d6b`；七步冷启动步 1–6 只读对账 → 四项就绪回报核验 PASS → `Handover Commit` 正式移交；**复杂在途 Worker/Reviewer 接管闭环尚待实际开发期验证**）；
+  - 主仓库工作区：`master...origin/master @ b89c4cf680281acc6d829591d0272c396b06b99c`（洁净）；
   - 生产运行状态：主人 2026-12-08 确认 **`v2.0.3 LIVE` 正常运行中**，观察到 1 例回复截断并登记为 `BUG-001`（暂不启动修复）；PR #8 远端 CI Run ID 待补录。
-- **本轮 `R3-1` 封版变更文件清单（15 份）**：
-  - L0 宪法与 Skills（主人授权）：[AGENTS.md](../AGENTS.md)、[.agents/skills/rmf-planner/SKILL.md](../.agents/skills/rmf-planner/SKILL.md)、[.agents/skills/rmf-reviewer/SKILL.md](../.agents/skills/rmf-reviewer/SKILL.md)、[docs/governance/harness-playbook.md](../docs/governance/harness-playbook.md)
-  - 新增产品知识层与控制面：[docs/product/vision-and-principles.md](../docs/product/vision-and-principles.md)、[docs/product/decisions-and-open-questions.md](../docs/product/decisions-and-open-questions.md)、[plans/bug-tracker.md](bug-tracker.md)、[plans/roadmap.md](roadmap.md)、[plans/global-planner-handoff.md](global-planner-handoff.md)
-  - 同步索引与台账：[README.md](../README.md)、[docs/00-index.md](../docs/00-index.md)、[docs/status.md](../docs/status.md)、[plans/README.md](README.md)、[plans/engineering-foundation-backlog.md](engineering-foundation-backlog.md)、[plans/stage-2.5-stable-release.md](stage-2.5-stable-release.md)
-- **在途子 Agent / 审查回调 / 待处理审批**：当前无待处理权限审批；原 Codex Reviewer（`485d05e8-0dc4-4c87-8926-a4b1abcb9923`）待接收本封版 Commit 的 `Medium` 定向增量复审。
-- **额度状态**：本机无法直接读取精确实时百分比，继续按保守策略独立核算 Codex 与 Gemini，严守 15% 预留 / 10% 红线，本次最终复审降档至 `Sol Medium` 控制 Codex 消耗。
-- **封版收口严格顺序**：
-  1. 完成本封版 Commit 并向原 Codex Reviewer（调整为 `Medium`）发起唯一一次最终定向增量复审；
-  2. 获 `APPROVE` 后按完整 40 位 SHA 在本地集成分支 `stage3/integration` 执行 `--no-ff` 本地集成并自检（不推送、不擅动 `master`）；
-  3. 执行一次**无在途 Worker 的 Global Planner 主动换代基础验收**（拉起独立上下文继任者验证 7 步冷启动恢复与接管确认），完成后向主人呈报最终收口结果，等待主人另行授权启动 Stage 4 Phase 1。
+- **在途子 Agent / 审查回调 / 待处理审批**：当前 **0 个在途 Worker/Reviewer**、**0 条待处理权限审批**；历史控制面 Worktree `dazzling-rhino`（`wks_bfb0fa075acfa6f8`，`HEAD @ f3664785`）待 Gen-1 退出后按 `rmf-integrator` 四道门择机回收归档。
+- **额度状态**：本机无法直接读取精确实时百分比，继续按保守策略独立核算 Codex 与 Gemini，严守 15% 预留 / 10% 红线；本笔纯 L2 局部补充提交遵循审查节流纪律，仅 Planner 自查 + 确定性脚本校验，不启动外部审查。
+- **下一步首要动作**：
+  1. 保持 `stage3/integration` 洁净待命（严禁擅自 `git push`、动 `master` 或提前派单）；
+  2. 等待主人审阅 `R3-1` 结项与换代验收结果，并在获得主人明确授权后正式启动 **Stage 4 Phase 1**（留骨层最小地基 `EF-09`/`EF-02`/`EF-01+06`/`EF-08+16` + 认知架构专项研究 `ARC-01`）。
