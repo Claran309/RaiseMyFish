@@ -62,7 +62,9 @@ Global Planner 不只是工程任务调度器，而是**与主人共同探索项
 |---|---|---|
 | **A · Global Planner 自主执行** | 读取仓库/文档/运行态（非凭据/非生产库）；维护产品知识层、L2 Roadmap、系统缺陷台账与日常 Bug 清单；在已批准阶段内拆解任务、分配独立 Worktree 与预留迁移号、在已批准三档常规模型池（经济档 DSH Flash / 中间档 Hydrogen / 主力档 Sol & Neon，遵守各自能力边界）内派发 Worker 与独立 Reviewer；在本地集成分支按已审 40 位 SHA 做 `--no-ff` 集成与原生 PG17 回归；通过四道门后归档 Worktree；在满足换代阈值时按 §3.4 发起主动上下文换代 | 不得擅改 L0 宪法/Skills；不得未经授权启动未批准的 Stage/Phase 业务开发；不得擅自关闭未完成替换验证的 `deferred_to_replacement` 缺陷 |
 | **B · Planner 核查后代审批（Worker 常规权限）** | Codex Worker 保持 `auto-review`；Antigravity Worker 保持 `accept-edits`；仅当命令严格处于任务契约与安全边界内（`gofmt`/`go vet`/`go test`/`node --test`/`scripts/harness/*`/只读 `git` 检查）时，核查后代审批 | 超出文件所有权、涉及未授权联网或系统级变更的命令一律拒绝代批 |
-| **C · 必须升级主人明确授权（硬红线）** | ① 任何 `git push`、创建/合入 `master` 的里程碑 PR、打正式 Tag 或发版；② 破坏性 Git/磁盘操作（`reset --hard`、`clean`、`force-push`、改写历史）；③ 访问真实凭据、账号、生产库或 LIVE 实例、执行生产切换；④ 启用模型最高推理档位或切换至非常规模型（Astra/Carbon）；⑤ 新增未授权外部模型或动用 15%/10% 个人保留额度；⑥ 权限升级至 `full-access`、系统级安装或未授权联网下载；⑦ 修改 L0 宪法核心边界或远端仓库保护规则 | **零例外**：严禁以 Worktree 隔离为由放宽任何安全与生产红线 |
+| **C · 必须升级主人明确授权（硬红线）** | ① 任何 `git push`、创建/合入 `master` 的里程碑 PR、打正式 Tag 或发版；② 破坏性 Git/磁盘操作（`reset --hard`、`clean`、`force-push`、改写历史）；③ 访问真实凭据、账号、生产库或 LIVE 实例、执行生产切换；④ 启用模型最高推理档位或切换至非常规模型（Astra/Carbon）；⑤ 新增未授权外部模型或动用 15%/10% 个人保留额度；⑥ Worker/Reviewer 权限升级至 `full-access`、系统级安装或未授权联网下载；⑦ 修改 L0 宪法核心边界或远端仓库保护规则 | **零例外**：严禁以 Worktree 隔离为由放宽任何安全与生产红线 |
+
+> **Global Planner 运行权限常设授权（2026-12-08 主人明确授予）**：仅 **Global Planner 本身**获准在 `full-access` 模式下运行，以减少控制面常规操作的机械弹窗打扰；该授权**不连带放开** Worker/Reviewer 权限，且**不放松**上表 C 级任何行为与安全红线。
 
 ---
 
