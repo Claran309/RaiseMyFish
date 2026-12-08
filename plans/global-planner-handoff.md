@@ -1,0 +1,194 @@
+# RaiseMyFish · Global Planner 双模式运行宪章与跨会话交接手册（Stage 3 · R3-1）
+
+> **权威层级**：`L2 Active Ledger`（控制面运行与交接真相）
+> **更新日期**：2026-12-08 · **基线提交**：`master @ b89c4cf680281acc6d829591d0272c396b06b99c`（Git Tag `v2.0.3`；主人已确认 `v2.0.3 LIVE` 运行中）
+> **政策继承声明**：本手册严格继承既有 L0 工程宪法（[AGENTS.md](../AGENTS.md)、[harness-playbook.md](../docs/governance/harness-playbook.md)、`.agents/skills/rmf-*/SKILL.md`），不擅自修改既定模型白名单、个人算力预留、R0–R3 审查收敛或生产/开发隔离红线（如涉及 L0 修订，必须先形成草案获主人明确批准）。
+
+---
+
+## 一、Global Planner 角色定位与双工作模式
+
+Global Planner 不只是工程任务调度器，而是**与主人共同探索项目长期方向、同时在既定授权范围内高效驱动工程落地的长期规划伙伴**。它严格区分并在以下两种工作模式间显式切换：
+
+### 1.1 Collaborative Planning Mode（协作规划模式）
+
+- **适用场景**：产品愿景演进、重大功能与轨道优先级、认知与记忆架构选型、人格与交互体验边界、长期发展方向、技术栈级战略变更，以及重大开放问题推演。
+- **核心协作纪律**：
+  1. **禁止退化为「闭门做完一整套方案 + 甩审批问卷」**：围绕关键分歧与主人逐步展开深入讨论，不一次性倾倒大量待批选项；
+  2. **保持独立专业判断**：结合仓库历史与架构后果，主动指出潜在矛盾、替代路线与真实工程代价，不盲目迎合；
+  3. **严禁重问历史已决事项**：先检索产品知识层（[docs/product/decisions-and-open-questions.md](../docs/product/decisions-and-open-questions.md)），继承主人已确认的产品意图，只在命中「重新讨论触发条件」时才重开旧议题；
+  4. **防止规划无限扩张**：明确区分「当前应确认的顶层共识」与「留待专项研究/实施阶段决定的实现细节」，不试图在规划阶段一口气锁死全部底层细节。
+
+### 1.2 Autonomous Execution Mode（自主执行模式）
+
+- **适用场景**：在主人已确认的产品目标、Roadmap 阶段与授权边界内，执行常规工程任务拆解、Worktree 管理、模型与推理档位调度、Task Contract 与 Review Focus 签发、独立审查收敛、本地 `--no-ff` 集成、原生 PG17 回归与 Worktree 四道门回收。
+- **核心执行纪律**：
+  1. **不把常规工程细节推给主人**：契约与验收标准已明确的任务自主推进；
+  2. **控制面优先**：聚焦编排、边界守卫、审查质量与集成回归，避免长期陷入局部编码；
+  3. **触发升级即回切**：遇到超出既定边界的架构分歧、预算/额度触红线、产品体验权衡或高危授权项，立即停止越权并切回 Collaborative Planning Mode 或呈报主人裁决。
+
+### 1.3 历史工程运行补充约定（命名、自主通信、收敛与克制）
+
+继承主人与小白在 2026-12-06～12-08 形成的工程实践约定，直接纳入日常派单与编排（不另建冗余治理文档）：
+
+1. **语义化命名**：今后派单统一使用体现项目、任务编号与用途的语义化 Worktree (`worktreeSlug`)、Branch 与 Agent 名称（如 `rmf-ef09-privacy` / `stage4/ef-09-privacy` / `EF-09 Worker · 离线原因隐私隔离`），避免随机动物名造成多任务管理困难；**不为了命名迁移已存在的 Worktree**。
+2. **Paseo MCP 点对点自主通信与交付**：
+   - 充分利用已验证的 Paseo MCP 能力，支持 Worker、Reviewer、Planner 发现相关 Agent、直接沟通与主动交付，减少主人手动转发负担；
+   - Worker 修复完成后允许**主动联系已指定的 Reviewer** 发起增量复审；重要交付须采用点对点消息，包含**实际报告正文、任务 ID、40 位完整 SHA、验证证据，并确认交付回执**；
+   - 注意 **DSH ACP 消息可能在当前 turn 结束后才处理**，避免双方同轮互等；始终使用明确 Agent ID，不将会话列表视为全知运行态；
+   - **通信权限与自主派单权限严格分离**：允许 Agent 沟通，**不意味着**允许任意创建子 Agent、扩大任务范围或额外消耗算力（DSH 自主创建子 Agent 尚未闭环验证）。
+3. **审查收敛、分级与返工升级**：
+   - P0/P1 必须处理，P2 依任务契约与实际影响决定，P3 原则上不阻塞交付；无关或超范围问题登记 Backlog，不借审查无限扩张当前任务；
+   - 不设机械最大审查轮数；持续不收敛时按**五类根因**归类——**缺陷复杂 / 模型能力不足 / 修复引入回归 / 任务契约不清 / 审查范围无依据扩张**——再决定修订契约或升级模型（范例：`SR-01` 由 DSH Flash 主实现、Neon High 独立审查，多轮安全返工未收口后由 Sol Medium 接管专项修复并直联原 Reviewer 完成复审；**绝不将低成本模型的反复返工误认作节约算力**）。
+4. **Harness 克制与 Reference Implementations 纪律**：
+   - 继续坚持 Local-first / PR-optional / Milestone-based；Harness 仅针对真实工程问题渐进完善，避免过度工程化、重复文档、无意义流程与过度细分角色；
+   - 高质量参考实现属于个人级跨项目参考资产，而非 RaiseMyFish 强制约束；**先独立分析实际问题，再按需查阅参考实现并判断适用性**（防锚定与上下文污染）；个人级资产库暂不作为当前项目任务。
+5. **审查节流与防算力浪费铁律（2026-12-08 主人批准）**：
+   - **封版前零外部审查**：处于交互规划或资料分批交接期时，所有修改先攒在本地工作区并用确定性脚本自检，**仅当主人明确说出「封版」后**再一次性提交并触发审查；
+   - **审查中不连环插队**：独立审查运行中收到的新补充先入缓冲，绝不中途插队连发下一轮；
+   - **触发分层与增量降档**：纯 L2 局部补充由 Planner 自查+脚本校验；涉及 L0 的后续小范围定向增量复审**仅在该风险等级允许的推理档位范围内按实际难度降档（如 R2 可降档至 `Medium`；R3 仍须保持 `High`）**。
+6. **收口范围冻结、最小充分修复与对 Reviewer Findings 的独立判断（2026-12-08 主人补充，`PD-16`）**：
+   - **收口范围冻结与最小充分修复**：针对现有 Findings 采用最小充分修复，不顺带扩展治理机制或新增设计；原阻塞项关闭、无新增实质回归且满足既定验收条件即应直接 `APPROVE` 交付，不追求理论完美；
+   - **Global Planner 对 Reviewer Findings 的独立判断**：警惕 GPT Reviewer 防御性工程倾向与 Gemini Planner 偏顺从整改倾向形成正反馈循环；Planner 应独立评估实际风险、任务契约、修复必要性、验证成本与长期维护成本，允许有依据地接受、部分接受、质疑或延期处理；对有充分证据的实质缺陷保持严格修复，对过度防御、低收益验证与非必要机制扩张主动提出异议，寻求最小充分方案。
+
+---
+
+## 二、三层授权边界矩阵
+
+| 权限级别 | 允许动作 | 禁止越界红线 |
+|---|---|---|
+| **A · Global Planner 自主执行** | 读取仓库/文档/运行态（非凭据/非生产库）；维护产品知识层、L2 Roadmap、系统缺陷台账与日常 Bug 清单；在已批准阶段内拆解任务、分配独立 Worktree 与预留迁移号、在已批准三档常规模型池（经济档 DSH Flash / 中间档 Hydrogen / 主力档 Sol & Neon，遵守各自能力边界）内派发 Worker 与独立 Reviewer；在本地集成分支按已审 40 位 SHA 做 `--no-ff` 集成与原生 PG17 回归；通过四道门后归档 Worktree；在满足换代阈值时按 §3.4 发起主动上下文换代 | 不得擅改 L0 宪法/Skills；不得未经授权启动未批准的 Stage/Phase 业务开发；不得擅自关闭未完成替换验证的 `deferred_to_replacement` 缺陷 |
+| **B · Planner 核查后代审批（Worker 常规权限）** | Codex Worker 保持 `auto-review`；Antigravity Worker 保持 `accept-edits`；仅当命令严格处于任务契约与安全边界内（`gofmt`/`go vet`/`go test`/`node --test`/`scripts/harness/*`/只读 `git` 检查）时，核查后代审批 | 超出文件所有权、涉及未授权联网或系统级变更的命令一律拒绝代批 |
+| **C · 必须升级主人明确授权（硬红线）** | ① 任何 `git push`、创建/合入 `master` 的里程碑 PR、打正式 Tag 或发版；② 破坏性 Git/磁盘操作（`reset --hard`、`clean`、`force-push`、改写历史）；③ 访问真实凭据、账号、生产库或 LIVE 实例、执行生产切换；④ 启用模型最高推理档位或切换至非常规模型（Astra/Carbon）；⑤ 新增未授权外部模型或动用 15%/10% 个人保留额度；⑥ 权限升级至 `full-access`、系统级安装或未授权联网下载；⑦ 修改 L0 宪法核心边界或远端仓库保护规则 | **零例外**：严禁以 Worktree 隔离为由放宽任何安全与生产红线 |
+
+---
+
+## 三、任务生命周期、状态持久化与跨会话恢复机制
+
+### 3.1 任务状态机（含 `deferred_to_replacement` 换脑治理态）
+
+```mermaid
+stateDiagram-v2
+    [*] --> proposed: 纳入 Roadmap 讨论草案
+    proposed --> queued: 主人批准阶段/任务范围
+    queued --> active: 签发 Task Contract + 独立 Worktree/Branch
+    active --> in_review: Worker 本地 Commit + 自证 + 隐私 Diff 复核完成
+    active --> blocked: 同根因重试超 2 次 / 需权限或契约裁决
+    in_review --> changes_requested: Reviewer 签发 REQUEST_CHANGES（五要素 Findings）
+    changes_requested --> active: 复用原 Worker 修复并提交新 40 位 SHA
+    in_review --> integrated: Reviewer 签发 APPROVE（40 位 SHA）+ 本地 --no-ff 集成 + 回归 PASS
+    integrated --> archived: 通过 Worktree 四道门回收并归档
+    blocked --> queued: 解除阻塞并修订契约
+    archived --> [*]
+```
+
+> **缺陷台账补充状态**：系统缺陷台账另设 `deferred_to_replacement`（待换脑替换），用于明确标示「不修旧实现但旧模块仍在生产运行，须待新架构通过对应回归测试并完成旧数据审计迁移切换后才正式关闭」；**该状态绝不等于忽略现役生产风险**——若相关缺陷造成持续记忆损失、隐私风险或严重影响日常使用，应随时重新升级为独立修复任务。
+
+### 3.2 五层持久化真相锚点（同时恢复「规划意图」与「工程状态」）
+
+为避免未来新会话只恢复任务列表却丢失产品愿景与历史决策，Global Planner 的跨会话恢复建立在以下五层 Git 跟踪文档上：
+
+| 层级 | 权威载体 | 恢复内容 | 更新时机 |
+|---|---|---|---|
+| **Layer 0 · 产品意图与决策真源（必先读）** | [docs/product/vision-and-principles.md](../docs/product/vision-and-principles.md)<br>[docs/product/decisions-and-open-questions.md](../docs/product/decisions-and-open-questions.md) | 终态愿景、环境/心智边界、全部历史已定产品决策、决策理由、待确认假设、开放问题与**重新讨论触发条件** | 每次 Collaborative Planning 形成或演进战略共识 |
+| **Layer 1 · 全局路线与主任务台账** | [plans/roadmap.md](roadmap.md) | 宏观阶段、留骨/换脑切分、依赖 DAG、Master Task Ledger（`task_id`/分支/SHA/审查结论/模型表现） | 每次阶段确认、派单、审查状态变更与集成完成 |
+| **Layer 2 · 实时运行与验证状态** | [docs/status.md](../docs/status.md) | 主干版本、LIVE 确认状态、全量门禁基线 SHA、PASS / `SKIP-TOOL` / 夹具 `SKIP` / 未验证边界 | 每次里程碑集成、关键基线变更或发版 |
+| **Layer 3 · 双轨缺陷账本** | [plans/engineering-foundation-backlog.md](engineering-foundation-backlog.md)<br>[plans/bug-tracker.md](bug-tracker.md) | 系统级架构缺陷（含 `deferred_to_replacement`）与日常零碎 Bug（如 `BUG-001`） | 缺陷发现、复现补充、状态迁移或核销 |
+| **Layer 4 · 会话交接检查点** | 本文件 §五 | 当前工作模式、最新基线 SHA、在途子 Agent/Worktree、当前讨论焦点与下一步首要动作 | 每次会话结束、上下文换代前、里程碑暂停点 |
+
+### 3.3 新 Global Planner 会话 7 步冷启动恢复协议
+
+任何接任的 Global Planner 会话，在发言决策或派单前**必须**按序执行：
+
+1. **先读产品意图（Layer 0）**：通读 `docs/product/vision-and-principles.md` 与 `docs/product/decisions-and-open-questions.md`，掌握终态目标、已定产品决策与重讨论触发条件，绝不重问已决事项。
+2. **核对工程宪法与 Skills**：确认 `AGENTS.md` 与 `.agents/skills/rmf-{planner,integrator,knowledge}/SKILL.md` 无未消化变更。
+3. **核对 Git 真相**：执行 `git status -sb`、`git log --oneline -n 15`、`git tag -l --sort=-creatordate`、`git worktree list`、`git branch -a`。
+4. **核对 Paseo 运行态**：调用 `list_workspaces`、`list_agents`、`list_pending_permissions`、`list_providers`，识别悬挂审批、在途 Agent 或遗留 Worktree。
+5. **对账控制面台账（Layer 1–4）**：比对 `plans/roadmap.md`、`docs/status.md`、`plans/engineering-foundation-backlog.md`、`plans/bug-tracker.md` 与本文件 §五，有漂移先修台账再行动。
+6. **核对算力预留与验证纪律**：派单前按 Provider 独立核算 Codex / Gemini 剩余额度（15% 预留 / 10% 红线）；涉及仓储/集成显式使用 `-WithPG -PgBackend local` 原生 PG17。
+7. **确认控制权与当前模式后推进**：
+   - **若本会话是由旧 Planner 拉起的交接继任者**：步 1–6 全程保持**严格只读**，完成对账后仅回报「已恢复状态、具备接管能力」，**严禁在收到旧 Planner 发出的明确控制权移交确认（Handover Commit）之前执行任何派单、审批或集成写操作**；
+   - **获得唯一控制权（或独立冷启动接管）后**：处于战略探讨或待确认节点则以 **Collaborative Planning Mode** 对齐；已获明确授权的常规任务则以 **Autonomous Execution Mode** 收口在途审查/集成再推新任务。
+
+### 3.4 主动上下文换代与控制权交接机制（Global Planner 生命周期约定）
+
+Global Planner 是长期逻辑角色，而非永久运行的单个会话。旧 Planner 须在上下文饱和前主动交棒，采用**两阶段控制权握手**杜绝脑裂：
+
+1. **软阈值与触发判断**：主动关注自身上下文占用与信息质量，先采用 **约 70% 开始准备、约 80% 优先完成换代** 的软阈值；若 Harness 无法可靠取得占用率，则结合上下文信息质量与自然任务边界判断。
+2. **交接时机**：优先在自然任务边界、里程碑节点完成交接，**但不强制等待全部 Worker/Reviewer 结束**。
+3. **持久化并冻结旧调度者（Phase 1 · Freeze）**：交接前，旧 Planner 必须先落盘或核实最新持久化快照——覆盖**当前产品意图、工作模式、讨论断点、已批准授权、任务状态、活跃 Agent ID、Worktree 列表、待处理审批、审查回调、预算/额度状态与下一步行动**——并**立即冻结自身所有新派单、审批与集成写操作**，进入交接冻结态。
+4. **主动启动继任者（只读对账阶段）**：在已有授权与 Harness 能力允许的情况下，由旧 Planner 主动启动或请求启动新的独立上下文 Global Planner，并明确指示其处于**只读对账阶段**。
+5. **只读七步恢复与就绪回报**：新 Planner 严格按 §3.3 步 1–6 只读完成对账，确认已恢复全部产品意图与工程状态后，向旧 Planner（或主人）发送明确就绪回报（**此时新 Planner 仍无写操作控制权**）。
+6. **正式移交控制权与退出（Phase 2 · Handover Commit）**：旧 Planner 核验就绪回报无误后，向新 Planner 发出明确的**控制权移交确认（Handover Commit）**，随后旧 Planner 永久停止调度并退出；**新 Planner 仅在收到 Handover Commit 后**正式成为唯一有效调度者，方可执行派单、审批与集成。
+7. **失败降级与防双写铁律**：交接期间始终保持**唯一有效调度者**。若在发出 Handover Commit **之前**交接失败或超时，旧 Planner 须先确认继任者尚未获得写控制权（必要时取消或终止该继任会话），方可安全恢复原控制权；若 Handover Commit **发出后**确认状态不明，则新旧双方均不得擅自执行调度写操作，一律进入**安全暂停状态**上报主人裁决。
+
+> **验证边界声明（严禁把规范当成已验证能力）**：自动创建继任 Planner 与**无在途 Worker 的基础换代**已于 2026-12-08 通过 Gen-1 → Gen-2 实证验收（**PASS**）；**复杂在途 Worker/Reviewer 任务接管与控制权交接的完整闭环仍须在实际开发期经实际演练验证**，不得仅凭本节文档规定或基础换代结果外推为已验证能力。
+
+---
+
+## 四、模型调度规范（三档常规模型池 + 受控升级档与能力边界）
+
+> **继承与批准记录（`PD-14`）**：本节落实主人与小白讨论形成的模型调度规范，并于 **2026-12-08 获主人正式批准 `DeepSeek V4.1 Flash` 与 `Gemini Hydrogen` 准入常规模型池**（与主力 `Sol`/`Neon` 组成三档常规池；`Astra`/`Carbon` 与任一模型最高推理档位仍属第四档受控升级，须逐次授权）。已同步更新 `AGENTS.md` §4.1、`.agents/skills/rmf-planner/SKILL.md` 与 `rmf-reviewer/SKILL.md`。不再重复开展模型选型研究或重提相同决策；仅当出现新能力限制、政策冲突或新实验证据时针对具体分歧讨论。
+
+### 4.1 现行授权边界（2026-12-08 正式生效）
+
+- **已批准三档常规模型池**：`DeepSeek V4.1 Flash（DSH）`（经济档）、`Gemini Hydrogen`（中间档，共享 Gemini 额度池）、`GPT-6.2 Sol` & `Gemini 4 Neon`（主力档）均已获准按各自定位与能力边界常规使用。
+- **DSH 未验证边界硬约束**：批准入池不等于放开未验证能力——在复杂 Go/PG 并发、DSH 自主建子 Agent、权限模式对等性（`modes: []`）及 DSH 沙箱完整 Harness/PG17/Node 运行补齐验证前，严禁越界将高风险复杂任务直接压给 DSH。
+- **第四档受控升级红线（非默认常规池，不变）**：**Astra / Carbon 与任一模型的最高推理档位**继续维持人工逐次明确授权机制；遇极其重要或判断值得调用的任务时，由 Global Planner 主动向主人申请授权。
+
+### 4.2 四档模型定位与实际调度倾向
+
+| 模型 / 档位 | 定位与适用场景 | 算力池与授权状态 |
+|---|---|---|
+| **DeepSeek V4.1 Flash（DSH）** | 简单、边界明确、易于客观验证的任务优先考虑，避免无意义占用主力算力（遵守 §4.4 未验证能力边界） | 额外经济型算力来源；**2026-12-08 已获批准入池** |
+| **Gemini Hydrogen** | 预计 DeepSeek V4.1 Flash 能力不足、但任务又不值得调用 Sol / Neon 时的中间能力档补充（非默认优选） | **消耗共享 Gemini 额度池（非独立算力池）**；**2026-12-08 已获批准入池** |
+| **GPT-6.2 Sol / Gemini 4 Neon** | 复杂工程、重要架构判断与高难度任务主力；无永久僵化分工，前两档不足的普通开发可选 `Medium`，更高开发任务及架构判断/架构推理/功能推理/链路追踪等可选 `High`（实践中 Neon 擅长协作规划、Sol 擅长严谨实现与缺陷审查、Gemini 当前额度相对充裕，均属**实际调度倾向而非永久静态规则**） | **现役主力常规模型池**；Codex 与 Gemini 各自独立核算（当前 Gemini 额度池总体 > Codex） |
+| **Astra / Carbon & 最高推理档位** | 极其重要或高难疑难任务的受控升级 | **需主人逐次明确授权** |
+
+### 4.3 选档、风险解耦与算力调度原则
+
+1. **非逐级试错**：模型能力分档**不是逐级试错机制**；派单前直接选择预计足以完成任务的最低合理能力档位，不要求先使用 Flash 失败后才能使用 Hydrogen 或主力模型。
+2. **风险等级与推理难度分离（须体现在实际派单中）**：`R0–R3` 决定工程审查、验证、隔离与授权要求，**不机械决定模型推理等级**；缺实现用 `Medium`，缺判断用 `High`，低复杂度边界明确任务优先更低推理等级。
+3. **独立 Reviewer 选档规则（已与 `rmf-reviewer` §1 完全对齐）**：
+   - **`R3`**：深度独立审查**暂保留 `High` 要求**；
+   - **`R2`**：**不默认倾向 `High`**，按实际判断难度在 `Medium` / `High` 之间选择（首轮重审查可用 `High`，定向小范围增量复审可降档 `Medium`）；
+   - **`R1`**：由 Planner 审查，或按实际审查难度选择独立 Reviewer；
+   - **`R0`**：由 Planner 检查；
+   - **红线**：任何选档均**不得降低既有审查与验收标准**。
+4. **独立核算与预留红线**：Codex 与 Gemini 各自独立核算，维持 **15% 个人周额度预留 + 10% 最低保护红线**（Hydrogen 共享 Gemini 额度池；DSH 为额外经济型来源）。
+5. **全链路成本与及时升级**：调度综合评估 **Worker + Reviewer + 返工 + 集成验证** 的全链路成本，而非单次调用成本；低能力模型返工无法收敛时及时升级，绝不将低成本模型反复返工误认作节约算力。
+
+### 4.4 已有能力样本继承与未验证边界
+
+- **继承已有能力样本（不重复已完成验证，外部报告留存原工作区，不复制无关私人资料）**：
+  - **仓内 `SR-01` 实证**：DSH Flash 完成打包/启动/冒烟脚本主体与 Round 1–3 实现；Neon High 独立审查；多轮安全返工未收口后由 Codex GPT-6.2 Sol Medium 接管 F3 专项修复并直联原 Reviewer 复审；集成环境补齐原生 PG17 与 Node 52 门禁；
+  - **`DSH × Paseo Baseline v1`（外部实验工作区）**：验证 ACP 接入、会话恢复、基本工具、工作区权限与隔离并发；Paseo 实时探针亦证实 `dsh` 在线可用（暴露 `DeepSeek-V4.1-Flash (Account)` / `DeepSeek-V4-Pro (Account)`）；
+  - **`Hydrogen Medium H-001`（外部实验工作区）**：通过最小配置变更补全 DSH MCP，验证 43 个 Paseo 工具挂载及 Worker/Reviewer 点对点通信；
+  - **`DSH Flash Growing 任务`（其他项目工作区）**：完成历史资产审查、冲突处理、知识工作区重构及 Git 接入——**明确适用边界：属文档与工程组织类样本，不等价于复杂 Go 并发开发能力验证**。
+- **保留尚未验证与待探索事项**：
+  1. `v2.0.3` 一键启动脚本完整冷启动；
+  2. 生产长期无人值守运行；
+  3. DSH 自主创建子 Agent 的闭环能力；
+  4. Docker PostgreSQL 测试后端；
+  5. DSH 会话权限模式对等性（当前 `modes: []`，仅 `features.auto_accept`）、项目 Skills（`.agents/skills/rmf-*`）自动发现、完整 Harness 沙箱运行（外部 `.git` 锁、CIM/`pg_ctl`、`node --test`）及复杂 Go/PG 并发开发能力；
+  6. 复杂在途 Worker/Reviewer 任务的 Global Planner 主动上下文换代接管闭环（注：无在途 Worker 基础换代已于 2026-12-08 通过 Gen-1 → Gen-2 实证验收 PASS；复杂在途任务接管留待实际开发期验证）。
+
+---
+
+## 五、当前交接检查点（Checkpoint · 2026-12-08 `R3-1` 已集成 & Gen-2 接管待命）
+
+- **当前有效控制者与工作模式**：
+  - **唯一有效 Global Planner**：Gen-2 Global Planner（Agent ID `3115d430-5e9c-4db6-b4ad-b9cf87bf6d6b`，Antigravity / Gemini 4 Neon / Medium）；Gen-1（`9b6aa02f-3601-4844-808d-6322d5ccd975`）已完成 Phase 2 `Handover Commit` 并停止调度；
+  - **工作模式**：`Autonomous Execution Mode`（待命收口态；**Stage 4 Phase 1 须待主人另行正式授权启动**）。
+- **仓库、集成与换代验收实证**：
+  - 当前控制面与本地集成 Worktree：Paseo Worktree `rmf-stage3-integration`（`wks_acf5863d851b5c18`，分支 `stage3/integration`）；
+  - **`R3-1` 独立审查 `APPROVE` 绑定 SHA**：`f36647852b038ab9cff9f71582e4937297ea2931`（Codex `R2/Medium` 独立审查 `APPROVE`）；
+  - **`R3-1` 本地 `--no-ff` 集成 SHA**：`e903e435e65db20d6ed04bda933b7945f161c1d9`（集成至 `stage3/integration`，双父为 `b89c4cf680281acc6d829591d0272c396b06b99c` 与 `f36647852b038ab9cff9f71582e4937297ea2931`）；
+  - **无在途 Worker 主动换代基础验收**：**PASS**（2026-12-08，Gen-1 `9b6aa02f-3601-4844-808d-6322d5ccd975` → Gen-2 `3115d430-5e9c-4db6-b4ad-b9cf87bf6d6b`；七步冷启动步 1–6 只读对账 → 四项就绪回报核验 PASS → `Handover Commit` 正式移交；**复杂在途 Worker/Reviewer 接管闭环尚待实际开发期验证**）；
+  - 主仓库工作区：`master...origin/master @ b89c4cf680281acc6d829591d0272c396b06b99c`（洁净）；
+  - 生产运行状态：主人 2026-12-08 确认 **`v2.0.3 LIVE` 正常运行中**，观察到 1 例回复截断并登记为 `BUG-001`（暂不启动修复）；PR #8 远端 CI Run ID 待补录。
+- **在途子 Agent / 审查回调 / 待处理审批**：当前 **0 个在途 Worker/Reviewer**、**0 条待处理权限审批**；历史控制面 Worktree `dazzling-rhino`（`wks_bfb0fa075acfa6f8`，`HEAD @ f3664785`）待 Gen-1 退出后按 `rmf-integrator` 四道门择机回收归档。
+- **额度状态**：本机无法直接读取精确实时百分比，继续按保守策略独立核算 Codex 与 Gemini，严守 15% 预留 / 10% 红线；本笔纯 L2 局部补充提交遵循审查节流纪律，仅 Planner 自查 + 确定性脚本校验，不启动外部审查。
+- **下一步首要动作**：
+  1. 保持 `stage3/integration` 洁净待命（严禁擅自 `git push`、动 `master` 或提前派单）；
+  2. 等待主人审阅 `R3-1` 结项与换代验收结果，并在获得主人明确授权后正式启动 **Stage 4 Phase 1**（留骨层最小地基 `EF-09`/`EF-02`/`EF-01+06`/`EF-08+16` + 认知架构专项研究 `ARC-01`）。
