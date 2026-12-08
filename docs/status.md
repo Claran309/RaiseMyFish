@@ -44,15 +44,17 @@
 
 ### 2.3 `SKIP-TOOL`、测试夹具 `SKIP`、远端未验证与历史隐私残余（严禁混作 PASS）
 
-- **`SKIP-TOOL`（本地未安装工具）与远端棘轮门禁**：宿主机 PATH 当前未安装 `golangci-lint`，`verify.ps1` 如实标注 `SKIP-TOOL`；远端 CI 固定 `golangci-lint v2.15.0` 并保留全部 `.golangci.yml` 规则。EF-18 历史 lint 债按 R2-5 最终远端 `--uniq-by-line=false` 口径统一为 **63 条**（68 → 63，净减 5，新增 0；详见 `plans/engineering-foundation-backlog.md#EF-18`，含 9 处 `gosec` 轻量源码核查结论：本机回环场景无实质高危可利用漏洞）。当前采用**棘轮增量门禁（`--uniq-by-line=false`，按 `(FromLinter, Filename, Text)` 多重集阻断诊断键计数增加）+ 全仓可观测报告**，待 Stage 4 Track A 清零 `EF-18` 后恢复全仓强制 0-issue 门禁；本轮不清债。
+- **`SKIP-TOOL`（本地未安装工具）与远端棘轮门禁**：宿主机 PATH 当前未安装 `golangci-lint`，`verify.ps1` 如实标注 `SKIP-TOOL`；远端 CI 固定 `golangci-lint v2.15.0` 并保留全部 `.golangci.yml` 规则。EF-18 历史 lint 债按 R2-5 最终远端 `--uniq-by-line=false` 口径统一为 **63 条**（68 → 63，净减 5，新增 0；详见 `plans/engineering-foundation-backlog.md`，含 9 处 `gosec` 轻量源码核查结论：本机回环场景无实质高危可利用漏洞）。当前采用**棘轮增量门禁（`--uniq-by-line=false`，按 `(FromLinter, Filename, Text)` 多重集阻断诊断键计数增加）+ 全仓可观测报告**；按 [Roadmap V3.1](../plans/roadmap.md) §二随留骨换脑重构自然消化，待稳态收口阶段实测全仓 `0 issues` 后恢复全仓强制 0-issue 门禁（历史 2026-12-07 口径曾排入原 Stage 4 Track A）；本轮不清债。
 - **测试夹具 `SKIP`（干净 Worktree 缺本机私有夹具）**：`internal/knowledge` 与 `internal/personaeval` 中依赖被 `.gitignore` 忽略的本机私有资产（`personas/dafeiyu*`、`plans/reports/*`）的用例在干净 Worktree 中显式执行 `t.Skip`，不计为功能通过；在含本机私有夹具的主目录中可完整执行。
 - **远端与可选后端未验证**：
   - GitHub Actions：PR #7 合入后 master push（Run `47692493873`，HEAD `5c7d2f0d`）四项 job（构建 / 单元·协议·竞态 / 格式·静态·架构·隐私 / PG17 集成）全部 `SUCCESS`；PR #8（`b89c4cf6`）已合入 `master` 并打标 `v2.0.3`，但仓内尚未回填 PR #8 远端 CI Run ID，待主人确认后补录；
   - 本机 **Docker PG17 测试后端**（因依赖 WSL2/Docker Desktop 成本高，本地开发已明确优先使用原生 PG17 独立临时集群）尚未完成实际启停与匿名卷回收验证，不得宣称已验证；
+  - `v2.0.3` 一键启动脚本完整冷启动与生产长期无人值守运行；
+  - DSH 自主创建子 Agent 闭环能力、项目 Skills（`.agents/skills/rmf-*`）自动发现、DSH 自身沙箱内完整 Harness 运行与复杂 Go/PG 并发开发能力；
   - B 站真实新私信（含手机已读/手机已回交错）的长期无人值守增量接续；
   - QQ OneBot 真实协议端（NapCat/LLBot）连接、断线补拉与 B 站↔QQ 跨通道身份绑定；
   - 真实多模型切换与长期 7/30 天 V2 成本账单、快照容量增长（`EF-13`/`EF-17`）；
-  - `EF-09`（内部离线原因限定主人及授权控制面，代码修复排入 Stage 4 Track A）；
+  - `EF-09`（内部离线原因限定主人及授权控制面，代码修复排入 Stage 4 Phase 1 留骨层，待 `R3-1` 集成后由主人另行授权启动）；
   - `internal/gift` 在 Windows 高并发 I/O 下曾偶发一次 `os.Rename` 锁竞争（`TestFileQuotaReleaseIsCrossInstance`），属既有业务层 Windows 文件系统细节，待后续决定 `internal/gift` 去留时统一处理。
 - **历史隐私残余（未改写 Git 历史）**：
   - 现役跟踪文件中的非必要历史真实房间号（`docs/evidence/v2-live/companion-live-shadow-run-2026-11-28.md`、测试样例与前端 placeholder）已完成最小范围脱敏并保留原证据与测试语义；

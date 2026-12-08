@@ -291,7 +291,7 @@ Confirmed 表示可复现或从代码足以推出；Suspected 表示影响仍需
 
 ## EF-18 清零历史 `golangci-lint v2.15.0` 技术债并恢复全仓强制门禁
 
-> **来源与口径**：按 R2-5 最终远端交付采用 `--uniq-by-line=false` 的统计口径，EF-18 历史 lint 债统一为 **63 条**：**68 → 63，净减 5，新增 0**。2026-12-07 PR #7 首轮远端 CI（[Run #47690104406](https://github.com/Claran309/RaiseMyFish/actions/runs/47690104406)，默认 `uniq-by-line=true`）的 60 条仅作为首轮分类基线；最终总量以 63 为准，差集 3 条待 Stage 4 Track A 按远端棘轮输出补充分类，本轮不清债。当前 CI 保留全部 `.golangci.yml` 规则并采用**棘轮式增量门禁 + 全仓可观测报告**（关闭 `uniq-by-line`，按 `(FromLinter, Filename, Text)` 多重集阻断诊断键计数增加，不局限修改行），待本项在 Stage 4 Track A 清零后立即恢复全仓强制 0-issue lint 门禁。
+> **来源与口径**：按 R2-5 最终远端交付采用 `--uniq-by-line=false` 的统计口径，EF-18 历史 lint 债统一为 **63 条**：**68 → 63，净减 5，新增 0**。2026-12-07 PR #7 首轮远端 CI（[Run #47690104406](https://github.com/Claran309/RaiseMyFish/actions/runs/47690104406)，默认 `uniq-by-line=true`）的 60 条仅作为首轮分类基线；最终总量以 63 为准，差集 3 条待后续按远端棘轮输出补充分类，本轮不清债。当前 CI 保留全部 `.golangci.yml` 规则并采用**棘轮式增量门禁 + 全仓可观测报告**（关闭 `uniq-by-line`，按 `(FromLinter, Filename, Text)` 多重集阻断诊断键计数增加，不局限修改行）；**现行排期以 [Roadmap V3.1](roadmap.md) §二为准**：随留骨换脑重构自然消化并在稳态收口阶段实测全仓 0 issues 后立即恢复全仓强制 0-issue lint 门禁（历史 2026-12-07 审计记录曾归入原 Stage 4 Track A）。
 
 ### 风险分类与安全核查摘要（首轮 Run #47690104406 分类基线；最终口径 63 条，差集 3 条待补充分类）
 

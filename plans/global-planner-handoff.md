@@ -27,6 +27,23 @@ Global Planner 不只是工程任务调度器，而是**与主人共同探索项
   2. **控制面优先**：聚焦编排、边界守卫、审查质量与集成回归，避免长期陷入局部编码；
   3. **触发升级即回切**：遇到超出既定边界的架构分歧、预算/额度触红线、产品体验权衡或高危授权项，立即停止越权并切回 Collaborative Planning Mode 或呈报主人裁决。
 
+### 1.3 历史工程运行补充约定（命名、自主通信、收敛与克制）
+
+继承主人与小白在 2026-12-06～12-08 形成的工程实践约定，直接纳入日常派单与编排（不另建冗余治理文档）：
+
+1. **语义化命名**：今后派单统一使用体现项目、任务编号与用途的语义化 Worktree (`worktreeSlug`)、Branch 与 Agent 名称（如 `rmf-ef09-privacy` / `stage4/ef-09-privacy` / `EF-09 Worker · 离线原因隐私隔离`），避免随机动物名造成多任务管理困难；**不为了命名迁移已存在的 Worktree**。
+2. **Paseo MCP 点对点自主通信与交付**：
+   - 充分利用已验证的 Paseo MCP 能力，支持 Worker、Reviewer、Planner 发现相关 Agent、直接沟通与主动交付，减少主人手动转发负担；
+   - Worker 修复完成后允许**主动联系已指定的 Reviewer** 发起增量复审；重要交付须采用点对点消息，包含**实际报告正文、任务 ID、40 位完整 SHA、验证证据，并确认交付回执**；
+   - 注意 **DSH ACP 消息可能在当前 turn 结束后才处理**，避免双方同轮互等；始终使用明确 Agent ID，不将会话列表视为全知运行态；
+   - **通信权限与自主派单权限严格分离**：允许 Agent 沟通，**不意味着**允许任意创建子 Agent、扩大任务范围或额外消耗算力（DSH 自主创建子 Agent 尚未闭环验证）。
+3. **审查收敛、分级与返工升级**：
+   - P0/P1 必须处理，P2 依任务契约与实际影响决定，P3 原则上不阻塞交付；无关或超范围问题登记 Backlog，不借审查无限扩张当前任务；
+   - 不设机械最大审查轮数；持续不收敛时按**五类根因**归类——**缺陷复杂 / 模型能力不足 / 修复引入回归 / 任务契约不清 / 审查范围无依据扩张**——再决定修订契约或升级模型（范例：`SR-01` 由 DSH Flash 主实现、Neon High 独立审查，多轮安全返工未收口后由 Sol Medium 接管专项修复并直联原 Reviewer 完成复审；**绝不将低成本模型的反复返工误认作节约算力**）。
+4. **Harness 克制与 Reference Implementations 纪律**：
+   - 继续坚持 Local-first / PR-optional / Milestone-based；Harness 仅针对真实工程问题渐进完善，避免过度工程化、重复文档、无意义流程与过度细分角色；
+   - 高质量参考实现属于个人级跨项目参考资产，而非 RaiseMyFish 强制约束；**先独立分析实际问题，再按需查阅参考实现并判断适用性**（防锚定与上下文污染）；个人级资产库暂不作为当前项目任务。
+
 ---
 
 ## 二、三层授权边界矩阵
@@ -102,28 +119,30 @@ stateDiagram-v2
 |---|---|---|
 | **DeepSeek V4.1 Flash（DSH）** | 简单、边界明确、易于客观验证的任务优先考虑，避免无意义占用主力算力 | 额外经济型算力来源；**候选目标档（未入正式白名单）** |
 | **Gemini Hydrogen** | 预计 DeepSeek V4.1 Flash 能力不足、但任务又不值得调用 Sol / Neon 时的中间能力档补充（非默认优选） | **消耗共享 Gemini 额度池（非独立算力池）**；**候选目标档（未入正式白名单）** |
-| **GPT-6.2 Sol / Gemini 4 Neon** | 复杂工程、重要架构判断与高难度任务主力；无僵化职责分工，按能力需求与剩余额度灵活选择；前两档不足的普通开发可选 `Medium`，更高开发任务及架构判断/架构推理/功能推理/链路追踪等可选 `High` | **现役唯一正式常规白名单**；Codex 与 Gemini 独立核算，**Gemini 总额度池总体大于 Codex（Neon 额度池 > Sol）** |
+| **GPT-6.2 Sol / Gemini 4 Neon** | 复杂工程、重要架构判断与高难度任务主力；无僵化职责分工，实践中 **Gemini 4 Neon 更擅长自然人机沟通与全局统筹（适合 Global Planner 与协作讨论）**，**Codex GPT-6.2 Sol 更擅长在清晰契约与明确规范下执行确定性编码与严谨独立审查**；前两档不足的普通开发可选 `Medium`，更高开发任务及架构判断/架构推理/功能推理/链路追踪等可选 `High` | **现役唯一正式常规白名单**；Codex 与 Gemini 独立核算，**Gemini 总额度池总体大于 Codex（Neon 额度池 > Sol）** |
 | **Astra / Carbon & 最高推理档位** | 极其重要或高难疑难任务的受控升级 | **需主人逐次明确授权** |
 
 ### 4.3 推理等级选择与算力调度原则
 
 1. **风险等级与推理难度分离**：`R0–R3` 决定工程审查、验证、隔离与授权要求，**不机械决定模型推理等级**。
 2. **按实际难度选档**：缺实现用 `Medium`，缺判断用 `High`；低复杂度、边界明确的任务优先用更低推理等级；复杂架构研究、难以验证的逻辑判断、高难度并发问题等再合理提高推理等级。
-3. **独立 Reviewer 灵活选档**：独立 Reviewer **不必机械使用 `High`**，按实际审查难度选择配置，但**不得因此降低既有审查与验收标准**。
+3. **独立 Reviewer 选档兼容既有风险底线**：遵循 `.agents/skills/rmf-reviewer/SKILL.md` 风险分级要求——**R3 深度独立审查固定使用 `High`**；**R2 优先 `High`（可按实际审查复杂度合理调整但不得降低既有审查与验收标准）**；**R1 独立审查按实际难度灵活选档**；**R0 由 Planner 检查**。
 4. **独立核算与预留红线**：Codex 与 Gemini 各自独立核算，维持 **15% 个人周额度预留 + 10% 最低保护红线**（Gemini 总体额度 > Codex；Hydrogen 共享 Gemini 额度池；DSH 为额外经济型来源）。
 5. **全链路成本与及时升级**：调度综合评估 **Worker + Reviewer + 返工 + 集成验证** 的全链路成本，而非单次调用成本；低能力模型返工无法收敛时及时升级，不为省额度持续重复派单。
 
 ### 4.4 已有能力样本继承与未验证边界
 
-- **继承已有能力样本（不重复已完成验证）**：
-  - **DSH × Paseo MCP 核心通信验证**：已完成（外部专项验证），Paseo 探针实证 `dsh` 在线可用（暴露 `DeepSeek-V4.1-Flash (Account)` / `DeepSeek-V4-Pro (Account)`）；
-  - **`SR-01` 实证**：DSH Worker 完成打包/启动/冒烟脚本主体与 Round 1–3 实现；Codex GPT-6.2 Sol 接管 Round 4 F3 定点修复；集成环境补齐原生 PG17 与 Node 52 门禁；
-  - **Gemini Hydrogen 实证**：继承 `H-001` 及 Growing 工程任务的实际能力样本。
-- **保留尚未验证的能力边界**：
-  - DSH 自主创建子 Agent 的协作能力；
-  - DSH 会话权限模式细粒度治理（当前 `inspect_provider("dsh")` 返回 `modes: []`，仅提供 `features.auto_accept` 开关，与 `auto-review` / `accept-edits` 尚不对等）；
-  - DSH 承担复杂 Go/PG 并发开发与独立审查的综合质量及返工成本；
-  - DSH 自身沙箱内无阻塞运行完整 Harness（`verify.ps1 -WithPG -PgBackend local` 外部 `.git` 锁、CIM/`pg_ctl` 及 `node --test`）与自动加载 `.agents/skills/rmf-*`。
+- **继承已有能力样本（不重复已完成验证，外部报告留存原工作区，不复制无关私人资料）**：
+  - **仓内 `SR-01` 实证**：DSH Flash 完成打包/启动/冒烟脚本主体与 Round 1–3 实现；Neon High 独立审查；多轮安全返工未收口后由 Codex GPT-6.2 Sol Medium 接管 F3 专项修复并直联原 Reviewer 复审；集成环境补齐原生 PG17 与 Node 52 门禁；
+  - **`DSH × Paseo Baseline v1`（外部实验工作区）**：验证 ACP 接入、会话恢复、基本工具、工作区权限与隔离并发；Paseo 实时探针亦证实 `dsh` 在线可用（暴露 `DeepSeek-V4.1-Flash (Account)` / `DeepSeek-V4-Pro (Account)`）；
+  - **`Hydrogen Medium H-001`（外部实验工作区）**：通过最小配置变更补全 DSH MCP，验证 43 个 Paseo 工具挂载及 Worker/Reviewer 点对点通信；
+  - **`DSH Flash Growing 任务`（其他项目工作区）**：完成历史资产审查、冲突处理、知识工作区重构及 Git 接入——**明确适用边界：属文档与工程组织类样本，不等价于复杂 Go 并发开发能力验证**。
+- **保留尚未验证与待探索事项**：
+  1. `v2.0.3` 一键启动脚本完整冷启动；
+  2. 生产长期无人值守运行；
+  3. DSH 自主创建子 Agent 的闭环能力；
+  4. Docker PostgreSQL 测试后端；
+  5. DSH 会话权限模式对等性（当前 `modes: []`，仅 `features.auto_accept`）、项目 Skills（`.agents/skills/rmf-*`）自动发现、完整 Harness 沙箱运行（外部 `.git` 锁、CIM/`pg_ctl`、`node --test`）及复杂 Go/PG 并发开发能力。
 
 ---
 
@@ -139,6 +158,6 @@ stateDiagram-v2
   - 新增产品知识层与控制面：[docs/product/vision-and-principles.md](../docs/product/vision-and-principles.md)、[docs/product/decisions-and-open-questions.md](../docs/product/decisions-and-open-questions.md)、[plans/bug-tracker.md](bug-tracker.md)、[plans/roadmap.md](roadmap.md)、[plans/global-planner-handoff.md](global-planner-handoff.md)
   - 同步索引与台账：[README.md](../README.md)、[docs/00-index.md](../docs/00-index.md)、[docs/status.md](../docs/status.md)、[plans/README.md](README.md)、[plans/engineering-foundation-backlog.md](engineering-foundation-backlog.md)、[plans/stage-2.5-stable-release.md](stage-2.5-stable-release.md)
 - **当前审查与下一步严格顺序**：
-  1. **当前进行中**：已按独立 Codex Reviewer（GPT-6.2 Sol / High）Round 1 Findings 修复全部 5 项一致性缺陷并落盘模型调度规范，提交新 40 位 SHA 后复用原 Reviewer 会话完成增量复审；
+  1. **当前进行中**：已完成 Round 2 全部 2 项 Findings（`EF-18` 排期统一与 Reviewer 选档兼容 R3 `High` 底线）及历史工程约定补充交接落盘，提交新 40 位 SHA 后复用原 Codex Sol High Reviewer 会话完成 Round 3 增量复审；
   2. **审查通过后**：向主人呈报最终 40 位 Reviewed Commit SHA 与 `APPROVE` 结论，完成 `R3-1` 本地集成收口；
   3. **进入 Stage 4 前置门**：在 `R3-1` 完成集成后，**等待主人另行正式授权**再启动 Stage 4 Phase 1（留骨层最小地基 `EF-09/02/01+06/08+16` + 专项架构研究 `ARC-01`）。
