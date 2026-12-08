@@ -17,7 +17,7 @@
 | **PR #8 远端 CI Run ID** | 仓内尚未回填 PR #8 的远端 CI Run ID | `[待补录]` | `docs/status.md` |
 | **SQL 迁移基线** | `0001_baseline.sql` .. `0010_injection_history.sql`（10 份）；当前尚未为新认知层锁死具体存储结构或迁移编号 | `[已验证事实]` | `internal/adapters/postgres/schema/` |
 | **已关闭历史缺陷** | `EF-04`、`EF-05`（`R2-1` / PR #7 `5c7d2f0d`）、`EF-15`（`R1-2/R2-4`）已关闭核销 | `[已验证事实]` | `docs/status.md`、[engineering-foundation-backlog.md](engineering-foundation-backlog.md) |
-| **DSH Provider 运行态** | Paseo `dsh` 已在线可用，`SR-01` 已由 DSH Worker 主实现，DSH MCP 核心通信验证已完成（外部验证）；权限模式对等性（`modes: []`）、无沙箱阻塞跑通 `verify.ps1 -WithPG`/Node 52 及复杂 Go 交付质量尚未验证；**常规模型白名单保持仅 Sol / Neon** | `[已验证事实]` + `[外部验证]` | Paseo 探针、[global-planner-handoff.md](global-planner-handoff.md#四dsh-mcp-能力边界与现行模型策略继承) |
+| **模型调度与 DSH / Hydrogen 边界** | 已继承目标 4 档模型定位与风险/推理分离原则（含 DSH MCP、`SR-01`、Hydrogen `H-001`、Growing 样本）；保留 DSH 自主建子 Agent、权限模式（`modes: []`）、复杂 Go/PG 及完整 Harness 沙箱未验证边界；**当前正式常规白名单仍仅限 GPT-6.2 Sol 与 Gemini 4 Neon** | `[已验证事实]` + `[既有输入]` | Paseo 探针、[global-planner-handoff.md](global-planner-handoff.md#四模型调度规范目标分层与现行授权边界) |
 
 ### 1.2 从 V3 初稿到 V3.1 的核心战略校准（2026-12-08 协作共识）
 
@@ -130,8 +130,8 @@ flowchart TD
 - **第二阶段（可选并行探索，不绑后端、不阻塞 Phase 4）**：围绕「生活视角（观察面）」与「工程视角（控制面）」独立讨论信息架构、视觉语言与原型设计；
 - **第三阶段（领域模型稳定后）**：结合松绑后的技术栈政策选择合适前端技术栈，实现完整产品界面与控制能力（如已完成 `WEB-P2` 原型则作为可选设计输入吸收，未完成时在 Phase 4 内一并设计）。
 
-### 4.5 护航轨道：DSH 能力边界与不可达包
-- **DSH 白名单维持不变**：仍仅限 GPT-6.2 Sol 与 Gemini 4 Neon；是否针对低判断难度、易客观验证的机械任务开展受控 DSH L2 试点，由主人另行授权。
+### 4.5 护航轨道：模型调度准入边界与不可达包
+- **模型调度与正式白名单纪律**：已继承目标 4 档模型定位（DeepSeek V4.1 Flash / Gemini Hydrogen / Sol & Neon / Astra & Carbon）与风险/推理分离原则（详见 [global-planner-handoff.md §四](global-planner-handoff.md#四模型调度规范目标分层与现行授权边界)）；**当前正式常规白名单仍仅为 GPT-6.2 Sol 与 Gemini 4 Neon**，候选模型常规启用须经明确治理修订及主人准入授权落地。
 - **不可达 Go 包（`trace` / `gift` / `skills`）**：列为 `OQ-05`，不阻塞核心主线，待合适节点顺手确认去留。
 
 ---

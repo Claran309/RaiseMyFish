@@ -86,40 +86,59 @@ stateDiagram-v2
 
 ---
 
-## 四、DSH MCP 能力边界与现行模型策略继承
+## 四、模型调度规范（目标分层与现行授权边界）
 
-### 4.1 继承既定模型与审查政策（无改动）
+> **继承声明（`PD-14`）**：本节直接继承主人与小白已专门讨论形成的目标模型调度输入，**不再重新开展模型选型研究或重提相同决策问题**；仅当发现实际能力限制、政策冲突或新实验证据时，才针对具体分歧发起讨论。
 
-- **常规模型池**：当前**仅限 GPT-6.2 Sol 与 Gemini 4 Neon**，按「缺实现用 Medium，缺判断用 High」动态选择；不设僵化分工，不强制使用 Agent Profiles。
-- **个人算力预留**：Codex 与 Gemini 各自独立核算，默认预留 15% 周额度，10% 为最低保护红线。
-- **审查收敛机制**：严格遵循 `R0–R3` 风险分级、40 位完整 SHA 绑定、动态 `Review Focus`、阻塞 Findings 五要素与四类不收敛归因。
+### 4.1 现行正式授权边界（硬红线）
 
-### 4.2 DSH（DeepSeek Harness）已验证 vs 尚未验证能力边界
+- **当前正式常规白名单仍仅为 GPT-6.2 Sol 与 Gemini 4 Neon**。
+- 下述目标分层策略中涉及候选模型（`DeepSeek V4.1 Flash`、`Gemini Hydrogen`）的常规启用，**必须通过明确的治理修订及主人准入授权落地，在获准前绝不将候选模型直接视为已获授权的常规模型**。
+- **Astra / Carbon 与任一模型的最高推理档位**继续维持人工逐次明确授权机制；遇极其重要或判断值得调用的任务时，由 Global Planner 主动向主人申请授权。
 
-| 能力维度 | 状态分类 | 具体实证与依据 |
+### 4.2 目标模型定位（四档协同）
+
+| 模型 / 档位 | 目标定位与适用场景 | 算力池与现行授权状态 |
 |---|---|---|
-| **Paseo Provider 注册与在线可用性** | **已验证（Paseo 实时探针）** | `list_providers` / `inspect_provider("dsh")` / `list_models("dsh")`：`dsh` 已启用且 `status=available`，暴露 `DeepSeek-V4.1-Flash (Account)`（默认）与 `DeepSeek-V4-Pro (Account)` |
-| **DSH × Paseo MCP 核心通信链路** | **已验证（外部专项验证）** | 主人确认 DSH MCP 核心通信验证已完成（原始记录位于独立实验目录，尚未归档摘要至本仓） |
-| **遵循 Task Contract 完成 R2 脚本主实现** | **已验证（`SR-01` 仓内实证）** | [plans/stage-2.5-stable-release.md](stage-2.5-stable-release.md) 记录 DSH Worker 在 `workspace-write` 下完成了打包/启动/冒烟脚本主体与 Round 1–3 实现 |
-| **会话权限模式细粒度治理** | **尚未验证 / 存在差距** | `inspect_provider("dsh")` 返回 `modes: []`，仅提供 `features.auto_accept` 开关，与 Codex `auto-review` / Antigravity `accept-edits` 尚不对等 |
-| **全量本地 Harness 与原生 PG17 集成执行** | **未通过沙箱验证（`SR-01` 暴露阻塞）** | `SR-01` 中 DSH 沙箱因拒绝写入主仓 `.git/rmf-harness.lock`、拒绝带管道 stdio 子进程（`node --test` `EPERM`）及禁用 CIM/`pg_ctl stop`，需外部环境/Sol/Neon 补跑 |
-| **项目级 `.agents/skills/rmf-*` 自动加载** | **尚未验证** | 尚无仓内实证确认 DSH 自动发现并稳定遵循全部 5 个项目级 Skills |
-| **复杂 Go/PG 并发开发与独立审查质量** | **尚未验证** | `SR-01` Round 4 F3 安全收口由 Codex GPT-6.2 Sol 接管；复杂 Go 并发与独立审查返工成本尚无基线 |
-| **常规模型池白名单准入资格** | **未授权（维持禁止）** | 依 `AGENTS.md` §4.1，未完成上述验证并获主人明确批准前，**严禁**将 DSH 纳入常规白名单 |
+| **DeepSeek V4.1 Flash（DSH）** | 简单、边界明确、易于客观验证的任务优先考虑，避免无意义占用主力算力 | 额外经济型算力来源；**候选目标档（未入正式白名单）** |
+| **Gemini Hydrogen** | 预计 DeepSeek V4.1 Flash 能力不足、但任务又不值得调用 Sol / Neon 时的中间能力档补充（非默认优选） | **消耗共享 Gemini 额度池（非独立算力池）**；**候选目标档（未入正式白名单）** |
+| **GPT-6.2 Sol / Gemini 4 Neon** | 复杂工程、重要架构判断与高难度任务主力；无僵化职责分工，按能力需求与剩余额度灵活选择；前两档不足的普通开发可选 `Medium`，更高开发任务及架构判断/架构推理/功能推理/链路追踪等可选 `High` | **现役唯一正式常规白名单**；Codex 与 Gemini 独立核算，**Gemini 总额度池总体大于 Codex（Neon 额度池 > Sol）** |
+| **Astra / Carbon & 最高推理档位** | 极其重要或高难疑难任务的受控升级 | **需主人逐次明确授权** |
+
+### 4.3 推理等级选择与算力调度原则
+
+1. **风险等级与推理难度分离**：`R0–R3` 决定工程审查、验证、隔离与授权要求，**不机械决定模型推理等级**。
+2. **按实际难度选档**：缺实现用 `Medium`，缺判断用 `High`；低复杂度、边界明确的任务优先用更低推理等级；复杂架构研究、难以验证的逻辑判断、高难度并发问题等再合理提高推理等级。
+3. **独立 Reviewer 灵活选档**：独立 Reviewer **不必机械使用 `High`**，按实际审查难度选择配置，但**不得因此降低既有审查与验收标准**。
+4. **独立核算与预留红线**：Codex 与 Gemini 各自独立核算，维持 **15% 个人周额度预留 + 10% 最低保护红线**（Gemini 总体额度 > Codex；Hydrogen 共享 Gemini 额度池；DSH 为额外经济型来源）。
+5. **全链路成本与及时升级**：调度综合评估 **Worker + Reviewer + 返工 + 集成验证** 的全链路成本，而非单次调用成本；低能力模型返工无法收敛时及时升级，不为省额度持续重复派单。
+
+### 4.4 已有能力样本继承与未验证边界
+
+- **继承已有能力样本（不重复已完成验证）**：
+  - **DSH × Paseo MCP 核心通信验证**：已完成（外部专项验证），Paseo 探针实证 `dsh` 在线可用（暴露 `DeepSeek-V4.1-Flash (Account)` / `DeepSeek-V4-Pro (Account)`）；
+  - **`SR-01` 实证**：DSH Worker 完成打包/启动/冒烟脚本主体与 Round 1–3 实现；Codex GPT-6.2 Sol 接管 Round 4 F3 定点修复；集成环境补齐原生 PG17 与 Node 52 门禁；
+  - **Gemini Hydrogen 实证**：继承 `H-001` 及 Growing 工程任务的实际能力样本。
+- **保留尚未验证的能力边界**：
+  - DSH 自主创建子 Agent 的协作能力；
+  - DSH 会话权限模式细粒度治理（当前 `inspect_provider("dsh")` 返回 `modes: []`，仅提供 `features.auto_accept` 开关，与 `auto-review` / `accept-edits` 尚不对等）；
+  - DSH 承担复杂 Go/PG 并发开发与独立审查的综合质量及返工成本；
+  - DSH 自身沙箱内无阻塞运行完整 Harness（`verify.ps1 -WithPG -PgBackend local` 外部 `.git` 锁、CIM/`pg_ctl` 及 `node --test`）与自动加载 `.agents/skills/rmf-*`。
 
 ---
 
 ## 五、当前交接检查点（Checkpoint · 2026-12-08）
 
-- **当前工作模式**：`Autonomous Execution Mode`（主人已于 2026-12-08 认可 Roadmap V3.1 战略方向、3 条产品原则转正与 `AGENTS.md` 技术栈修订方向，指示完成 5 项有限修正后先推进 `R3-1` 独立 `R2` 审查与集成；**Stage 4 Phase 1 待 `R3-1` 集成后另行授权启动**）。
+- **当前工作模式**：`Autonomous Execution Mode`（主人已于 2026-12-08 认可 Roadmap V3.1 战略方向、3 条产品原则转正、`AGENTS.md` 技术栈修订方向及既有模型调度规范输入；**`R3-1` 已本地提交并处于独立 `R2` 审查收敛中**，**Stage 4 Phase 1 待 `R3-1` 完成集成后由主人另行正式授权启动**）。
 - **仓库与运行基线**：
-  - 当前控制面 Worktree：Paseo Worktree `dazzling-rhino`（`wks_bfb0fa075acfa6f8`，分支 `dazzling-rhino`，基线 `b89c4cf680281acc6d829591d0272c396b06b99c`）
+  - 当前控制面 Worktree：Paseo Worktree `dazzling-rhino`（`wks_bfb0fa075acfa6f8`，分支 `dazzling-rhino`，原派单基线 `b89c4cf680281acc6d829591d0272c396b06b99c`）
   - 主仓库工作区：`master...origin/master @ b89c4cf680281acc6d829591d0272c396b06b99c`（洁净）
   - 生产运行状态：主人 2026-12-08 确认 **`v2.0.3 LIVE` 正常运行中**，已观察到 1 例回复截断并登记为 `BUG-001`（暂不启动修复）；PR #8 远端 CI Run ID 待补录。
-- **本轮 `R3-1` 变更文件清单**：
+- **本轮 `R3-1` 变更文件清单（13 份）**：
   - L0 修订（主人授权）：[AGENTS.md](../AGENTS.md)、[docs/governance/harness-playbook.md](../docs/governance/harness-playbook.md)
   - 新增产品知识层与控制面：[docs/product/vision-and-principles.md](../docs/product/vision-and-principles.md)、[docs/product/decisions-and-open-questions.md](../docs/product/decisions-and-open-questions.md)、[plans/bug-tracker.md](bug-tracker.md)、[plans/roadmap.md](roadmap.md)、[plans/global-planner-handoff.md](global-planner-handoff.md)
   - 同步索引与台账：[README.md](../README.md)、[docs/00-index.md](../docs/00-index.md)、[docs/status.md](../docs/status.md)、[plans/README.md](README.md)、[plans/engineering-foundation-backlog.md](engineering-foundation-backlog.md)、[plans/stage-2.5-stable-release.md](stage-2.5-stable-release.md)
-- **下一步首要动作**：
-  1. 在 `dazzling-rhino` 完成 `R3-1` 本地验证与本地 Commit，派发独立 Codex Reviewer（GPT-6.2 Sol / High）对 40 位完整 SHA 做 `R2` 独立审查（聚焦控制面与治理文档的正确性、一致性、历史决策继承及授权边界，不展开全仓源码审计）；
-  2. 审查收敛获 `APPROVE` 后，呈报审查结果并完成 `R3-1` 集成收口，待主人另行正式授权后再启动 Stage 4 Phase 1。
+- **当前审查与下一步严格顺序**：
+  1. **当前进行中**：已按独立 Codex Reviewer（GPT-6.2 Sol / High）Round 1 Findings 修复全部 5 项一致性缺陷并落盘模型调度规范，提交新 40 位 SHA 后复用原 Reviewer 会话完成增量复审；
+  2. **审查通过后**：向主人呈报最终 40 位 Reviewed Commit SHA 与 `APPROVE` 结论，完成 `R3-1` 本地集成收口；
+  3. **进入 Stage 4 前置门**：在 `R3-1` 完成集成后，**等待主人另行正式授权**再启动 Stage 4 Phase 1（留骨层最小地基 `EF-09/02/01+06/08+16` + 专项架构研究 `ARC-01`）。

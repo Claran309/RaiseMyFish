@@ -5,7 +5,7 @@
 
 Confirmed 表示可复现或从代码足以推出；Suspected 表示影响仍需验证；Design Concern 表示存在可说明的取舍或边界；Verification Gap 表示缺验收。P0 优先保护不可逆数据、隐私、投递与持久进度，P1 阻塞指定里程碑，P2 有界治理，P3 随相邻工作合并。修复成本“小”通常局限单模块，“中”跨接口或需要新迁移，“高”涉及历史数据或多路径切换。各条中的数字均为观察值或测试条件。未经授权保持研究状态。
 
-优先接手 EF-01、02、06、07、08；EF-09 先裁决受众。EF-04 可独立修复，CE-01 的离线对照可以同时建立。技术基线沿用 Go、PG、合成时钟与假发送器，估算成本与关键依赖见各项。
+现行排期一律以 [Roadmap V3.1](roadmap.md) §二为准：优先处理**留骨层**（`EF-09`、`EF-02`、`EF-01/06`、`EF-08/16`，待 `R3-1` 集成后由主人另行授权启动 Stage 4 Phase 1）；`EF-04`/`EF-05`/`EF-15` 已关闭；`R2-F1`/`EF-03`/`EF-07`/`R2-F3` 标为 `deferred_to_replacement`（不提前关闭，触发持续记忆损失、隐私风险或严重影响日常使用时可重新升级为独立修复）；`EF-10` 纳入 `ARC-01` 前置重评。（历史 2026-12-05 审计条目正文中保留的旧排期建议仅作审计溯源，不再作为现行派单指令。）
 
 ## EF-01 场景完成早于自我与关系投影
 
@@ -129,7 +129,7 @@ Confirmed 表示可复现或从代码足以推出；Suspected 表示影响仍需
 | 根因或假设 | 当前模型表达通道私密性，未单独表达该收件人是否有权知悉内部原因。 |
 | 建议修复 | 按 2026-12-07 主人裁决执行：内部离线原因默认限定为主人及授权控制面可见，不允许直接向普通私聊暴露。查询层按主体和受众取值，提示、快照、工具和反思同样执行该规则。 |
 | 优先级、风险与成本 | P0 决策 · 高隐私影响 / 小至中；已有依赖私聊解释的行为将改变。 |
-| 依赖与演进阻塞 | 决策已落地（2026-12-07）；代码修复排入 Stage 4 Track A，修复前阻塞把该信息接入新的共享状态。 |
+| 依赖与演进阻塞 | 决策已落地（2026-12-07）；代码修复排入 [Roadmap V3.1](roadmap.md) Stage 4 Phase 1 留骨层（待 `R3-1` 集成后另行授权启动），修复前阻塞把该信息接入新的共享状态。 |
 | 验收与回归 | 用公开、主人私聊、普通私聊、后台共享四种受众做可见性断言，覆盖跨线程与二次编译；只比对合成标记。 |
 
 ## EF-10 重试时保存的上下文可能属于旧一次生成
@@ -244,11 +244,11 @@ Confirmed 表示可复现或从代码足以推出；Suspected 表示影响仍需
 
 ## R2 独立研究合流缺陷（2026-12-06 新增，2026-12-07 合流编目）
 
-> 来源：[2026-12-06-cognitive-architecture-research-r2.md](../docs/research/2026-12-06-cognitive-architecture-research-r2.md)。以下 4 项为代码级现状缺陷，保持开放并已排入 [Roadmap V3](roadmap.md)（注：R2 原报告 §4.3 另列 `R2-F5`「缺失内部生活动作与内心独白分层」，属新架构能力而非存量缺陷，已归口至 Roadmap V3 Track C `COG-03`）。
+> 来源：[2026-12-06-cognitive-architecture-research-r2.md](../docs/research/2026-12-06-cognitive-architecture-research-r2.md)。以下 4 项为代码级现状缺陷，现行排期以 [Roadmap V3.1](roadmap.md) §二为准（注：R2 原报告 §4.3 另列 `R2-F5`「缺失内部生活动作与内心独白分层」，属新架构能力而非存量缺陷，已归口至 Roadmap V3.1 换脑层新认知架构 `ARC-02` / `COG-LIFE`）。
 
 ### R2-F1 主人消息在异步记忆提炼中被 `OwnerIDs` 排除导致静默丢失（`[deferred_to_replacement · 待换脑替换，不提前关闭]`）
 
-> **处置说明（2026-12-08）**：不投入精力修补旧 9 关键词提炼器，但本缺陷**绝不提前关闭**；作为新经历与长期记忆内核的 P0 强制回归约束（含 `TestAuditOwnerMemoryExtractionSkipped` 转绿），待新系统替换并完成切换后正式核销。
+> **处置说明（2026-12-08）**：不投入精力修补旧 9 关键词提炼器，但本缺陷**绝不提前关闭，也不忽略现役生产风险**；作为新经历与长期记忆内核（`ARC-01` / `COG-MEM`）的 P0 强制回归约束（含 `TestAuditOwnerMemoryExtractionSkipped` 转绿），待新系统替换并完成切换后正式核销；若期间造成持续记忆损失、隐私风险或严重影响日常使用，允许随时重新升级为独立修复任务。
 
 | 项目 | 记录 |
 |---|---|
@@ -256,7 +256,7 @@ Confirmed 表示可复现或从代码足以推出；Suspected 表示影响仍需
 | 代码与数据流 | `internal/app/memory_extract.go:89,114` 将 `a.Config.Identity.OwnerIDs` 传给 `memory.ExtractEvent` / `ExtractEpisodes`；`internal/core/memory/extract.go:37,101` 将该参数作为排除名单直接跳过。 |
 | 触发与影响 | 主人发出的消息永远不会被异步提炼为偏好、事实或情景记忆。 |
 | 建议修复 | 区分 `SelfID`（排除主体自身）与 `OwnerIDs`（应按受众与专属归属提炼主人偏好与共同经历），补充先红后绿回归 `TestAuditOwnerMemoryExtractionSkipped`。 |
-| 优先级与依赖 | P0/P1 · 阻塞主人陪伴记忆与后续认知演进；排入 Stage 4 Track A。 |
+| 优先级与依赖 | P0/P1 · 现行状态 `deferred_to_replacement`（归口 `ARC-01` / `COG-MEM` 强制回归约束，满足高风险条件可升级独立修复；历史 2026-12-07 审计曾建议排入原 Track A）。 |
 
 ### R2-F2 关系模型非熟悉度维度在生产代码零写入
 
@@ -269,14 +269,14 @@ Confirmed 表示可复现或从代码足以推出；Suspected 表示影响仍需
 
 ### R2-F3 遗忘衰减强度 `Strength` 未参与混合检索评分且 `memory_link` 零写入（`[deferred_to_replacement · 待换脑替换，不提前关闭]`）
 
-> **处置说明（2026-12-08）**：纳入新长期记忆与检索架构专项研究（`ARC-01`）的强制回归约束，本缺陷**保持未关闭**，待新系统通过检索/衰减回归并完成切换后正式核销。
+> **处置说明（2026-12-08）**：纳入新长期记忆与检索架构专项研究（`ARC-01`）的强制回归约束，本缺陷**保持未关闭，也不忽略现役生产风险**，待新系统通过检索/衰减回归并完成切换后正式核销；若期间造成持续记忆损失、隐私风险或严重影响日常使用，允许随时重新升级为独立修复任务。
 
 | 项目 | 记录 |
 |---|---|
 | 分类与证据 | 检索质量 / 记忆一致性。Confirmed（源码路径）· 运行态待补回归锁定 |
 | 代码与数据流 | `internal/core/memory/memory.go:182-187` 的 `HybridScore` 未乘入 `Strength`；`adapters/postgres/memory.go:180` SQL 候选截断把 `text_score` 排在 `vector_score` 之前；`memory_link` 与 `SaveLink` 生产零调用。 |
 | 建议修复 | 将 `Strength` 接入 `HybridScore` 并修正 SQL 候选排序权重；`memory_link` 留待认知巩固阶段按需启用。 |
-| 优先级与依赖 | P1 · 与 `EF-07` 协同，排入 Stage 4 Track A。 |
+| 优先级与依赖 | P1 · 现行状态 `deferred_to_replacement`（与 `EF-07` 协同归口 `ARC-01` / `COG-MEM` 强制回归约束，满足高风险条件可升级独立修复；历史 2026-12-07 审计曾建议排入原 Track A）。 |
 
 ### R2-F4 多模态看播观察在 2 小时 TTL 后与长期认知断联
 
@@ -304,5 +304,5 @@ Confirmed 表示可复现或从代码足以推出；Suspected 表示影响仍需
 
 | 项目 | 记录 |
 |---|---|
-| 优先级与排期 | P1（安全/语义项优先）+ P2/P3（批量清零）；由 Stage 3 Global Planner 排入 **Stage 4 Track A** |
+| 优先级与排期 | P1（安全/语义项优先）+ P2/P3（批量清零）；CI 棘轮守住新增 0，按 [Roadmap V3.1](roadmap.md) §二随重构消化并在稳态收口阶段清零（历史审计曾归原 Stage 4 Track A） |
 | 退出条件（恢复全仓强门禁） | **63 条**历史债逐类真实修复（禁止通过放宽 `.golangci.yml` 或滥加 `//nolint` 消音）→ 全仓 `golangci-lint run --timeout=5m` 实测 `0 issues` → 将 `.github/workflows/ci.yml` 切回全仓强制 0-issue 门禁并经独立审查与 CI 验证通过 |

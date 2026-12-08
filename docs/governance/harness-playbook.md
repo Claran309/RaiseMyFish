@@ -101,7 +101,7 @@
 | `internal/account` / `internal/metrics` 清理与 `EF-04`/`EF-05`/`gofmt` | `R1-4` / `R2-1` / `R2-1b` / `R2-1c` | **已落地**（本地全量单测 + 4 库 PG17 集成全绿） |
 | `scripts/harness/{worktree-init,verify,worktree-cleanup}.ps1` 与 `paseo.json` | `R2-2` | **已落地**（旧 `scripts/privacy-audit.ps1` 与 `scripts/arch-check.sh` 已退役） |
 | `.github/workflows/ci.yml` 增加 `pull_request` 触发与四库 PG17 | `R2-3` / `R2-5` | **已落地**（PR #7 远端四项 CI 全绿，采用 `golangci-lint v2.15.0` 棘轮门禁） |
-| `docs/product/*`、`plans/roadmap.md`、`plans/global-planner-handoff.md`、`plans/bug-tracker.md` | Stage 3 · `R3-1` | **已落地**（产品知识层 + 双模式 Global Planner + Roadmap V3.1 + 日常 Bug 清单，2026-12-08 获主人批准） |
+| `docs/product/*`、`plans/roadmap.md`、`plans/global-planner-handoff.md`、`plans/bug-tracker.md` | Stage 3 · `R3-1` | **已本地提交，独立 `R2` 审查收口中**（产品知识层 + 双模式 Global Planner + Roadmap V3.1 + 日常 Bug 清单；待独立审查 `APPROVE` 并完成本地集成） |
 | `EF-09` 内部离线原因仅主人可见代码实现 | Stage 4 Phase 1 | **待授权启动（`proposed`）**（目标政策已生效，待 `R3-1` 集成后由主人另行授权启动 Stage 4 Phase 1；修复前严禁新增普通私聊读取内部原因的路径） |
 
 ---
@@ -126,21 +126,25 @@
 
 ---
 
-## 七、个人算力预留与候选资源分层（含 DSH 后续接入计划）
+## 七、个人算力预留与目标模型调度分层（现行白名单维持 Sol / Neon）
 
 ### 7.1 个人算力预留实操（轻量规范，不建复杂预算系统）
 
-- Codex 与 Gemini 额度独立核算，绝不跨 Provider 等价换算百分比。
+- Codex 与 Gemini 额度独立核算，绝不跨 Provider 等价换算百分比；**Gemini 总额度池总体大于 Codex（Neon 额度池 > Sol）**；**Gemini Hydrogen 消耗共享的 Gemini 资源，不视为独立算力池**；DSH 属额外的经济型算力来源。
 - 各自默认预留完整周额度的 **15%**，**10%** 为不可越过的最低保护红线；未经主人授权不得主动消耗保留额度。
-- 每次派单前估算当前在途任务、后续独立审查、集成回归与合理返工成本，并兼顾短周期限流窗口；若预计触及保留区，则收缩并行度、切换余量充裕的常规资源、延期或请示主人授权；若无法获取可靠额度数据，则显式说明并采取保守派单策略。
+- 每次派单前按 **Worker + Reviewer + 返工 + 集成验证** 全链路成本评估，而非单次调用成本；低能力模型返工无法收敛时及时升级，不为省额度持续重复派单；若预计触及保留区，则收缩并行度、切换余量充裕资源、延期或请示主人授权。
 
-### 7.2 候选资源分层与 DSH 独立实验登记（未启用，不改当前白名单）
+### 7.2 风险与推理分离原则及候选资源分层（未改当前正式白名单）
 
-| 层级 | 候选资源 | 定位与适用场景 | 当前状态 |
+- **风险等级与推理难度分离**：`R0–R3` 决定工程审查、验证、隔离与授权要求，不机械决定模型推理等级；缺实现用 `Medium`，缺判断用 `High`，低复杂度边界明确任务优先用更低推理等级；独立 Reviewer 不必机械使用 `High`，但绝不降低既有审查与验收标准。
+
+| 层级 | 资源 / 模型 | 目标定位与适用场景 | 现行授权状态 |
 |---|---|---|---|
 | L1 | **确定性脚本** | 无需模型判断的校验、打包、构建、清洗与测试门禁 | **现役**（`scripts/harness/*`） |
-| L2 | **DSH（DeepSeek Harness）** | 低判断难度、高执行工作量、易客观验证的机械/批处理任务 | **规划中独立实验（未入常规白名单）** |
-| L3 | **GPT-6.2 Sol / Gemini 4 Neon** | 常规实现、复杂判断、架构设计与独立审查（按需 Medium/High） | **现役常规模型池** |
-| L4 | **非常规模型 / 最高推理档位** | 高风险难解问题的受控升级 | **人工逐次授权** |
+| L2 | **DeepSeek V4.1 Flash（DSH）** | 简单、边界明确、易客观验证的任务优先考虑（额外经济型算力来源） | **候选目标分层（未入正式白名单）** |
+| L2.5 | **Gemini Hydrogen** | 预计 DeepSeek V4.1 Flash 能力不足、又不值得调用 Sol / Neon 时的中间能力档补充（非默认优选；共享 Gemini 额度池） | **候选目标分层（未入正式白名单）** |
+| L3 | **GPT-6.2 Sol / Gemini 4 Neon** | 复杂工程、重要架构判断与高难度任务主力（无僵化分工，Neon 额度池 > Sol；常规任务前两档不足用 Medium，更高开发/架构判断/功能推理/链路追踪用 High） | **现役唯一正式常规模型池** |
+| L4 | **Astra / Carbon / 最高推理档位** | 极其重要或判断值得调用的高难度任务受控升级 | **人工逐次明确授权** |
 
-- **DSH 后续接入实验计划**：本轮治理交付完成后，计划优先开展独立的 **DeepSeek Harness 接入 Paseo** 验证实验，重点评估 Provider 兼容性、原生插件、Skills 加载、权限隔离、Task Contract 遵循度、交付质量及综合返工成本。实验通过后再尝试由 DSH 主导稳定版打包；若接入遇到实际阻塞，则回退至独立 DSH 打包方案。**实验通过并获主人批准前，不修改当前 Sol / Neon 常规模型白名单，不提前安装插件或启动实验。**
+- **既有能力样本继承与未验证边界**：已继承 DSH × Paseo MCP 核心通信验证、`SR-01`（DSH 主实现，Codex 接管 F3，集成环境补跑原生 PG17 与 Node 52）、Hydrogen `H-001` 及 Growing 工程任务的实际能力样本，不重复已完成验证；仍须保留未验证边界——包括 DSH 自主创建子 Agent、权限模式对等性（`modes: []`）、复杂 Go/PG 开发及 DSH 自身沙箱内完整 Harness/PG17/Node 运行能力。
+- **白名单准入铁律**：当前正式常规模型白名单**仍仅为 GPT-6.2 Sol 与 Gemini 4 Neon**；上述目标调度策略中涉及候选模型的常规启用，必须通过明确治理修订及主人准入授权落地，落地前严禁将候选模型直接视为已获授权的常规模型（完整策略见 [Global Planner 交接手册 §四](../../plans/global-planner-handoff.md#四模型调度规范目标分层与现行授权边界)）。
