@@ -1,19 +1,20 @@
 # RaiseMyFish · 项目实时状态页（Status）
 
-> **状态**：`Active Ledger` · 最后更新：2026-12-07  
-> **当前发布版本**：`v2.0.2`（`master@6ed9237`）  
-> **当前工程阶段**：Stage 2.5 · Stable Release 已完成本地集成与回归，候选 `v2.0.3-rc.1`，远端交付待授权。
+> **状态**：`Active Ledger` · 最后更新：2026-12-08
+> **当前主干与运行版本**：`master @ b89c4cf680281acc6d829591d0272c396b06b99c`（PR #8 已合入，Git Tag `v2.0.3`；主人 2026-12-08 确认独立部署的 **`v2.0.3 LIVE` 正在运行**；PR #8 远端 CI Run ID 待补录）
+> **当前工程阶段**：Stage 0–2.5 已合入 `master`；**Stage 3 · `R3-1` 控制面与 `AGENTS.md` 技术栈演进原则修订已完成定稿，正按 `R2` 流程进行独立审查与收口；Stage 4 Phase 1 待 `R3-1` 集成后由主人另行授权启动**。
 
 ---
 
 ## 一、当前阶段与停止边界
 
-- **当前状态**：Stage 1 + Stage 2 主体任务（`R1-1`～`R1-4`、`R2-1`～`R2-3`）与最终收口增量 `R2-4`（`00d55578` 获 Codex 独立审查 `APPROVE`，合入 SHA `c6d37971c118e5052aef739b9aa89ea6114ca5c0`）均已集成至 `rehab/harness-v1`，PR #7 已合入 `master@5c7d2f0d`，远端四项 CI 全绿。
-- **Stage 2.5（SR-01）**：Gemini 4 Neon Round 4 签发 `APPROVE`，F1–F5、许可与 Git/ZIP 均已关闭。已集成至 `stage2.5/integration`；正式发布及生产切换待单独授权。审查与实跑记录见 [SR-01 Task Ledger](../plans/stage-2.5-stable-release.md#二task-ledger)。
+- **当前状态**：Stage 1 + Stage 2 主体任务（`R1-1`～`R1-4`、`R2-1`～`R2-3`）与收口增量 `R2-4` / `R2-5` 已通过 PR #7 合入 `master@5c7d2f0d`（远端四项 CI 全绿）；`EF-04`、`EF-05` 已在 `R2-1` 关闭。
+- **Stage 2.5（`SR-01`）**：Gemini 4 Neon Round 4 签发 `APPROVE`（`8c7921b6`），本地集成（`75125dcd`）全量原生 PG17 Harness 与 16/16 打包冒烟均退出 0，已通过 PR #8 合入 `master@b89c4cf6` 并打标 `v2.0.3`。主人已确认独立稳定版 `v2.0.3 LIVE` 正在工作（2026-12-08 凌晨观察到 1 例回复截断，已登记至 [plans/bug-tracker.md](../plans/bug-tracker.md) `BUG-001` 暂不启动修复）；PR #8 远端 CI Run ID 待补录。审查与实跑记录见 [SR-01 Task Ledger](../plans/stage-2.5-stable-release.md#二task-ledger)。
+- **Stage 3（`R3-1` Global Planner 初始化与协作规划收敛）**：2026-12-08 获主人批准完成收口，落盘 [AGENTS.md](../AGENTS.md) 技术栈演进原则修订、产品知识层（[vision-and-principles.md](product/vision-and-principles.md)、[decisions-and-open-questions.md](product/decisions-and-open-questions.md)）、双模式 [Global Planner 宪章与交接手册](../plans/global-planner-handoff.md)、[Roadmap V3.1](../plans/roadmap.md) 与 [日常 Bug 清单](../plans/bug-tracker.md)，正进入独立 `R2` 审查。
 - **后续演进顺序与严格边界**：
-  1. Stage 2.5 候选包经独立审查后，由主人决定正式 LIVE 路径、数据复制与切换窗口；正式切换前另做受控生产副本备份/恢复演练。
-  2. DSH 接入 Paseo 的独立实验仍按原约定另行开展；未通过前不修改 Sol / Neon 白名单。
-  3. 随后进入 **Stage 3** 正式启动长期 Global Planner 整合 `plans/roadmap.md`。本阶段**未提前实施** `EF-01~03/06~17` 业务修复、QQ 新功能开发、生产部署或认知架构重构。
+  1. **R3-1 独立审查收口**：绑定 40 位完整 Commit SHA 交由独立 Codex Reviewer 进行 `R2` 审查（聚焦控制面与治理文档的正确性、一致性、历史决策继承及授权边界，不展开全仓源码审计），通过并完成集成后，由主人**另行授权启动 Stage 4 Phase 1**。
+  2. **DSH 能力边界与白名单红线**：Paseo `dsh` Provider 已启用在线且 DSH Worker 已完成 `SR-01` 主实现、DSH MCP 核心通信验证已完成（外部验证）；但权限模式（`modes: []`）、无沙箱阻塞跑通 `verify.ps1 -WithPG` / Node 52 及复杂 Go/PG 交付质量尚未验证，**常规模型白名单维持仅 Sol / Neon 不变**。
+  3. **严格停止边界**：`R3-1` 聚焦控制面与产品意图持久化，**不提前锁死具体新记忆存储/检索/模型选型，不擅自推送远端或合并 `master`**。
 
 ---
 
@@ -46,7 +47,7 @@
 - **`SKIP-TOOL`（本地未安装工具）与远端棘轮门禁**：宿主机 PATH 当前未安装 `golangci-lint`，`verify.ps1` 如实标注 `SKIP-TOOL`；远端 CI 固定 `golangci-lint v2.15.0` 并保留全部 `.golangci.yml` 规则。EF-18 历史 lint 债按 R2-5 最终远端 `--uniq-by-line=false` 口径统一为 **63 条**（68 → 63，净减 5，新增 0；详见 `plans/engineering-foundation-backlog.md#EF-18`，含 9 处 `gosec` 轻量源码核查结论：本机回环场景无实质高危可利用漏洞）。当前采用**棘轮增量门禁（`--uniq-by-line=false`，按 `(FromLinter, Filename, Text)` 多重集阻断诊断键计数增加）+ 全仓可观测报告**，待 Stage 4 Track A 清零 `EF-18` 后恢复全仓强制 0-issue 门禁；本轮不清债。
 - **测试夹具 `SKIP`（干净 Worktree 缺本机私有夹具）**：`internal/knowledge` 与 `internal/personaeval` 中依赖被 `.gitignore` 忽略的本机私有资产（`personas/dafeiyu*`、`plans/reports/*`）的用例在干净 Worktree 中显式执行 `t.Skip`，不计为功能通过；在含本机私有夹具的主目录中可完整执行。
 - **远端与可选后端未验证**：
-  - GitHub Actions：PR #7 合入后 master push（Run `47692493873`，HEAD `5c7d2f0d`）四项 job（构建 / 单元·协议·竞态 / 格式·静态·架构·隐私 / PG17 集成）全部 `SUCCESS`；Stage 2.5 任务分支尚未推送，远端 CI 未触发；
+  - GitHub Actions：PR #7 合入后 master push（Run `47692493873`，HEAD `5c7d2f0d`）四项 job（构建 / 单元·协议·竞态 / 格式·静态·架构·隐私 / PG17 集成）全部 `SUCCESS`；PR #8（`b89c4cf6`）已合入 `master` 并打标 `v2.0.3`，但仓内尚未回填 PR #8 远端 CI Run ID，待主人确认后补录；
   - 本机 **Docker PG17 测试后端**（因依赖 WSL2/Docker Desktop 成本高，本地开发已明确优先使用原生 PG17 独立临时集群）尚未完成实际启停与匿名卷回收验证，不得宣称已验证；
   - B 站真实新私信（含手机已读/手机已回交错）的长期无人值守增量接续；
   - QQ OneBot 真实协议端（NapCat/LLBot）连接、断线补拉与 B 站↔QQ 跨通道身份绑定；
@@ -59,8 +60,8 @@
 
 ### 2.4 Stage 2.5 稳定版交付（`SR-01`）
 
-- 独立审查 `APPROVE` 绑定 `8c7921b6bd33aac02c0f6c0dc0bc875c4a0dafd4`。本地集成提交 `75125dcd0e15d927f21524a32f7b5d41bca2c9f9` 的原生 PG17 全量 Harness、隔离打包冒烟（16/16）与临时资源清理均退出 0。
-- 候选包为 `v2.0.3-rc.1`，当前发布版本仍为 `v2.0.2`。真实历史二进制兼容、生产副本演练、LIVE 切换及本里程碑远端 CI 均待验证。详细口径见 [SR-01 合并后验收](../plans/stage-2.5-stable-release.md#八round-4-审查与合并后验收)。
+- 独立审查 `APPROVE` 绑定 `8c7921b6bd33aac02c0f6c0dc0bc875c4a0dafd4`。本地集成提交 `75125dcd0e15d927f21524a32f7b5d41bca2c9f9` 的原生 PG17 全量 Harness、隔离打包冒烟（16/16）与临时资源清理均退出 0；PR #8 已合入 `master@b89c4cf680281acc6d829591d0272c396b06b99c` 并存在 Git Tag `v2.0.3`。
+- 真实历史 `v2.0.2` 二进制兼容、生产副本迁移/备份演练及 PR #8 远端 CI Run ID 均待补录或单独验证；主人已于 2026-12-08 确认独立部署的 `v2.0.3 LIVE` 正在运行。详细口径见 [SR-01 合并后验收](../plans/stage-2.5-stable-release.md#八round-4-审查与合并后验收)。
 
 ---
 
@@ -86,5 +87,5 @@
 2. **个人算力预留机制**：Codex 与 Gemini 各自独立核算，默认预留 15% 周额度，10% 为最低红线，未经授权不主动消耗保留额度。
 3. **生产/开发环境隔离与里程碑发布**：Production 唯一权威库与 Dev/Test 合成库严格隔离，模拟记忆不回流生产；当前稳定版保留现有记忆，历史记忆治理留待新版认知架构；里程碑发布与迁移解耦。
 4. **本地数据库验证策略**：本地优先使用原生 PG17 + `pgvector` 独立临时集群，Docker 为可选后端并保留 CI 配置。
-5. **DSH 后续独立实验**：本轮治理交付后优先验证 DeepSeek Harness 接入 Paseo（不改当前 Sol/Neon 白名单），再尝试由 DSH 主导稳定版打包（遇阻塞则回退独立 DSH 打包方案）。
-6. **业务轨道既定裁决**：`EF-09` 内部离线原因默认限定主人及授权控制面（Stage 4 Track A）；QQ 通道解除暂缓基于 V2 `internal/adapters/qq/onebot.go` 重新评估；认知演进以 R1 基线 + R2 候选交由 Stage 3 全局 Roadmap 整合裁决。
+5. **DSH 能力边界与白名单纪律**：Paseo `dsh` Provider 已在线、DSH MCP 核心通信验证已完成且 DSH Worker 已完成 `SR-01` 主实现；但在权限模式对等性、无沙箱阻塞跑通全量本地 Harness/PG17 与复杂 Go 返工成本验证前，**不修改 Sol / Neon 常规模型白名单**（详见 [Global Planner 交接手册 §四](../plans/global-planner-handoff.md#四dsh-mcp-能力边界与现行模型策略继承)）。
+6. **产品意图与 Stage 3 协作共识**：已沉淀精简产品知识层（[docs/product/vision-and-principles.md](product/vision-and-principles.md) 与 [decisions-and-open-questions.md](product/decisions-and-open-questions.md)），确立「留骨换脑」渐进替换、三时间尺度候选原则、`QQ-Lite` 适度并行（不降安全底线）、Web 三阶段双视角重构与日常 Bug 独立台账，整合至 [plans/roadmap.md](../plans/roadmap.md) 待主人审阅确认后进入 Stage 4。

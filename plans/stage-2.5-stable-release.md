@@ -1,7 +1,7 @@
 # Stage 2.5 · Stable Release（SR-01）
 
-> **状态**：`Active Ledger` · 基线 `5c7d2f0dc4ed327839def7a02fb9329805110ddc` · 分支 `stage2.5/stable-release`
-> **性质**：工程阶段，不对应产品版本号；候选版本 `v2.0.3-rc.1`，最终验收后拟发布 `v2.0.3`。
+> **状态**：`Active Ledger` · 基线 `5c7d2f0dc4ed327839def7a02fb9329805110ddc` · 分支 `stage2.5/stable-release` · **PR #8 已合入 `master@b89c4cf680281acc6d829591d0272c396b06b99c`（Git Tag `v2.0.3`）**
+> **性质**：工程阶段，不对应产品版本号；候选版本 `v2.0.3-rc.1`，Git 已打标 `v2.0.3`；主人 2026-12-08 确认独立部署的 **`v2.0.3 LIVE` 正在运行**（PR #8 远端 CI Run ID 待补录）。
 
 ---
 
@@ -52,7 +52,7 @@
 
 | Task ID | Branch / Worktree | Owner Files | Dependencies | Risk | Review Focus | Execution Config | Status | Reviewer | Reviewed Commit | Integration Commit | Evidence |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| `SR-01` | `stage2.5/stable-release` / `hideous-leopard`；Round 4 安全修复 / `pumped-warthog` 内独立仓库 | 见 Task Contract | `5c7d2f0dc4ed327839def7a02fb9329805110ddc` | R2 | 包白名单、启动器、版本清单、F3 清理边界、隔离/回滚、门禁如实性 | DSH Worker 主实现；Codex GPT-6.2 Sol / Medium 接管 F3 定点修复 | `integrated`（本地回归通过，远端交付待授权） | Independent Reviewer（Antigravity / Gemini 4 Neon / High，Round 4） | `8c7921b6bd33aac02c0f6c0dc0bc875c4a0dafd4`（`APPROVE`；F1–F5、许可和 Git/ZIP 均 CLOSED） | `75125dcd0e15d927f21524a32f7b5d41bca2c9f9`（`stage2.5/integration`，合并后门禁与清理均退出 0） | 安全自测 11 PASS / 0 FAIL / 1 BLOCKED-ENV；隔离 PG17 打包冒烟 16/16；Node 52/52；隐私 0 命中；详见 §八 |
+| `SR-01` | `stage2.5/stable-release` / `hideous-leopard`；Round 4 安全修复 / `pumped-warthog` 内独立仓库 | 见 Task Contract | `5c7d2f0dc4ed327839def7a02fb9329805110ddc` | R2 | 包白名单、启动器、版本清单、F3 清理边界、隔离/回滚、门禁如实性 | DSH Worker 主实现；Codex GPT-6.2 Sol / Medium 接管 F3 定点修复 | `integrated`（PR #8 已合入 `master@b89c4cf6` / Tag `v2.0.3`，主人已确认 `v2.0.3 LIVE` 运行中；PR #8 远端 CI Run ID 待补录） | Independent Reviewer（Antigravity / Gemini 4 Neon / High，Round 4） | `8c7921b6bd33aac02c0f6c0dc0bc875c4a0dafd4`（`APPROVE`；F1–F5、许可和 Git/ZIP 均 CLOSED） | `75125dcd0e15d927f21524a32f7b5d41bca2c9f9`（`stage2.5/integration`）→ `b89c4cf680281acc6d829591d0272c396b06b99c`（PR #8 `master`） | 安全自测 11 PASS / 0 FAIL / 1 BLOCKED-ENV；隔离 PG17 打包冒烟 16/16；Node 52/52；隐私 0 命中；详见 §八 |
 
 ---
 

@@ -40,23 +40,25 @@ internal/
   watchdog/ logview/ trace/ gift/ skills/  # 待接入/可选离线运维与外围包
 tools/bili-whale/       Node.js 直播弹幕采集与两阶段发送子进程及离线测试
 contracts/              模块接口契约（改接口前先改契约）
-docs/                   权威文档（00-index / status / 正式设计 / governance / research / evidence）
-plans/                  现役路线、任务台账与缺陷清单
+docs/                   权威文档（00-index / product 产品知识层 / status / 正式设计 / governance / research / evidence）
+plans/                  现役路线（roadmap）、Global Planner 交接、系统缺陷台账与日常 Bug 清单
 scripts/harness/        Worktree 隔离初始化、一键验证与资源清理脚本
 .agents/skills/         跨 Provider 可自动发现的项目级工程 Skills
 ```
 
 ---
 
-## 二、锁定技术栈与不可违背的架构边界
+## 二、基线技术栈、演进原则与不可违背的架构边界
 
-| 项 | 锁定值 |
+> **技术栈演进原则（2026-12-08 主人批准）**：技术栈为产品目标服务，不再永久死锁。核心运行主干保持 **Go**，允许围绕产品需求按需引入其他语言组件或基于实证评估演进/替换存储与前端栈，同时严守单机轻运维与架构评审护栏。
+
+| 项 | 当前基线与演进说明 |
 |---|---|
-| 语言 | Go（`go.mod` 最低版本 `1.25.0`；当前 CI 与本机工具链固定 `1.27`） |
+| 核心语言 | **Go**（`go.mod` 最低版本 `1.25.0`；当前 CI 与本机工具链 `1.27`）；允许按需引入其他语言组件（如现代前端、Node.js/Python 独立子进程等） |
 | 模块名 | `RaiseMyFish` |
-| 存储 | PostgreSQL 17+（`pgvector` + `pg_trgm`），GORM（pgx）为主，幂等/状态机/锁用 `Raw`/`Exec` 手写 SQL |
-| 日志与 HTTP | `zap`（不打印完整 prompt/cookie/token）；标准库 `net/http` |
-| 部署 | 本地直跑 / 独立便携稳定包 / Docker Compose（单机模块化单体） |
+| 主存储 | PostgreSQL 17+（`pgvector` + `pg_trgm`），GORM（pgx）为主，幂等/状态机/锁用 `Raw`/`Exec` 手写 SQL；后续认知架构可经专项研究评估演进或补充存储栈 |
+| 日志与 HTTP | `zap`（不打印完整 prompt/cookie/token）；核心服务标准库 `net/http`（未来新版 WebUI 可独立选型合适前端技术栈） |
+| 部署 | 本地直跑 / 独立便携稳定包 / Docker Compose（保持个人电脑单机可维护、低运维负担） |
 
 ### 架构与工程硬边界（违反即打回）
 
@@ -64,10 +66,10 @@ scripts/harness/        Worktree 隔离初始化、一键验证与资源清理�
 2. **适配器边界**：`internal/adapters/*` 只实现 `core` 端口及运行时存储端口（如 `runtime/jobs.Store`），不写认知决策；`cmd/fishd` 只依赖标准库与 `internal/app`。
 3. **分层不跨层**：调用方不直接写 SQL 绕过 repository；生产禁用 `AutoMigrate`，迁移只用递增编号 SQL 文件，且基线迁移校验数据库名包含 `_refactor` 或 `_test`（作为纵深防御之一，须与进程/数据目录所有权及环境隔离共同生效）。
 4. **隐私在查询层强制**：`public / room / user_private / system` 隔离在 SQL/Repository 层落实，绝不靠 prompt 自觉。
-   - **已裁决隐私政策（`EF-09`）**：内部离线原因默认限定为主人及授权控制面，不允许直接向普通私聊暴露。注：当前基线代码仍存在普通 DM 读取内部原因的既有行为（见 `plans/engineering-foundation-backlog.md#EF-09`），已排入后续地基止血任务修复；修复前严禁新增依赖普通私聊读取内部原因的功能或测试。
+   - **已裁决隐私政策（`EF-09`）**：内部离线原因默认限定为主人及授权控制面，不允许直接向普通私聊暴露。注：当前基线代码仍存在普通 DM 读取内部原因的既有行为（见 `plans/engineering-foundation-backlog.md#EF-09`），已排入 Stage 4 Phase 1 留骨层优先修复；修复前严禁新增依赖普通私聊读取内部原因的功能或测试。
 5. **动作幂等与回执真相**：外发必须「提案 → 策略/审批 → 账本 → 投递 → Verified Receipt → 记账」；结果 `unknown` 只做只读核验，绝不盲目重发。
-6. **禁止引入重型中间件与内部协议化**：禁止引入 Redis、Kafka/RabbitMQ/NATS、Milvus、K8s、微服务拆分；内部模块调用绝不写成 MCP/HTTP/gRPC（MCP 仅限对外）。
-7. **Web 面板同步跟进**：新增可观测数据（统计/状态/列表/开关）时同步更新 `internal/web` API 与页面，新 API 必配 `httptest`，页面改动必配页面内容断言测试。
+6. **技术栈演进纪律与单机轻运维护栏**：保持单机个人电脑可维护、低运维负担，不演变为重型分布式集群或无必要的微服务拆分；进程内核心模块调用不写成 MCP/HTTP/gRPC（MCP 仅限对外）。**引入新语言、新存储或替换核心基础设施属于 `R2/R3` 架构级变更**，必须经专项调研、ADR 论证与主人明确批准，严禁普通开发任务擅自引入。
+7. **可观测与 Web 面板同步跟进**：现役 V2 面板新增可观测数据（统计/状态/列表/开关）时同步更新 `internal/web` API 与页面，新 API 必配 `httptest`，页面改动必配页面内容断言测试；后续新认知架构按「先建 API/CLI 观测接口 → 原型设计 → 领域模型稳定后重构前端」三阶段推进。
 8. **风格与错误处理**：中文注释与中文 commit message；`fmt.Errorf("...: %w", err)` 包装不吞错；构造函数注入（`NewXxx`），不用全局变量；每个外部调用设超时，每个 goroutine 有明确退出路径；新 Go 文件软上限 500 行。
 
 ---

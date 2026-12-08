@@ -127,6 +127,7 @@ go test -count=1 ./internal/adapters/postgres ./internal/app
 
 | 文档 | 内容 |
 |---|---|
+| [`docs/product/vision-and-principles.md`](docs/product/vision-and-principles.md) | 产品知识层：最终产品形态、环境/心智边界与已确认产品决策 |
 | [`docs/status.md`](docs/status.md) | 实时版本、验证基线与已/未验证边界 |
 | [`docs/02-architecture.md`](docs/02-architecture.md) | 认知核心 V2 架构、边界与一致性 |
 | [`docs/design/refactor-adr.md`](docs/design/refactor-adr.md) | V2 正式架构决策（D1–D12） |

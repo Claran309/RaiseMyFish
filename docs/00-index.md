@@ -20,6 +20,8 @@
 
 | 文档 | 内容 | 状态 |
 |---|---|---|
+| [product/vision-and-principles.md](product/vision-and-principles.md) | **产品知识层**：最终产品形态、六大支柱、环境/心智职责边界、Web 双视角与 8 条已确认产品原则 | `L1 Product Truth` |
+| [product/decisions-and-open-questions.md](product/decisions-and-open-questions.md) | **产品知识层**：已确认历史/本轮产品决策账本、理由、重讨论触发条件、L0 修订记录与开放问题 | `L1 Product Truth` |
 | [02-architecture.md](02-architecture.md) | 认知核心 V2 架构、模块分层、一致性与七维内在状态 | `Approved / Active` |
 | [design/refactor-adr.md](design/refactor-adr.md) | V2 认知核心正式重构决策（D1–D12 及 2026-11-26 增补） | `Approved / Active` |
 | [05-context.md](05-context.md) | `ContextSnapshot` 固定段、预算与 manifest | `Approved / Active` |
@@ -43,9 +45,12 @@
 |---|---|---|
 | [status.md](status.md) | 单一实时真相页：当前版本、验证基线、不可达包定位、已/未验证边界 | `Active Ledger` |
 | [plans/README.md](../plans/README.md) | 全局计划总控入口、阶段边界与远期愿景线索 | `Active Ledger` |
+| [plans/roadmap.md](../plans/roadmap.md) | Stage 3 全局 Roadmap V3.1（已获主人批准：留骨换脑切分、三时间尺度方向、`QQ-Lite` 并行、Web 三阶段与主台账） | `Active Roadmap` |
+| [plans/global-planner-handoff.md](../plans/global-planner-handoff.md) | Global Planner 双模式宪章（Collaborative/Autonomous）、五层产品意图恢复协议与 DSH 能力边界 | `Active Ledger` |
+| [plans/bug-tracker.md](../plans/bug-tracker.md) | 日常零碎与生产 Bug 清单（与 `EF-*` 分离，已登记 `BUG-001`） | `Active Inbox` |
 | [plans/companion-experience-refactor.md](../plans/companion-experience-refactor.md) | V2 现役陪伴体验交付、验收记录与剩余待办 | `Active Ledger` |
-| [plans/engineering-foundation-backlog.md](../plans/engineering-foundation-backlog.md) | 开放工程缺陷台账（`EF-01`–`EF-18` 与 `R2-F1`–`R2-F4`） | `Active Backlog` |
-| [plans/stage-2.5-stable-release.md](../plans/stage-2.5-stable-release.md) | Stage 2.5 稳定版交付 Task Contract / Ledger（`SR-01`，候选 `v2.0.3-rc.1`） | `Active Ledger` |
+| [plans/engineering-foundation-backlog.md](../plans/engineering-foundation-backlog.md) | 系统工程缺陷台账（`EF-01`–`EF-18` 与 `R2-F1`–`R2-F4`，区分已关闭 / 留骨层优先修 / `deferred_to_replacement`） | `Active Backlog` |
+| [plans/stage-2.5-stable-release.md](../plans/stage-2.5-stable-release.md) | Stage 2.5 稳定版交付 Task Contract / Ledger（`SR-01`，PR #8 已合入 `master@b89c4cf` / Tag `v2.0.3`） | `Active Ledger` |
 
 ---
 

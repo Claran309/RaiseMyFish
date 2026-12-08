@@ -100,9 +100,9 @@
 | `.gitattributes` 统一 LF 与 32 份忽略文件停跟踪 | `R1-3` | **已落地**（`git ls-files -ci --exclude-standard` = `0`） |
 | `internal/account` / `internal/metrics` 清理与 `EF-04`/`EF-05`/`gofmt` | `R1-4` / `R2-1` / `R2-1b` / `R2-1c` | **已落地**（本地全量单测 + 4 库 PG17 集成全绿） |
 | `scripts/harness/{worktree-init,verify,worktree-cleanup}.ps1` 与 `paseo.json` | `R2-2` | **已落地**（旧 `scripts/privacy-audit.ps1` 与 `scripts/arch-check.sh` 已退役） |
-| `.github/workflows/ci.yml` 增加 `pull_request` 触发与四库 PG17 | `R2-3` | **已落地**（待里程碑 PR 推送后触发首轮远端 CI 验收） |
-| `plans/roadmap.md` | Stage 3 | **待建**（启动正式 Global Planner 后整合产出） |
-| `EF-09` 内部离线原因仅主人可见代码实现 | Stage 4 Track A | **待实施**（目标政策已生效；修复前严禁新增普通私聊读取内部原因的路径） |
+| `.github/workflows/ci.yml` 增加 `pull_request` 触发与四库 PG17 | `R2-3` / `R2-5` | **已落地**（PR #7 远端四项 CI 全绿，采用 `golangci-lint v2.15.0` 棘轮门禁） |
+| `docs/product/*`、`plans/roadmap.md`、`plans/global-planner-handoff.md`、`plans/bug-tracker.md` | Stage 3 · `R3-1` | **已落地**（产品知识层 + 双模式 Global Planner + Roadmap V3.1 + 日常 Bug 清单，2026-12-08 获主人批准） |
+| `EF-09` 内部离线原因仅主人可见代码实现 | Stage 4 Phase 1 | **待授权启动（`proposed`）**（目标政策已生效，待 `R3-1` 集成后由主人另行授权启动 Stage 4 Phase 1；修复前严禁新增普通私聊读取内部原因的路径） |
 
 ---
 
