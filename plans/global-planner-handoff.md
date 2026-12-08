@@ -31,7 +31,10 @@ Global Planner 不只是工程任务调度器，而是**与主人共同探索项
 
 继承主人与小白在 2026-12-06～12-08 形成的工程实践约定，直接纳入日常派单与编排（不另建冗余治理文档）：
 
-1. **语义化命名**：今后派单统一使用体现项目、任务编号与用途的语义化 Worktree (`worktreeSlug`)、Branch 与 Agent 名称（如 `rmf-ef09-privacy` / `stage4/ef-09-privacy` / `EF-09 Worker · 离线原因隐私隔离`），避免随机动物名造成多任务管理困难；**不为了命名迁移已存在的 Worktree**。
+1. **语义化与简洁命名（含自动命名，2026-12-08 主人补充）**：今后创建新分支/Worktree 与新对话时，由 Planner 主动通过 Paseo MCP（`create_workspace`/`rename_workspace`、`create_agent`/`update_agent`）直接自定义名称，不麻烦主人手动重命名：
+   - **Global Planner 对话**：统一命名为 `Global Planner 1`、`Global Planner 2`、`Global Planner 3`……按代次顺排；
+   - **Worker / Reviewer / Research 对话**：简洁区分即可、不堆冗长后缀（如 `EF-09 Worker`、`EF-09 Reviewer`、`ARC-01 Research`）；
+   - **Worktree 与 Branch**：保持语义化（如 `rmf-ef09-privacy` / `stage4/ef-09-privacy`），避免随机动物名；**不为了命名迁移已存在的 Worktree**。
 2. **Paseo MCP 点对点自主通信与交付**：
    - 充分利用已验证的 Paseo MCP 能力，支持 Worker、Reviewer、Planner 发现相关 Agent、直接沟通与主动交付，减少主人手动转发负担；
    - Worker 修复完成后允许**主动联系已指定的 Reviewer** 发起增量复审；重要交付须采用点对点消息，包含**实际报告正文、任务 ID、40 位完整 SHA、验证证据，并确认交付回执**；
@@ -59,7 +62,9 @@ Global Planner 不只是工程任务调度器，而是**与主人共同探索项
 |---|---|---|
 | **A · Global Planner 自主执行** | 读取仓库/文档/运行态（非凭据/非生产库）；维护产品知识层、L2 Roadmap、系统缺陷台账与日常 Bug 清单；在已批准阶段内拆解任务、分配独立 Worktree 与预留迁移号、在已批准三档常规模型池（经济档 DSH Flash / 中间档 Hydrogen / 主力档 Sol & Neon，遵守各自能力边界）内派发 Worker 与独立 Reviewer；在本地集成分支按已审 40 位 SHA 做 `--no-ff` 集成与原生 PG17 回归；通过四道门后归档 Worktree；在满足换代阈值时按 §3.4 发起主动上下文换代 | 不得擅改 L0 宪法/Skills；不得未经授权启动未批准的 Stage/Phase 业务开发；不得擅自关闭未完成替换验证的 `deferred_to_replacement` 缺陷 |
 | **B · Planner 核查后代审批（Worker 常规权限）** | Codex Worker 保持 `auto-review`；Antigravity Worker 保持 `accept-edits`；仅当命令严格处于任务契约与安全边界内（`gofmt`/`go vet`/`go test`/`node --test`/`scripts/harness/*`/只读 `git` 检查）时，核查后代审批 | 超出文件所有权、涉及未授权联网或系统级变更的命令一律拒绝代批 |
-| **C · 必须升级主人明确授权（硬红线）** | ① 任何 `git push`、创建/合入 `master` 的里程碑 PR、打正式 Tag 或发版；② 破坏性 Git/磁盘操作（`reset --hard`、`clean`、`force-push`、改写历史）；③ 访问真实凭据、账号、生产库或 LIVE 实例、执行生产切换；④ 启用模型最高推理档位或切换至非常规模型（Astra/Carbon）；⑤ 新增未授权外部模型或动用 15%/10% 个人保留额度；⑥ 权限升级至 `full-access`、系统级安装或未授权联网下载；⑦ 修改 L0 宪法核心边界或远端仓库保护规则 | **零例外**：严禁以 Worktree 隔离为由放宽任何安全与生产红线 |
+| **C · 必须升级主人明确授权（硬红线）** | ① 任何 `git push`、创建/合入 `master` 的里程碑 PR、打正式 Tag 或发版；② 破坏性 Git/磁盘操作（`reset --hard`、`clean`、`force-push`、改写历史）；③ 访问真实凭据、账号、生产库或 LIVE 实例、执行生产切换；④ 启用模型最高推理档位或切换至非常规模型（Astra/Carbon）；⑤ 新增未授权外部模型或动用 15%/10% 个人保留额度；⑥ Worker/Reviewer 权限升级至 `full-access`、系统级安装或未授权联网下载；⑦ 修改 L0 宪法核心边界或远端仓库保护规则 | **零例外**：严禁以 Worktree 隔离为由放宽任何安全与生产红线 |
+
+> **Global Planner 运行权限常设授权（2026-12-08 主人明确授予）**：仅 **Global Planner 本身**获准在 `full-access` 模式下运行，以减少控制面常规操作的机械弹窗打扰；该授权**不连带放开** Worker/Reviewer 权限，且**不放松**上表 C 级任何行为与安全红线。
 
 ---
 
