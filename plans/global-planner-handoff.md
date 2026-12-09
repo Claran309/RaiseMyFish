@@ -189,10 +189,12 @@ Global Planner 是长期逻辑角色，而非永久运行的单个会话。旧 P
   - **唯一有效 Global Planner**：`Global Planner 2`（Agent ID `3115d430-5e9c-4db6-b4ad-b9cf87bf6d6b`，Antigravity / Gemini 4 Neon / Medium）；长期独立控制面工作空间 `Global Planner`（`wks_acf5863d851b5c18`，当前分支 `master`，为产品知识/Roadmap/台账唯一有效写入位置）。
   - **工作模式**：`Autonomous Execution Mode`（2026-12-09 主人正式授权启动 **Stage 4 Phase 1**，初期采用 `ARC-01` 优先 + 留骨层 1+1 有限并行；重大架构与存储选型决策回到 `Collaborative Planning Mode` 呈报主人审批）。
 - **在途任务与工作区**：
-  - **已完结授权批次 · `ARC-01 Stage 0`（已获主人认可；正汇总 E1 Pilot 12 轨迹参数与预算表待主人审批，零真实模型调用）**：
-    - 独立 Worktree `rmf-arc01-research`（`wks_92976b2f1bcf888f`，分支 `stage4/arc-01-memory-first`，固定实验基线 `9a11d64c`，Stage 0 交付 SHA `3e6a94f66126806c5177e257c2fb151220620a9a`）；
-    - 已落盘主人 2026-12-09 确认的 6 项校准裁决（见 [arc-01-memory-first-spec.md](../docs/research/arc-01-memory-first-spec.md)）：暂不开大规模 E2、先测不可裁剪上下文成本并留 12000 Token 诊断口径、区分四类认知不统一死阈值、不以高熵/预定反转作必要条件、保留现役 `NaN` 排序基线、全链路四层隐私门禁；
-    - 下一批候选：**E1 Pilot（12 条代表轨迹，每 Track 2 条）**，不自动扩大到全量 E1 或 E2；等待主人确认 API 端点、主测模型、Embedding 口径与硬预算上限后再启动；
+  - **已完结授权批次 · `ARC-01 E1 Pilot`（12 轨迹 `A0+A1+B1` 真实对照已完成，现严格阻塞等待主人下一批授权）**：
+    - 独立 Worktree `rmf-arc01-research`（`wks_92976b2f1bcf888f`，分支 `stage4/arc-01-memory-first`，固定实验基线 `9a11d64c`，脚手架 SHA `6e6cab9fdd4315821207c42c6a826bac843d67f1`）；
+    - 真实实测（`deepseek-flash` + 智谱 `embedding-3/1024` + 隔离原生 PG17）：
+      - 2 轨迹校准（`¥0.082`）+ 12 轨迹 Pilot（`¥0.550`），批次合计估算 **¥0.632** / `240` 次 LLM / `179,233` tokens（均远低于 `¥5 / 400 / 120万` 硬上限，`budget_halted=false`）；
+      - 核心结论：`A0=0.550` → `A1=0.600`（开向量仅 `+0.050` 且编译 p95 `8ms → 650ms`）→ **`B1=0.733`（`+0.183`，事实 F1 `0.963`，Track 4 `0.300 → 0.800` / ΔP `0.000 → 1.000`，每正确探针仅耗 768 Token vs A0 1665 Token）**；四层隐私审计检索/输入/派生层均 0 泄漏（回复层 2 条为 `T5-04-P5` 提问字面回显误报）；
+    - **硬阻塞状态**：未启动全量 E1 或 E2；其余留骨层任务（`EF-01+06`、`EF-08+16`、`EF-10`）全部保持 `queued`；
   - **`EF-09` & `EF-02`（均已完成本地集成并归档）**：已分别集成至 `stage4/integration @ ec9b2a8a` 与 `5c5eaca1`（含 `0011` 迁移，合并后原生 PG17 回归 8/8 PASS），各自 Worktree 均已通过四道门归档；
   - **其余 Phase 1 留骨层任务**（`EF-01+06`、`EF-08+16`、`EF-10`）：全部保持 **`queued`**，等待主人按阶段性授权批次决定下一步；
   - 本地集成分支 Worktree：`rmf-stage4-integration`（`wks_d460bca094c571ae`，分支 `stage4/integration @ 5c5eaca1`）；
