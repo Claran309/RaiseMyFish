@@ -20,7 +20,9 @@ Confirmed 表示可复现或从代码足以推出；Suspected 表示影响仍需
 | 依赖与演进阻塞 | 无；与 EF-06 共用关系写接口。阻塞 CE-02 的持久化和以经历为证的成长。 |
 | 验收与回归 | 事件写入、场景提交、各投影前后逐点中断；重启两次及倒序到达后，逐事件对照无故障快照。加一组超过 500 条的积压，在线点名仍可工作。 |
 
-## EF-02 持久任务的租约到期后不能接管
+## EF-02 持久任务的租约到期后不能接管（`[已本地集成 · stage4/integration @ 5c5eaca1，待里程碑 PR 合入 master]`）
+
+> **本地集成证据（2026-12-09）**：已于 `EF-02`（Reviewed SHA `bd3d4df2f6ccc21d31b13f0c7743156f071d4eea`，独立 `R3/High` Reviewer 签发 `APPROVE`；本地 `--no-ff` 集成至 `stage4/integration @ 5c5eaca10bed986fe39d85788a4edd54173a9cbe`）新增迁移 `0011_jobs_lease_generation.sql`，落实 PG/inmem 原子过期租约接管、代次校验（失租返 `ErrLeaseLost` 影响 0 行）、慢任务续租、`Runner.dead` 显式错误传播及双端先红后绿回归（合并后全量原生 PG17 门禁 8/8 PASS：`migrations 0001..0011`、`adapters/postgres` 16/0、`internal/app` 104/0、`adapters/bilibili` 5/0）。待 Stage 4 里程碑 PR 合入 `master` 后最终关闭。
 
 | 项目 | 记录 |
 |---|---|

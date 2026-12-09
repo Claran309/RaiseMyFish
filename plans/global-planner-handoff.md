@@ -188,9 +188,9 @@ Global Planner 是长期逻辑角色，而非永久运行的单个会话。旧 P
 - **在途任务与工作区**：
   - **`ARC-01`（研究优先）**：规格书 [docs/research/arc-01-memory-first-spec.md](../docs/research/arc-01-memory-first-spec.md)，独立 Worktree `rmf-arc01-research`（分支 `stage4/arc-01-memory-first @ 095bcb25`），Agent `ARC-01 Research`（`3c5423b1-4abb-4a9c-a7d1-6ca3ef99cbb6`）已完成第一轮 S1+S2+S3-E1 报告，待主人确认 E1 拍板项；
   - **`EF-09`（已完成本地集成并归档）**：Reviewed SHA `3ffc5ff7d8fbfae2d4f677a9881ba7708ba0f746`（独立 `R3/High` `APPROVE`）已集成至 `stage4/integration @ ec9b2a8aa53cb03ae096d16e116234257bcee9d0`（原生 PG17 回归 8/8 PASS），Worktree `rmf-ef09-privacy` 已通过四道门归档；
-  - **`EF-02`（当前接力工程）**：独立 Worktree `rmf-ef02-jobs-lease`（分支 `stage4/ef-02-jobs-lease`，基线 `stage4/integration @ ec9b2a8a`，预留迁移号 `0011`），Agent `EF-02 Worker`（Antigravity / Gemini 4 Neon / Medium / `accept-edits`）；
-  - 其余 Phase 1 留骨层（`EF-01+06`、`EF-08+16`）保持 `queued`，待 `EF-02` 收口后接力；
-  - 本地集成分支 Worktree：`rmf-stage4-integration`（`wks_d460bca094c571ae`，分支 `stage4/integration @ ec9b2a8a`）；
+  - **`EF-02`（已完成本地集成并归档）**：Reviewed SHA `bd3d4df2f6ccc21d31b13f0c7743156f071d4eea`（独立 `R3/High` `APPROVE`）已集成至 `stage4/integration @ 5c5eaca10bed986fe39d85788a4edd54173a9cbe`（含 `0011` 迁移，原生 PG17 回归 8/8 PASS），Worktree `rmf-ef02-jobs-lease` 已通过四道门归档；
+  - 其余 Phase 1 留骨层（`EF-01+06`、`EF-08+16`）保持 `queued`（**当前暂停自动派单以保护额度，待主人确认下一步节奏与 DSH Flash 分工**）；
+  - 本地集成分支 Worktree：`rmf-stage4-integration`（`wks_d460bca094c571ae`，分支 `stage4/integration @ 5c5eaca1`）；
   - 生产运行状态：`v2.0.3 LIVE` 正常运行中，`BUG-001` 保持 `Observed / 待调查` 暂不启动修复；严禁触碰生产库或未授权 `git push`。
 - **临时算力调度覆盖（2026-12-09，不修改长期模型分工与质量标准）**：
   - **暂停全部 GPT/Codex 新增派发（含 Worker 与 Reviewer）**：因 GPT/Codex 订阅额度严重不足，未经主人明确授权不再消耗 GPT 订阅额度；今日优先使用 Gemini 与 DSH 资源池；

@@ -15,7 +15,7 @@
   1. **Stage 4 Phase 1 执行中（2026-12-09 主人正式授权）**：初期严格控制在 **1 研究 + 1 工程** 有限并行：
      - **`ARC-01`（研究优先）**：第一轮 S1+S2+S3-E1 报告已提交至 `stage4/arc-01-memory-first @ 095bcb25`，待主人确认 E1 主测模型/目录口径后进入 S3；
      - **`EF-09`（已完成本地集成）**：已获独立 `R3/High` 审查 `APPROVE`（`3ffc5ff7`）并集成至 `stage4/integration @ ec9b2a8a`，合并后全量原生 PG17 门禁 8/8 PASS（`adapters/postgres` 10/0、`internal/app` 103/0、`adapters/bilibili` 5/0），Worktree 已通过四道门归档；
-     - **`EF-02`（当前接力工程）**：已派发至 `stage4/ef-02-jobs-lease`（`rmf-ef02-jobs-lease`，预留迁移号 `0011`）。
+     - **`EF-02`（已完成本地集成）**：已获独立 `R3/High` 审查 `APPROVE`（`bd3d4df2`）并集成至 `stage4/integration @ 5c5eaca1`（含迁移 `0011_jobs_lease_generation.sql`），合并后全量原生 PG17 门禁 8/8 PASS（`adapters/postgres` 16/0、`internal/app` 104/0、`adapters/bilibili` 5/0），Worktree 已通过四道门归档；当前暂停新增重任务派发，待主人确认额度与下一步节奏（`ARC-01` S3-E1 / `EF-01+06`）。
   2. **三档常规模型池准入与受控升级边界**：主人已于 2026-12-08 正式批准 `DeepSeek V4.1 Flash`（经济档）与 `Gemini Hydrogen`（中间档，共享 Gemini 额度池）入池，与主力 `Sol`/`Neon` 组成三档常规池，第四档 `Astra`/`Carbon` 与最高推理档仍须逐次明确授权（已同步修订 `AGENTS.md` §4.1 及 `rmf-planner`/`rmf-reviewer` Skills；非逐级试错、R2 按难度选 Medium/High、R3 暂保留 High、调度倾向非静态规则、保留 DSH 未验证边界）。
   3. **严格停止边界**：不提前授权记忆架构正式替换、数据库迁移或生产环境变更；重大架构决策须提交主人审批；严禁擅自 `git push` 或触碰生产数据。
 
