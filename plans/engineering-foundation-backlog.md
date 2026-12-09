@@ -119,7 +119,9 @@ Confirmed 表示可复现或从代码足以推出；Suspected 表示影响仍需
 | 依赖与演进阻塞 | 与 EF-01 定义投影契约；阻塞将真实动作当认知奖励。 |
 | 验收与回归 | 假发送一次后断开各写点；恢复两次，Send 次数始终为 1、动作事件恰一条；失败可定位到动作、回执与补账状态。 |
 
-## EF-09 系统级内部离线原因会进入普通私聊的模型上下文
+## EF-09 系统级内部离线原因会进入普通私聊的模型上下文（`[已本地集成 · stage4/integration @ ec9b2a8a，待里程碑 PR 合入 master]`）
+
+> **本地集成证据（2026-12-09）**：已于 `EF-09`（Reviewed SHA `3ffc5ff7d8fbfae2d4f677a9881ba7708ba0f746`，独立 `R3/High` Reviewer 签发 `APPROVE`；本地 `--no-ff` 集成至 `stage4/integration @ ec9b2a8aa53cb03ae096d16e116234257bcee9d0`）完成四层隐私隔离（PG SQL `CASE WHEN` / `inmem` 查询层 + `selfProvider` + `presence_history`/`live_status` 工具 + `Compiler` 兜底脱敏），顺带消除 `internal/web/actions_enrich.go:221` `SA9003` 空分支并补齐四受众矩阵与 PG17 集成回归（合并后全量原生 PG17 门禁 8/8 PASS：`adapters/postgres` 10/0、`internal/app` 103/0、`adapters/bilibili` 5/0）。待 Stage 4 里程碑 PR 合入 `master` 后最终关闭。
 
 | 项目 | 记录 |
 |---|---|
