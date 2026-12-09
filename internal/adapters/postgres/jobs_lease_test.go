@@ -24,21 +24,28 @@ func isolatedJobStore(t *testing.T, prefix string) *Store {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		if closeErr := admin.Close(); closeErr != nil {
+			t.Errorf("关闭管理连接失败：%v", closeErr)
+		}
+	})
 	schema := fmt.Sprintf("%s_%d", prefix, time.Now().UTC().UnixNano())
 	if err := admin.DB.WithContext(ctx).Exec("CREATE SCHEMA " + schema).Error; err != nil {
-		admin.Close()
-		t.Fatal(err)
-	}
-	store, err := Open(ctx, dsnWithSearchPath(t, baseDSN, schema), 5*time.Second, PoolOptions{MaxOpen: 6, MaxIdle: 2})
-	if err != nil {
-		_ = admin.DB.WithContext(context.Background()).Exec("DROP SCHEMA IF EXISTS " + schema + " CASCADE").Error
-		admin.Close()
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		store.Close()
-		_ = admin.DB.WithContext(context.Background()).Exec("DROP SCHEMA IF EXISTS " + schema + " CASCADE").Error
-		admin.Close()
+		if dropErr := admin.DB.WithContext(context.WithoutCancel(ctx)).Exec("DROP SCHEMA IF EXISTS " + schema + " CASCADE").Error; dropErr != nil {
+			t.Errorf("清理临时 schema %s 失败：%v", schema, dropErr)
+		}
+	})
+	store, err := Open(ctx, dsnWithSearchPath(t, baseDSN, schema), 5*time.Second, PoolOptions{MaxOpen: 6, MaxIdle: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if closeErr := store.Close(); closeErr != nil {
+			t.Errorf("关闭测试存储失败：%v", closeErr)
+		}
 	})
 	if err := Migrate(ctx, store.DB); err != nil {
 		t.Fatalf("迁移失败：%v", err)
@@ -247,21 +254,31 @@ func TestPostgresJobMigration0011UpgradeCompatibility(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer admin.Close()
+	t.Cleanup(func() {
+		if closeErr := admin.Close(); closeErr != nil {
+			t.Errorf("关闭管理连接失败：%v", closeErr)
+		}
+	})
 
 	schema := fmt.Sprintf("ef02_upg_%d", time.Now().UTC().UnixNano())
 	if err := admin.DB.WithContext(ctx).Exec("CREATE SCHEMA " + schema).Error; err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		_ = admin.DB.WithContext(context.Background()).Exec("DROP SCHEMA IF EXISTS " + schema + " CASCADE").Error
+		if dropErr := admin.DB.WithContext(context.WithoutCancel(ctx)).Exec("DROP SCHEMA IF EXISTS " + schema + " CASCADE").Error; dropErr != nil {
+			t.Errorf("清理临时 schema %s 失败：%v", schema, dropErr)
+		}
 	})
 
 	store, err := Open(ctx, dsnWithSearchPath(t, baseDSN, schema), 5*time.Second, PoolOptions{MaxOpen: 2, MaxIdle: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer store.Close()
+	t.Cleanup(func() {
+		if closeErr := store.Close(); closeErr != nil {
+			t.Errorf("关闭测试存储失败：%v", closeErr)
+		}
+	})
 
 	// 1. 仅应用 0001..0010 模拟旧库
 	steps, err := migrations()
