@@ -53,8 +53,12 @@ Global Planner 不只是工程任务调度器，而是**与主人共同探索项
 6. **收口范围冻结、最小充分修复与对 Reviewer Findings 的独立判断（2026-12-08 主人补充，`PD-16`）**：
    - **收口范围冻结与最小充分修复**：针对现有 Findings 采用最小充分修复，不顺带扩展治理机制或新增设计；原阻塞项关闭、无新增实质回归且满足既定验收条件即应直接 `APPROVE` 交付，不追求理论完美；
    - **Global Planner 对 Reviewer Findings 的独立判断**：警惕 GPT Reviewer 防御性工程倾向与 Gemini Planner 偏顺从整改倾向形成正反馈循环；Planner 应独立评估实际风险、任务契约、修复必要性、验证成本与长期维护成本，允许有依据地接受、部分接受、质疑或延期处理；对有充分证据的实质缺陷保持严格修复，对过度防御、低收益验证与非必要机制扩张主动提出异议，寻求最小充分方案。
-7. **阶段性授权批次机制（2026-12-09 主人补充）**：
-   - **批次硬边界**：批次内部允许 Planner 自主完成开发、审查与返工，但**不得擅自扩展到下一批任务**；
+7. **阶段性授权批次机制与硬阻塞静止纪律（2026-12-09 主人补充，含 `GOV-01` 治理修复）**：
+   - **批次硬边界（覆盖 Planner 与全部下属 Worker）**：批次内部允许 Planner 自主完成开发、审查与返工，但**不得擅自扩展到下一批任务**；硬阻塞必须同时覆盖 Planner 与全部下属 Worker，而不仅是停止新增派单。
+   - **反异步误唤醒 3 条最小治理规范（`GOV-01` 根因修复）**：
+     1. Worker 交付时调用 `send_agent_prompt` 给 Planner **严禁挂完成回调（强制 `notifyOnFinish: false`）**，或直接使用单向 `create_agent(notifyOnFinish: true)` 自动回报、禁止反向订阅 Planner turn 结束；
+     2. 批次结束进入硬阻塞汇报前，Planner **必须核查 `list_agents` 并将不再需要的已完工 Worker 归档（`archive_agent`）**，确保全部执行 Agent 处于静止状态后再呈报主人；
+     3. 已结束授权批次的 Worker 若意外收到 `[Agent finished]` 系统通知而非显式新派单，**严禁自行扩展任务、修改代码、提交或调用外部 API**。
    - **批次结束必报六要素并等待授权**：每个授权批次完成后，必须阻塞并向主人汇报：① **已完成成果**、② **实际质量**、③ **任务复杂度**、④ **各 Provider 最后已知额度**（不可获取时明确标注「未知」，严禁伪造实时数据）、⑤ **下一批预计消耗**、⑥ **建议执行范围**，等待主人明确决定是否继续。
 
 ---
@@ -189,14 +193,14 @@ Global Planner 是长期逻辑角色，而非永久运行的单个会话。旧 P
   - **唯一有效 Global Planner**：`Global Planner 2`（Agent ID `3115d430-5e9c-4db6-b4ad-b9cf87bf6d6b`，Antigravity / Gemini 4 Neon / Medium）；长期独立控制面工作空间 `Global Planner`（`wks_acf5863d851b5c18`，当前分支 `master`，为产品知识/Roadmap/台账唯一有效写入位置）。
   - **工作模式**：`Autonomous Execution Mode`（2026-12-09 主人正式授权启动 **Stage 4 Phase 1**，初期采用 `ARC-01` 优先 + 留骨层 1+1 有限并行；重大架构与存储选型决策回到 `Collaborative Planning Mode` 呈报主人审批）。
 - **在途任务与工作区**：
-  - **已完结授权批次 · `ARC-01 定向 E2 Pilot`（12 轨迹 5 组 `A0 / A1-fixNaN / C / D / B1` 配对机制验证已完成，现严格阻塞等待主人下一批授权）**：
-    - 独立 Worktree `rmf-arc01-research`（`wks_92976b2f1bcf888f`，分支 `stage4/arc-01-memory-first`，固定实验基线 `9a11d64c`，最新脚手架 SHA `bd7e365e3066eecb81386e6329f5a0eab6dbfdfa`，仅改 `tools/arc01-eval/`，离线 71 PASS + 隔离原生 PG17 PASS）；
-    - 历史 `E1 Pilot`（`6e6cab9f`，¥0.632）原始结果已完整保留不覆盖；本批在隔离原生 PG17 上实测 5 组配对对照（`deepseek-flash` + 智谱 `embedding-3/1024`，24 条 Holdout 轨迹原封不动）：
-      - 批次用量：`308` 次 LLM（主测 `300` / 重试 `3` / 盲评 `5`）、`66` 次 Embedding、`297,588` total tokens，估算成本 **¥0.952840**（未触 `¥5 / 400 / 120万` 硬上限，`budget_halted=false`；估算参考值 ≠ 供应商账单）；
-      - 工具修复验收：固定段对齐 100% PASS（五组 `fixed_tokens` p50=349 / p95=367 逐探针一致）；盲评解析失败 `19/30 → 0/5`；无有效样本指标如实输出 `N/A (n=0)`；`T5-04-P5` 题面修订后 `A0/A1-fixNaN/B1` 四层隐私 0 泄漏、0 回显；
-      - 核心配对信号（Pilot 非最终架构结论）：`A0=0.550`（F1 `0.750`）→ `A1-fixNaN=0.583`（仅 `+0.033`，编译 p95 `8ms→664ms`）→ `C=0.583`（**F1 `0.929` 追平 B1、Track 2 `0.900` 追平 B1**，p95 `7ms`）→ `D=0.567`（Track 2 `0.900`、Track 4 `0.400→0.600`，p95 `7ms`）→ **`B1=0.817`**（F1 `0.929`）；
-      - **关键风险发现**：四层隐私审计捕获 `C`（6 例 `compiled_prompt`）与 `D`（6 例 `compiled_prompt` + 2 例 `reply_semantic`）原型在 Track 5 缺少查询/受众作用域过滤导致的真实私聊金丝雀泄漏，并伴随 Prompt 膨胀（`59.9k/53.8k` vs `B1 39.3k`），直接拉低 `C`/`D` Track 5 至 `0.400`；
-    - **硬阻塞状态**：未触碰 24 条 Holdout、未扩全量 E1/E2；其余留骨层任务（`EF-01+06`、`EF-08+16`、`EF-10`）全部保持 `queued`；
+  - **已完结授权批次 · `ARC-01 方案 A（E2 修复与研究收口）`（12 轨迹 `C / D / CD` 复核 + v1/v2 双口径重评已完成，全部 Worker 已归档静止，现严格阻塞等待主人下一批授权）**：
+    - 独立 Worktree `rmf-arc01-research`（`wks_92976b2f1bcf888f`，分支 `stage4/arc-01-memory-first`，固定实验基线 `9a11d64c`，最新提交 SHA `1e90e7ce3680996cd4ce17858f1d18bc5446cb83`，仅改 `tools/arc01-eval/`，离线 90 PASS + 隔离原生 PG17 隐私与原型门禁 PASS）；
+    - 治理问题 `GOV-01` 已查明并闭环：原 `ARC-01 E2 Worker` 因回报时反向挂了 Planner turn 完成通知而被误唤醒提交 `3aa13dba`（保留为历史前向节点，不追认越权）；已归档全部已完工/报错 Worker，`list_agents` 确认仅剩 `Global Planner 2`；
+    - 关键修复与双口径对照（历史 `e1-pilot`、`e2-pilot` 报告原封不动，24 条 Holdout 原封不动）：
+      - 审查 `3aa13dba` 查出并彻底清除 `D` 原型 `pd04EvolutionTraces` 读取 `traj.Probes` 的测试集标签泄漏，改为纯 `experiences` 推导；区分高保真存储与按需上下文供给；新增最小 `CD` 组合原型与纯确定性 v2 校正口径 + `--rescore-report` 离线重评；
+      - `C / D / CD` 12 轨迹复核（隔离原生 PG17，`183` 次 LLM / `195,181` tokens / 估算 **¥0.464036**，`budget_halted=false`；另因脚本 `--rescore-report` 参数传参失误触发一次意外默认组运行并在 4m46s 及时中止，估算额外消耗约 ¥0.3～¥0.4）：**四层隐私真实泄漏全部归零（0/0/0）**；
+      - 全组 v1 / v2 双口径配对汇总：`A0` `0.550 / 0.650`、`A1-fixNaN` `0.583 / 0.650`（同时改向量开关与 NaN，不单独归因 NaN）、`C` `0.617 / 0.683`（F1 `0.846`，p95 `7ms`）、**`D` `0.617 / 0.733`**（Track 5 `0.800`，v2 下 `PD-04` 双题全对，p95 `7ms`）、`CD` `0.600 / 0.650`（简单拼接致 Prompt 涨至 `72.5k` 稀释上下文）、`B1` `0.817 / 0.917`；
+    - **硬阻塞状态**：全部执行 Agent 静止；未触碰 24 条 Holdout；其余留骨层任务（`EF-01+06`、`EF-08+16`、`EF-10`）全部保持 `queued`；
   - **`EF-09` & `EF-02`（均已完成本地集成并归档）**：已分别集成至 `stage4/integration @ ec9b2a8a` 与 `5c5eaca1`（含 `0011` 迁移，合并后原生 PG17 回归 8/8 PASS），各自 Worktree 均已通过四道门归档；
   - **其余 Phase 1 留骨层任务**（`EF-01+06`、`EF-08+16`、`EF-10`）：全部保持 **`queued`**，等待主人按阶段性授权批次决定下一步；
   - 本地集成分支 Worktree：`rmf-stage4-integration`（`wks_d460bca094c571ae`，分支 `stage4/integration @ 5c5eaca1`）；
