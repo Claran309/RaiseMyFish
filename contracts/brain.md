@@ -41,7 +41,7 @@ Provide(context.Context, Request) (SectionData, error)
 - `ContextCompiler` 只做排序、预算、渲染、manifest。
 - 固定段不可裁；动态段按优先级裁剪。
 - Persona 在直播段最多 3000 tokens，其它通道最多 6000 tokens。
-- `Request` 携带 `OwnerIDs`，通过 `Request.CanReadInternalPresence()` 强制系统级内部离线原因（`PresenceInterval.ReasonText` / `self.Gap.InternalText`）的受众隔离：仅授权控制面（`operator`）与已认证的主人私聊（`dm`/`qq` 且 `Private=true` 且 `ActorID` 严格命中 `OwnerIDs`）可见；公开通道、普通私聊与后台共享（含 `system` 或空通道）一律不可见，且 `Compiler` 在写入 `Snapshot.SelfCard` 前执行底线脱敏。
+- `Request` 携带 `OwnerIDs`，通过 `Request.CanReadInternalPresence()` 强制系统级内部离线原因（`PresenceInterval.ReasonText` / `self.Gap.InternalText`）的受众隔离：仅授权控制面（`operator`）与已认证的主人私聊（`dm`/`qq` 且 `Private=true` 且 `ActorID` 严格命中 `OwnerIDs`）可见；公开通道、普通私聊与后台共享（含 `system` 或空通道）一律不可见。隔离同时在查询层（`self.ScopedPresenceReader` / `CurrentPresenceFor` / `ListPresenceFor`，PG SQL 使用 `CASE WHEN` 屏蔽 `reason_text`）、Provider、工具（`presence_history`）与 `Compiler`（写入 `Snapshot.SelfCard` 前兜底脱敏）四层闭合。
 
 ## 事实帧
 

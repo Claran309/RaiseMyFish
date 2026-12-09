@@ -219,7 +219,7 @@ func matchActionEvent(act action.Action, eventID string) bool {
 
 // matchMessageFilter 按控制面筛选条件匹配消息事件。
 // /api/messages 已由控制面鉴权保护，默认（未指定 scope）展示全部可见事件；显式传入 scope 时严格匹配。
-func matchMessageFilter(e event.Event, channel, scope, kind, actorID, query string, _ bool) bool {
+func matchMessageFilter(e event.Event, channel, scope, kind, actorID, query string) bool {
 	if channel != "" && string(e.Channel) != channel {
 		return false
 	}

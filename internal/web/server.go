@@ -475,7 +475,6 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 	kindFilter := strings.TrimSpace(r.URL.Query().Get("kind"))
 	actorFilter := strings.TrimSpace(r.URL.Query().Get("actor_id"))
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
-	includePrivate := boolQuery(r, "include_private")
 	limit := intQuery(r, 80)
 
 	evQuery := event.Query{ThreadIDs: nonEmpty(threadID), Limit: max(limit*3, 200)}
@@ -498,7 +497,7 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 	out := make([]map[string]any, 0, min(len(events), limit))
 	for i := len(events) - 1; i >= 0; i-- {
 		e := events[i]
-		if !matchMessageFilter(e, channelFilter, scopeFilter, kindFilter, actorFilter, q, includePrivate) {
+		if !matchMessageFilter(e, channelFilter, scopeFilter, kindFilter, actorFilter, q) {
 			continue
 		}
 		related := relatedByEvent[e.ID]

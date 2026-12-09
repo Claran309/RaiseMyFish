@@ -105,7 +105,8 @@ func buildToolLoop(deps toolDeps) (*toolruntime.Loop, error) {
 				if now.IsZero() {
 					now = deps.Now().UTC()
 				}
-				intervals, err := deps.Stores.Self.ListPresence(ctx, now.Add(-7*24*time.Hour), now, 50)
+				allowInternal := scope.ContextRequest.CanReadInternalPresence()
+				intervals, err := self.ListPresenceFor(ctx, deps.Stores.Self, now.Add(-7*24*time.Hour), now, 50, allowInternal)
 				if err != nil {
 					return toolruntime.Output{}, err
 				}
@@ -122,7 +123,7 @@ func buildToolLoop(deps toolDeps) (*toolruntime.Loop, error) {
 					if interval.PublicText != "" {
 						line += "，公开原因：" + interval.PublicText
 					}
-					if scope.ContextRequest.CanReadInternalPresence() && interval.ReasonText != "" {
+					if allowInternal && interval.ReasonText != "" {
 						line += "，内部原因：" + interval.ReasonText
 					}
 					lines = append(lines, line)
@@ -136,7 +137,7 @@ func buildToolLoop(deps toolDeps) (*toolruntime.Loop, error) {
 		tools = append(tools, toolruntime.Tool{
 			Name: "live_status", Description: "查当前已知在线/直播相关状态；不代替真实平台查询",
 			Risk: "read", Run: func(ctx context.Context, _ string, scope toolruntime.Scope) (toolruntime.Output, error) {
-				presence, err := deps.Stores.Self.CurrentPresence(ctx)
+				presence, err := self.CurrentPresenceFor(ctx, deps.Stores.Self, false)
 				if err != nil && !errors.Is(err, self.ErrNotFound) {
 					return toolruntime.Output{}, err
 				}

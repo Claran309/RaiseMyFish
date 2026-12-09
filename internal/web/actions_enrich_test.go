@@ -28,19 +28,19 @@ func TestMatchMessageFilter(t *testing.T) {
 		Scope: event.ScopeRoom, Text: "合成弹幕内容",
 	}
 
-	if !matchMessageFilter(dmEvt, "", "", "", "", "", false) {
+	if !matchMessageFilter(dmEvt, "", "", "", "", "") {
 		t.Fatal("未指定 scope 时控制面应保留全部可见事件（含 user_private）")
 	}
-	if matchMessageFilter(dmEvt, "", string(event.ScopeRoom), "", "", "", false) {
+	if matchMessageFilter(dmEvt, "", string(event.ScopeRoom), "", "", "") {
 		t.Fatal("显式按 scope=room 过滤时不得匹配 user_private 事件")
 	}
-	if !matchMessageFilter(dmEvt, string(event.ChannelDM), string(event.ScopeUserPrivate), string(event.KindMessage), "u1", "私聊", false) {
+	if !matchMessageFilter(dmEvt, string(event.ChannelDM), string(event.ScopeUserPrivate), string(event.KindMessage), "u1", "私聊") {
 		t.Fatal("全部筛选条件命中时应返回 true")
 	}
-	if matchMessageFilter(roomEvt, string(event.ChannelDM), "", "", "", "", true) {
+	if matchMessageFilter(roomEvt, string(event.ChannelDM), "", "", "", "") {
 		t.Fatal("channel 不匹配时应返回 false")
 	}
-	if matchMessageFilter(roomEvt, "", "", "", "", "不存在的关键词", true) {
+	if matchMessageFilter(roomEvt, "", "", "", "", "不存在的关键词") {
 		t.Fatal("query 不匹配时应返回 false")
 	}
 }
