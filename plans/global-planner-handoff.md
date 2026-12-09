@@ -193,13 +193,11 @@ Global Planner 是长期逻辑角色，而非永久运行的单个会话。旧 P
   - **唯一有效 Global Planner**：`Global Planner 2`（Agent ID `3115d430-5e9c-4db6-b4ad-b9cf87bf6d6b`，Antigravity / Gemini 4 Neon / Medium）；长期独立控制面工作空间 `Global Planner`（`wks_acf5863d851b5c18`，当前分支 `master`，为产品知识/Roadmap/台账唯一有效写入位置）。
   - **工作模式**：`Autonomous Execution Mode`（2026-12-09 主人正式授权启动 **Stage 4 Phase 1**，初期采用 `ARC-01` 优先 + 留骨层 1+1 有限并行；重大架构与存储选型决策回到 `Collaborative Planning Mode` 呈报主人审批）。
 - **在途任务与工作区**：
-  - **已完结授权批次 · `ARC-01` 最终研究收口（24 条 Holdout 一次性验证 + S4 架构与存储 ADR 草案已完成，全部 Worker 已归档静止，现严格阻塞等待主人审批 ADR 与下一阶段方向）**：
-    - 独立 Worktree `rmf-arc01-research`（`wks_92976b2f1bcf888f`，分支 `stage4/arc-01-memory-first`，固定业务基线 `9a11d64c`，冻结代码 `5d42d242` → 只读 `--mode=holdout` 入口 `e73e410f` [仅改 8 个选轨/CLI 文件，+246/−8] → S4 ADR 与收口报告 `9f1b0f41e2642c41e8914f3c0daea69f89a84096` `docs/research/arc-01-s4-adr-and-closure.md`）；
-    - **24 条 Holdout 一次性盲测结果**（隔离原生 PG17，锁定并实测 `requested_model = observed_response_models = deepseek-flash`，`365` 次 LLM / `356,228` tokens / 估算 **¥1.163074**，`budget_halted=false`，四层隐私真实泄漏 `0/0/0`）：
-      - **整体（n=24 轨迹 / 120 探针）**：v1 `A0=0.433 → M1=0.508 (+0.075, CI95 [-0.007, +0.157], W/T/L=7/14/3) → B1=0.767`；v2 `A0=0.467 → M1=0.567 (+0.100, CI95 [+0.025, +0.175], W/T/L=8/15/1) → B1=0.817`；事实 F1 `0.706 → 0.878`，编译 p95 持平 `8.0ms`；
-      - **数据暴露子集拆分**：20 条完全独立留出子集（100 探针，0 真实模型触碰、0 单测读取）上 `M1` 仍领先 `A0` `+0.080 (v1)` / `+0.100 (v2)`；4 条 Track 5 子集（0 真实模型触碰、开发期曾用于离线隐私单测校验）上 `+0.050 (v1)` / `+0.100 (v2)`；
-      - **明确未验证与退化边界**：v2 唯一退化轨迹为 `T4-05 (-0.20)`；`误记诱饵上当率` `M1=0.875` vs `B1=0.250`；L2 后台反思与 L3 睡眠巩固全部保持「未验证」状态，已转入 S4 ADR 的 Phase 2 工程验收计划；
-    - **硬阻塞状态**：`ARC-01` 研究正式收口（暂不授权正式生产架构替换或 Phase 2 编码）；全部执行 Agent 归档静止；其余留骨层任务（`EF-01+06`、`EF-08+16`、`EF-10`）全部保持 `queued`；
+  - **已正式批准收口 · `ARC-01`（2026-12-10 主人批准 Memory-first 总体方向、`PersonEntity` 前置设计与 PG17 单库主存储选型；S4 ADR 7 项边界已补齐定稿，今晚停止并保持硬阻塞）**：
+    - 独立 Worktree `rmf-arc01-research`（`wks_92976b2f1bcf888f`，分支 `stage4/arc-01-memory-first`，固定业务基线 `9a11d64c`，冻结代码 `5d42d242` → 只读 `--mode=holdout` 入口 `e73e410f` → **S4 ADR 正式定稿 `19b36bf10a61b2f950c89aa71e491ff7e63b393a` `docs/research/arc-01-s4-adr-and-closure.md`**）；
+    - 全部实验档案（`e1-calibrate`、`e1-pilot`、`e2-pilot`、`e2-rescore`、`e2-pilot-fix`、`e2-pilot-m1`、`e2-holdout`）、治理异常记录（`GOV-01`）与估算成本账单（累计外部 API 本地估算参考值约 **¥3.78 + 误跑中止 ¥0.3～¥0.4**，均非供应商账单）已完整留存；
+    - 原则认可的后续工程顺序：**`EF-10` → `EF-01+06` → `EF-08+16` → Phase 2**（**各批仍须主人单独授权**）；
+    - **硬阻塞状态**：全部执行 Agent 归档静止；今晚不再启动任何新工程任务或实验；`EF-10`、`EF-01+06`、`EF-08+16` 全部保持 `queued`；
   - **`EF-09` & `EF-02`（均已完成本地集成并归档）**：已分别集成至 `stage4/integration @ ec9b2a8a` 与 `5c5eaca1`（含 `0011` 迁移，合并后原生 PG17 回归 8/8 PASS），各自 Worktree 均已通过四道门归档；
   - **其余 Phase 1 留骨层任务**（`EF-01+06`、`EF-08+16`、`EF-10`）：全部保持 **`queued`**，等待主人按阶段性授权批次决定下一步；
   - 本地集成分支 Worktree：`rmf-stage4-integration`（`wks_d460bca094c571ae`，分支 `stage4/integration @ 5c5eaca1`）；
