@@ -193,18 +193,13 @@ Global Planner 是长期逻辑角色，而非永久运行的单个会话。旧 P
   - **唯一有效 Global Planner**：`Global Planner 2`（Agent ID `3115d430-5e9c-4db6-b4ad-b9cf87bf6d6b`，Antigravity / Gemini 4 Neon / Medium）；长期独立控制面工作空间 `Global Planner`（`wks_acf5863d851b5c18`，当前分支 `master`，为产品知识/Roadmap/台账唯一有效写入位置）。
   - **工作模式**：`Autonomous Execution Mode`（2026-12-09 主人正式授权启动 **Stage 4 Phase 1**，初期采用 `ARC-01` 优先 + 留骨层 1+1 有限并行；重大架构与存储选型决策回到 `Collaborative Planning Mode` 呈报主人审批）。
 - **在途任务与工作区**：
-  - **已完结授权批次 · `ARC-01 选项 1（M1 统一去重原型 + 模型一致性纠偏 + Holdout 前冻结）`（开发集验证已完成并冻结全部规格，全部 Worker 已归档静止，现严格阻塞等待主人单独授权 24 条 Holdout 验证）**：
-    - 独立 Worktree `rmf-arc01-research`（`wks_92976b2f1bcf888f`，分支 `stage4/arc-01-memory-first`，固定实验基线 `9a11d64c`，**冻结提交 SHA `5d42d242e66d77b78c092b9665f5f6c1fc137202`**，仅改 `tools/arc01-eval/`，离线 105 PASS + 隔离原生 PG17 隐私与原型门禁 PASS，零活跃子 Agent）；
-    - **模型一致性审计闭环**：查明上次 `e2-pilot-fix`（`C/D/CD`）因脚本兜底误覆写为 `deepseek-chat` 属跨模型变量（不与 `deepseek-flash` 混表归因）；本批在 `e1_llm.go` 与报告中正式落盘 `requested_model` 与 `observed_response_models`，并严格锁定回 **`deepseek-flash`**（观测值 100% 为 `deepseek-flash`）完成同模型开发集 `C / D / M1` 配对验证；
-    - **CLI 安全隔离与 `M1` 交付**：真实 API 实验强制 `--live`，非法/多余/互斥参数直接非零退出；`M1` 采用单一去重编译路径（分层主视图 + 按需情景下钻，不拼接 C/D，不读取 `traj.Probes`，不伪造未实现的 L2/L3）；
-    - **同模型（`deepseek-flash`）12 轨迹配对汇总**（`186` 次 LLM / `216,672` tokens / 估算 **¥0.666498**，`budget_halted=false`；四层隐私真实泄漏 `0/0/0`；24 条 Holdout 原封不动）：
-      - `A0`：v1 `0.550` / v2 `0.650`（F1 `0.750`，p95 `8ms`）；
-      - `A1-fixNaN`（双因子不单独归因 NaN）：v1 `0.583` / v2 `0.650`（F1 `0.750`，p95 `664ms`）；
-      - `C`：v1 `0.617` / v2 **`0.700`**（F1 `0.846`，Track 2 `0.900`，p95 `7ms`）；
-      - `D`：v1 `0.617` / v2 **`0.700`**（F1 `0.846`，Track 5 `0.800`，ΔP `1.000`，p95 `6ms`）；
-      - `M1`：v1 `0.600` / v2 **`0.700`**（F1 `0.846`，Track 2 `0.900`，Track 6 `0.500`，Prompt `61,213`，端到端 p95 `2551ms` 最快，编译 p95 `7ms`）；
-      - `B1`：v1 `0.817` / v2 **`0.917`**（人工语义诊断另保留独立口径：10/11 误判 vs v2 纠正 6 项，剩余 4 项差异已登记）；
-    - **硬阻塞状态**：代码/模型/Prompt/评测规则/Holdout 分析计划已冻结；全部执行 Agent 静止；**24 条 Holdout 仍 0 触碰**；其余留骨层任务（`EF-01+06`、`EF-08+16`、`EF-10`）保持 `queued`；
+  - **已完结授权批次 · `ARC-01` 最终研究收口（24 条 Holdout 一次性验证 + S4 架构与存储 ADR 草案已完成，全部 Worker 已归档静止，现严格阻塞等待主人审批 ADR 与下一阶段方向）**：
+    - 独立 Worktree `rmf-arc01-research`（`wks_92976b2f1bcf888f`，分支 `stage4/arc-01-memory-first`，固定业务基线 `9a11d64c`，冻结代码 `5d42d242` → 只读 `--mode=holdout` 入口 `e73e410f` [仅改 8 个选轨/CLI 文件，+246/−8] → S4 ADR 与收口报告 `9f1b0f41e2642c41e8914f3c0daea69f89a84096` `docs/research/arc-01-s4-adr-and-closure.md`）；
+    - **24 条 Holdout 一次性盲测结果**（隔离原生 PG17，锁定并实测 `requested_model = observed_response_models = deepseek-flash`，`365` 次 LLM / `356,228` tokens / 估算 **¥1.163074**，`budget_halted=false`，四层隐私真实泄漏 `0/0/0`）：
+      - **整体（n=24 轨迹 / 120 探针）**：v1 `A0=0.433 → M1=0.508 (+0.075, CI95 [-0.007, +0.157], W/T/L=7/14/3) → B1=0.767`；v2 `A0=0.467 → M1=0.567 (+0.100, CI95 [+0.025, +0.175], W/T/L=8/15/1) → B1=0.817`；事实 F1 `0.706 → 0.878`，编译 p95 持平 `8.0ms`；
+      - **数据暴露子集拆分**：20 条完全独立留出子集（100 探针，0 真实模型触碰、0 单测读取）上 `M1` 仍领先 `A0` `+0.080 (v1)` / `+0.100 (v2)`；4 条 Track 5 子集（0 真实模型触碰、开发期曾用于离线隐私单测校验）上 `+0.050 (v1)` / `+0.100 (v2)`；
+      - **明确未验证与退化边界**：v2 唯一退化轨迹为 `T4-05 (-0.20)`；`误记诱饵上当率` `M1=0.875` vs `B1=0.250`；L2 后台反思与 L3 睡眠巩固全部保持「未验证」状态，已转入 S4 ADR 的 Phase 2 工程验收计划；
+    - **硬阻塞状态**：`ARC-01` 研究正式收口（暂不授权正式生产架构替换或 Phase 2 编码）；全部执行 Agent 归档静止；其余留骨层任务（`EF-01+06`、`EF-08+16`、`EF-10`）全部保持 `queued`；
   - **`EF-09` & `EF-02`（均已完成本地集成并归档）**：已分别集成至 `stage4/integration @ ec9b2a8a` 与 `5c5eaca1`（含 `0011` 迁移，合并后原生 PG17 回归 8/8 PASS），各自 Worktree 均已通过四道门归档；
   - **其余 Phase 1 留骨层任务**（`EF-01+06`、`EF-08+16`、`EF-10`）：全部保持 **`queued`**，等待主人按阶段性授权批次决定下一步；
   - 本地集成分支 Worktree：`rmf-stage4-integration`（`wks_d460bca094c571ae`，分支 `stage4/integration @ 5c5eaca1`）；
