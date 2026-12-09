@@ -360,8 +360,8 @@ func TestGapPublicAndInternalReasonsByScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	a, err := NewDemo(ctx, DemoOptions{
-		SelfID: "fish", SelfName: "鱼", Now: func() time.Time { return now },
-		Backend: backend, Script: llm.RuleReplier(nil, "嗯。"),
+		SelfID: "fish", SelfName: "鱼", OwnerIDs: []string{"u-owner"},
+		Now: func() time.Time { return now }, Backend: backend, Script: llm.RuleReplier(nil, "嗯。"),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -380,10 +380,18 @@ func TestGapPublicAndInternalReasonsByScope(t *testing.T) {
 		ActorID: "u-dm", ActorName: "私信", AddresseeID: "u-dm", Kind: event.KindMessage,
 		Scope: event.ScopeUserPrivate, Text: "你昨天怎么没上线？", OccurredAt: now,
 	}, "fish", "u-dm", "gap-dm"))
+	ingest(t, ctx, a, event.MarkDMInboundEligible(event.Event{
+		ID: "gap-owner-dm", ThreadID: "dm:owner-gap", Channel: event.ChannelDM,
+		ActorID: "u-owner", ActorName: "主人", AddresseeID: "u-owner", Kind: event.KindMessage,
+		Scope: event.ScopeUserPrivate, Text: "你昨天怎么没上线？", OccurredAt: now,
+	}, "fish", "u-owner", "gap-owner-dm"))
 	if err := a.Room.Wait(ctx, "live:gap"); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.Room.Wait(ctx, "dm:gap"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Room.Wait(ctx, "dm:owner-gap"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := a.Tick(ctx); err != nil {
@@ -391,8 +399,9 @@ func TestGapPublicAndInternalReasonsByScope(t *testing.T) {
 	}
 	liveSnaps, _ := backend.Contexts.ListSnapshots(ctx, "live:gap", 1)
 	dmSnaps, _ := backend.Contexts.ListSnapshots(ctx, "dm:gap", 1)
-	if len(liveSnaps) == 0 || len(dmSnaps) == 0 {
-		t.Fatalf("缺少 gap 上下文：live=%d dm=%d", len(liveSnaps), len(dmSnaps))
+	ownerDMSnaps, _ := backend.Contexts.ListSnapshots(ctx, "dm:owner-gap", 1)
+	if len(liveSnaps) == 0 || len(dmSnaps) == 0 || len(ownerDMSnaps) == 0 {
+		t.Fatalf("缺少 gap 上下文：live=%d dm=%d ownerDM=%d", len(liveSnaps), len(dmSnaps), len(ownerDMSnaps))
 	}
 	if liveSnaps[0].SelfCard.Gap == nil || liveSnaps[0].SelfCard.Gap.PublicText != "家里断网" ||
 		liveSnaps[0].SelfCard.Gap.InternalText != "" {
@@ -404,8 +413,15 @@ func TestGapPublicAndInternalReasonsByScope(t *testing.T) {
 	if !strings.Contains(liveSnaps[0].Rendered, "历史区间记忆") || !strings.Contains(liveSnaps[0].Rendered, "公开原因：家里断网") {
 		t.Fatal("直播历史回想应读取公开离线解释")
 	}
-	if dmSnaps[0].SelfCard.Gap == nil || dmSnaps[0].SelfCard.Gap.InternalText != "家里路由器坏了" {
-		t.Fatalf("私密上下文应拿到内部原因：%+v", dmSnaps[0].SelfCard.Gap)
+	if dmSnaps[0].SelfCard.Gap == nil || dmSnaps[0].SelfCard.Gap.PublicText != "家里断网" ||
+		dmSnaps[0].SelfCard.Gap.InternalText != "" {
+		t.Fatalf("普通私聊不得读取内部原因：%+v", dmSnaps[0].SelfCard.Gap)
+	}
+	if strings.Contains(dmSnaps[0].Rendered, "路由器") {
+		t.Fatalf("内部原因不得进普通私聊上下文：\n%s", dmSnaps[0].Rendered)
+	}
+	if ownerDMSnaps[0].SelfCard.Gap == nil || ownerDMSnaps[0].SelfCard.Gap.InternalText != "家里路由器坏了" {
+		t.Fatalf("主人私聊应拿到内部原因：%+v", ownerDMSnaps[0].SelfCard.Gap)
 	}
 }
 

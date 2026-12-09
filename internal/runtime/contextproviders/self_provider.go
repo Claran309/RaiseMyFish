@@ -40,7 +40,11 @@ func (p selfProvider) Provide(ctx context.Context, req corecontext.Request) (cor
 	if err != nil {
 		return corecontext.SectionData{}, err
 	}
-	gap := p.latestGap(ctx, now, req.Audience.Private)
+	allowInternal := req.CanReadInternalPresence()
+	if !allowInternal {
+		presence.ReasonText = ""
+	}
+	gap := p.latestGap(ctx, now, allowInternal)
 	card := corecontext.SelfCard{
 		Name: p.dep.SelfID, State: state, Presence: presence,
 		Gap: gap, Narrative: narrative.Text, RecentActions: append([]scene.SelfAction(nil), req.Scene.RecentActions...),
@@ -94,7 +98,7 @@ func (p selfProvider) Provide(ctx context.Context, req corecontext.Request) (cor
 	}, nil
 }
 
-func (p selfProvider) latestGap(ctx context.Context, now time.Time, private bool) *self.Gap {
+func (p selfProvider) latestGap(ctx context.Context, now time.Time, allowInternal bool) *self.Gap {
 	from := now.Add(-14 * 24 * time.Hour)
 	intervals, err := p.dep.Self.ListPresence(ctx, from, now, 200)
 	if err != nil {
@@ -113,7 +117,7 @@ func (p selfProvider) latestGap(ctx context.Context, now time.Time, private bool
 			Duration: interval.EndedAt.Sub(interval.StartedAt), IntervalID: interval.ID,
 			Known: interval.PublicText != "", PublicText: interval.PublicText,
 		}
-		if private {
+		if allowInternal {
 			gap.InternalText = interval.ReasonText
 		}
 		return gap

@@ -236,7 +236,7 @@ func NewDemo(ctx context.Context, opts DemoOptions) (*App, error) {
 		Persona: opts.Persona, Compiler: compiler, Contexts: contextStore, Events: backend.EventLog,
 		Perception: backend.Perception, MessageImages: opts.MessageImages,
 		Attention: backend.Attention, Dispatcher: dispatcher, Ingest: ingestor, Reasoner: model,
-		SelfID: opts.SelfID, SelfName: opts.SelfName, Workers: opts.Workers, Queue: opts.Queue,
+		SelfID: opts.SelfID, SelfName: opts.SelfName, OwnerIDs: opts.OwnerIDs, Workers: opts.Workers, Queue: opts.Queue,
 		MaxLiveRunes: opts.MaxLiveRunes, Metrics: opts.Metrics, Usage: usageRecorder, DefaultModel: "fake",
 		ProviderScope: llmProviderScope, Logger: opts.Logger, Now: opts.Now,
 		ToolLoop:          toolLoop,

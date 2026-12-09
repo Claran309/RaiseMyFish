@@ -217,10 +217,9 @@ func matchActionEvent(act action.Action, eventID string) bool {
 	return false
 }
 
-func matchMessageFilter(e event.Event, channel, scope, kind, actorID, query string, includePrivate bool) bool {
-	if !includePrivate && e.Scope == event.ScopeUserPrivate && scope == "" {
-		// 默认查看全部消息时，保持展示所有可见事件，但若显式按 scope=public/room 过滤则严格匹配。
-	}
+// matchMessageFilter 按控制面筛选条件匹配消息事件。
+// /api/messages 已由控制面鉴权保护，默认（未指定 scope）展示全部可见事件；显式传入 scope 时严格匹配。
+func matchMessageFilter(e event.Event, channel, scope, kind, actorID, query string, _ bool) bool {
 	if channel != "" && string(e.Channel) != channel {
 		return false
 	}

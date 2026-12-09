@@ -327,7 +327,7 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 		Persona: pack, Compiler: compiler, Contexts: stores.Contexts, Events: stores.Events,
 		Perception: stores.Perception, MessageImages: messageImages,
 		Attention: stores.Attention, Dispatcher: dispatcher, Ingest: ingestor, Reasoner: model,
-		SelfID: cfg.Identity.SelfID, SelfName: cfg.Identity.SelfName, Workers: cfg.Worker.Count,
+		SelfID: cfg.Identity.SelfID, SelfName: cfg.Identity.SelfName, OwnerIDs: cfg.Identity.OwnerIDs, Workers: cfg.Worker.Count,
 		Queue: cfg.Worker.Queue, MaxLiveRunes: cfg.Worker.FastMaxRunes,
 		MaxDeepRunes: cfg.Worker.DeepMaxRunes, Metrics: metrics, Usage: usageRecorder,
 		MaxReplyTokens: cfg.LLM.MaxTokens,

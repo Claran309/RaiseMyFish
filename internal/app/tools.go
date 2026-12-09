@@ -122,7 +122,7 @@ func buildToolLoop(deps toolDeps) (*toolruntime.Loop, error) {
 					if interval.PublicText != "" {
 						line += "，公开原因：" + interval.PublicText
 					}
-					if scope.ContextRequest.Audience.Private && interval.ReasonText != "" {
+					if scope.ContextRequest.CanReadInternalPresence() && interval.ReasonText != "" {
 						line += "，内部原因：" + interval.ReasonText
 					}
 					lines = append(lines, line)
