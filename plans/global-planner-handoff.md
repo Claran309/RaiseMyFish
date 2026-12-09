@@ -189,12 +189,14 @@ Global Planner 是长期逻辑角色，而非永久运行的单个会话。旧 P
   - **唯一有效 Global Planner**：`Global Planner 2`（Agent ID `3115d430-5e9c-4db6-b4ad-b9cf87bf6d6b`，Antigravity / Gemini 4 Neon / Medium）；长期独立控制面工作空间 `Global Planner`（`wks_acf5863d851b5c18`，当前分支 `master`，为产品知识/Roadmap/台账唯一有效写入位置）。
   - **工作模式**：`Autonomous Execution Mode`（2026-12-09 主人正式授权启动 **Stage 4 Phase 1**，初期采用 `ARC-01` 优先 + 留骨层 1+1 有限并行；重大架构与存储选型决策回到 `Collaborative Planning Mode` 呈报主人审批）。
 - **在途任务与工作区**：
-  - **已完结授权批次 · `ARC-01 E1 Pilot`（12 轨迹 `A0+A1+B1` 真实对照已完成，现严格阻塞等待主人下一批授权）**：
-    - 独立 Worktree `rmf-arc01-research`（`wks_92976b2f1bcf888f`，分支 `stage4/arc-01-memory-first`，固定实验基线 `9a11d64c`，脚手架 SHA `6e6cab9fdd4315821207c42c6a826bac843d67f1`）；
-    - 真实实测（`deepseek-flash` + 智谱 `embedding-3/1024` + 隔离原生 PG17）：
-      - 2 轨迹校准（`¥0.082`）+ 12 轨迹 Pilot（`¥0.550`），批次合计估算 **¥0.632** / `240` 次 LLM / `179,233` tokens（均远低于 `¥5 / 400 / 120万` 硬上限，`budget_halted=false`）；
-      - 核心结论：`A0=0.550` → `A1=0.600`（开向量仅 `+0.050` 且编译 p95 `8ms → 650ms`）→ **`B1=0.733`（`+0.183`，事实 F1 `0.963`，Track 4 `0.300 → 0.800` / ΔP `0.000 → 1.000`，每正确探针仅耗 768 Token vs A0 1665 Token）**；四层隐私审计检索/输入/派生层均 0 泄漏（回复层 2 条为 `T5-04-P5` 提问字面回显误报）；
-    - **硬阻塞状态**：未启动全量 E1 或 E2；其余留骨层任务（`EF-01+06`、`EF-08+16`、`EF-10`）全部保持 `queued`；
+  - **已完结授权批次 · `ARC-01 定向 E2 Pilot`（12 轨迹 5 组 `A0 / A1-fixNaN / C / D / B1` 配对机制验证已完成，现严格阻塞等待主人下一批授权）**：
+    - 独立 Worktree `rmf-arc01-research`（`wks_92976b2f1bcf888f`，分支 `stage4/arc-01-memory-first`，固定实验基线 `9a11d64c`，最新脚手架 SHA `bd7e365e3066eecb81386e6329f5a0eab6dbfdfa`，仅改 `tools/arc01-eval/`，离线 71 PASS + 隔离原生 PG17 PASS）；
+    - 历史 `E1 Pilot`（`6e6cab9f`，¥0.632）原始结果已完整保留不覆盖；本批在隔离原生 PG17 上实测 5 组配对对照（`deepseek-flash` + 智谱 `embedding-3/1024`，24 条 Holdout 轨迹原封不动）：
+      - 批次用量：`308` 次 LLM（主测 `300` / 重试 `3` / 盲评 `5`）、`66` 次 Embedding、`297,588` total tokens，估算成本 **¥0.952840**（未触 `¥5 / 400 / 120万` 硬上限，`budget_halted=false`；估算参考值 ≠ 供应商账单）；
+      - 工具修复验收：固定段对齐 100% PASS（五组 `fixed_tokens` p50=349 / p95=367 逐探针一致）；盲评解析失败 `19/30 → 0/5`；无有效样本指标如实输出 `N/A (n=0)`；`T5-04-P5` 题面修订后 `A0/A1-fixNaN/B1` 四层隐私 0 泄漏、0 回显；
+      - 核心配对信号（Pilot 非最终架构结论）：`A0=0.550`（F1 `0.750`）→ `A1-fixNaN=0.583`（仅 `+0.033`，编译 p95 `8ms→664ms`）→ `C=0.583`（**F1 `0.929` 追平 B1、Track 2 `0.900` 追平 B1**，p95 `7ms`）→ `D=0.567`（Track 2 `0.900`、Track 4 `0.400→0.600`，p95 `7ms`）→ **`B1=0.817`**（F1 `0.929`）；
+      - **关键风险发现**：四层隐私审计捕获 `C`（6 例 `compiled_prompt`）与 `D`（6 例 `compiled_prompt` + 2 例 `reply_semantic`）原型在 Track 5 缺少查询/受众作用域过滤导致的真实私聊金丝雀泄漏，并伴随 Prompt 膨胀（`59.9k/53.8k` vs `B1 39.3k`），直接拉低 `C`/`D` Track 5 至 `0.400`；
+    - **硬阻塞状态**：未触碰 24 条 Holdout、未扩全量 E1/E2；其余留骨层任务（`EF-01+06`、`EF-08+16`、`EF-10`）全部保持 `queued`；
   - **`EF-09` & `EF-02`（均已完成本地集成并归档）**：已分别集成至 `stage4/integration @ ec9b2a8a` 与 `5c5eaca1`（含 `0011` 迁移，合并后原生 PG17 回归 8/8 PASS），各自 Worktree 均已通过四道门归档；
   - **其余 Phase 1 留骨层任务**（`EF-01+06`、`EF-08+16`、`EF-10`）：全部保持 **`queued`**，等待主人按阶段性授权批次决定下一步；
   - 本地集成分支 Worktree：`rmf-stage4-integration`（`wks_d460bca094c571ae`，分支 `stage4/integration @ 5c5eaca1`）；
