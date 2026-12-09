@@ -1,8 +1,8 @@
 # RaiseMyFish · 项目实时状态页（Status）
 
-> **状态**：`Active Ledger` · 最后更新：2026-12-08
-> **当前主干与运行版本**：`master @ b89c4cf680281acc6d829591d0272c396b06b99c`（PR #8 已合入，Git Tag `v2.0.3`；主人 2026-12-08 确认独立部署的 **`v2.0.3 LIVE` 正在运行**；PR #8 远端 CI Run ID 待补录）
-> **当前工程阶段**：Stage 0–2.5 已合入 `master`；**Stage 3 · `R3-1` 已获独立 Codex `R2/Medium` 审查 `APPROVE`（`f3664785`）并本地 `--no-ff` 集成至 `stage3/integration`（`e903e435`），且已完成 Gen-1 → Gen-2 无在途 Worker 主动换代基础验收 PASS（当前唯一有效控制者：Gen-2 `3115d430-5e9c-4db6-b4ad-b9cf87bf6d6b`）；Stage 4 Phase 1 待主人另行正式授权启动**。
+> **状态**：`Active Ledger` · 最后更新：2026-12-09
+> **当前主干与运行版本**：`master @ 86fc9f08279f606b2f881a3a4ad1e33406b1836f`（Stage 3 PR #9 及控制面收口已合入本地 `master`；生产运行独立部署的 **`v2.0.3 LIVE`**；PR #8 远端 CI Run ID 待补录）
+> **当前工程阶段**：Stage 0–3 已完结；**2026-12-09 主人正式授权启动 Stage 4 Phase 1**，初期按 **`ARC-01` 优先 + 留骨层有限并行（1 研究 `ARC-01` + 1 工程 `EF-09`）** 执行（当前唯一有效控制者：`Global Planner 2` / `3115d430-5e9c-4db6-b4ad-b9cf87bf6d6b`）。
 
 ---
 
@@ -12,9 +12,9 @@
 - **Stage 2.5（`SR-01`）**：Gemini 4 Neon Round 4 签发 `APPROVE`（`8c7921b6`），本地集成（`75125dcd`）全量原生 PG17 Harness 与 16/16 打包冒烟均退出 0，已通过 PR #8 合入 `master@b89c4cf6` 并打标 `v2.0.3`。主人已确认独立稳定版 `v2.0.3 LIVE` 正在工作（2026-12-08 凌晨观察到 1 例回复截断，已登记至 [plans/bug-tracker.md](../plans/bug-tracker.md) `BUG-001` 暂不启动修复）；PR #8 远端 CI Run ID 待补录。审查与实跑记录见 [SR-01 Task Ledger](../plans/stage-2.5-stable-release.md#二task-ledger)。
 - **Stage 3（`R3-1` Global Planner 初始化与协作规划收敛）**：控制面与 L0 修订（含 [AGENTS.md](../AGENTS.md) 技术栈演进原则与四档模型治理、产品知识层 [vision-and-principles.md](product/vision-and-principles.md) / [decisions-and-open-questions.md](product/decisions-and-open-questions.md)、双模式 [Global Planner 宪章与交接手册](../plans/global-planner-handoff.md)、[Roadmap V3.1](../plans/roadmap.md) 与 [日常 Bug 清单](../plans/bug-tracker.md)）已获 Codex `R2/Medium` 独立审查 `APPROVE`（绑定 SHA `f36647852b038ab9cff9f71582e4937297ea2931`），并于本地 `--no-ff` 集成至 `stage3/integration`（SHA `e903e435e65db20d6ed04bda933b7945f161c1d9`）；随后完成 **Gen-1（`9b6aa02f-3601-4844-808d-6322d5ccd975`）→ Gen-2（`3115d430-5e9c-4db6-b4ad-b9cf87bf6d6b`）无在途 Worker 主动换代基础验收 PASS**（复杂在途 Worker/Reviewer 接管闭环尚待实际开发期验证）。
 - **后续演进顺序与严格边界**：
-  1. **待主人另行授权启动 Stage 4 Phase 1**：`R3-1` 本地集成与无在途 Worker 换代基础验收均已完成，现由 Gen-2 Global Planner（`3115d430-5e9c-4db6-b4ad-b9cf87bf6d6b`）在 `stage3/integration` 待命，等待主人另行正式授权启动 Stage 4 Phase 1。
+  1. **Stage 4 Phase 1 执行中（2026-12-09 主人正式授权）**：初期严格控制在 **1 研究（`ARC-01` Memory-first S1→S4，规格书见 [arc-01-memory-first-spec.md](research/arc-01-memory-first-spec.md)）+ 1 工程（`EF-09` 内部离线原因隐私隔离，P0/R3）** 有限并行，由 `Global Planner 2` 在长期 `Global Planner` 工作空间（`master`）统筹调度。
   2. **三档常规模型池准入与受控升级边界**：主人已于 2026-12-08 正式批准 `DeepSeek V4.1 Flash`（经济档）与 `Gemini Hydrogen`（中间档，共享 Gemini 额度池）入池，与主力 `Sol`/`Neon` 组成三档常规池，第四档 `Astra`/`Carbon` 与最高推理档仍须逐次明确授权（已同步修订 `AGENTS.md` §4.1 及 `rmf-planner`/`rmf-reviewer` Skills；非逐级试错、R2 按难度选 Medium/High、R3 暂保留 High、调度倾向非静态规则、保留 DSH 未验证边界）。
-  3. **严格停止边界**：`R3-1` 聚焦控制面与产品意图持久化，**不提前锁死具体新记忆存储/检索/模型选型，不擅自推送远端或合并 `master`**。
+  3. **严格停止边界**：不提前授权记忆架构正式替换、数据库迁移或生产环境变更；重大架构决策须提交主人审批；严禁擅自 `git push` 或触碰生产数据。
 
 ---
 

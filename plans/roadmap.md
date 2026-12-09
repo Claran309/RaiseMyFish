@@ -1,7 +1,7 @@
-# RaiseMyFish · 全局路线图 Roadmap V3.1（战略方向已确认 · Stage 4 待集成后另行授权）
+# RaiseMyFish · 全局路线图 Roadmap V3.1（Stage 4 Phase 1 已授权启动）
 
-> **权威层级**：`L2 Active Roadmap`（Stage 3 · `R3-1` 协作规划产出；**2026-12-08 主人已认可战略方向、3 条增补产品原则与 L0 技术栈修订方向；Stage 4 Phase 1 待 `R3-1` 完成独立审查与集成后另行授权启动**）
-> **更新日期**：2026-12-08 · **代码基线**：`master @ b89c4cf680281acc6d829591d0272c396b06b99c`（PR #8 合入 / Git Tag `v2.0.3`；主人已确认 `v2.0.3 LIVE` 运行中）
+> **权威层级**：`L2 Active Roadmap`（2026-12-09 主人正式授权启动 **Stage 4 Phase 1**：采用 **`ARC-01` 优先 + 留骨层有限并行（初期 1 研究 + 1 工程）** 策略；不提前授权记忆架构正式替换、数据库迁移或生产环境变更）
+> **更新日期**：2026-12-09 · **代码基线**：`master @ 86fc9f08279f606b2f881a3a4ad1e33406b1836f`（Stage 3 已合入 `master`；生产运行 `v2.0.3 LIVE`）
 > **上层产品真源（必先阅读）**：[产品愿景与原则](../docs/product/vision-and-principles.md) · [产品决策与开放问题](../docs/product/decisions-and-open-questions.md)
 > **配套控制面**：[Global Planner 双模式宪章与交接手册](global-planner-handoff.md) · [实时状态页](../docs/status.md) · [系统缺陷台账](engineering-foundation-backlog.md) · [日常 Bug 清单](bug-tracker.md)
 
@@ -138,16 +138,16 @@ flowchart TD
 
 ## 五、Global Planner 主任务台账（Master Task Ledger）
 
-> Stage 4 Phase 1 任务须待 `R3-1` 完成独立 `R2` 审查与本地集成后，由主人**另行授权启动**，当前全部保持 **`proposed`** 状态，严禁提前派单。
+> Stage 4 Phase 1 已于 2026-12-09 获主人正式授权启动，初期严格控制为 **1 条研究任务（`ARC-01`）+ 1 条留骨层工程任务（`EF-09`）** 有限并行；其余 Phase 1 工程任务保持 `queued` 待接力，Phase 2–4 保持 `proposed`（重大架构替换与数据库迁移仍须主人审批）。
 
 | Task ID | 阶段 / 轨道 | Owner / 范围摘要 | Dependencies | Risk | Status | Execution / Reviewer 原则 |
 |---|---|---|---|---|---|---|
-| `R3-1` | Stage 3 · 控制面 | `AGENTS.md`, `.agents/skills/rmf-{planner,reviewer}/SKILL.md`, `README.md`, `docs/governance/harness-playbook.md`, `docs/product/*`, `plans/{roadmap,global-planner-handoff,bug-tracker,README,engineering-foundation-backlog,stage-2.5-stable-release}.md`, `docs/{status,00-index}.md` | PR #8 (`b89c4cf6`) | R2 | `integrated`（Reviewed SHA `f36647852b038ab9cff9f71582e4937297ea2931` Codex `R2/Medium` `APPROVE`；本地 `--no-ff` 集成至 `stage3/integration @ e903e435e65db20d6ed04bda933b7945f161c1d9`；Gen-1 → Gen-2 无在途 Worker 主动换代基础验收 PASS，复杂在途接管待开发期验证） | Antigravity / Gemini 4 Neon / High → Codex GPT-6.2 Sol 独立审查（最终定向复审 `R2/Medium` `APPROVE`）；当前有效控制者 Gen-2（`3115d430-5e9c-4db6-b4ad-b9cf87bf6d6b`） |
-| `EF-09` | Phase 1 · 留骨层 | `self_provider.go`、`web/actions_enrich.go`（离线原因仅主人/控制面可见） | `R3-1` 集成 + Stage 4 授权 | R3 | `proposed` | Sol/Neon High + 独立 Reviewer (High) |
-| `EF-02` | Phase 1 · 留骨层 | `runtime/jobs/*`、`adapters/postgres/jobs.go`（过期租约接管与代次校验） | `R3-1` 集成 + Stage 4 授权 | R3 | `proposed` | Sol/Neon High + 独立 Reviewer (High) |
-| `EF-01+06` | Phase 1 · 留骨层 | `runtime/room/actor.go`、`adapters/postgres/self.go`（投影事务化与关系写隔离） | `R3-1` 集成 + Stage 4 授权 | R3 | `proposed` | Sol/Neon High + 独立 Reviewer (High) |
-| `EF-08+16` | Phase 1 · 留骨层 | `core/action/*`、`app/channels.go`、`runtime/worker/worker.go`（回执补账与统一事件映射） | `EF-01+06` | R3 | `proposed` | Sol/Neon High + 独立 Reviewer (High) |
-| `ARC-01` | Phase 1 · 认知深研 | 专项架构研究：三时间尺度经历/长期记忆/睡眠巩固；继承 `CE-01`/`personaeval`/`EXP-1~6`；前置 `PersonEntity` 契约；重评 `EF-10`；评估存储/检索/模型与旧记忆审计过渡 | `R3-1` 集成 + Stage 4 授权 | R2 | `proposed` | 深度调研 + Collaborative Planning 评审 |
+| `R3-1` | Stage 3 · 控制面 | `AGENTS.md`, `.agents/skills/rmf-{planner,reviewer}/SKILL.md`, `README.md`, `docs/governance/harness-playbook.md`, `docs/product/*`, `plans/{roadmap,global-planner-handoff,bug-tracker,README,engineering-foundation-backlog,stage-2.5-stable-release}.md`, `docs/{status,00-index}.md` | PR #8 (`b89c4cf6`) | R2 | `integrated`（Reviewed SHA `f36647852b038ab9cff9f71582e4937297ea2931` Codex `R2/Medium` `APPROVE`；已合入 `master @ 86fc9f08`；Gen-1 → Gen-2 无在途 Worker 主动换代基础验收 PASS） | Antigravity / Gemini 4 Neon / High → Codex GPT-6.2 Sol 独立审查（最终定向复审 `R2/Medium` `APPROVE`）；当前有效控制者 `Global Planner 2`（`3115d430-5e9c-4db6-b4ad-b9cf87bf6d6b`） |
+| `ARC-01` | Phase 1 · 认知深研（优先） | `stage4/arc-01-memory-first`（`rmf-arc01-research`）；按 [arc-01-memory-first-spec.md](../docs/research/arc-01-memory-first-spec.md) 执行 S1→S4（Memory-first × 三时间尺度、E1 Oracle 诊断 + E2 对照消融、跨时间尺度演进测试集、前置 `PersonEntity` 契约、重评 `EF-10`、存储选型与旧记忆过渡） | Stage 4 Phase 1 授权（已获批） | R2 | `active`（2026-12-09 派发 `ARC-01 Research`，首轮推进 S1+S2 与 E1 设计） | Antigravity / Gemini 4 Neon / High（`accept-edits`）+ Collaborative Planning 评审 |
+| `EF-09` | Phase 1 · 留骨层（首个并行工程） | `stage4/ef-09-privacy`（`rmf-ef09-privacy`）；`internal/runtime/contextproviders/self_provider.go`、受众/授权模型及相关测试，并顺带复核 `internal/web/actions_enrich.go:221`（离线原因仅主人/控制面可见） | Stage 4 Phase 1 授权（已获批） | R3 | `active`（2026-12-09 派发 `EF-09 Worker`） | Codex / GPT-6.2 Sol / Medium（`auto-review`，缺实现解耦）+ 独立 Reviewer (`High`) |
+| `EF-02` | Phase 1 · 留骨层 | `runtime/jobs/*`、`adapters/postgres/jobs.go`（过期租约接管与代次校验） | `EF-09` 收口后接力（遵循初期 1+1 并行上限） | R3 | `queued` | Sol/Neon + 独立 Reviewer (`High`) |
+| `EF-01+06` | Phase 1 · 留骨层 | `runtime/room/actor.go`、`adapters/postgres/self.go`（投影事务化与关系写隔离） | 遵循有限并行节奏接力 | R3 | `queued` | Sol/Neon + 独立 Reviewer (`High`) |
+| `EF-08+16` | Phase 1 · 留骨层 | `core/action/*`、`app/channels.go`、`runtime/worker/worker.go`（回执补账与统一事件映射） | `EF-01+06` | R3 | `queued` | Sol/Neon + 独立 Reviewer (`High`) |
 | `QQ-Lite` | Phase 2 · 适度并行 | `adapters/qq/*`、`core/channel/mode.go`、`app/{channel_modes,continuity}.go`、`core/{action,policy}/*`、`internal/web/*`（不降安全底线） | Phase 1 留骨层 | R2/R3 | `proposed` | Sol/Neon + 独立 Reviewer (High) |
 | `COG-MEM` | Phase 2 · 核心换脑 | 新经历与长期记忆内核渐进替换 + 阶段一认知观测 API/CLI | Phase 1 + `ARC-01` 定稿 | R3 | `proposed` | 经 `ARC-01` 拆分具体任务卡 |
 | `PersonEntity` | Phase 3 · 身份合流 | 跨通道统一身份与关系实体正式实施（契约已于 `ARC-01` 前置定义） | `COG-MEM` + `QQ-Lite` | R3 | `proposed` | 遵循 `ARC-01` 前置契约实施 |

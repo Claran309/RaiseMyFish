@@ -180,20 +180,16 @@ Global Planner 是长期逻辑角色，而非永久运行的单个会话。旧 P
 
 ---
 
-## 五、当前交接检查点（Checkpoint · 2026-12-08 `R3-1` 已集成 & Gen-2 接管待命）
+## 五、当前交接检查点（Checkpoint · 2026-12-09 Stage 4 Phase 1 启动）
 
 - **当前有效控制者与工作模式**：
-  - **唯一有效 Global Planner**：Gen-2 Global Planner（Agent ID `3115d430-5e9c-4db6-b4ad-b9cf87bf6d6b`，Antigravity / Gemini 4 Neon / Medium）；Gen-1（`9b6aa02f-3601-4844-808d-6322d5ccd975`）已完成 Phase 2 `Handover Commit` 并停止调度；
-  - **工作模式**：`Autonomous Execution Mode`（待命收口态；**Stage 4 Phase 1 须待主人另行正式授权启动**）。
-- **仓库、集成与换代验收实证**：
-  - 当前控制面与本地集成 Worktree：Paseo Worktree `rmf-stage3-integration`（`wks_acf5863d851b5c18`，分支 `stage3/integration`）；
-  - **`R3-1` 独立审查 `APPROVE` 绑定 SHA**：`f36647852b038ab9cff9f71582e4937297ea2931`（Codex `R2/Medium` 独立审查 `APPROVE`）；
-  - **`R3-1` 本地 `--no-ff` 集成 SHA**：`e903e435e65db20d6ed04bda933b7945f161c1d9`（集成至 `stage3/integration`，双父为 `b89c4cf680281acc6d829591d0272c396b06b99c` 与 `f36647852b038ab9cff9f71582e4937297ea2931`）；
-  - **无在途 Worker 主动换代基础验收**：**PASS**（2026-12-08，Gen-1 `9b6aa02f-3601-4844-808d-6322d5ccd975` → Gen-2 `3115d430-5e9c-4db6-b4ad-b9cf87bf6d6b`；七步冷启动步 1–6 只读对账 → 四项就绪回报核验 PASS → `Handover Commit` 正式移交；**复杂在途 Worker/Reviewer 接管闭环尚待实际开发期验证**）；
-  - 主仓库工作区：`master...origin/master @ b89c4cf680281acc6d829591d0272c396b06b99c`（洁净）；
-  - 生产运行状态：主人 2026-12-08 确认 **`v2.0.3 LIVE` 正常运行中**，观察到 1 例回复截断并登记为 `BUG-001`（暂不启动修复）；PR #8 远端 CI Run ID 待补录。
-- **在途子 Agent / 审查回调 / 待处理审批**：当前 **0 个在途 Worker/Reviewer**、**0 条待处理权限审批**；历史控制面 Worktree `dazzling-rhino`（`wks_bfb0fa075acfa6f8`，`HEAD @ f3664785`）待 Gen-1 退出后按 `rmf-integrator` 四道门择机回收归档。
-- **额度状态**：本机无法直接读取精确实时百分比，继续按保守策略独立核算 Codex 与 Gemini，严守 15% 预留 / 10% 红线；本笔纯 L2 局部补充提交遵循审查节流纪律，仅 Planner 自查 + 确定性脚本校验，不启动外部审查。
-- **下一步首要动作**：
-  1. 保持 `stage3/integration` 洁净待命（严禁擅自 `git push`、动 `master` 或提前派单）；
-  2. 等待主人审阅 `R3-1` 结项与换代验收结果，并在获得主人明确授权后正式启动 **Stage 4 Phase 1**（留骨层最小地基 `EF-09`/`EF-02`/`EF-01+06`/`EF-08+16` + 认知架构专项研究 `ARC-01`）。
+  - **唯一有效 Global Planner**：`Global Planner 2`（Agent ID `3115d430-5e9c-4db6-b4ad-b9cf87bf6d6b`，Antigravity / Gemini 4 Neon / Medium）；长期独立控制面工作空间 `Global Planner`（`wks_acf5863d851b5c18`，当前分支 `master`，为产品知识/Roadmap/台账唯一有效写入位置）。
+  - **工作模式**：`Autonomous Execution Mode`（2026-12-09 主人正式授权启动 **Stage 4 Phase 1**，初期采用 `ARC-01` 优先 + 留骨层 1+1 有限并行；重大架构与存储选型决策回到 `Collaborative Planning Mode` 呈报主人审批）。
+- **在途任务与工作区**：
+  - **`ARC-01`（研究优先）**：规格书 [docs/research/arc-01-memory-first-spec.md](../docs/research/arc-01-memory-first-spec.md)，独立 Worktree `rmf-arc01-research`（分支 `stage4/arc-01-memory-first`），Agent `ARC-01 Research`（Antigravity / Gemini 4 Neon / High / `accept-edits`）；
+  - **`EF-09`（首个留骨层并行工程）**：独立 Worktree `rmf-ef09-privacy`（分支 `stage4/ef-09-privacy`），Agent `EF-09 Worker`（Codex / GPT-6.2 Sol / Medium / `auto-review`）；
+  - 其余 Phase 1 留骨层（`EF-02`、`EF-01+06`、`EF-08+16`）保持 `queued`，待 `EF-09` 收口后按 1+1 节奏接力；
+  - 生产运行状态：`v2.0.3 LIVE` 正常运行中，`BUG-001` 保持 `Observed / 待调查` 暂不启动修复；严禁触碰生产库或未授权 `git push`。
+- **额度与校验策略**：
+  - `ARC-01` 走 Gemini 池（Neon High）、`EF-09` 走 Codex 池（Sol Medium），跨 Provider 均衡消耗并严守各自 15% 预留 / 10% 红线；
+  - `EF-09` 本地验证显式执行 `scripts/harness/verify.ps1 -WithPG -PgBackend local` 并交独立 `R3/High` Reviewer 审查。

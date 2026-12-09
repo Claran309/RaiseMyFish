@@ -62,6 +62,7 @@
 | [research/cognitive-architecture-options.md](research/cognitive-architecture-options.md) | R1（2026-12-05）：四路线技术研究（Route A–D）与模型层取舍 | `Proposal` |
 | [research/2026-12-05-cognitive-evidence.md](research/2026-12-05-cognitive-evidence.md) | R1（2026-12-05）：实测记录、反事实/消融实验协议与 3 项可重跑 overlay 探针 | `Evidence + Proposal` |
 | [research/2026-12-06-cognitive-architecture-research-r2.md](research/2026-12-06-cognitive-architecture-research-r2.md) | R2（2026-12-06）：去锚定独立认知架构研究（双时标神经符号内核、6 表概念与 EXP-1~6） | `Proposal` |
+| [research/arc-01-memory-first-spec.md](research/arc-01-memory-first-spec.md) | Stage 4 Phase 1 `ARC-01` 研究规格书（Memory-first × 三时间尺度、E1/E2 对照消融与存储选型） | `Active Research Spec` |
 | [plans/cognitive-evolution.md](../plans/cognitive-evolution.md) | R1 候选认知演进任务卡（`CE-01`–`CE-07`）与双轨里程碑（待与 R2 整合裁决） | `Proposal` |
 | [research/companion-agent-blueprint.md](research/companion-agent-blueprint.md) | 2026-11-25 顶层陪伴体蓝图构想（Neuro-sama + JARVIS） | `Blueprint` |
 
