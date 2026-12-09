@@ -53,6 +53,9 @@ Global Planner 不只是工程任务调度器，而是**与主人共同探索项
 6. **收口范围冻结、最小充分修复与对 Reviewer Findings 的独立判断（2026-12-08 主人补充，`PD-16`）**：
    - **收口范围冻结与最小充分修复**：针对现有 Findings 采用最小充分修复，不顺带扩展治理机制或新增设计；原阻塞项关闭、无新增实质回归且满足既定验收条件即应直接 `APPROVE` 交付，不追求理论完美；
    - **Global Planner 对 Reviewer Findings 的独立判断**：警惕 GPT Reviewer 防御性工程倾向与 Gemini Planner 偏顺从整改倾向形成正反馈循环；Planner 应独立评估实际风险、任务契约、修复必要性、验证成本与长期维护成本，允许有依据地接受、部分接受、质疑或延期处理；对有充分证据的实质缺陷保持严格修复，对过度防御、低收益验证与非必要机制扩张主动提出异议，寻求最小充分方案。
+7. **阶段性授权批次机制（2026-12-09 主人补充）**：
+   - **批次硬边界**：批次内部允许 Planner 自主完成开发、审查与返工，但**不得擅自扩展到下一批任务**；
+   - **批次结束必报六要素并等待授权**：每个授权批次完成后，必须阻塞并向主人汇报：① **已完成成果**、② **实际质量**、③ **任务复杂度**、④ **各 Provider 最后已知额度**（不可获取时明确标注「未知」，严禁伪造实时数据）、⑤ **下一批预计消耗**、⑥ **建议执行范围**，等待主人明确决定是否继续。
 
 ---
 
@@ -186,10 +189,11 @@ Global Planner 是长期逻辑角色，而非永久运行的单个会话。旧 P
   - **唯一有效 Global Planner**：`Global Planner 2`（Agent ID `3115d430-5e9c-4db6-b4ad-b9cf87bf6d6b`，Antigravity / Gemini 4 Neon / Medium）；长期独立控制面工作空间 `Global Planner`（`wks_acf5863d851b5c18`，当前分支 `master`，为产品知识/Roadmap/台账唯一有效写入位置）。
   - **工作模式**：`Autonomous Execution Mode`（2026-12-09 主人正式授权启动 **Stage 4 Phase 1**，初期采用 `ARC-01` 优先 + 留骨层 1+1 有限并行；重大架构与存储选型决策回到 `Collaborative Planning Mode` 呈报主人审批）。
 - **在途任务与工作区**：
-  - **`ARC-01`（研究优先）**：规格书 [docs/research/arc-01-memory-first-spec.md](../docs/research/arc-01-memory-first-spec.md)，独立 Worktree `rmf-arc01-research`（分支 `stage4/arc-01-memory-first @ 095bcb25`），Agent `ARC-01 Research`（`3c5423b1-4abb-4a9c-a7d1-6ca3ef99cbb6`）已完成第一轮 S1+S2+S3-E1 报告，待主人确认 E1 拍板项；
-  - **`EF-09`（已完成本地集成并归档）**：Reviewed SHA `3ffc5ff7d8fbfae2d4f677a9881ba7708ba0f746`（独立 `R3/High` `APPROVE`）已集成至 `stage4/integration @ ec9b2a8aa53cb03ae096d16e116234257bcee9d0`（原生 PG17 回归 8/8 PASS），Worktree `rmf-ef09-privacy` 已通过四道门归档；
-  - **`EF-02`（已完成本地集成并归档）**：Reviewed SHA `bd3d4df2f6ccc21d31b13f0c7743156f071d4eea`（独立 `R3/High` `APPROVE`）已集成至 `stage4/integration @ 5c5eaca10bed986fe39d85788a4edd54173a9cbe`（含 `0011` 迁移，原生 PG17 回归 8/8 PASS），Worktree `rmf-ef02-jobs-lease` 已通过四道门归档；
-  - 其余 Phase 1 留骨层（`EF-01+06`、`EF-08+16`）保持 `queued`（**当前暂停自动派单以保护额度，待主人确认下一步节奏与 DSH Flash 分工**）；
+  - **当前唯一授权批次 · `ARC-01 Stage 0`（完成后硬阻塞等待主人确认，严禁自动启动真实模型批量调用）**：
+    - 独立 Worktree `rmf-arc01-research`（`wks_92976b2f1bcf888f`，分支 `stage4/arc-01-memory-first`，固定实验基线 `9a11d64c`，第一轮报告 `095bcb25`）；
+    - Agent：`ARC-01 Stage0 Worker`（优先采用 **DSH Flash** `dsh/["deepseek-account","deepseek-flash"]` 承担 `tools/arc01-eval/` 脱敏合成测试集、独立实验脚手架、Mock 干跑、隔离原生 PG17 基线 A 连通性/金丝雀校验与 4 项设计复审校准）；
+  - **`EF-09` & `EF-02`（均已完成本地集成并归档）**：已分别集成至 `stage4/integration @ ec9b2a8a` 与 `5c5eaca1`（含 `0011` 迁移，合并后原生 PG17 回归 8/8 PASS），各自 Worktree 均已通过四道门归档；
+  - **其余 Phase 1 留骨层任务**（`EF-01+06`、`EF-08+16`、`EF-10` 纳入后续留骨层批次）：全部保持 **`queued`**，本批次绝不派发；
   - 本地集成分支 Worktree：`rmf-stage4-integration`（`wks_d460bca094c571ae`，分支 `stage4/integration @ 5c5eaca1`）；
   - 生产运行状态：`v2.0.3 LIVE` 正常运行中，`BUG-001` 保持 `Observed / 待调查` 暂不启动修复；严禁触碰生产库或未授权 `git push`。
 - **临时算力调度覆盖（2026-12-09，不修改长期模型分工与质量标准）**：
