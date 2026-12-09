@@ -38,6 +38,7 @@ type Deps struct {
 	Reasoner            reasoner.Reasoner
 	SelfID              string
 	SelfName            string
+	OwnerIDs            []string
 	Workers             int
 	Queue               int
 	MaxLiveRunes        int
@@ -355,6 +356,7 @@ func (p *Pool) process(ctx context.Context, j job) {
 	req := corecontext.Request{
 		SnapshotID: snapshotID, ThreadID: j.opportunity.ThreadID, EventSeq: sc.LastSeq,
 		Scene: sc, Audience: audience, SelfID: p.deps.SelfID, SelfNames: []string{p.deps.SelfName},
+		OwnerIDs: append([]string(nil), p.deps.OwnerIDs...),
 		Opportunity: &corecontext.Opportunity{
 			ID: j.opportunity.ID, AddresseeID: j.opportunity.AddresseeID,
 			AddresseeName: j.opportunity.AddresseeName, Topic: j.opportunity.Topic,

@@ -47,6 +47,48 @@ type PresenceStore interface {
 	ListPresence(context.Context, time.Time, time.Time, int) ([]PresenceInterval, error)
 }
 
+// ScopedPresenceReader 在 SQL/Repository 查询层按授权边界投影 presence 记录；
+// 当 includeInternalReason 为 false 时，查询层必须直接屏蔽 ReasonText。
+type ScopedPresenceReader interface {
+	CurrentPresenceFor(ctx context.Context, includeInternalReason bool) (PresenceInterval, error)
+	ListPresenceFor(ctx context.Context, from, to time.Time, limit int, includeInternalReason bool) ([]PresenceInterval, error)
+}
+
+// CurrentPresenceFor 优先通过查询层受众投影读取当前在场记录；未实现时兜底剥离 ReasonText。
+func CurrentPresenceFor(ctx context.Context, store PresenceStore, includeInternalReason bool) (PresenceInterval, error) {
+	if scoped, ok := store.(ScopedPresenceReader); ok {
+		return scoped.CurrentPresenceFor(ctx, includeInternalReason)
+	}
+	p, err := store.CurrentPresence(ctx)
+	if err != nil {
+		return PresenceInterval{}, err
+	}
+	if !includeInternalReason {
+		p.ReasonText = ""
+	}
+	return p, nil
+}
+
+// ListPresenceFor 优先通过查询层受众投影读取在场区间列表；未实现时兜底剥离 ReasonText。
+func ListPresenceFor(ctx context.Context, store PresenceStore, from, to time.Time, limit int, includeInternalReason bool) ([]PresenceInterval, error) {
+	if scoped, ok := store.(ScopedPresenceReader); ok {
+		return scoped.ListPresenceFor(ctx, from, to, limit, includeInternalReason)
+	}
+	intervals, err := store.ListPresence(ctx, from, to, limit)
+	if err != nil {
+		return nil, err
+	}
+	if !includeInternalReason {
+		out := make([]PresenceInterval, len(intervals))
+		for i, interval := range intervals {
+			interval.ReasonText = ""
+			out[i] = interval
+		}
+		return out, nil
+	}
+	return intervals, nil
+}
+
 // PresenceService 负责启动缺口检测、心跳、优雅关闭与主人原因注入。
 type PresenceService struct {
 	store      PresenceStore

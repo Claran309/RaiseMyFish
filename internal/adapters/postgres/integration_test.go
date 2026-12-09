@@ -400,3 +400,86 @@ func TestPostgresOpportunityRetryAndActionResume(t *testing.T) {
 		t.Fatalf("unknown 动作应在 Resume 中核验：%+v", resumed)
 	}
 }
+
+func TestPostgresPresenceScopedQueryIsolation(t *testing.T) {
+	dsn := os.Getenv("FISH_REFACTOR_DSN")
+	if dsn == "" {
+		t.Skip("未配置 FISH_REFACTOR_DSN，跳过 PostgreSQL 集成测试")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	store, err := Open(ctx, dsn, 5*time.Second, PoolOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	const (
+		secret = "SYNTH_PG_INTERNAL_REASON_EF09"
+		public = "SYNTH_PG_PUBLIC_REASON_EF09"
+	)
+	now := time.Now().UTC().Add(1 * time.Hour)
+	end := now.Add(-10 * time.Minute)
+	gap, err := store.Self.RecordGap(ctx, self.PresenceInterval{
+		Online: false, StartedAt: now.Add(-2 * time.Hour), LastSeenAt: end, EndedAt: &end,
+		ReasonCode: "owner_injected", ReasonText: secret, PublicText: public,
+		Source: "test", Confidence: 1, CreatedAt: end,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cur, err := store.Self.OpenPresence(ctx, self.PresenceInterval{
+		Online: true, StartedAt: now, LastSeenAt: now,
+		ReasonCode: "resumed", ReasonText: secret, PublicText: public,
+		Source: "test", Confidence: 1, CreatedAt: now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	gotHiddenCur, err := store.Self.CurrentPresenceFor(ctx, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotHiddenCur.ID != cur.ID || gotHiddenCur.ReasonText != "" || gotHiddenCur.PublicText != public {
+		t.Fatalf("未授权 SQL 查询不得返回 CurrentPresence ReasonText：%+v", gotHiddenCur)
+	}
+	gotVisibleCur, err := store.Self.CurrentPresenceFor(ctx, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotVisibleCur.ID != cur.ID || gotVisibleCur.ReasonText != secret {
+		t.Fatalf("授权 SQL 查询应返回 CurrentPresence ReasonText：%+v", gotVisibleCur)
+	}
+
+	hiddenList, err := store.Self.ListPresenceFor(ctx, now.Add(-3*time.Hour), now.Add(time.Minute), 50, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundGapHidden := false
+	for _, p := range hiddenList {
+		if p.ReasonText != "" {
+			t.Fatalf("未授权 SQL 列表查询不得返回任何 ReasonText：%+v", p)
+		}
+		if p.ID == gap.ID && p.PublicText == public {
+			foundGapHidden = true
+		}
+	}
+	if !foundGapHidden {
+		t.Fatalf("未授权 SQL 列表查询应保留离线公开原因，未找到 gap=%d", gap.ID)
+	}
+
+	visibleList, err := store.Self.ListPresenceFor(ctx, now.Add(-3*time.Hour), now.Add(time.Minute), 50, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundGapVisible := false
+	for _, p := range visibleList {
+		if p.ID == gap.ID && p.ReasonText == secret {
+			foundGapVisible = true
+		}
+	}
+	if !foundGapVisible {
+		t.Fatalf("授权 SQL 列表查询应返回 gap=%d 的 ReasonText", gap.ID)
+	}
+}

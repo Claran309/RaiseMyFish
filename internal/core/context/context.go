@@ -100,11 +100,42 @@ type Request struct {
 	Audience      event.Audience
 	SelfID        string
 	SelfNames     []string
+	OwnerIDs      []string
 	Opportunity   *Opportunity
 	Now           time.Time
 	ToolEvidence  []ToolEvidence
 	Perception    []perception.Observation
 	MessageImages *MessageImageEvidence
+}
+
+// IsOwnerActor 判断 actorID 是否严格命中配置的主人 ID 列表（不做子串或模糊匹配）。
+func IsOwnerActor(actorID string, ownerIDs []string) bool {
+	actorID = strings.TrimSpace(actorID)
+	if actorID == "" {
+		return false
+	}
+	for _, ownerID := range ownerIDs {
+		if strings.TrimSpace(ownerID) == actorID {
+			return true
+		}
+	}
+	return false
+}
+
+// CanReadInternalPresence 判断本次上下文受众是否有权读取系统级内部离线原因。
+// 仅授权控制面（operator）或已认证的主人私聊（dm/qq 且 Private=true 且 ActorID 严格命中 OwnerIDs）可见；
+// 公开通道、普通私聊与后台共享（含 system 或空通道）一律不可见。
+func (r Request) CanReadInternalPresence() bool {
+	if r.Audience.Channel == event.ChannelOperator {
+		return true
+	}
+	if !r.Audience.Private {
+		return false
+	}
+	if r.Audience.Channel != event.ChannelDM && r.Audience.Channel != event.ChannelQQ {
+		return false
+	}
+	return IsOwnerActor(r.Audience.ActorID, r.OwnerIDs)
 }
 
 // MessageImageEvidence 是只用于本轮回复的消息附件证据。
@@ -391,6 +422,14 @@ func (c *Compiler) Compile(ctx context.Context, req Request) (Snapshot, error) {
 			}
 		case SectionSelf:
 			if payload, ok := data.Payload.(SelfCard); ok {
+				if !req.CanReadInternalPresence() {
+					payload.Presence.ReasonText = ""
+					if payload.Gap != nil {
+						gapCopy := *payload.Gap
+						gapCopy.InternalText = ""
+						payload.Gap = &gapCopy
+					}
+				}
 				snap.SelfCard = payload
 			}
 		case SectionInjection:
