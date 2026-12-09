@@ -189,11 +189,11 @@ Global Planner 是长期逻辑角色，而非永久运行的单个会话。旧 P
   - **唯一有效 Global Planner**：`Global Planner 2`（Agent ID `3115d430-5e9c-4db6-b4ad-b9cf87bf6d6b`，Antigravity / Gemini 4 Neon / Medium）；长期独立控制面工作空间 `Global Planner`（`wks_acf5863d851b5c18`，当前分支 `master`，为产品知识/Roadmap/台账唯一有效写入位置）。
   - **工作模式**：`Autonomous Execution Mode`（2026-12-09 主人正式授权启动 **Stage 4 Phase 1**，初期采用 `ARC-01` 优先 + 留骨层 1+1 有限并行；重大架构与存储选型决策回到 `Collaborative Planning Mode` 呈报主人审批）。
 - **在途任务与工作区**：
-  - **当前唯一授权批次 · `ARC-01 Stage 0`（完成后硬阻塞等待主人确认，严禁自动启动真实模型批量调用）**：
-    - 独立 Worktree `rmf-arc01-research`（`wks_92976b2f1bcf888f`，分支 `stage4/arc-01-memory-first`，固定实验基线 `9a11d64c`，第一轮报告 `095bcb25`）；
-    - Agent：`ARC-01 Stage0 Worker`（优先采用 **DSH Flash** `dsh/["deepseek-account","deepseek-flash"]` 承担 `tools/arc01-eval/` 脱敏合成测试集、独立实验脚手架、Mock 干跑、隔离原生 PG17 基线 A 连通性/金丝雀校验与 4 项设计复审校准）；
+  - **已完结授权批次 · `ARC-01 Stage 0`（已硬阻塞等待主人确认，严禁自动启动真实模型批量调用）**：
+    - 独立 Worktree `rmf-arc01-research`（`wks_92976b2f1bcf888f`，分支 `stage4/arc-01-memory-first`，固定实验基线 `9a11d64c`，Stage 0 交付 SHA `3e6a94f66126806c5177e257c2fb151220620a9a`）；
+    - 执行者：`ARC-01 Stage0 Worker`（`790e4d58-5b4d-4286-899e-5e91f73fa481`，**DSH Flash**，零主力额度消耗，已完成 `tools/arc01-eval/` 36 轨迹/180 探针数据集 + Mock 干跑 + 隔离 PG17 连通性与全零向量 `<=>` NaN 排序污染实测 + 4 项设计复审笔记）；
   - **`EF-09` & `EF-02`（均已完成本地集成并归档）**：已分别集成至 `stage4/integration @ ec9b2a8a` 与 `5c5eaca1`（含 `0011` 迁移，合并后原生 PG17 回归 8/8 PASS），各自 Worktree 均已通过四道门归档；
-  - **其余 Phase 1 留骨层任务**（`EF-01+06`、`EF-08+16`、`EF-10` 纳入后续留骨层批次）：全部保持 **`queued`**，本批次绝不派发；
+  - **其余 Phase 1 留骨层任务**（`EF-01+06`、`EF-08+16`、`EF-10`）：全部保持 **`queued`**，等待主人按阶段性授权批次决定下一步；
   - 本地集成分支 Worktree：`rmf-stage4-integration`（`wks_d460bca094c571ae`，分支 `stage4/integration @ 5c5eaca1`）；
   - 生产运行状态：`v2.0.3 LIVE` 正常运行中，`BUG-001` 保持 `Observed / 待调查` 暂不启动修复；严禁触碰生产库或未授权 `git push`。
 - **临时算力调度覆盖（2026-12-09，不修改长期模型分工与质量标准）**：
