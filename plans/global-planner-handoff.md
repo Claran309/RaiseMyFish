@@ -209,9 +209,10 @@ Global Planner 是长期逻辑角色，而非永久运行的单个会话。旧 P
     - 全部实验档案（`e1-calibrate`、`e1-pilot`、`e2-pilot`、`e2-rescore`、`e2-pilot-fix`、`e2-pilot-m1`、`e2-holdout`）、治理异常记录（`GOV-01`）与估算成本账单（累计外部 API 本地估算参考值约 **¥3.78 + 误跑中止 ¥0.3～¥0.4**，均非供应商账单）已完整留存；
     - 原则认可的后续工程顺序：**`EF-10` → `EF-01+06` → `EF-08+16` → Phase 2**（**各批仍须主人单独授权**）；
     - **硬阻塞状态**：全部执行 Agent 归档静止；今晚不再启动任何新工程任务或实验；`EF-10`、`EF-01+06`、`EF-08+16` 全部保持 `queued`；
-  - **`EF-09`、`EF-02`、`EF-10` & `EF-01+06`（均已完成本地集成并归档）**：已分别集成至 `stage4/integration @ ec9b2a8a`、`5c5eaca1`（含 `0011` 迁移）、`9a399f95` 与 **`0ee1cf63ef9de7c5164cff70d6ed4746272d852c`**（`EF-01+06` Reviewed SHA `c1abcc2dbf53f1c9c8b0bc30d9a4efc490610213`，Codex `GPT-6.2 Sol` High 独立审查 `APPROVE`，复用 `0001..0011` 零新增迁移，本机 `golangci-lint v2.15.0` 棘轮新增 0，合并后全仓单测/竞态/Node 52/串行原生 PG17 `23/108/5` 全绿），各自 Worktree 均已通过四道门归档；
-  - **其余 Phase 1 留骨层任务**（`EF-08+16`）：保持 **`queued`**，等待主人按阶段性授权批次决定下一步；
-  - 本地集成分支 Worktree：`rmf-stage4-integration`（`wks_d460bca094c571ae`，分支 `stage4/integration @ 0ee1cf63`）；
+  - **Stage 4 Phase 1 留骨层全部收官（`EF-09`、`EF-02`、`EF-10`、`EF-01+06`、`EF-08+16` 均已完成独立审查、本地集成与四道门归档）**：
+    - 本地集成分支 `stage4/integration @ 19c407768d931416d87c2de45bbdb1c990346061`（`rmf-stage4-integration` / `wks_d460bca094c571ae`）已按序 `--no-ff` 合齐全部 5 组留骨层任务：`EF-09`（`ec9b2a8a`）→ `EF-02`（`5c5eaca1`，含 `0011` 迁移）→ `EF-10`（`9a399f95`）→ `EF-01+06`（`0ee1cf63`）→ **`EF-08+16`（`19c40776`，Reviewed SHA `76c37819d23d3c5b2408de05eb908494de215411`，Codex Sol High 独立审查 `APPROVE`，本机 `golangci-lint v2.15.0` 棘轮新增 0）**；
+    - 合并后全量回归 PASS：`gofmt` / `go vet` / `go build` / Node **52/52** / Go 全仓单测 / 核心 `-race` / 串行独立库原生 PG17（`adapters/postgres 23/0`、`internal/app 110/0`、`adapters/bilibili 5/0`），迁移 `0001..0011` 单调无重号；
+    - **硬阻塞状态**：Stage 4 Phase 1（研究 `ARC-01` + 留骨层 5 组）全部收口完成，全部执行 Agent 归档静止，不自动 `git push`、不发起里程碑 PR、不合并主干、不启动 Phase 2，等待主人另行授权；
   - 生产运行状态：`v2.0.3 LIVE` 正常运行中，`BUG-001` 保持 `Observed / 待调查` 暂不启动修复；严禁触碰生产库或未授权 `git push`。
 - **当前算力调度格局（2026-12-10 主人更新，不修改长期模型分工与质量标准）**：
   - **GPT / Codex 额度已恢复**：解除 2026-12-09 暂停覆盖，恢复为主力实现与独立审查资源池（维持各自 15% 预留 / 10% 红线）；

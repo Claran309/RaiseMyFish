@@ -112,7 +112,9 @@ Confirmed 表示可复现或从代码足以推出；Suspected 表示影响仍需
 | 依赖与演进阻塞 | 无；阻塞基于活跃记忆的 CE-04。 |
 | 验收与回归 | PG 用事务屏障交错 Sweep 与撤回/证据强化，撤回绝不复活；超过 500 行多轮均得到处理；保留小时与日衰减等价测试。 |
 
-## EF-08 投递尝试和已确认动作事件可静默缺账
+## EF-08 投递尝试和已确认动作事件可静默缺账（`[已本地集成 · stage4/integration @ 19c40776，待里程碑 PR 合入 master]`）
+
+> **本地集成证据（2026-12-10）**：与 `EF-16` 合并完成（Reviewed SHA `76c37819d23d3c5b2408de05eb908494de215411`，独立 Codex `R3/High` Reviewer Round 2 签发 `APPROVE`，本机 `golangci-lint v2.15.0` 棘轮新增 0；本地 `--no-ff` 集成至 `stage4/integration @ 19c407768d931416d87c2de45bbdb1c990346061`）：实现 `Send` 返回后独立 5s 无取消超时窗口保全尝试日志与已验证回执、`(created_at, id)` 排他游标跨页恢复（首批 100 条长期未知不阻塞后续可确认动作）、启动基于持久化回执安全补齐 `action-acked` 事件与机会状态且绝不重复外发、Web 审批 409 响应显式暴露平台已确认与失败写点（复用 `0001..0011` 零新增迁移）。合并后全仓单测/竞态/Node 52/串行原生 PG17（`postgres 23/0`、`app 110/0`、`bilibili 5/0`）全绿，Worktree 已四道门归档。待 Stage 4 里程碑 PR 合入 `master` 后最终关闭。
 
 | 项目 | 记录 |
 |---|---|
@@ -222,7 +224,9 @@ Confirmed 表示可复现或从代码足以推出；Suspected 表示影响仍需
 | 依赖与演进阻塞 | 无；不阻塞研发。 |
 | 验收与回归 | 给定一个主张，能定位是代码、隔离、影子还是真实样本；未验的新私信、QQ、预算、跨模型仍单列。 |
 
-## EF-16 同一已确认动作有两份事件构建代码
+## EF-16 同一已确认动作有两份事件构建代码（`[已本地集成 · stage4/integration @ 19c40776，待里程碑 PR 合入 master]`）
+
+> **本地集成证据（2026-12-10）**：与 `EF-08` 合并完成（Reviewed SHA `76c37819d23d3c5b2408de05eb908494de215411`，本地集成 `stage4/integration @ 19c407768d931416d87c2de45bbdb1c990346061`）：提取纯领域映射 `internal/core/action/acked_event.go`（`AckedEvent`），统一正常发送、审批执行与异常恢复/补账三条路径的去重键（`action-acked:<id>`）、回执时间、来源、目标与 `EventScope`（私信/QQ `user_private`、直播/评论 `room`），并通过双后端共同契约测试。待 Stage 4 里程碑 PR 合入 `master` 后最终关闭。
 
 | 项目 | 记录 |
 |---|---|

@@ -14,7 +14,7 @@
 - **后续演进顺序与严格边界**：
   1. **Stage 4 Phase 1 执行中（2026-12-09 主人正式授权）**：初期严格控制在 **1 研究 + 1 工程** 有限并行：
      - **`ARC-01`（2026-12-10 正式批准收口 · S4 ADR 已定稿，今晚停止并保持硬阻塞）**：主人正式批准 Memory-first 架构总体方向、`PersonEntity` 前置设计与 PostgreSQL 17 单库主存储选型；S4 ADR 已按 7 项边界约束（不将 `B1−M1` 全差归因 L2/L3、不可变经历与隐私删除传播、双层真实性与来源/撤回/冲突契约、`PersonEntity` 绑定/解绑/误合并修正与权限继承、NULL+全零向量 `NaN` 防线与影子双写五约束、Phase 2 供给效率与 Token 成本验收、跨模型与隐私样本口径纠偏）定稿落盘至 `stage4/arc-01-memory-first`（`docs/research/arc-01-s4-adr-and-closure.md`）；后续原则认可 `EF-10 → EF-01+06 → EF-08+16 → Phase 2` 顺序（**各批仍须单独授权**），全部实验档案、`GOV-01` 记录与成本账单完整留存，全部执行 Agent 归档静止，今晚不再启动新任务；
-     - **`EF-09`、`EF-02`、`EF-10` & `EF-01+06`（均已完成本地集成并归档）**：已分别集成至 `stage4/integration @ ec9b2a8a`、`5c5eaca1`（含 `0011` 迁移）、`9a399f95` 与 **`0ee1cf63`**（`EF-01+06` Reviewed SHA `c1abcc2d`，Codex Sol High 独立审查 `APPROVE`，零新增迁移，合并后全仓单测/竞态/Node 52/原生 PG17 `23/108/5` 全绿）；留骨层仅剩 **`EF-08+16`** 保持 `queued`，实行阶段性授权批次推进。
+     - **Stage 4 Phase 1 留骨层全部收官（`EF-09`、`EF-02`、`EF-10`、`EF-01+06`、`EF-08+16` 均已完成本地集成并归档）**：已全部 `--no-ff` 集成至 `stage4/integration @ 19c40776`（迁移 `0001..0011` 单调无重号；`EF-08+16` Reviewed SHA `76c37819`，Codex Sol High 独立审查 `APPROVE`；合并后全仓单测/竞态/Node 52/串行原生 PG17 `23/110/5` 全绿）；**Stage 4 Phase 1 整体收口完成，严格硬阻塞等待主人审批里程碑 PR 或 Phase 2 方向（不自动推送、不合并主干、不启动 Phase 2）**。
   2. **三档常规模型池准入与受控升级边界**：主人已于 2026-12-08 正式批准 `DeepSeek V4.1 Flash`（经济档）与 `Gemini Hydrogen`（中间档，共享 Gemini 额度池）入池，与主力 `Sol`/`Neon` 组成三档常规池，第四档 `Astra`/`Carbon` 与最高推理档仍须逐次明确授权（已同步修订 `AGENTS.md` §4.1 及 `rmf-planner`/`rmf-reviewer` Skills；非逐级试错、R2 按难度选 Medium/High、R3 暂保留 High、调度倾向非静态规则、保留 DSH 未验证边界）。
   3. **严格停止边界**：不提前授权记忆架构正式替换、数据库迁移或生产环境变更；重大架构决策须提交主人审批；严禁擅自 `git push` 或触碰生产数据。
 
