@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -138,6 +139,7 @@ func (a *App) DryRunStats() (dryrun.Stats, bool) {
 func (a *App) Ingest(ctx context.Context, e event.Event) (event.AppendResult, error) {
 	prepared, pendingRec := a.prepareInboundContinuity(ctx, e)
 	if pendingRec != nil && a.Stores.Continuity != nil && a.Stores.Events != nil {
+		prepared.Tags = append(slices.Clone(prepared.Tags), inboundLedgerRequiredTag)
 		res, err := a.Stores.Events.Append(ctx, prepared)
 		if err != nil {
 			return event.AppendResult{}, err
@@ -231,6 +233,18 @@ func (a *App) Run(ctx context.Context, tick time.Duration) error {
 		a.background.Wait()
 	}()
 	repairCtx, cancelRepair := context.WithTimeout(runCtx, inboundRepairTimeout)
+	warmOptions := a.WarmOptions
+	if a.Room != nil && a.Stores.Events != nil {
+		seq, err := a.Stores.Events.LastSeq(repairCtx)
+		if err != nil {
+			cancelRepair()
+			if runCtx.Err() != nil {
+				return nil
+			}
+			return fmt.Errorf("读取启动回放上界：%w", err)
+		}
+		warmOptions.ThroughSeq = &seq
+	}
 	err := a.repairUntrackedInbound(repairCtx)
 	cancelRepair()
 	if err != nil {
@@ -365,7 +379,7 @@ func (a *App) Run(ctx context.Context, tick time.Duration) error {
 				defer cancel()
 			}
 			warmStart := a.Now().UTC()
-			if _, err := a.Room.WarmRecent(warmCtx, a.WarmOptions); err != nil {
+			if _, err := a.Room.WarmRecent(warmCtx, warmOptions); err != nil {
 				warmErr <- err
 				return
 			}

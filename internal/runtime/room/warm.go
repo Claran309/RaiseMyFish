@@ -3,6 +3,7 @@ package room
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sort"
 	"time"
 
@@ -40,9 +41,15 @@ func (m *Manager) WarmRecent(ctx context.Context, opts WarmOptions) (WarmResult,
 	if opts.MaxCatchupEvents <= 0 || opts.MaxCatchupEvents > 10000 {
 		opts.MaxCatchupEvents = 500
 	}
-	target, err := m.deps.Events.LastSeq(ctx)
-	if err != nil {
-		return WarmResult{}, err
+	var target int64
+	if opts.ThroughSeq != nil {
+		target = *opts.ThroughSeq
+	} else {
+		var err error
+		target, err = m.deps.Events.LastSeq(ctx)
+		if err != nil {
+			return WarmResult{}, err
+		}
 	}
 	now := m.deps.Clock().UTC()
 	cutoff := now.Add(-opts.Window)
@@ -96,10 +103,10 @@ func (m *Manager) WarmRecent(ctx context.Context, opts WarmOptions) (WarmResult,
 	}
 	warmed := make(map[string]bool, len(candidates))
 	for _, item := range candidates {
-		warmed[item.thread.ID] = true
 		if err := m.warmThread(ctx, item.thread.ID, target, opts.MaxCatchupEvents, true, &result); err != nil {
 			return result, err
 		}
+		warmed[item.thread.ID] = true
 	}
 	// 活跃线程评分只决定预热优先级与常驻范围，日志里剩余的缺口也须补齐。
 	const threadPage = 32
@@ -129,41 +136,59 @@ func (m *Manager) warmThread(ctx context.Context, threadID string, target int64,
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	a, err := m.acquireOrCreate(threadID) //nolint:contextcheck // actor 生命周期独立于预热调用
+	a, err := m.acquireOrCreate(threadID, keep) //nolint:contextcheck // actor 生命周期独立于预热调用
 	if err != nil {
 		return err
 	}
+	a.replaying.Add(1)
 	defer func() {
+		a.replaying.Add(-1)
 		m.release(a)
 		if !keep {
 			m.evictIdle(a)
 		}
 	}()
-	done := make(chan recoveryResult, 1)
-	if err := m.enqueue(ctx, a, message{through: target, pageSize: pageSize, recovery: done}); err != nil {
-		return err
-	}
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-m.closed:
-		return errors.New("房间管理器已关闭")
-	case recovered := <-done:
-		result.CatchupEvents += recovered.count
-		if recovered.err != nil {
-			result.Skipped = append(result.Skipped, threadID)
-			m.deps.Logger.Warn("启动恢复线程回放失败", zap.String("thread_id", threadID), zap.Error(recovered.err))
-		} else {
-			result.Recovered++
+	const maxAttempts = 3
+	for attempt := 1; ; attempt++ {
+		done := make(chan recoveryResult, 1)
+		if err := m.enqueue(ctx, a, message{through: target, pageSize: pageSize, recovery: done}); err != nil {
+			return err
 		}
-		return nil
+		var recovered recoveryResult
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-m.closed:
+			return errors.New("房间管理器已关闭")
+		case recovered = <-done:
+		}
+		result.CatchupEvents += recovered.count
+		if recovered.err == nil {
+			result.Recovered++
+			return nil
+		}
+		if attempt == maxAttempts {
+			result.Skipped = append(result.Skipped, threadID)
+			return fmt.Errorf("启动恢复线程 %s 回放失败：%w", threadID, recovered.err)
+		}
+		timer := time.NewTimer(time.Duration(attempt) * 25 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-m.closed:
+			timer.Stop()
+			return errors.New("房间管理器已关闭")
+		case <-timer.C:
+		}
 	}
 }
 
 func (m *Manager) evictIdle(a *actor) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.actors[a.threadID] == a && a.refs == 0 && a.pending.Load() == 0 && !a.processing.Load() && len(a.queue) == 0 {
+	if m.actors[a.threadID] == a && !a.retainAfterWarm && a.refs == 0 &&
+		a.pending.Load() == 0 && !a.processing.Load() && len(a.queue) == 0 {
 		delete(m.actors, a.threadID)
 		a.stop()
 	}

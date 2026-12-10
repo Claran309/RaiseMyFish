@@ -191,9 +191,11 @@ func NewDemo(ctx context.Context, opts DemoOptions) (*App, error) {
 	sink := &lateSink{}
 	manager, err := room.NewManager(room.Deps{
 		Events: backend.EventLog, Scenes: backend.Scenes, Self: backend.Self, Memory: memoryRepo, State: stateService,
-		ProjectionReady: inboundProjectionReady(backend.Continuity),
-		Perception:      backend.Perception,
-		Attention:       backend.Attention, Sink: sink, Metrics: opts.Metrics, Logger: opts.Logger,
+		PrepareProjection: func(ctx context.Context, e event.Event) (event.Event, bool, error) {
+			return appRef.Load().prepareInboundProjection(ctx, e)
+		},
+		Perception: backend.Perception,
+		Attention:  backend.Attention, Sink: sink, Metrics: opts.Metrics, Logger: opts.Logger,
 		Clock: opts.Now,
 		Options: room.Options{
 			SelfID: opts.SelfID, SelfName: opts.SelfName, OwnerIDs: opts.OwnerIDs,

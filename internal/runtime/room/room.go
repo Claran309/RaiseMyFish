@@ -41,6 +41,8 @@ type WarmOptions struct {
 	MaxThreads       int
 	ScanThreads      int
 	MaxCatchupEvents int
+	// ThroughSeq 固定启动回放的上界；空值时由预热读取当前日志水位。
+	ThroughSeq *int64
 }
 
 // WarmResult 是一次有界启动恢复的摘要。
@@ -56,19 +58,19 @@ type Deps struct {
 	Events      event.Log
 	Scenes      scene.Store
 	Projections scene.ProjectionStore
-	// ProjectionReady 检查回放前置条件，例如入站回复账本已落盘。
-	ProjectionReady func(context.Context, event.Event) (bool, error)
-	Self            self.Repository
-	Memory          memory.Repository
-	Perception      perception.Store
-	State           *self.StateService
-	Attention       attention.Store
-	Sink            Sink
-	Metrics         *obs.Metrics
-	Logger          *zap.Logger
-	Clock           func() time.Time
-	Options         Options
-	ChannelGate     func(event.Channel) (allowReply bool, autoReplySince time.Time, blockReason string)
+	// PrepareProjection 检查回放前置条件并确定场景采用的回复资格。
+	PrepareProjection func(context.Context, event.Event) (event.Event, bool, error)
+	Self              self.Repository
+	Memory            memory.Repository
+	Perception        perception.Store
+	State             *self.StateService
+	Attention         attention.Store
+	Sink              Sink
+	Metrics           *obs.Metrics
+	Logger            *zap.Logger
+	Clock             func() time.Time
+	Options           Options
+	ChannelGate       func(event.Channel) (allowReply bool, autoReplySince time.Time, blockReason string)
 }
 
 // Manager 管理线程 actor 与注意力评估。
@@ -195,7 +197,7 @@ func (m *Manager) DispatchPersisted(ctx context.Context, e event.Event) error {
 		return errors.New("场景交接需要已持久化的事件序号")
 	}
 	m.deps.Metrics.IncEventsIn()
-	a, err := m.acquireOrCreate(e.ThreadID) //nolint:contextcheck // actor 生命周期独立于单次请求 context
+	a, err := m.acquireOrCreate(e.ThreadID, true) //nolint:contextcheck // actor 生命周期独立于单次请求 context
 	if err != nil {
 		return err
 	}
@@ -217,7 +219,7 @@ func (m *Manager) enqueue(ctx context.Context, a *actor, msg message) error {
 	}
 }
 
-func (m *Manager) acquireOrCreate(threadID string) (*actor, error) {
+func (m *Manager) acquireOrCreate(threadID string, retain bool) (*actor, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	select {
@@ -237,6 +239,7 @@ func (m *Manager) acquireOrCreate(threadID string) (*actor, error) {
 		m.actors[threadID] = a
 		m.actorWG.Go(a.run)
 	}
+	a.retainAfterWarm = a.retainAfterWarm || retain
 	a.refs++
 	a.lastUsed = m.deps.Clock().UTC()
 	return a, nil

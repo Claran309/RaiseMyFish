@@ -42,9 +42,10 @@ type actor struct {
 	lastRoomTopics  map[string]time.Time
 	lastRoomObs     map[string]time.Time
 	refs            int
+	retainAfterWarm bool // 由 Manager.mu 保护，在线或活跃预热获取后保留至常规空闲回收。
 	lastUsed        time.Time
 	processing      atomic.Bool
-	replaying       atomic.Bool
+	replaying       atomic.Int32
 	pending         atomic.Int64
 	stopCh          chan struct{}
 	stopOnce        sync.Once
@@ -65,19 +66,20 @@ func (a *actor) run() {
 				continue
 			}
 			a.processing.Store(true)
-			a.replaying.Store(msg.recovery != nil)
-			target = max(target, msg.through)
-			count, err := a.catchUp(a.manager.ctx, target, msg.pageSize)
-			lastErr = err
-			if errors.Is(err, errProjectionDeferred) {
-				lastErr = nil
+			through := msg.through
+			if msg.recovery == nil {
+				target = max(target, through)
+				through = target
+			}
+			count, err := a.catchUp(a.manager.ctx, through, msg.pageSize)
+			if msg.recovery == nil || a.scene.LastSeq >= target {
+				lastErr = err
 			}
 			a.pending.Add(-1)
-			a.replaying.Store(false)
 			a.processing.Store(false)
 			if msg.recovery != nil {
 				msg.recovery <- recoveryResult{count: count, err: err}
-			} else if lastErr != nil {
+			} else if err != nil && !errors.Is(err, errProjectionDeferred) {
 				select {
 				case a.manager.errCh <- err:
 				default:
@@ -151,14 +153,16 @@ func (a *actor) apply(parent context.Context, e event.Event) error {
 	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
 	deps := a.manager.deps
-	if deps.ProjectionReady != nil {
-		ready, err := deps.ProjectionReady(ctx, e)
+	sceneEvent := e
+	if deps.PrepareProjection != nil {
+		prepared, ready, err := deps.PrepareProjection(ctx, e)
 		if err != nil {
 			return err
 		}
 		if !ready {
 			return errProjectionDeferred
 		}
+		sceneEvent = prepared
 	}
 	for {
 		if e.Seq <= a.scene.LastSeq {
@@ -169,7 +173,7 @@ func (a *actor) apply(parent context.Context, e event.Event) error {
 		if current.ThreadID == "" {
 			current = scene.New(initialThread(e))
 		}
-		next := scene.Apply(current, e, deps.Options.SelfID)
+		next := scene.Apply(current, sceneEvent, deps.Options.SelfID)
 		p := scene.Projection{
 			Scene: next, ExpectedVersion: expected, Event: e, SelfID: deps.Options.SelfID,
 			ApplyState:       deps.State != nil,
@@ -240,7 +244,7 @@ func factMemory(e event.Event, suffix string,
 func (a *actor) snapshot(forAttention bool) scene.Scene {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	if a.scene.ThreadID == "" || (forAttention && a.replaying.Load()) {
+	if a.scene.ThreadID == "" || (forAttention && a.replaying.Load() != 0) {
 		return scene.Scene{}
 	}
 	return scene.Clone(a.scene)

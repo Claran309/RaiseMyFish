@@ -301,9 +301,11 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 	sink := &lateSink{}
 	manager, err := room.NewManager(room.Deps{
 		Events: stores.Events, Scenes: stores.Scenes, Self: stores.Self, Memory: stores.Memory, State: stateService,
-		ProjectionReady: inboundProjectionReady(stores.Continuity),
-		Perception:      stores.Perception,
-		Attention:       stores.Attention, Sink: sink, Metrics: metrics, Logger: zap.NewNop(), Clock: now,
+		PrepareProjection: func(ctx context.Context, e event.Event) (event.Event, bool, error) {
+			return appRef.Load().prepareInboundProjection(ctx, e)
+		},
+		Perception: stores.Perception,
+		Attention:  stores.Attention, Sink: sink, Metrics: metrics, Logger: zap.NewNop(), Clock: now,
 		Options: room.Options{
 			SelfID: cfg.Identity.SelfID, SelfName: cfg.Identity.SelfName, OwnerIDs: cfg.Identity.OwnerIDs,
 			AttentionMax: cfg.Attention.MaxPerTick, OverloadQueue: cfg.Attention.OverloadQueue,
