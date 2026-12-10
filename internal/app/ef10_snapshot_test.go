@@ -58,16 +58,18 @@ func TestEF10SnapshotAttemptsPostgres(t *testing.T) {
 
 func testEF10SnapshotAttempts(t *testing.T, stores Stores) {
 	for _, tc := range []struct {
-		name      string
-		failure   string
-		tools     bool
-		baseSaved bool
+		name         string
+		failure      string
+		finalFailure string
+		tools        bool
+		baseSaved    bool
 	}{
 		{name: "fast_retry", failure: "generate_failed", baseSaved: true},
 		{name: "tool_retry", failure: "generate_failed", tools: true, baseSaved: true},
 		{name: "base_save_failure", failure: "snapshot_save_failed"},
 		{name: "final_save_failure", failure: "final_snapshot_save_failed", tools: true, baseSaved: true},
 		{name: "final_compile_failure", failure: "final_context_failed", tools: true, baseSaved: true},
+		{name: "retry_exhausted", failure: "generate_failed", finalFailure: "final_snapshot_save_failed", tools: true, baseSaved: true},
 		{name: "takeover", failure: "recovered_after_restart", baseSaved: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -146,6 +148,10 @@ func testEF10SnapshotAttempts(t *testing.T, stores Stores) {
 				t.Fatal(err)
 			}
 			contexts := &ef10SnapshotStore{Store: stores.Contexts, failure: tc.failure}
+			maxAttempts := 0
+			if tc.finalFailure != "" {
+				maxAttempts = 2
+			}
 			run := func(t *testing.T, marker string) {
 				t.Helper()
 				now := clock.Now()
@@ -167,7 +173,7 @@ func testEF10SnapshotAttempts(t *testing.T, stores Stores) {
 				pool, err := worker.New(poolCtx, worker.Deps{
 					Persona: demoPersona(), Compiler: compiler, Contexts: contexts, Events: stores.Events,
 					Attention: stores.Attention, Dispatcher: dispatcher, Ingest: ef10Ingestor{stores.Events},
-					Reasoner: model, SelfID: "fish", Workers: 1, Now: clock.Now, ToolLoop: loop,
+					Reasoner: model, SelfID: "fish", Workers: 1, Now: clock.Now, ToolLoop: loop, MaxAttempts: maxAttempts,
 				})
 				if err != nil {
 					t.Fatal(err)
@@ -180,11 +186,15 @@ func testEF10SnapshotAttempts(t *testing.T, stores Stores) {
 					t.Fatal(err)
 				}
 			}
-			run(t, "EF10_FIRST")
 			key := "reply:" + op.ThreadID + ":"
-			if _, err := stores.Actions.GetByKey(ctx, key); !errors.Is(err, action.ErrNotFound) || sender.Stats().Attempts != 0 {
-				t.Fatalf("失败尝试不得创建或投递动作：%v，%+v", err, sender.Stats())
+			assertNoAction := func() {
+				t.Helper()
+				if _, err := stores.Actions.GetByKey(ctx, key); !errors.Is(err, action.ErrNotFound) || sender.Stats().Attempts != 0 {
+					t.Fatalf("失败尝试不得创建或投递动作：%v，%+v", err, sender.Stats())
+				}
 			}
+			run(t, "EF10_FIRST")
+			assertNoAction()
 			clock.Advance(3 * time.Second)
 			if tc.name == "takeover" {
 				if n, err := stores.Attention.RecoverPending(ctx, clock.Now(), 1); err != nil || n != 1 {
@@ -223,8 +233,17 @@ func testEF10SnapshotAttempts(t *testing.T, stores Stores) {
 				}
 			}
 			firstInputs := len(model.inputs)
-			model.fail, model.interrupt, contexts.failure, compileFailure.enabled = false, nil, "", false
+			model.fail, model.interrupt, contexts.failure, compileFailure.enabled = false, nil, tc.finalFailure, false
 			run(t, "EF10_SECOND")
+			if tc.finalFailure != "" {
+				assertNoAction()
+				dead, err := stores.Attention.GetOpportunity(ctx, op.ID)
+				if err != nil || dead.Status != attention.StatusDead || dead.LastError != tc.finalFailure {
+					t.Fatalf("重试耗尽应记录末次失败 %q，实际 status=%q LastError=%q，err=%v",
+						tc.finalFailure, dead.Status, dead.LastError, err)
+				}
+				return
+			}
 			act, err := stores.Actions.GetByKey(ctx, key)
 			if err != nil || !act.Said() || sender.Stats().Attempts != 1 {
 				t.Fatalf("再次领取后应成功投递一次：%+v，%v", act, err)

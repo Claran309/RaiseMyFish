@@ -608,7 +608,7 @@ func (p *Pool) fail(ctx context.Context, j job, code string, retryable bool, nex
 
 func (p *Pool) retry(ctx context.Context, op attention.Opportunity, code string, next time.Time) {
 	if op.Attempts+1 >= p.deps.MaxAttempts {
-		_ = p.deps.Attention.MarkOpportunity(ctx, op.ID, attention.StatusDead)
+		_ = p.deps.Attention.MarkOpportunity(ctx, op.ID, attention.StatusDead, code)
 		p.deps.Metrics.IncDead()
 		return
 	}
