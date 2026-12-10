@@ -7,7 +7,9 @@ Confirmed 表示可复现或从代码足以推出；Suspected 表示影响仍需
 
 现行排期一律以 [Roadmap V3.1](roadmap.md) §二为准：优先处理**留骨层**（`EF-09`、`EF-02`、`EF-01/06`、`EF-08/16`，待 `R3-1` 集成后由主人另行授权启动 Stage 4 Phase 1）；`EF-04`/`EF-05`/`EF-15` 已关闭；`R2-F1`/`EF-03`/`EF-07`/`R2-F3` 标为 `deferred_to_replacement`（不提前关闭，触发持续记忆损失、隐私风险或严重影响日常使用时可重新升级为独立修复）；`EF-10` 纳入 `ARC-01` 前置重评。（历史 2026-12-05 审计条目正文中保留的旧排期建议仅作审计溯源，不再作为现行派单指令。）
 
-## EF-01 场景完成早于自我与关系投影
+## EF-01 场景完成早于自我与关系投影（`[已本地集成 · stage4/integration @ 0ee1cf63，待里程碑 PR 合入 master]`）
+
+> **本地集成证据（2026-12-10）**：与 `EF-06` 合并完成（Reviewed SHA `c1abcc2dbf53f1c9c8b0bc30d9a4efc490610213`，独立 Codex `R3/High` Reviewer Round 2 签发 `APPROVE`，本机 `golangci-lint v2.15.0` 棘轮新增 0；本地 `--no-ff` 集成至 `stage4/integration @ 0ee1cf63ef9de7c5164cff70d6ed4746272d852c`）：实现场景/结构化事实/自我状态/事实记忆/关系互动单事务原子投影（复用 `0001..0011` 零新增迁移）、按持久水位补齐与幂等重放、超 500 条分页续接且不回收已接在线点名的 actor、预热瞬时故障有限退避重试与持续故障显式报错、超 14 天缺账本前缀受控补录及 `HistoryOnly` 账本门控。合并后全仓单测/竞态/Node 52/串行原生 PG17（`postgres 23/0`、`app 108/0`、`bilibili 5/0`）全绿，Worktree 已四道门归档。待 Stage 4 里程碑 PR 合入 `master` 后最终关闭。
 
 | 项目 | 记录 |
 |---|---|
@@ -80,7 +82,9 @@ Confirmed 表示可复现或从代码足以推出；Suspected 表示影响仍需
 | 依赖与演进阻塞 | 无；不阻塞纯领域实验。 |
 | 验收与回归 | TestLocalExportsEndedSpans -count=100 全过；慢导出器、队列满和取消均在期限内结束，出口明确已导出/丢弃量。 |
 
-## EF-06 关系查询的回退结果被当成写目标
+## EF-06 关系查询的回退结果被当成写目标（`[已本地集成 · stage4/integration @ 0ee1cf63，待里程碑 PR 合入 master]`）
+
+> **本地集成证据（2026-12-10）**：与 `EF-01` 合并完成（Reviewed SHA `c1abcc2dbf53f1c9c8b0bc30d9a4efc490610213`，独立 Codex `R3/High` Reviewer `APPROVE`；本地集成 `stage4/integration @ 0ee1cf63ef9de7c5164cff70d6ed4746272d852c`）：将全局关系回退严格限定于同人物只读展示，互动计数按 `(thread, actor)` 精确原子累加，`memory_extract` 摘要仅更新指定关系行的摘要字段，`inmem` 与 PG17 共用契约并通过双私聊/公开/全局脱敏矩阵与并发摘要保真回归。待 Stage 4 里程碑 PR 合入 `master` 后最终关闭。
 
 | 项目 | 记录 |
 |---|---|
