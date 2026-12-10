@@ -209,10 +209,11 @@ Global Planner 是长期逻辑角色，而非永久运行的单个会话。旧 P
     - 全部实验档案（`e1-calibrate`、`e1-pilot`、`e2-pilot`、`e2-rescore`、`e2-pilot-fix`、`e2-pilot-m1`、`e2-holdout`）、治理异常记录（`GOV-01`）与估算成本账单（累计外部 API 本地估算参考值约 **¥3.78 + 误跑中止 ¥0.3～¥0.4**，均非供应商账单）已完整留存；
     - 原则认可的后续工程顺序：**`EF-10` → `EF-01+06` → `EF-08+16` → Phase 2**（**各批仍须主人单独授权**）；
     - **硬阻塞状态**：全部执行 Agent 归档静止；今晚不再启动任何新工程任务或实验；`EF-10`、`EF-01+06`、`EF-08+16` 全部保持 `queued`；
-  - **`EF-09` & `EF-02`（均已完成本地集成并归档）**：已分别集成至 `stage4/integration @ ec9b2a8a` 与 `5c5eaca1`（含 `0011` 迁移，合并后原生 PG17 回归 8/8 PASS），各自 Worktree 均已通过四道门归档；
-  - **其余 Phase 1 留骨层任务**（`EF-01+06`、`EF-08+16`、`EF-10`）：全部保持 **`queued`**，等待主人按阶段性授权批次决定下一步；
-  - 本地集成分支 Worktree：`rmf-stage4-integration`（`wks_d460bca094c571ae`，分支 `stage4/integration @ 5c5eaca1`）；
+  - **`EF-09`、`EF-02` & `EF-10`（均已完成本地集成并归档）**：已分别集成至 `stage4/integration @ ec9b2a8a`、`5c5eaca1`（含 `0011` 迁移）与 **`9a399f95a92103fec614a9335a8aecfb3088e2b7`**（`EF-10` Reviewed SHA `d4f1c9b4fe5a4d9c5a9f08cedf52ec148a366010`，Codex `GPT-6.2 Sol` Medium 独立审查 `APPROVE`，本地 `golangci-lint v2.15.0` 棘轮新增 0，合并后全仓单测/竞态/Node 52/原生 PG17 回归全绿），各自 Worktree 均已通过四道门归档；
+  - **其余 Phase 1 留骨层任务**（`EF-01+06`、`EF-08+16`）：全部保持 **`queued`**，等待主人按阶段性授权批次决定下一步；
+  - 本地集成分支 Worktree：`rmf-stage4-integration`（`wks_d460bca094c571ae`，分支 `stage4/integration @ 9a399f95`）；
   - 生产运行状态：`v2.0.3 LIVE` 正常运行中，`BUG-001` 保持 `Observed / 待调查` 暂不启动修复；严禁触碰生产库或未授权 `git push`。
-- **临时算力调度覆盖（2026-12-09，不修改长期模型分工与质量标准）**：
-  - **暂停全部 GPT/Codex 新增派发（含 Worker 与 Reviewer）**：因 GPT/Codex 订阅额度严重不足，未经主人明确授权不再消耗 GPT 订阅额度；今日优先使用 Gemini 与 DSH 资源池；
-  - `EF-09` 本地验证继续显式执行 `scripts/harness/verify.ps1 -WithPG -PgBackend local`，并由独立上下文 Gemini Reviewer（`R3/High`）审查，不降验收标准。
+- **当前算力调度格局（2026-12-10 主人更新，不修改长期模型分工与质量标准）**：
+  - **GPT / Codex 额度已恢复**：解除 2026-12-09 暂停覆盖，恢复为主力实现与独立审查资源池（维持各自 15% 预留 / 10% 红线）；
+  - **Gemini 额度不足**：保护 Gemini 额度池，暂停派发 Gemini Worker/Reviewer 及共享 Gemini 池的 Hydrogen，仅保留 Global Planner 极轻量控制面编排；
+  - **DSH Flash**：已充值可用，适合边界明确、易客观验证的子任务（保留未验证边界）。
