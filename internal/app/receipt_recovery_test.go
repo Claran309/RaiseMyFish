@@ -64,6 +64,8 @@ func TestAckedReceiptRecoveryPostgres(t *testing.T) {
 
 func testAckedReceiptRecovery(t *testing.T, stored Stores) {
 	t.Helper()
+	t.Run("cancel_after_send", func(t *testing.T) { testCanceledReceipt(t, stored) })
+	t.Run("resume_past_unknown", func(t *testing.T) { testResumePastUnknown(t, stored) })
 	for _, name := range []string{"normal", "approval", "delivery_attempt", "verified_receipt", "action-acked",
 		"reply_opportunity", "approval_write", "projection", "unknown", "rejected", "sending"} {
 		t.Run(name, func(t *testing.T) {
@@ -77,21 +79,10 @@ func testAckedReceiptRecovery(t *testing.T, stored Stores) {
 func testReceiptWritePoint(t *testing.T, ctx context.Context, stored Stores, name string) {
 	t.Helper()
 	sender := dryrun.New()
-	cfg := configv2.Default()
-	cfg.Identity = configv2.Identity{SelfID: "fish", SelfName: "鱼"}
-	cfg.Persona.Dir = findRepoPersonaDir(t)
-	cfg.Action.DryRun = true
-	cfg.Action.AutoApproveLive = name != "approval" && name != "approval_write" && name != "rejected"
-	cfg.Web.Enabled = false
+	autoApprove := name != "approval" && name != "approval_write" && name != "rejected"
 	open := func(stores Stores) *App {
 		t.Helper()
-		a, err := newWithStores(ctx, cfg, stores, nil, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		a.Sender.(*dmSendGuard).base = sender
-		t.Cleanup(func() { _ = a.Close(context.WithoutCancel(ctx)) })
-		return a
+		return newReceiptFixtureApp(t, ctx, stores, sender, autoApprove)
 	}
 	first := open(denyReceiptWrite(stored, name))
 	thread := "live:" + id.New("fixture_receipt")
@@ -111,7 +102,7 @@ func testReceiptWritePoint(t *testing.T, ctx context.Context, stored Stores, nam
 		t.Fatal(err)
 	}
 	act := findReceiptTestAction(t, ctx, stored.Actions, thread)
-	if !cfg.Action.AutoApproveLive {
+	if !autoApprove {
 		if act.Status != action.StatusWaitingApproval {
 			t.Fatalf("应等待审批：%s", act.Status)
 		}
@@ -166,6 +157,23 @@ func testReceiptWritePoint(t *testing.T, ctx context.Context, stored Stores, nam
 		runReceiptRecovery(t, ctx, next, thread)
 		checkReceiptRecovery(t, ctx, stored, sender, act, name)
 	}
+}
+
+func newReceiptFixtureApp(t *testing.T, ctx context.Context, stores Stores, sender action.Sender, autoApprove bool) *App {
+	t.Helper()
+	cfg := configv2.Default()
+	cfg.Identity = configv2.Identity{SelfID: "fish", SelfName: "鱼"}
+	cfg.Persona.Dir = findRepoPersonaDir(t)
+	cfg.Action.DryRun = true
+	cfg.Action.AutoApproveLive = autoApprove
+	cfg.Web.Enabled = false
+	a, err := newWithStores(ctx, cfg, stores, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.Sender.(*dmSendGuard).base = sender
+	t.Cleanup(func() { _ = a.Close(context.WithoutCancel(ctx)) })
+	return a
 }
 
 func seedUnsentClaim(t *testing.T, ctx context.Context, ledger action.Ledger, source event.Event) {

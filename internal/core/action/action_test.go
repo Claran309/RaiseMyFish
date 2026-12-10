@@ -71,7 +71,9 @@ func (f *fakeLedger) ClaimRetry(_ context.Context, _ string, _ time.Time) (Actio
 	f.action.Status = StatusCommitted
 	return f.action, true, nil
 }
-func (f *fakeLedger) Resume(context.Context, int) ([]Action, error)            { return nil, nil }
+func (f *fakeLedger) Resume(context.Context, ResumeCursor, int) ([]Action, error) {
+	return nil, nil
+}
 func (f *fakeLedger) ListUnsettledAcks(context.Context, int) ([]Action, error) { return nil, nil }
 
 type fakeSender struct {
@@ -106,6 +108,44 @@ func TestAttemptWriteFailurePreservesVerifiedReceipt(t *testing.T) {
 	act, err = d.Submit(ctx, p)
 	if err != nil || !act.Said() || sender.count != 1 {
 		t.Fatalf("重复提交应复用已确认动作：status=%s sends=%d err=%v", act.Status, sender.count, err)
+	}
+}
+
+type attemptTimeoutLedger struct {
+	*fakeLedger
+	attemptCtx context.Context
+	receiptCtx context.Context
+}
+
+func (l *attemptTimeoutLedger) RecordAttempt(ctx context.Context, _ Attempt) error {
+	l.attemptCtx = ctx
+	return context.DeadlineExceeded
+}
+
+func (l *attemptTimeoutLedger) RecordReceipt(ctx context.Context, r Receipt) (Action, error) {
+	l.receiptCtx = ctx
+	if err := ctx.Err(); err != nil {
+		return Action{}, err
+	}
+	return l.fakeLedger.RecordReceipt(ctx, r)
+}
+
+func TestAttemptTimeoutLeavesIndependentReceiptDeadline(t *testing.T) {
+	ledger := &attemptTimeoutLedger{fakeLedger: &fakeLedger{}}
+	sender := &fakeSender{receipt: Receipt{Verified: true}}
+	d, err := NewDispatcher(ledger, sender, allow{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	act, err := d.Submit(context.Background(), Proposal{IdempotencyKey: "fixture-timeout", ThreadID: "live:fixture",
+		Channel: event.ChannelLive, ActorID: "fish", Text: "测试"})
+	if !act.Said() || !errors.Is(err, context.DeadlineExceeded) || sender.count != 1 {
+		t.Fatalf("尝试超时后仍应保存回执：status=%s sends=%d err=%v", act.Status, sender.count, err)
+	}
+	_, attemptBounded := ledger.attemptCtx.Deadline()
+	_, receiptBounded := ledger.receiptCtx.Deadline()
+	if !attemptBounded || !receiptBounded || ledger.attemptCtx == ledger.receiptCtx {
+		t.Fatal("尝试与回执必须各有独立的有界上下文")
 	}
 }
 

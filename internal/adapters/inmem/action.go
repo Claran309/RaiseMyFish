@@ -218,8 +218,8 @@ func (l *ActionLedger) ClaimRetry(ctx context.Context, id string, now time.Time)
 	return act, true, nil
 }
 
-// Resume 返回需要启动核验/续跑的动作。
-func (l *ActionLedger) Resume(ctx context.Context, limit int) ([]action.Action, error) {
+// Resume 在游标之后返回需要启动核验或续跑的一页动作。
+func (l *ActionLedger) Resume(ctx context.Context, after action.ResumeCursor, limit int) ([]action.Action, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -228,16 +228,26 @@ func (l *ActionLedger) Resume(ctx context.Context, limit int) ([]action.Action, 
 	out := make([]action.Action, 0)
 	now := l.db.currentTime()
 	for _, act := range l.db.actions {
+		if after.ID != "" && (act.CreatedAt.Before(after.CreatedAt) ||
+			(act.CreatedAt.Equal(after.CreatedAt) && act.ID <= after.ID)) {
+			continue
+		}
 		if act.Status == action.StatusSending || act.Status == action.StatusUnknown ||
 			(act.Status == action.StatusRetryWait && (act.NextRetryAt == nil || !act.NextRetryAt.After(now))) {
 			out = append(out, act)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
-	if limit > 0 && len(out) > limit {
-		out = out[:limit]
+	sort.Slice(out, func(i, j int) bool {
+		left, right := out[i], out[j]
+		if left.CreatedAt.Equal(right.CreatedAt) {
+			return left.ID < right.ID
+		}
+		return left.CreatedAt.Before(right.CreatedAt)
+	})
+	if limit <= 0 {
+		limit = 100
 	}
-	return out, nil
+	return out[:min(limit, len(out))], nil
 }
 
 // ListUnsettledAcks 查找已确认但缺少经历事件或尚有机会未完成的动作。

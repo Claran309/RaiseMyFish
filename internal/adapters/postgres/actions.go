@@ -225,15 +225,22 @@ func (s *ActionStore) ClaimRetry(ctx context.Context, id string, now time.Time) 
 	return act, result.RowsAffected == 1, nil
 }
 
-// Resume 返回需要核验或继续退避重试的动作。
-func (s *ActionStore) Resume(ctx context.Context, limit int) ([]action.Action, error) {
+// Resume 在游标之后返回需要核验或继续退避重试的一页动作。
+func (s *ActionStore) Resume(ctx context.Context, after action.ResumeCursor, limit int) ([]action.Action, error) {
 	if limit <= 0 {
 		limit = 100
 	}
+	query := actionSelectSQL + ` WHERE (status IN ('sending','unknown')
+		OR (status='retry_wait' AND (next_retry_at IS NULL OR next_retry_at<=now())))`
+	var args []any
+	if after.ID != "" {
+		query += " AND (created_at,id) > (?,?)"
+		args = append(args, after.CreatedAt, after.ID)
+	}
+	query += " ORDER BY created_at ASC, id ASC LIMIT ?"
+	args = append(args, limit)
 	var rows []actionRow
-	if err := s.db.WithContext(ctx).Raw(actionSelectSQL+` WHERE status IN ('sending','unknown')
-		OR (status='retry_wait' AND (next_retry_at IS NULL OR next_retry_at<=now()))
-		ORDER BY created_at ASC LIMIT ?`, limit).Scan(&rows).Error; err != nil {
+	if err := s.db.WithContext(ctx).Raw(query, args...).Scan(&rows).Error; err != nil {
 		return nil, err
 	}
 	out := make([]action.Action, 0, len(rows))
