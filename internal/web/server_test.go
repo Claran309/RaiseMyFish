@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,15 +15,61 @@ import (
 	"time"
 
 	"RaiseMyFish/internal/adapters/dryrun"
+	"RaiseMyFish/internal/adapters/inmem"
 	"RaiseMyFish/internal/app"
 	"RaiseMyFish/internal/core/action"
 	"RaiseMyFish/internal/core/attention"
+	corecontext "RaiseMyFish/internal/core/context"
 	"RaiseMyFish/internal/core/event"
+	"RaiseMyFish/internal/core/policy"
 	"RaiseMyFish/internal/core/reasoner"
 	"RaiseMyFish/internal/core/self"
 	"RaiseMyFish/internal/obs"
+	"RaiseMyFish/internal/operator"
 	webv2 "RaiseMyFish/internal/web"
 )
+
+func TestApproveReportsConfirmedDeliveryWhenEventWriteFails(t *testing.T) {
+	ctx := context.Background()
+	backend := inmem.New()
+	sender := dryrun.New()
+	rules := policy.DefaultActionPolicy()
+	rules.AutoApproveLive = false
+	dispatcher, err := action.NewDispatcher(backend.Actions, sender, rules, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending, err := dispatcher.Submit(ctx, action.Proposal{ID: "fixture-action", IdempotencyKey: "fixture-key",
+		ActorID: "fish", Channel: event.ChannelLive, ThreadID: "live:fixture", Text: "测试"})
+	if err != nil || pending.Status != action.StatusWaitingApproval {
+		t.Fatalf("测试动作未进入待审批：%s %v", pending.Status, err)
+	}
+	svc, err := operator.New(operator.Deps{
+		SelfID: "fish", Store: backend.Operator, Self: backend.Self, Actions: backend.Actions,
+		Dispatcher: dispatcher, Contexts: backend.Contexts,
+		OnAcked: func(_ context.Context, act action.Action) error {
+			return &action.RecordError{ActionID: act.ID, Step: "action-acked", Err: errors.New("fixture-storage-detail")}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, err := webv2.New(webv2.Deps{Token: "fixture-token", Operator: svc, Events: backend.EventLog,
+		Scenes: backend.Scenes, Contexts: backend.Contexts, Actions: backend.Actions, Approvals: backend.Operator})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/approvals/"+pending.ID+"/approve", nil)
+	req.Header.Set("Authorization", "Bearer fixture-token")
+	rec := httptest.NewRecorder()
+	server.Handler().ServeHTTP(rec, req)
+	body := rec.Body.String()
+	if rec.Code != http.StatusConflict || !strings.Contains(body, "平台投递已确认") ||
+		!strings.Contains(body, pending.ID) || !strings.Contains(body, "action-acked") ||
+		strings.Contains(body, "fixture-storage-detail") || sender.Stats().Attempts != 1 {
+		t.Fatalf("审批错误应保留平台确认与失败写点：%d %s", rec.Code, body)
+	}
+}
 
 func TestWebPagesAndApprovalFlow(t *testing.T) {
 	ctx := context.Background()
@@ -257,6 +304,18 @@ func TestWebPagesAndApprovalFlow(t *testing.T) {
 	var explanation map[string]any
 	if err := json.Unmarshal(rec.Body.Bytes(), &explanation); err != nil || !strings.Contains(rec.Body.String(), "Manifest") {
 		t.Fatalf("解释响应缺少 manifest：%v %s", err, rec.Body.String())
+	}
+	rec = do(http.MethodGet, "/api/explain?snapshot_id="+snapshotID+"&action_id="+acked[0].ID, "", true)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("匹配的动作和快照应可查询：%d %s", rec.Code, rec.Body.String())
+	}
+	previous := corecontext.Snapshot{ID: "ctx-synthetic-previous-attempt", ThreadID: acked[0].ThreadID, CreatedAt: now}
+	if err := a.Stores.Contexts.SaveSnapshot(ctx, previous); err != nil {
+		t.Fatal(err)
+	}
+	rec = do(http.MethodGet, "/api/explain?snapshot_id="+previous.ID+"&action_id="+acked[0].ID, "", true)
+	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "explanation_not_found") {
+		t.Fatalf("错误组合应返回 404：%d %s", rec.Code, rec.Body.String())
 	}
 }
 

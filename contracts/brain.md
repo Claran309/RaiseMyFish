@@ -30,6 +30,11 @@ Manifest
 Rendered
 ```
 
+- Worker 每次领取机会并开始编译时分配独立的 `ctx-<随机标识>`。同次工具二次编译追加 `-final`。通过 `Manifest.Opportunity` 查找机会。
+- 快照按 ID 只写一次。保存同一 ID 时返回 `context.ErrSnapshotExists`，保留原记录。
+- 初编快照保存成功后才调用回复模型。工具循环产出证据时，最终快照必须编译并保存成功，才能继续生成或提交动作。失败按原机会的预算退避重试。最终编译或保存失败分别记录 `final_context_failed` 或 `final_snapshot_save_failed`。
+- Explain 按快照 ID 精确读取，历史 `ctx-<opID>` 与 `ctx-<opID>-final` 仍可查询。传入动作 ID 时使用账本记录的快照，若同时指定快照 ID，则两者必须匹配。
+
 ## Provider
 
 ```go
@@ -41,6 +46,7 @@ Provide(context.Context, Request) (SectionData, error)
 - `ContextCompiler` 只做排序、预算、渲染、manifest。
 - 固定段不可裁；动态段按优先级裁剪。
 - Persona 在直播段最多 3000 tokens，其它通道最多 6000 tokens。
+- `Request` 携带 `OwnerIDs`，通过 `Request.CanReadInternalPresence()` 强制系统级内部离线原因（`PresenceInterval.ReasonText` / `self.Gap.InternalText`）的受众隔离：仅授权控制面（`operator`）与已认证的主人私聊（`dm`/`qq` 且 `Private=true` 且 `ActorID` 严格命中 `OwnerIDs`）可见；公开通道、普通私聊与后台共享（含 `system` 或空通道）一律不可见。隔离同时在查询层（`self.ScopedPresenceReader` / `CurrentPresenceFor` / `ListPresenceFor`，PG SQL 使用 `CASE WHEN` 屏蔽 `reason_text`）、Provider、工具（`presence_history`）与 `Compiler`（写入 `Snapshot.SelfCard` 前兜底脱敏）四层闭合。
 
 ## 事实帧
 

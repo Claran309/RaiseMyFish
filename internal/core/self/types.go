@@ -260,6 +260,8 @@ type CommitmentStore interface {
 
 // RelationshipStore 保存关系卡。
 type RelationshipStore interface {
+	// GetRelationship 为展示读取指定线程的关系，可回退到同一人物的全局行。
 	GetRelationship(context.Context, string, string) (Relationship, error)
-	SaveRelationship(context.Context, Relationship) error
+	// UpdateRelationshipSummary 只写指定线程和人物的摘要，名称用于新行初始化。
+	UpdateRelationshipSummary(ctx context.Context, threadID, actorID, displayName, summary string, at time.Time) error
 }

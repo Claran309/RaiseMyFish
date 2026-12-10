@@ -91,7 +91,7 @@ func (r *companionReplay) observe(ms int64, videoID, videoText, audioID, audioTe
 func (r *companionReplay) reply(e event.Event, status attention.Status, wantCalls, wantTriggers int) corecontext.Snapshot {
 	r.t.Helper()
 	op := r.opportunity(e, status)
-	snap, err := r.app.Stores.Contexts.GetSnapshot(r.ctx, "ctx-"+op.ID)
+	snap, err := r.latestSnapshot(op.ID)
 	if err != nil || snap.Manifest.Opportunity != op.ID || len(snap.Triggers) != wantTriggers ||
 		slices.ContainsFunc(snap.Triggers, func(trigger corecontext.Trigger) bool {
 			return trigger.EventID != e.ID || trigger.ActorID != e.ActorID || trigger.Text != e.Text ||
@@ -167,7 +167,7 @@ func (r *companionReplay) reply(e event.Event, status attention.Status, wantCall
 	}
 	if err := json.Unmarshal(row.Payload, &payload); err != nil || payload.ActionID != act.ID ||
 		row.AddresseeID != act.AddresseeID || row.Text != act.Text || row.Scope != event.ScopeRoom ||
-		!row.OccurredAt.Equal(*attempts[0].FinishedAt) {
+		!row.OccurredAt.Equal(receipt.ReceivedAt) || !row.OccurredAt.Equal(r.clock.Now()) {
 		r.t.Fatalf("确认事件与回执或发送结果不符：%+v，%v", row, err)
 	}
 	r.note("动作 %s target=%s status=%s attempt=+%dms..+%dms verified=%t 记账=+%dms seq=%d text=%q",
@@ -176,12 +176,25 @@ func (r *companionReplay) reply(e event.Event, status attention.Status, wantCall
 	return snap
 }
 
+func (r *companionReplay) latestSnapshot(opID string) (corecontext.Snapshot, error) {
+	snapshots, err := r.app.Stores.Contexts.ListSnapshots(r.ctx, replayRoom, 100)
+	if err != nil {
+		return corecontext.Snapshot{}, err
+	}
+	for _, snap := range snapshots {
+		if snap.Manifest.Opportunity == opID {
+			return snap, nil
+		}
+	}
+	return corecontext.Snapshot{}, corecontext.ErrNotFound
+}
+
 func (r *companionReplay) modelInput(snap corecontext.Snapshot) replayModelCall {
 	r.t.Helper()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, call := range r.calls {
-		if call.req.TraceID == snap.Manifest.Opportunity && call.at.Equal(snap.CreatedAt) {
+		if call.req.TraceID == snap.Manifest.Opportunity && call.req.ContextID == snap.ID && call.at.Equal(snap.CreatedAt) {
 			if !strings.Contains(call.req.User, snap.Rendered) || call.req.System != r.app.Persona.SystemPrompt() {
 				r.t.Fatalf("假模型实际收到的请求与快照不一致：%s", snap.ID)
 			}
@@ -250,7 +263,7 @@ func (r *companionReplay) roomReply(first, second event.Event) {
 		!slices.Equal(op.EventIDs, []string{first.ID, second.ID}) || r.modelCount(op.ID) != 1 {
 		r.t.Fatalf("房间机会来源或目标不符：%+v", op)
 	}
-	snap, err := r.app.Stores.Contexts.GetSnapshot(r.ctx, "ctx-"+op.ID)
+	snap, err := r.latestSnapshot(op.ID)
 	if err != nil || !hasReplayItem(snap, "observation", op.ObservationID) ||
 		!hasReplayItem(snap, "trigger_event", first.ID) || !hasReplayItem(snap, "trigger_event", second.ID) {
 		r.t.Fatalf("房间快照缺少可回查证据：%+v，%v", snap.Manifest.Items, err)
@@ -296,7 +309,7 @@ func (r *companionReplay) expired(op attention.Opportunity) {
 		key = "reply:" + op.ID
 	}
 	_, actionErr := r.app.Stores.Actions.GetByKey(r.ctx, key)
-	_, snapshotErr := r.app.Stores.Contexts.GetSnapshot(r.ctx, "ctx-"+op.ID)
+	_, snapshotErr := r.latestSnapshot(op.ID)
 	if op.Status != attention.StatusExpired || op.LastError != attention.ExpiredBeforeContext || !r.clock.Now().After(op.Deadline) ||
 		r.modelCount(op.ID) != 0 || !errors.Is(actionErr, action.ErrNotFound) || !errors.Is(snapshotErr, corecontext.ErrNotFound) {
 		r.t.Fatalf("过期机会应在上下文、调用和动作之前收口：%+v，快照=%v，动作=%v", op, snapshotErr, actionErr)

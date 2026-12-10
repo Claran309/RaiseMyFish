@@ -22,6 +22,7 @@
 | [knowledge.md](knowledge.md) | KnowledgeBrief 与知识边界 |
 | [persona.md](persona.md) | 人格包静态数据与加载 |
 | [persona-eval.md](persona-eval.md) | 人格回归与评分 |
+| [jobs.md](jobs.md) | 持久任务队列、过期租约接管与代次校验 |
 
 ## 破坏性变更
 

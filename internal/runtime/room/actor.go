@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -17,31 +18,42 @@ import (
 )
 
 type message struct {
-	event   *event.Event
-	barrier chan error
+	through  int64
+	pageSize int
+	barrier  chan error
+	recovery chan recoveryResult
 }
 
+type recoveryResult struct {
+	count int
+	err   error
+}
+
+var errProjectionDeferred = errors.New("事件投影等待前置条件")
+
 type actor struct {
-	manager *Manager
-	thread  scene.Thread
-	queue   chan message
+	manager  *Manager
+	threadID string
+	queue    chan message
 
 	mu              sync.RWMutex
 	scene           scene.Scene
-	lastSeq         int64
 	lastOpportunity map[string]time.Time
 	lastRoomTopics  map[string]time.Time
 	lastRoomObs     map[string]time.Time
-	fatal           error
 	refs            int
+	retainAfterWarm bool // 由 Manager.mu 保护，在线或活跃预热获取后保留至常规空闲回收。
 	lastUsed        time.Time
 	processing      atomic.Bool
+	replaying       atomic.Int32
 	pending         atomic.Int64
 	stopCh          chan struct{}
 	stopOnce        sync.Once
 }
 
 func (a *actor) run() {
+	var target int64
+	var lastErr error
 	for {
 		select {
 		case <-a.manager.closed:
@@ -50,24 +62,29 @@ func (a *actor) run() {
 			return
 		case msg := <-a.queue:
 			if msg.barrier != nil {
-				msg.barrier <- a.fatal
-				continue
-			}
-			if msg.event == nil {
+				msg.barrier <- lastErr
 				continue
 			}
 			a.processing.Store(true)
-			if err := a.apply(*msg.event); err != nil {
-				a.mu.Lock()
-				a.fatal = err
-				a.mu.Unlock()
+			through := msg.through
+			if msg.recovery == nil {
+				target = max(target, through)
+				through = target
+			}
+			count, err := a.catchUp(a.manager.ctx, through, msg.pageSize)
+			if msg.recovery == nil || a.scene.LastSeq >= target {
+				lastErr = err
+			}
+			a.pending.Add(-1)
+			a.processing.Store(false)
+			if msg.recovery != nil {
+				msg.recovery <- recoveryResult{count: count, err: err}
+			} else if err != nil && !errors.Is(err, errProjectionDeferred) {
 				select {
 				case a.manager.errCh <- err:
 				default:
 				}
 			}
-			a.pending.Add(-1)
-			a.processing.Store(false)
 		}
 	}
 }
@@ -76,165 +93,158 @@ func (a *actor) stop() {
 	a.stopOnce.Do(func() { close(a.stopCh) })
 }
 
-func (a *actor) restore(snapshot scene.Scene) int64 {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.scene.ThreadID == "" {
-		a.scene = scene.Clone(snapshot)
-		a.lastSeq = snapshot.LastSeq
+// catchUp 按持久化顺序补齐线程前缀。通知只提供上界，避免倒序交接越过未处理事件。
+func (a *actor) catchUp(ctx context.Context, target int64, pageSize int) (int, error) {
+	if pageSize <= 0 {
+		pageSize = 500
 	}
-	return a.lastSeq
+	if a.scene.ThreadID == "" {
+		if err := a.reload(ctx); err != nil {
+			return 0, err
+		}
+	}
+	count := 0
+	for a.scene.LastSeq < target {
+		readCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		events, err := a.manager.deps.Events.List(readCtx, event.Query{
+			ThreadIDs: []string{a.threadID}, AfterSeq: a.scene.LastSeq, ThroughSeq: target, Limit: pageSize,
+		})
+		cancel()
+		if err != nil {
+			return count, fmt.Errorf("读取待投影事件：%w", err)
+		}
+		for _, e := range events {
+			if e.Seq <= a.scene.LastSeq {
+				continue
+			}
+			if err := a.apply(ctx, e); err != nil {
+				return count, err
+			}
+			count++
+		}
+		if len(events) < pageSize {
+			break
+		}
+	}
+	return count, nil
 }
 
-func (a *actor) apply(e event.Event) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if e.Seq > 0 && e.Seq <= a.lastSeq {
+func (a *actor) reload(ctx context.Context) error {
+	readCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	current, err := a.manager.deps.Scenes.Load(readCtx, a.threadID)
+	if errors.Is(err, scene.ErrNotFound) {
 		return nil
 	}
-	current := a.scene
-	expected := current.Version
-	if current.ThreadID == "" {
-		loaded, err := a.manager.deps.Scenes.Load(context.Background(), a.thread.ID)
-		switch {
-		case err == nil:
-			current = loaded
-			expected = loaded.Version
-			if loaded.LastSeq > a.lastSeq {
-				a.lastSeq = loaded.LastSeq
-			}
-		case errors.Is(err, scene.ErrNotFound):
-			current = scene.New(a.thread)
-			expected = 0
-		default:
-			return err
-		}
+	if err != nil {
+		return fmt.Errorf("加载场景：%w", err)
 	}
-	next := scene.Apply(current, e, a.manager.deps.Options.SelfID)
-	if err := a.manager.deps.Scenes.Save(context.Background(), next, expected); err != nil {
-		if errors.Is(err, scene.ErrVersionConflict) {
-			loaded, loadErr := a.manager.deps.Scenes.Load(context.Background(), a.thread.ID)
-			if loadErr != nil {
-				return loadErr
-			}
-			if e.Seq > 0 && e.Seq <= loaded.LastSeq {
-				a.scene = loaded
-				a.lastSeq = loaded.LastSeq
-				return nil
-			}
-			next = scene.Apply(loaded, e, a.manager.deps.Options.SelfID)
-			if err := a.manager.deps.Scenes.Save(context.Background(), next, loaded.Version); err != nil {
-				return err
-			}
-		} else {
-			return err
-		}
-	}
-	a.scene = next
-	a.lastSeq = e.Seq
-	if a.manager.deps.State != nil {
-		if _, err := a.manager.deps.State.Apply(context.Background(), e, a.manager.deps.Options.SelfID); err != nil {
-			return err
-		}
-	}
-	if a.manager.deps.Memory != nil {
-		if err := syncFactMemory(context.Background(), a.manager.deps.Memory, next, e); err != nil {
-			return err
-		}
-	}
-	if a.manager.deps.Self != nil {
-		if err := syncRelationship(context.Background(), a.manager.deps.Self, e, a.manager.deps.Options.SelfID); err != nil {
-			return err
-		}
-	}
+	a.publish(current)
 	return nil
 }
 
-func syncRelationship(ctx context.Context, repo self.Repository, e event.Event, selfID string) error {
-	if e.Kind != event.KindMessage || e.ActorID == "" || e.ActorID == selfID {
+func (a *actor) publish(s scene.Scene) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.scene = s
+}
+
+func (a *actor) apply(parent context.Context, e event.Event) error {
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
+	defer cancel()
+	deps := a.manager.deps
+	sceneEvent := e
+	if deps.PrepareProjection != nil {
+		prepared, ready, err := deps.PrepareProjection(ctx, e)
+		if err != nil {
+			return err
+		}
+		if !ready {
+			return errProjectionDeferred
+		}
+		sceneEvent = prepared
+	}
+	for {
+		if e.Seq <= a.scene.LastSeq {
+			return nil
+		}
+		current := a.scene
+		expected := current.Version
+		if current.ThreadID == "" {
+			current = scene.New(initialThread(e))
+		}
+		next := scene.Apply(current, sceneEvent, deps.Options.SelfID)
+		p := scene.Projection{
+			Scene: next, ExpectedVersion: expected, Event: e, SelfID: deps.Options.SelfID,
+			ApplyState:       deps.State != nil,
+			CountInteraction: deps.Self != nil && e.Kind == event.KindMessage && e.ActorID != "" && e.ActorID != deps.Options.SelfID,
+		}
+		if deps.Memory != nil {
+			p.Facts = factMemories(next, e)
+		}
+		err := a.manager.projections.CommitProjection(ctx, p)
+		if errors.Is(err, scene.ErrVersionConflict) {
+			if err := a.reload(ctx); err != nil {
+				return err
+			}
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("提交事件投影：%w", err)
+		}
+		a.publish(next)
 		return nil
 	}
-	rel, err := repo.GetRelationship(ctx, e.ThreadID, e.ActorID)
-	if err != nil && !errors.Is(err, self.ErrNotFound) {
-		return err
-	}
-	if errors.Is(err, self.ErrNotFound) {
-		rel = self.Relationship{ThreadID: e.ThreadID, ActorID: e.ActorID}
-	}
-	rel.DisplayName = e.ActorName
-	rel.InteractionCount++
-	rel.Familiarity = clamp01(rel.Familiarity + 0.01)
-	rel.LastInteraction = e.OccurredAt
-	rel.UpdatedAt = e.OccurredAt
-	return repo.SaveRelationship(ctx, self.NormalizeRelationship(rel))
 }
 
-func clamp01(value float64) float64 {
-	if value < 0 {
-		return 0
-	}
-	if value > 1 {
-		return 1
-	}
-	return value
-}
-
-func syncFactMemory(ctx context.Context, repo memory.Repository, sceneState scene.Scene, e event.Event) error {
+func factMemories(sceneState scene.Scene, e event.Event) []memory.Item {
+	var facts []memory.Item
 	for _, alias := range sceneState.Aliases {
 		if alias.SourceEventID == e.ID && alias.Status == self.AliasActive {
-			if err := upsertFact(ctx, repo, e, "alias-"+alias.SourceEventID, memory.KindAlias,
-				alias.ThreadID, alias.OwnerID, "称呼授权："+alias.Alias, memory.StatusActive); err != nil {
-				return err
-			}
+			facts = append(facts, factMemory(e, "alias-"+alias.SourceEventID, memory.KindAlias,
+				alias.ThreadID, alias.OwnerID, "称呼授权："+alias.Alias, memory.StatusActive))
 		}
 		if alias.SupersededBy == e.ID && alias.Status == self.AliasRevoked {
-			if err := upsertFact(ctx, repo, e, "alias-"+alias.SourceEventID, memory.KindAlias,
-				alias.ThreadID, alias.OwnerID, "称呼授权："+alias.Alias, memory.StatusRevoked); err != nil {
-				return err
-			}
+			facts = append(facts, factMemory(e, "alias-"+alias.SourceEventID, memory.KindAlias,
+				alias.ThreadID, alias.OwnerID, "称呼授权："+alias.Alias, memory.StatusRevoked))
 		}
 	}
 	for _, boundary := range sceneState.Boundaries {
 		if boundary.SourceEventID != e.ID || boundary.Status != self.BoundaryActive {
 			continue
 		}
-		if err := upsertFact(ctx, repo, e, "boundary-"+boundary.SourceEventID, memory.KindBoundary,
-			boundary.ThreadID, boundary.OwnerID, "边界："+boundary.Text, memory.StatusActive); err != nil {
-			return err
-		}
+		facts = append(facts, factMemory(e, "boundary-"+boundary.SourceEventID, memory.KindBoundary,
+			boundary.ThreadID, boundary.OwnerID, "边界："+boundary.Text, memory.StatusActive))
 	}
 	for _, commitment := range sceneState.Commitments {
 		if commitment.SourceEventID != e.ID {
 			continue
 		}
-		if err := upsertFact(ctx, repo, e, "commitment-"+commitment.SourceEventID, memory.KindCommitment,
-			commitment.ThreadID, commitment.RecipientID, "承诺："+commitment.Text, memory.StatusActive); err != nil {
-			return err
-		}
+		facts = append(facts, factMemory(e, "commitment-"+commitment.SourceEventID, memory.KindCommitment,
+			commitment.ThreadID, commitment.RecipientID, "承诺："+commitment.Text, memory.StatusActive))
 	}
-	return nil
+	return facts
 }
 
-func upsertFact(ctx context.Context, repo memory.Repository, e event.Event, suffix string,
-	kind memory.Kind, threadID, ownerID, content string, status memory.Status) error {
+func factMemory(e event.Event, suffix string,
+	kind memory.Kind, threadID, ownerID, content string, status memory.Status) memory.Item {
 	scope := event.ScopeRoom
 	if e.Private() {
 		scope = event.ScopeUserPrivate
 	}
 	sum := sha256.Sum256([]byte(content))
-	_, err := repo.Upsert(ctx, memory.Item{
+	return memory.Item{
 		ID: "fact-" + suffix, Kind: kind, Scope: scope, OwnerID: ownerID, ThreadID: threadID,
 		Content: content, ContentHash: hex.EncodeToString(sum[:]), Authority: memory.AuthoritySelfLedger,
 		Importance: 0.95, Confidence: 1, Strength: 1, ValidFrom: e.OccurredAt,
 		Status: status, SourceEventIDs: []string{e.ID}, CreatedAt: e.OccurredAt,
-	})
-	return err
+	}
 }
 
-func (a *actor) snapshot() scene.Scene {
+func (a *actor) snapshot(forAttention bool) scene.Scene {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	if a.scene.ThreadID == "" {
+	if a.scene.ThreadID == "" || (forAttention && a.replaying.Load() != 0) {
 		return scene.Scene{}
 	}
 	return scene.Clone(a.scene)

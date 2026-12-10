@@ -3,6 +3,7 @@ package worker
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -38,6 +39,7 @@ type Deps struct {
 	Reasoner            reasoner.Reasoner
 	SelfID              string
 	SelfName            string
+	OwnerIDs            []string
 	Workers             int
 	Queue               int
 	MaxLiveRunes        int
@@ -315,7 +317,7 @@ func (p *Pool) process(ctx context.Context, j job) {
 	}
 	if expiration != "" {
 		if err := p.deps.Attention.MarkOpportunity(ctx, j.opportunity.ID, attention.StatusExpired, expiration); err != nil {
-			p.deps.Logger.Error("保存机会过期状态失败", zap.String("opportunity_id", j.opportunity.ID), zap.Error(err))
+			p.deps.Logger.Error("保存机会过期状态失败", zap.String("opportunity_id", j.opportunity.ID))
 			p.retry(ctx, j.opportunity, "opportunity_expire_failed", time.Time{})
 		}
 		return
@@ -346,7 +348,8 @@ func (p *Pool) process(ctx context.Context, j job) {
 		}()
 	}
 	_ = p.deps.Attention.MarkOpportunity(ctx, j.opportunity.ID, attention.StatusClaimed)
-	snapshotID := "ctx-" + j.opportunity.ID
+	// 接管可能沿用原 Attempts，快照标识独立于机会状态和进程生命周期。
+	snapshotID := "ctx-" + rand.Text()
 	sc := j.scene
 	audience := event.Audience{
 		Channel: j.opportunity.Channel, ThreadID: j.opportunity.ThreadID,
@@ -355,6 +358,7 @@ func (p *Pool) process(ctx context.Context, j job) {
 	req := corecontext.Request{
 		SnapshotID: snapshotID, ThreadID: j.opportunity.ThreadID, EventSeq: sc.LastSeq,
 		Scene: sc, Audience: audience, SelfID: p.deps.SelfID, SelfNames: []string{p.deps.SelfName},
+		OwnerIDs: append([]string(nil), p.deps.OwnerIDs...),
 		Opportunity: &corecontext.Opportunity{
 			ID: j.opportunity.ID, AddresseeID: j.opportunity.AddresseeID,
 			AddresseeName: j.opportunity.AddresseeName, Topic: j.opportunity.Topic,
@@ -395,7 +399,7 @@ func (p *Pool) process(ctx context.Context, j job) {
 		p.fail(ctx, j, "visual_evidence_not_compiled", true, time.Time{})
 		return
 	}
-	if err := p.deps.Contexts.SaveSnapshot(ctx, snapshot); err != nil {
+	if err := p.saveSnapshot(ctx, snapshot); err != nil {
 		p.fail(ctx, j, "snapshot_save_failed", true, time.Time{})
 		return
 	}
@@ -426,17 +430,15 @@ func (p *Pool) process(ctx context.Context, j job) {
 			finalCtx, finalCancel := context.WithTimeout(ctx, 10*time.Second)
 			finalSnapshot, compileErr := p.deps.Compiler.Compile(finalCtx, finalReq)
 			finalCancel()
-			if compileErr == nil {
-				if saveErr := p.deps.Contexts.SaveSnapshot(ctx, finalSnapshot); saveErr == nil {
-					snapshot = finalSnapshot
-				} else {
-					p.deps.Logger.Warn("最终工具上下文快照保存失败",
-						zap.String("opportunity_id", j.opportunity.ID), zap.Error(saveErr))
-				}
-			} else {
-				p.deps.Logger.Warn("最终工具上下文编译失败",
-					zap.String("opportunity_id", j.opportunity.ID), zap.Error(compileErr))
+			if compileErr != nil {
+				p.fail(ctx, j, "final_context_failed", true, time.Time{})
+				return
 			}
+			if err := p.saveSnapshot(ctx, finalSnapshot); err != nil {
+				p.fail(ctx, j, "final_snapshot_save_failed", true, time.Time{})
+				return
+			}
+			snapshot = finalSnapshot
 		}
 	}
 	if strings.TrimSpace(text) == "" {
@@ -480,7 +482,7 @@ func (p *Pool) process(ctx context.Context, j job) {
 				reason = "live_room_proactive_disabled"
 			}
 			if err := p.deps.Attention.MarkOpportunity(ctx, j.opportunity.ID, attention.StatusExpired, reason); err != nil {
-				p.deps.Logger.Error("保存主动接话关闭过期状态失败", zap.String("opportunity_id", j.opportunity.ID), zap.Error(err))
+				p.deps.Logger.Error("保存主动接话关闭过期状态失败", zap.String("opportunity_id", j.opportunity.ID))
 			}
 			return
 		}
@@ -531,22 +533,26 @@ func (p *Pool) process(ctx context.Context, j job) {
 	p.deps.Metrics.IncProposed()
 	act, err := p.deps.Dispatcher.Submit(ctx, proposal)
 	if err != nil {
-		p.fail(ctx, j, "action_failed", true, time.Time{})
-		p.deps.Logger.Error("动作提交失败", zap.String("action", "action_failed"), zap.String("opportunity_id", j.opportunity.ID))
-		return
+		if act.ID == "" {
+			p.fail(ctx, j, "action_failed", true, time.Time{})
+			return
+		}
+		p.deps.Metrics.IncFailed()
+		p.deps.Logger.Error("投递账本写入失败", zap.String("action_id", act.ID),
+			zap.String("status", string(act.Status)), zap.String("opportunity_id", j.opportunity.ID), zap.Error(err))
 	}
 	switch act.Status {
 	case action.StatusAcked:
 		p.deps.Metrics.IncAcked()
-		if err := p.recordAcked(ctx, act); err != nil {
-			p.fail(ctx, j, "ack_record_failed", true, time.Time{})
-			return
-		}
 		if claimedEventID != "" && p.deps.OnInboundReplied != nil {
 			p.deps.OnInboundReplied(ctx, claimedEventID, act.ID, p.deps.Now().UTC())
 			claimSettled = true
 		}
-		_ = p.deps.Attention.MarkOpportunity(ctx, j.opportunity.ID, attention.StatusCompleted)
+		if err := p.recordAcked(ctx, act, j.opportunity.ID); err != nil {
+			p.deps.Metrics.IncFailed()
+			p.deps.Logger.Error("确认动作待补账", zap.String("action_id", act.ID),
+				zap.String("opportunity_id", j.opportunity.ID), zap.Error(err))
+		}
 	case action.StatusWaitingApproval:
 		p.deps.Metrics.IncApproval()
 		if claimedEventID != "" && p.deps.ReleaseInboundReply != nil {
@@ -564,7 +570,7 @@ func (p *Pool) process(ctx context.Context, j job) {
 			claimSettled = true
 		}
 		p.fail(ctx, j, safeFailureCode(act), true, next)
-	case action.StatusUnknown:
+	case action.StatusUnknown, action.StatusSending:
 		p.deps.Metrics.IncFailed()
 		if claimedEventID != "" && p.deps.OnInboundUnknown != nil {
 			p.deps.OnInboundUnknown(ctx, claimedEventID, act.ID, "发送结果未知，禁止自动重试，已转入待核对（action="+act.ID+"）", p.deps.Now().UTC())
@@ -587,6 +593,12 @@ func (p *Pool) process(ctx context.Context, j job) {
 	}
 }
 
+func (p *Pool) saveSnapshot(ctx context.Context, snapshot corecontext.Snapshot) error {
+	saveCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	return p.deps.Contexts.SaveSnapshot(saveCtx, snapshot)
+}
+
 func (p *Pool) fail(ctx context.Context, j job, code string, retryable bool, next time.Time) {
 	p.deps.Metrics.IncFailed()
 	if retryable {
@@ -600,7 +612,7 @@ func (p *Pool) fail(ctx context.Context, j job, code string, retryable bool, nex
 
 func (p *Pool) retry(ctx context.Context, op attention.Opportunity, code string, next time.Time) {
 	if op.Attempts+1 >= p.deps.MaxAttempts {
-		_ = p.deps.Attention.MarkOpportunity(ctx, op.ID, attention.StatusDead)
+		_ = p.deps.Attention.MarkOpportunity(ctx, op.ID, attention.StatusDead, code)
 		p.deps.Metrics.IncDead()
 		return
 	}
@@ -643,17 +655,18 @@ func safeFailureCode(act action.Action) string {
 	return "action_retry"
 }
 
-func (p *Pool) recordAcked(ctx context.Context, act action.Action) error {
-	payload, _ := json.Marshal(map[string]string{"action_id": act.ID})
-	e := event.Event{
-		DedupeKey: "action-acked:" + act.ID, Source: "action_ledger",
-		Channel: act.Channel, ThreadID: act.ThreadID, ActorID: p.deps.SelfID,
-		ActorName: p.deps.SelfName, AddresseeID: act.AddresseeID, ReplyTo: act.ReplyToEventID,
-		Kind: event.KindActionSent, Text: act.Text, Scope: act.EventScope(),
-		Payload: payload, OccurredAt: p.deps.Now().UTC(),
+func (p *Pool) recordAcked(ctx context.Context, act action.Action, opportunityID string) error {
+	e, ok := act.AckedEvent(p.deps.SelfName)
+	if !ok {
+		return action.ErrInvalidTransition
 	}
-	_, err := p.deps.Ingest.Ingest(ctx, e)
-	return err
+	if _, err := p.deps.Ingest.Ingest(ctx, e); err != nil {
+		return &action.RecordError{ActionID: act.ID, Step: "action-acked", Err: err}
+	}
+	if err := p.deps.Attention.MarkOpportunity(ctx, opportunityID, attention.StatusCompleted); err != nil {
+		return &action.RecordError{ActionID: act.ID, Step: "reply_opportunity", Err: err}
+	}
+	return nil
 }
 
 func (p *Pool) acquireUserLock(key string) *userLock {

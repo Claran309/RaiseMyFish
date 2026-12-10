@@ -62,6 +62,10 @@ func (s *SceneStore) Save(ctx context.Context, next scene.Scene, expectedVersion
 	}
 	s.db.mu.Lock()
 	defer s.db.mu.Unlock()
+	return s.saveLocked(next, expectedVersion)
+}
+
+func (s *SceneStore) saveLocked(next scene.Scene, expectedVersion int64) error {
 	currentVersion := int64(0)
 	if current, ok := s.db.scenes[next.ThreadID]; ok {
 		currentVersion = current.Version
@@ -90,7 +94,9 @@ func (s *SceneStore) Save(ctx context.Context, next scene.Scene, expectedVersion
 	s.db.commitments[next.ThreadID] = append([]self.Commitment(nil), next.Commitments...)
 	s.db.social[next.ThreadID] = append([]social.Observation(nil), next.Social...)
 	if t, ok := s.db.threads[next.ThreadID]; ok {
-		t.UpdatedAt = next.AsOf
+		if next.AsOf.After(t.UpdatedAt) {
+			t.UpdatedAt = next.AsOf
+		}
 		s.db.threads[next.ThreadID] = t
 	}
 	return nil

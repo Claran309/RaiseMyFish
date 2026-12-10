@@ -41,6 +41,7 @@ import (
 	webv2 "RaiseMyFish/internal/web"
 	"RaiseMyFish/internal/webtools"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 )
 
 // New 从 v2 配置装配生产运行实例。
@@ -301,6 +302,9 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 	sink := &lateSink{}
 	manager, err := room.NewManager(room.Deps{
 		Events: stores.Events, Scenes: stores.Scenes, Self: stores.Self, Memory: stores.Memory, State: stateService,
+		PrepareProjection: func(ctx context.Context, e event.Event) (event.Event, bool, error) {
+			return appRef.Load().prepareInboundProjection(ctx, e)
+		},
 		Perception: stores.Perception,
 		Attention:  stores.Attention, Sink: sink, Metrics: metrics, Logger: zap.NewNop(), Clock: now,
 		Options: room.Options{
@@ -317,6 +321,8 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 	}
 	roomRef.Store(manager)
 	ingestor := &lateIngestor{manager: manager}
+	workerLogger := zap.New(zapcore.NewCore(zapcore.NewJSONEncoder(zap.NewProductionEncoderConfig()),
+		zapcore.Lock(os.Stderr), zap.ErrorLevel))
 	var messageImages worker.MessageImageReader
 	if cfg.LLM.Enabled && cfg.Watch.VisionEnabled {
 		if imageModel, imageErr := buildVisionDescriber(cfg, usageRecorder); imageErr == nil {
@@ -327,11 +333,11 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 		Persona: pack, Compiler: compiler, Contexts: stores.Contexts, Events: stores.Events,
 		Perception: stores.Perception, MessageImages: messageImages,
 		Attention: stores.Attention, Dispatcher: dispatcher, Ingest: ingestor, Reasoner: model,
-		SelfID: cfg.Identity.SelfID, SelfName: cfg.Identity.SelfName, Workers: cfg.Worker.Count,
+		SelfID: cfg.Identity.SelfID, SelfName: cfg.Identity.SelfName, OwnerIDs: cfg.Identity.OwnerIDs, Workers: cfg.Worker.Count,
 		Queue: cfg.Worker.Queue, MaxLiveRunes: cfg.Worker.FastMaxRunes,
 		MaxDeepRunes: cfg.Worker.DeepMaxRunes, Metrics: metrics, Usage: usageRecorder,
 		MaxReplyTokens: cfg.LLM.MaxTokens,
-		DefaultModel:   defaultModel, ProviderScope: llmProviderScope, Logger: zap.NewNop(), Now: now,
+		DefaultModel:   defaultModel, ProviderScope: llmProviderScope, Logger: workerLogger, Now: now,
 		ToolLoop:          toolLoop,
 		AllowReply:        allowGlobal,
 		CheckChannelReply: channelModes.checkOpportunity,
@@ -373,10 +379,8 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 		Injections: stores.Injections, FactGuard: factGuard,
 		Audit: stores.Audit, Metrics: metrics, Now: now,
 		OnAcked: func(ctx context.Context, act action.Action) error {
-			if a := appRef.Load(); a != nil && (act.Channel == event.ChannelDM || act.Channel == event.ChannelComment) {
-				a.markInboundRepliedForWorker(ctx, act.ReplyToEventID, act.ID, now().UTC())
-			}
-			return recordActionEvent(ctx, ingestor, cfg.Identity.SelfID, cfg.Identity.SelfName, act, now().UTC())
+			appRef.Load().markInboundActionReplied(ctx, act)
+			return recordActionEvent(ctx, ingestor, cfg.Identity.SelfName, act)
 		},
 	})
 	if err != nil {

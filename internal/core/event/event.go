@@ -222,14 +222,15 @@ type AppendResult struct {
 
 // Query 是事件日志的受控查询；所有字段均为可选过滤条件。
 type Query struct {
-	ThreadIDs []string
-	Channels  []Channel
-	Kinds     []Kind
-	ActorIDs  []string
-	AfterSeq  int64
-	Since     *time.Time
-	Until     *time.Time
-	Limit     int
+	ThreadIDs  []string
+	Channels   []Channel
+	Kinds      []Kind
+	ActorIDs   []string
+	AfterSeq   int64
+	ThroughSeq int64
+	Since      *time.Time
+	Until      *time.Time
+	Limit      int
 }
 
 // Log 是事件事实层端口；实现必须保证 dedupe_key 唯一与全局 seq 单调。

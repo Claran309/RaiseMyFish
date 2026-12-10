@@ -475,7 +475,6 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 	kindFilter := strings.TrimSpace(r.URL.Query().Get("kind"))
 	actorFilter := strings.TrimSpace(r.URL.Query().Get("actor_id"))
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
-	includePrivate := boolQuery(r, "include_private")
 	limit := intQuery(r, 80)
 
 	evQuery := event.Query{ThreadIDs: nonEmpty(threadID), Limit: max(limit*3, 200)}
@@ -498,7 +497,7 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 	out := make([]map[string]any, 0, min(len(events), limit))
 	for i := len(events) - 1; i >= 0; i-- {
 		e := events[i]
-		if !matchMessageFilter(e, channelFilter, scopeFilter, kindFilter, actorFilter, q, includePrivate) {
+		if !matchMessageFilter(e, channelFilter, scopeFilter, kindFilter, actorFilter, q) {
 			continue
 		}
 		related := relatedByEvent[e.ID]
@@ -674,7 +673,11 @@ func (s *Server) handleApprove(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body)
 	act, _, err := s.deps.Operator.Approve(r.Context(), id, "operator", body.Reason)
 	if err != nil {
-		writeJSON(w, http.StatusConflict, map[string]string{"error": "approve_failed", "message": err.Error()})
+		message := err.Error()
+		if act.Said() {
+			message = "平台投递已确认，内部记账异常。 " + message
+		}
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "approve_failed", "message": message})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"action": s.enrichAction(r.Context(), act)})

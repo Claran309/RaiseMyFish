@@ -266,9 +266,10 @@ func claimKind(question string) self.FactKind {
 
 // Approve 批准等待中的动作。
 func (s *Service) Approve(ctx context.Context, actionID, actor, reason string) (action.Action, Approval, error) {
-	act, err := s.deps.Dispatcher.Approve(ctx, actionID)
-	if err != nil {
-		return action.Action{}, Approval{}, err
+	act, dispatchErr := s.deps.Dispatcher.Approve(ctx, actionID)
+	var recordErr *action.RecordError
+	if dispatchErr != nil && !errors.As(dispatchErr, &recordErr) {
+		return action.Action{}, Approval{}, dispatchErr
 	}
 	now := s.deps.Now().UTC()
 	approval := Approval{
@@ -276,14 +277,15 @@ func (s *Service) Approve(ctx context.Context, actionID, actor, reason string) (
 		RequestedAt: act.CreatedAt, DecidedAt: &now, DecidedBy: actor, Reason: reason,
 	}
 	if err := s.deps.Store.SaveApproval(ctx, approval); err != nil {
-		return action.Action{}, Approval{}, err
+		return act, Approval{}, errors.Join(dispatchErr, &action.RecordError{ActionID: act.ID, Step: "approval", Err: err})
 	}
-	if act.Status == action.StatusAcked && s.deps.OnAcked != nil {
-		_ = s.deps.OnAcked(ctx, act)
-	}
-	s.syncOpportunity(ctx, act, "")
 	_ = s.audit(ctx, actor, "approve_action", actionID, "approved")
-	return act, approval, nil
+	if act.Said() && s.deps.OnAcked != nil {
+		if err := s.deps.OnAcked(ctx, act); err != nil {
+			return act, approval, errors.Join(dispatchErr, err)
+		}
+	}
+	return act, approval, errors.Join(dispatchErr, s.syncOpportunity(ctx, act, ""))
 }
 
 // Reject 拒绝等待中的动作。
@@ -300,14 +302,13 @@ func (s *Service) Reject(ctx context.Context, actionID, actor, reason string) (a
 	if err := s.deps.Store.SaveApproval(ctx, approval); err != nil {
 		return action.Action{}, Approval{}, err
 	}
-	s.syncOpportunity(ctx, act, attention.StatusRejected, reason)
 	_ = s.audit(ctx, actor, "reject_action", actionID, "rejected")
-	return act, approval, nil
+	return act, approval, s.syncOpportunity(ctx, act, attention.StatusRejected, reason)
 }
 
-func (s *Service) syncOpportunity(ctx context.Context, act action.Action, fallback attention.Status, reason ...string) {
+func (s *Service) syncOpportunity(ctx context.Context, act action.Action, fallback attention.Status, reason ...string) error {
 	if s.deps.Attention == nil || strings.TrimSpace(act.OpportunityID) == "" {
-		return
+		return nil
 	}
 	status := fallback
 	if status == "" {
@@ -325,8 +326,11 @@ func (s *Service) syncOpportunity(ctx context.Context, act action.Action, fallba
 		}
 	}
 	if status != "" {
-		_ = s.deps.Attention.MarkOpportunity(ctx, act.OpportunityID, status, reason...)
+		if err := s.deps.Attention.MarkOpportunity(ctx, act.OpportunityID, status, reason...); err != nil {
+			return &action.RecordError{ActionID: act.ID, Step: "reply_opportunity", Err: err}
+		}
 	}
+	return nil
 }
 
 // Explanation 是“为什么这样回复”的可解释结果。
@@ -340,7 +344,7 @@ type Explanation struct {
 	AppliedInjections []corecontext.InjectionRef `json:"applied_injections,omitempty"`
 }
 
-// Explain 返回上下文 manifest 与可选动作；仅传 action_id 时自动反查关联快照。
+// Explain 返回上下文 manifest 与可选动作，动作必须和快照精确关联。
 func (s *Service) Explain(ctx context.Context, snapshotID, actionID string) (Explanation, error) {
 	snapshotID = strings.TrimSpace(snapshotID)
 	actionID = strings.TrimSpace(actionID)
@@ -351,9 +355,11 @@ func (s *Service) Explain(ctx context.Context, snapshotID, actionID string) (Exp
 			return Explanation{}, err
 		}
 		loadedAction = &act
-		if snapshotID == "" {
-			snapshotID = strings.TrimSpace(act.ContextSnapshotID)
+		actionSnapshotID := strings.TrimSpace(act.ContextSnapshotID)
+		if snapshotID != "" && snapshotID != actionSnapshotID {
+			return Explanation{}, corecontext.ErrNotFound
 		}
+		snapshotID = actionSnapshotID
 	}
 	if snapshotID == "" {
 		return Explanation{}, corecontext.ErrNotFound

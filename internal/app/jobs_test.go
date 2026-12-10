@@ -272,4 +272,59 @@ func jobsJob() jobs.Job {
 	return jobs.Job{ID: "unit-job", Kind: jobReflection, Payload: []byte(`{}`)}
 }
 
+func TestAppSamePeriodRestartJobTakeoverIdempotent(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	clockNow := now
+	backend := newTestBackend(now)
+	backend.DB.SetNow(func() time.Time { return clockNow })
+	embedder := &fakeEmbedder{}
+
+	// 进程 A 入队并领取 embedding 任务后模拟崩溃退出（不调用 Complete）
+	appA, err := NewDemo(ctx, DemoOptions{
+		SelfID: "fish", SelfName: "鱼", Now: func() time.Time { return clockNow },
+		Backend: backend, Embedder: embedder, Script: llm.RuleReplier(nil, "嗯。"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ingest(t, ctx, appA, event.Event{
+		ID: "restart-embed-1", ThreadID: "room-restart", Channel: event.ChannelLive, ActorID: "u-a",
+		ActorName: "甲", Kind: event.KindMessage, Text: "以后叫我 A", OccurredAt: now,
+	})
+	if err := appA.Room.Wait(ctx, "room-restart"); err != nil {
+		t.Fatal(err)
+	}
+	if err := appA.enqueuePendingEmbeddings(ctx, 10); err != nil {
+		t.Fatal(err)
+	}
+	claimedA, err := backend.Jobs.Claim(ctx, "fishd-a", 1, clockNow)
+	if err != nil || len(claimedA) != 1 {
+		t.Fatalf("进程 A 领取任务失败：%+v %v", claimedA, err)
+	}
+	_ = appA.Close(ctx)
+
+	// 同周期内重启进程 B，快进时钟超过租约后接管同一任务并完成
+	clockNow = clockNow.Add(2 * time.Minute)
+	appB, err := NewDemo(ctx, DemoOptions{
+		SelfID: "fish", SelfName: "鱼", Now: func() time.Time { return clockNow },
+		Backend: backend, Embedder: embedder, Script: llm.RuleReplier(nil, "嗯。"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer appB.Close(ctx)
+	if n, err := appB.Jobs.Step(ctx, 4); err != nil || n != 1 {
+		t.Fatalf("重启后接管执行应成功：n=%d err=%v", n, err)
+	}
+	// 旧进程 A 迟到提交必须被拒绝
+	if err := backend.Jobs.Complete(ctx, claimedA[0].ID, claimedA[0].Generation); !errors.Is(err, jobs.ErrLeaseLost) {
+		t.Fatalf("旧进程迟到 Complete 应返回 ErrLeaseLost：got=%v", err)
+	}
+	item, err := appB.Stores.Memory.Get(ctx, "fact-alias-restart-embed-1")
+	if err != nil || item.EmbeddingModel != embedder.Model() || len(item.Embedding) != 1024 {
+		t.Fatalf("接管后记忆向量应完整写入：%+v %v", item, err)
+	}
+}
+
 var _ memory.Embedder = (*fakeEmbedder)(nil)

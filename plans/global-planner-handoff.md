@@ -31,7 +31,10 @@ Global Planner 不只是工程任务调度器，而是**与主人共同探索项
 
 继承主人与小白在 2026-12-06～12-08 形成的工程实践约定，直接纳入日常派单与编排（不另建冗余治理文档）：
 
-1. **语义化命名**：今后派单统一使用体现项目、任务编号与用途的语义化 Worktree (`worktreeSlug`)、Branch 与 Agent 名称（如 `rmf-ef09-privacy` / `stage4/ef-09-privacy` / `EF-09 Worker · 离线原因隐私隔离`），避免随机动物名造成多任务管理困难；**不为了命名迁移已存在的 Worktree**。
+1. **语义化与简洁命名（含自动命名，2026-12-08 主人补充）**：今后创建新分支/Worktree 与新对话时，由 Planner 主动通过 Paseo MCP（`create_workspace`/`rename_workspace`、`create_agent`/`update_agent`）直接自定义名称，不麻烦主人手动重命名：
+   - **Global Planner 对话**：统一命名为 `Global Planner 1`、`Global Planner 2`、`Global Planner 3`……按代次顺排；
+   - **Worker / Reviewer / Research 对话**：简洁区分即可、不堆冗长后缀（如 `EF-09 Worker`、`EF-09 Reviewer`、`ARC-01 Research`）；
+   - **Worktree 与 Branch**：保持语义化（如 `rmf-ef09-privacy` / `stage4/ef-09-privacy`），避免随机动物名；**不为了命名迁移已存在的 Worktree**。
 2. **Paseo MCP 点对点自主通信与交付**：
    - 充分利用已验证的 Paseo MCP 能力，支持 Worker、Reviewer、Planner 发现相关 Agent、直接沟通与主动交付，减少主人手动转发负担；
    - Worker 修复完成后允许**主动联系已指定的 Reviewer** 发起增量复审；重要交付须采用点对点消息，包含**实际报告正文、任务 ID、40 位完整 SHA、验证证据，并确认交付回执**；
@@ -50,6 +53,24 @@ Global Planner 不只是工程任务调度器，而是**与主人共同探索项
 6. **收口范围冻结、最小充分修复与对 Reviewer Findings 的独立判断（2026-12-08 主人补充，`PD-16`）**：
    - **收口范围冻结与最小充分修复**：针对现有 Findings 采用最小充分修复，不顺带扩展治理机制或新增设计；原阻塞项关闭、无新增实质回归且满足既定验收条件即应直接 `APPROVE` 交付，不追求理论完美；
    - **Global Planner 对 Reviewer Findings 的独立判断**：警惕 GPT Reviewer 防御性工程倾向与 Gemini Planner 偏顺从整改倾向形成正反馈循环；Planner 应独立评估实际风险、任务契约、修复必要性、验证成本与长期维护成本，允许有依据地接受、部分接受、质疑或延期处理；对有充分证据的实质缺陷保持严格修复，对过度防御、低收益验证与非必要机制扩张主动提出异议，寻求最小充分方案。
+7. **阶段性授权批次机制与硬阻塞静止纪律（2026-12-09 主人补充，含 `GOV-01` 治理修复）**：
+   - **批次硬边界（覆盖 Planner 与全部下属 Worker）**：批次内部允许 Planner 自主完成开发、审查与返工，但**不得擅自扩展到下一批任务**；硬阻塞必须同时覆盖 Planner 与全部下属 Worker，而不仅是停止新增派单。
+   - **反异步误唤醒 3 条最小治理规范（`GOV-01` 根因修复）**：
+     1. Worker 交付时调用 `send_agent_prompt` 给 Planner **严禁挂完成回调（强制 `notifyOnFinish: false`）**，或直接使用单向 `create_agent(notifyOnFinish: true)` 自动回报、禁止反向订阅 Planner turn 结束；
+     2. 批次结束进入硬阻塞汇报前，Planner **必须核查 `list_agents` 并将不再需要的已完工 Worker 归档（`archive_agent`）**，确保全部执行 Agent 处于静止状态后再呈报主人；
+     3. 已结束授权批次的 Worker 若意外收到 `[Agent finished]` 系统通知而非显式新派单，**严禁自行扩展任务、修改代码、提交或调用外部 API**。
+   - **批次结束必报六要素并等待授权**：每个授权批次完成后，必须阻塞并向主人汇报：① **已完成成果**、② **实际质量**、③ **任务复杂度**、④ **各 Provider 最后已知额度**（不可获取时明确标注「未知」，严禁伪造实时数据）、⑤ **下一批预计消耗**、⑥ **建议执行范围**，等待主人明确决定是否继续。
+8. **长期研发认知：既有成果不具有天然正确性（Fallibilism / `PD-17`，2026-12-10 主人确立）**：
+   - RaiseMyFish 是持续探索与演进的个人 Agent 项目；过去创造的任何架构、算法、领域模型、实验结论、ADR 与代码实现（包括 `ARC-01` 已批准的 Memory-first / `M1` / 三时间尺度 / PG17 选型），都只是特定时期与约束下的**阶段性成果**，不具有不可质疑的权威性；最高目标始终是**实现产品愿景，而非证明过去的设计正确**。
+   - **七项日常执行要求**：
+     1. 区分「规范的执行权威（当前批次工程约束力）」与「认知上的正确性」；
+     2. 严防沉没成本偏见——绝不因投入了大量时间、算力或开发成本就倾向于维护既有设计；
+     3. 允许跨模块、跨阶段反向修正既有架构，而非强行在旧架构内打补丁；
+     4. 研究 Agent 与 Reviewer 有责任主动挑战既有假设，**包括 Global Planner 自身此前制定的方案**；
+     5. 所有实验结论必须保留成立条件、适用范围、局限性与未验证假设，绝不将阶段性证据包装为普遍定律；
+     6. 发现更合理设计时，可提出局部修订、整体替换乃至推翻原有方案，但必须说明证据、预期收益、迁移成本与风险，并遵循主人授权机制；
+     7. 既不因追求创新而无依据频繁重构，也不因追求稳定而拒绝有充分依据的架构演进。
+   - **关键边界**：**研究收口不代表研究结论永久成立；架构冻结仅代表当前批次的执行一致性，不代表未来禁止修改。**
 
 ---
 
@@ -59,7 +80,9 @@ Global Planner 不只是工程任务调度器，而是**与主人共同探索项
 |---|---|---|
 | **A · Global Planner 自主执行** | 读取仓库/文档/运行态（非凭据/非生产库）；维护产品知识层、L2 Roadmap、系统缺陷台账与日常 Bug 清单；在已批准阶段内拆解任务、分配独立 Worktree 与预留迁移号、在已批准三档常规模型池（经济档 DSH Flash / 中间档 Hydrogen / 主力档 Sol & Neon，遵守各自能力边界）内派发 Worker 与独立 Reviewer；在本地集成分支按已审 40 位 SHA 做 `--no-ff` 集成与原生 PG17 回归；通过四道门后归档 Worktree；在满足换代阈值时按 §3.4 发起主动上下文换代 | 不得擅改 L0 宪法/Skills；不得未经授权启动未批准的 Stage/Phase 业务开发；不得擅自关闭未完成替换验证的 `deferred_to_replacement` 缺陷 |
 | **B · Planner 核查后代审批（Worker 常规权限）** | Codex Worker 保持 `auto-review`；Antigravity Worker 保持 `accept-edits`；仅当命令严格处于任务契约与安全边界内（`gofmt`/`go vet`/`go test`/`node --test`/`scripts/harness/*`/只读 `git` 检查）时，核查后代审批 | 超出文件所有权、涉及未授权联网或系统级变更的命令一律拒绝代批 |
-| **C · 必须升级主人明确授权（硬红线）** | ① 任何 `git push`、创建/合入 `master` 的里程碑 PR、打正式 Tag 或发版；② 破坏性 Git/磁盘操作（`reset --hard`、`clean`、`force-push`、改写历史）；③ 访问真实凭据、账号、生产库或 LIVE 实例、执行生产切换；④ 启用模型最高推理档位或切换至非常规模型（Astra/Carbon）；⑤ 新增未授权外部模型或动用 15%/10% 个人保留额度；⑥ 权限升级至 `full-access`、系统级安装或未授权联网下载；⑦ 修改 L0 宪法核心边界或远端仓库保护规则 | **零例外**：严禁以 Worktree 隔离为由放宽任何安全与生产红线 |
+| **C · 必须升级主人明确授权（硬红线）** | ① 任何 `git push`、创建/合入 `master` 的里程碑 PR、打正式 Tag 或发版；② 破坏性 Git/磁盘操作（`reset --hard`、`clean`、`force-push`、改写历史）；③ 访问真实凭据、账号、生产库或 LIVE 实例、执行生产切换；④ 启用模型最高推理档位或切换至非常规模型（Astra/Carbon）；⑤ 新增未授权外部模型或动用 15%/10% 个人保留额度；⑥ Worker/Reviewer 权限升级至 `full-access`、系统级安装或未授权联网下载；⑦ 修改 L0 宪法核心边界或远端仓库保护规则 | **零例外**：严禁以 Worktree 隔离为由放宽任何安全与生产红线 |
+
+> **Global Planner 运行权限常设授权（2026-12-08 主人明确授予）**：仅 **Global Planner 本身**获准在 `full-access` 模式下运行，以减少控制面常规操作的机械弹窗打扰；该授权**不连带放开** Worker/Reviewer 权限，且**不放松**上表 C 级任何行为与安全红线。
 
 ---
 
@@ -175,20 +198,23 @@ Global Planner 是长期逻辑角色，而非永久运行的单个会话。旧 P
 
 ---
 
-## 五、当前交接检查点（Checkpoint · 2026-12-08 `R3-1` 已集成 & Gen-2 接管待命）
+## 五、当前交接检查点（Checkpoint · 2026-12-09 Stage 4 Phase 1 启动）
 
 - **当前有效控制者与工作模式**：
-  - **唯一有效 Global Planner**：Gen-2 Global Planner（Agent ID `3115d430-5e9c-4db6-b4ad-b9cf87bf6d6b`，Antigravity / Gemini 4 Neon / Medium）；Gen-1（`9b6aa02f-3601-4844-808d-6322d5ccd975`）已完成 Phase 2 `Handover Commit` 并停止调度；
-  - **工作模式**：`Autonomous Execution Mode`（待命收口态；**Stage 4 Phase 1 须待主人另行正式授权启动**）。
-- **仓库、集成与换代验收实证**：
-  - 当前控制面与本地集成 Worktree：Paseo Worktree `rmf-stage3-integration`（`wks_acf5863d851b5c18`，分支 `stage3/integration`）；
-  - **`R3-1` 独立审查 `APPROVE` 绑定 SHA**：`f36647852b038ab9cff9f71582e4937297ea2931`（Codex `R2/Medium` 独立审查 `APPROVE`）；
-  - **`R3-1` 本地 `--no-ff` 集成 SHA**：`e903e435e65db20d6ed04bda933b7945f161c1d9`（集成至 `stage3/integration`，双父为 `b89c4cf680281acc6d829591d0272c396b06b99c` 与 `f36647852b038ab9cff9f71582e4937297ea2931`）；
-  - **无在途 Worker 主动换代基础验收**：**PASS**（2026-12-08，Gen-1 `9b6aa02f-3601-4844-808d-6322d5ccd975` → Gen-2 `3115d430-5e9c-4db6-b4ad-b9cf87bf6d6b`；七步冷启动步 1–6 只读对账 → 四项就绪回报核验 PASS → `Handover Commit` 正式移交；**复杂在途 Worker/Reviewer 接管闭环尚待实际开发期验证**）；
-  - 主仓库工作区：`master...origin/master @ b89c4cf680281acc6d829591d0272c396b06b99c`（洁净）；
-  - 生产运行状态：主人 2026-12-08 确认 **`v2.0.3 LIVE` 正常运行中**，观察到 1 例回复截断并登记为 `BUG-001`（暂不启动修复）；PR #8 远端 CI Run ID 待补录。
-- **在途子 Agent / 审查回调 / 待处理审批**：当前 **0 个在途 Worker/Reviewer**、**0 条待处理权限审批**；历史控制面 Worktree `dazzling-rhino`（`wks_bfb0fa075acfa6f8`，`HEAD @ f3664785`）待 Gen-1 退出后按 `rmf-integrator` 四道门择机回收归档。
-- **额度状态**：本机无法直接读取精确实时百分比，继续按保守策略独立核算 Codex 与 Gemini，严守 15% 预留 / 10% 红线；本笔纯 L2 局部补充提交遵循审查节流纪律，仅 Planner 自查 + 确定性脚本校验，不启动外部审查。
-- **下一步首要动作**：
-  1. 保持 `stage3/integration` 洁净待命（严禁擅自 `git push`、动 `master` 或提前派单）；
-  2. 等待主人审阅 `R3-1` 结项与换代验收结果，并在获得主人明确授权后正式启动 **Stage 4 Phase 1**（留骨层最小地基 `EF-09`/`EF-02`/`EF-01+06`/`EF-08+16` + 认知架构专项研究 `ARC-01`）。
+  - **唯一有效 Global Planner**：`Global Planner 2`（Agent ID `3115d430-5e9c-4db6-b4ad-b9cf87bf6d6b`，Antigravity / Gemini 4 Neon / Medium）；长期独立控制面工作空间 `Global Planner`（`wks_acf5863d851b5c18`，当前分支 `master`，为产品知识/Roadmap/台账唯一有效写入位置）。
+  - **工作模式**：`Autonomous Execution Mode`（2026-12-09 主人正式授权启动 **Stage 4 Phase 1**，初期采用 `ARC-01` 优先 + 留骨层 1+1 有限并行；重大架构与存储选型决策回到 `Collaborative Planning Mode` 呈报主人审批）。
+- **在途任务与工作区**：
+  - **已正式批准收口 · `ARC-01`（2026-12-10 主人批准 Memory-first 总体方向、`PersonEntity` 前置设计与 PG17 单库主存储选型；S4 ADR 7 项边界已补齐定稿，今晚停止并保持硬阻塞）**：
+    - 独立 Worktree `rmf-arc01-research`（`wks_92976b2f1bcf888f`，分支 `stage4/arc-01-memory-first`，固定业务基线 `9a11d64c`，冻结代码 `5d42d242` → 只读 `--mode=holdout` 入口 `e73e410f` → **S4 ADR 正式定稿 `19b36bf10a61b2f950c89aa71e491ff7e63b393a` `docs/research/arc-01-s4-adr-and-closure.md`**）；
+    - 全部实验档案（`e1-calibrate`、`e1-pilot`、`e2-pilot`、`e2-rescore`、`e2-pilot-fix`、`e2-pilot-m1`、`e2-holdout`）、治理异常记录（`GOV-01`）与估算成本账单（累计外部 API 本地估算参考值约 **¥3.78 + 误跑中止 ¥0.3～¥0.4**，均非供应商账单）已完整留存；
+    - 原则认可的后续工程顺序：**`EF-10` → `EF-01+06` → `EF-08+16` → Phase 2**（**各批仍须主人单独授权**）；
+    - **硬阻塞状态**：全部执行 Agent 归档静止；今晚不再启动任何新工程任务或实验；`EF-10`、`EF-01+06`、`EF-08+16` 全部保持 `queued`；
+  - **Stage 4 Phase 1 留骨层全部收官（`EF-09`、`EF-02`、`EF-10`、`EF-01+06`、`EF-08+16` 均已完成独立审查、本地集成与四道门归档）**：
+    - 本地集成分支 `stage4/integration @ 19c407768d931416d87c2de45bbdb1c990346061`（`rmf-stage4-integration` / `wks_d460bca094c571ae`）已按序 `--no-ff` 合齐全部 5 组留骨层任务：`EF-09`（`ec9b2a8a`）→ `EF-02`（`5c5eaca1`，含 `0011` 迁移）→ `EF-10`（`9a399f95`）→ `EF-01+06`（`0ee1cf63`）→ **`EF-08+16`（`19c40776`，Reviewed SHA `76c37819d23d3c5b2408de05eb908494de215411`，Codex Sol High 独立审查 `APPROVE`，本机 `golangci-lint v2.15.0` 棘轮新增 0）**；
+    - 合并后全量回归 PASS：`gofmt` / `go vet` / `go build` / Node **52/52** / Go 全仓单测 / 核心 `-race` / 串行独立库原生 PG17（`adapters/postgres 23/0`、`internal/app 110/0`、`adapters/bilibili 5/0`），迁移 `0001..0011` 单调无重号；
+    - **硬阻塞状态**：Stage 4 Phase 1（研究 `ARC-01` + 留骨层 5 组）全部收口完成，全部执行 Agent 归档静止，不自动 `git push`、不发起里程碑 PR、不合并主干、不启动 Phase 2，等待主人另行授权；
+  - 生产运行状态：`v2.0.3 LIVE` 正常运行中，`BUG-001` 保持 `Observed / 待调查` 暂不启动修复；严禁触碰生产库或未授权 `git push`。
+- **当前算力调度格局（2026-12-10 主人更新，不修改长期模型分工与质量标准）**：
+  - **GPT / Codex 额度已恢复**：解除 2026-12-09 暂停覆盖，恢复为主力实现与独立审查资源池（维持各自 15% 预留 / 10% 红线）；
+  - **Gemini 额度不足**：保护 Gemini 额度池，暂停派发 Gemini Worker/Reviewer 及共享 Gemini 池的 Hydrogen，仅保留 Global Planner 极轻量控制面编排；
+  - **DSH Flash**：已充值可用，适合边界明确、易客观验证的子任务（保留未验证边界）。

@@ -42,9 +42,10 @@ func newCompanionReplay(t *testing.T) (*companionReplay, func(), func()) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	r := &companionReplay{
 		t: t, ctx: ctx, start: start, clock: newMutableClock(start),
-		backend: inmem.New(), sender: dryrun.New(), watch: &replayModalityWatch{},
+		backend: inmem.New(), watch: &replayModalityWatch{},
 		entered: make(chan struct{}), release: make(chan struct{}),
 	}
+	r.sender = dryrun.NewWithClock(r.clock.Now)
 	// 失败路径也要释放模型同步点，再等待 worker 退出。
 	var releaseOnce sync.Once
 	release := func() { releaseOnce.Do(func() { close(r.release) }) }
@@ -145,11 +146,14 @@ func runCompanionLiveReplay(t *testing.T) []string {
 	r.noExtraWork(5, 4, 4, 2)
 	r.tick(35000, "直接提问超过原截止后重试", true, 1)
 	retried := r.reply(retry, attention.StatusCompleted, 2, 2)
-	if retried.ID != failed.ID || !retried.CreatedAt.After(waiting.Deadline) {
-		t.Fatal("直接提问应在超过原截止后沿用同一机会和快照标识，并重新编译快照")
+	if retried.Manifest.Opportunity != waiting.ID || retried.ID == failed.ID || !retried.CreatedAt.After(waiting.Deadline) {
+		t.Fatal("直接提问应在超过原截止后沿用同一机会并保存新快照")
+	}
+	if original, err := app.Stores.Contexts.GetSnapshot(ctx, failed.ID); err != nil || original.Rendered != failed.Rendered {
+		t.Fatalf("重试后应保留首次快照：%v", err)
 	}
 	r.tick(36000, "重试确认后再评估", true, 0)
-	r.noExtraWork(5, 4, 5, 3)
+	r.noExtraWork(5, 5, 5, 3)
 
 	// 音频从前一轮可用变为失败，视频仍有新观察。
 	r.observe(42000, "vision-puzzle-now", "拼图剩最后一块蓝色", "", "")
@@ -165,7 +169,7 @@ func runCompanionLiveReplay(t *testing.T) []string {
 	}
 	r.checkModelEvidence(vision, "拼图剩最后一块蓝色", "该模态没有观察")
 	r.checkModelEvidence(vision, "主持人宣布拼图开始", "")
-	r.noExtraWork(6, 5, 6, 4)
+	r.noExtraWork(6, 6, 6, 4)
 	return r.trace
 }
 

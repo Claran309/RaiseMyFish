@@ -210,6 +210,15 @@ func nullableTime(t time.Time) any {
 	return t
 }
 
+// UpdateRelationshipSummary 更新精确的关系行，保留互动字段。
+func (s *SelfStore) UpdateRelationshipSummary(ctx context.Context, threadID, actorID, displayName, summary string, at time.Time) error {
+	r := self.NormalizeRelationship(self.Relationship{ActorID: actorID, DisplayName: displayName, Summary: summary})
+	return s.db.WithContext(ctx).Exec(`INSERT INTO relationship(thread_id,actor_id,display_name,summary,updated_at)
+		VALUES (?,?,?,?,?) ON CONFLICT (thread_id,actor_id) DO UPDATE SET
+		summary=EXCLUDED.summary, updated_at=GREATEST(relationship.updated_at,EXCLUDED.updated_at)`,
+		threadID, r.ActorID, r.DisplayName, r.Summary, at).Error
+}
+
 // OpenPresence 插入在线区间。
 func (s *SelfStore) OpenPresence(ctx context.Context, p self.PresenceInterval) (self.PresenceInterval, error) {
 	var id int64
@@ -236,12 +245,17 @@ func (s *SelfStore) ClosePresence(ctx context.Context, id int64, at time.Time, c
 		at, at, code, text, source, id).Error
 }
 
-// CurrentPresence 返回未结束区间。
+// CurrentPresence 返回未结束区间（供控制面与在场维护使用）。
 func (s *SelfStore) CurrentPresence(ctx context.Context) (self.PresenceInterval, error) {
+	return s.CurrentPresenceFor(ctx, true)
+}
+
+// CurrentPresenceFor 按授权边界在 SQL 查询层投影未结束区间；未授权时直接在 SQL 层屏蔽 reason_text。
+func (s *SelfStore) CurrentPresenceFor(ctx context.Context, includeInternalReason bool) (self.PresenceInterval, error) {
 	var row presenceRow
 	if err := s.db.WithContext(ctx).Raw(`SELECT id,online,started_at,last_seen_at,ended_at,reason_code,
-		reason_text,public_text,source,confidence,actor,created_at
-		FROM presence_interval WHERE ended_at IS NULL ORDER BY started_at DESC LIMIT 1`).Scan(&row).Error; err != nil {
+		CASE WHEN ? THEN reason_text ELSE '' END AS reason_text,public_text,source,confidence,actor,created_at
+		FROM presence_interval WHERE ended_at IS NULL ORDER BY started_at DESC LIMIT 1`, includeInternalReason).Scan(&row).Error; err != nil {
 		return self.PresenceInterval{}, err
 	}
 	if row.ID == 0 {
@@ -276,15 +290,21 @@ func (s *SelfStore) InjectPresenceReason(ctx context.Context, id int64, internal
 		internal, public, actor, id).Error
 }
 
-// ListPresence 返回区间。
+// ListPresence 返回区间（供控制面与在场维护使用）。
 func (s *SelfStore) ListPresence(ctx context.Context, from, to time.Time, limit int) ([]self.PresenceInterval, error) {
+	return s.ListPresenceFor(ctx, from, to, limit, true)
+}
+
+// ListPresenceFor 按授权边界在 SQL 查询层投影区间；未授权时直接在 SQL 层屏蔽 reason_text。
+func (s *SelfStore) ListPresenceFor(ctx context.Context, from, to time.Time, limit int, includeInternalReason bool) ([]self.PresenceInterval, error) {
 	if limit <= 0 {
 		limit = 200
 	}
 	var rows []presenceRow
-	sql := `SELECT id,online,started_at,last_seen_at,ended_at,reason_code,reason_text,public_text,
+	sql := `SELECT id,online,started_at,last_seen_at,ended_at,reason_code,
+		CASE WHEN ? THEN reason_text ELSE '' END AS reason_text,public_text,
 		source,confidence,actor,created_at FROM presence_interval WHERE started_at >= ?`
-	args := []any{from}
+	args := []any{includeInternalReason, from}
 	if !to.IsZero() {
 		sql += " AND started_at <= ?"
 		args = append(args, to)

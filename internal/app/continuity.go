@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -17,6 +18,9 @@ import (
 )
 
 const defaultInboundClaimTTL = 2 * time.Minute
+
+// inboundLedgerRequiredTag 与仅历史的回复资格标记独立，记录 App 已进入入站记账流程。
+const inboundLedgerRequiredTag = "inbound_ledger_required"
 
 // prepareInboundContinuity 在事件入站前核对本机账本、同账号平台出站证据、通道开关与来源证明，
 // 返回应写入事件日志的事件（不合格/已人工回复/待核对者已打上 HistoryOnly 标签）以及待落盘的账本记录。
@@ -404,6 +408,9 @@ func requiresInboundLedger(ev event.Event) bool {
 	if ev.Kind != event.KindMessage {
 		return false
 	}
+	if event.HasTag(ev.Tags, inboundLedgerRequiredTag) {
+		return true
+	}
 	if ev.Channel == event.ChannelDM {
 		if p, ok := event.ParseDMProvenance(ev); ok {
 			return p.MsgSeqno != "" || p.CursorSnapshot != "" || p.RemoteReplied != "" || p.OfflineResumed != "" || p.HasGap != ""
@@ -416,6 +423,48 @@ func requiresInboundLedger(ev event.Event) bool {
 		}
 	}
 	return false
+}
+
+// prepareInboundProjection 在记账后按账本状态确定场景中的回复资格。
+func (a *App) prepareInboundProjection(ctx context.Context, e event.Event) (event.Event, bool, error) {
+	if a == nil {
+		return e, false, nil
+	}
+	store := a.Stores.Continuity
+	if store == nil || !requiresInboundLedger(e) {
+		return e, true, nil
+	}
+	rec, err := store.GetInboundReply(ctx, e.ID)
+	if errors.Is(err, channel.ErrContinuityNotFound) {
+		switch {
+		case !event.HasTag(e.Tags, inboundLedgerRequiredTag) && legacyHistoryImport(e):
+			err = nil
+		case e.ReceivedAt.Before(inboundRepairCutoff(a.Now().UTC())):
+			// 仅补录超出启动补录窗的未投影前缀。
+			rec, err = a.recordMissingInbound(ctx, e)
+		default:
+			return e, false, nil
+		}
+	}
+	if err != nil {
+		return e, false, err
+	}
+	if rec.Status != channel.InboundPendingReply && rec.Status != channel.InboundGenerating {
+		// 只调整场景采用的资格，避免修改内存事件日志共享的标签切片。
+		e.Tags = slices.Clone(e.Tags)
+		e = markEventHistoryOnly(e, rec.ReasonCode)
+	}
+	return e, true, nil
+}
+
+func legacyHistoryImport(e event.Event) bool {
+	if e.Channel == event.ChannelDM {
+		proof, _ := event.ParseDMProvenance(e)
+		_, reason := event.CheckDMReplyEligibility(e, e.ReceivedAt, 0)
+		return proof.RemoteReplied != "true" && inboundHistoryExemption(reason)
+	}
+	_, reason, _ := event.CheckCommentReplyEligibility(e)
+	return inboundHistoryExemption(reason)
 }
 
 // claimInboundForWorker 为当前实例原子抢占单条入站的生成权，防止多端共享账本时重复生成或发送。

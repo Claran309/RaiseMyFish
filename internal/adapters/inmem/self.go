@@ -128,6 +128,28 @@ func (s *SelfStore) SaveRelationship(ctx context.Context, r self.Relationship) e
 	return nil
 }
 
+// UpdateRelationshipSummary 更新精确的关系行，保留互动字段。
+func (s *SelfStore) UpdateRelationshipSummary(ctx context.Context, threadID, actorID, displayName, summary string, at time.Time) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	next := self.NormalizeRelationship(self.Relationship{
+		ThreadID: threadID, ActorID: actorID, DisplayName: displayName, Summary: summary, UpdatedAt: at,
+	})
+	s.db.mu.Lock()
+	defer s.db.mu.Unlock()
+	key := relationshipKey(next.ThreadID, next.ActorID)
+	if current, ok := s.db.relationships[key]; ok {
+		current.Summary = next.Summary
+		if at.After(current.UpdatedAt) {
+			current.UpdatedAt = at
+		}
+		next = current
+	}
+	s.db.relationships[key] = next
+	return nil
+}
+
 // OpenPresence 打开在线区间。
 func (s *SelfStore) OpenPresence(ctx context.Context, p self.PresenceInterval) (self.PresenceInterval, error) {
 	if err := ctx.Err(); err != nil {
@@ -181,8 +203,13 @@ func (s *SelfStore) ClosePresence(ctx context.Context, id int64, at time.Time, c
 	return self.ErrNotFound
 }
 
-// CurrentPresence 返回未结束区间。
+// CurrentPresence 返回未结束区间（供控制面与在场维护使用）。
 func (s *SelfStore) CurrentPresence(ctx context.Context) (self.PresenceInterval, error) {
+	return s.CurrentPresenceFor(ctx, true)
+}
+
+// CurrentPresenceFor 按授权边界投影未结束区间；未授权时屏蔽 ReasonText。
+func (s *SelfStore) CurrentPresenceFor(ctx context.Context, includeInternalReason bool) (self.PresenceInterval, error) {
 	if err := ctx.Err(); err != nil {
 		return self.PresenceInterval{}, err
 	}
@@ -190,7 +217,11 @@ func (s *SelfStore) CurrentPresence(ctx context.Context) (self.PresenceInterval,
 	defer s.db.mu.RUnlock()
 	for i := len(s.db.presence) - 1; i >= 0; i-- {
 		if s.db.presence[i].EndedAt == nil {
-			return s.db.presence[i], nil
+			p := s.db.presence[i]
+			if !includeInternalReason {
+				p.ReasonText = ""
+			}
+			return p, nil
 		}
 	}
 	return self.PresenceInterval{}, self.ErrNotFound
@@ -242,8 +273,13 @@ func (s *SelfStore) InjectPresenceReason(ctx context.Context, id int64, internal
 	return self.ErrNotFound
 }
 
-// ListPresence 返回时间区间。
+// ListPresence 返回时间区间（供控制面与在场维护使用）。
 func (s *SelfStore) ListPresence(ctx context.Context, from, to time.Time, limit int) ([]self.PresenceInterval, error) {
+	return s.ListPresenceFor(ctx, from, to, limit, true)
+}
+
+// ListPresenceFor 按授权边界投影时间区间；未授权时在查询层屏蔽 ReasonText。
+func (s *SelfStore) ListPresenceFor(ctx context.Context, from, to time.Time, limit int, includeInternalReason bool) ([]self.PresenceInterval, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -256,6 +292,9 @@ func (s *SelfStore) ListPresence(ctx context.Context, from, to time.Time, limit 
 		}
 		if !to.IsZero() && p.StartedAt.After(to) {
 			continue
+		}
+		if !includeInternalReason {
+			p.ReasonText = ""
 		}
 		out = append(out, p)
 	}

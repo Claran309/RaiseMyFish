@@ -187,6 +187,11 @@ func (s *SceneStore) ListThreads(ctx context.Context, limit int) ([]scene.Thread
 	if limit <= 0 {
 		limit = 1000
 	}
+	return s.listThreads(ctx, `SELECT id,kind,channel,room_id,peer_id,title,private,created_at,updated_at
+		FROM thread ORDER BY updated_at DESC LIMIT ?`, limit)
+}
+
+func (s *SceneStore) listThreads(ctx context.Context, query string, args ...any) ([]scene.Thread, error) {
 	var rows []struct {
 		ID        string
 		Kind      string
@@ -198,8 +203,7 @@ func (s *SceneStore) ListThreads(ctx context.Context, limit int) ([]scene.Thread
 		CreatedAt time.Time
 		UpdatedAt time.Time
 	}
-	if err := s.db.WithContext(ctx).Raw(`SELECT id,kind,channel,room_id,peer_id,title,private,created_at,updated_at
-		FROM thread ORDER BY updated_at DESC LIMIT ?`, limit).Scan(&rows).Error; err != nil {
+	if err := s.db.WithContext(ctx).Raw(query, args...).Scan(&rows).Error; err != nil {
 		return nil, err
 	}
 	out := make([]scene.Thread, 0, len(rows))

@@ -91,7 +91,7 @@ func NewDemo(ctx context.Context, opts DemoOptions) (*App, error) {
 		opts.Script = llm.RuleReplier(nil, "嗯，我在。")
 	}
 	if opts.Sender == nil {
-		opts.Sender = dryrun.New()
+		opts.Sender = dryrun.NewWithClock(opts.Now)
 	}
 	sender := opts.ActionSender
 	if sender == nil {
@@ -191,6 +191,9 @@ func NewDemo(ctx context.Context, opts DemoOptions) (*App, error) {
 	sink := &lateSink{}
 	manager, err := room.NewManager(room.Deps{
 		Events: backend.EventLog, Scenes: backend.Scenes, Self: backend.Self, Memory: memoryRepo, State: stateService,
+		PrepareProjection: func(ctx context.Context, e event.Event) (event.Event, bool, error) {
+			return appRef.Load().prepareInboundProjection(ctx, e)
+		},
 		Perception: backend.Perception,
 		Attention:  backend.Attention, Sink: sink, Metrics: opts.Metrics, Logger: opts.Logger,
 		Clock: opts.Now,
@@ -236,7 +239,7 @@ func NewDemo(ctx context.Context, opts DemoOptions) (*App, error) {
 		Persona: opts.Persona, Compiler: compiler, Contexts: contextStore, Events: backend.EventLog,
 		Perception: backend.Perception, MessageImages: opts.MessageImages,
 		Attention: backend.Attention, Dispatcher: dispatcher, Ingest: ingestor, Reasoner: model,
-		SelfID: opts.SelfID, SelfName: opts.SelfName, Workers: opts.Workers, Queue: opts.Queue,
+		SelfID: opts.SelfID, SelfName: opts.SelfName, OwnerIDs: opts.OwnerIDs, Workers: opts.Workers, Queue: opts.Queue,
 		MaxLiveRunes: opts.MaxLiveRunes, Metrics: opts.Metrics, Usage: usageRecorder, DefaultModel: "fake",
 		ProviderScope: llmProviderScope, Logger: opts.Logger, Now: opts.Now,
 		ToolLoop:          toolLoop,
@@ -279,7 +282,8 @@ func NewDemo(ctx context.Context, opts DemoOptions) (*App, error) {
 		Injections: backend.Injections,
 		FactGuard:  factGuard, Audit: backend.Audit, Metrics: opts.Metrics, Now: opts.Now,
 		OnAcked: func(ctx context.Context, act action.Action) error {
-			return recordActionEvent(ctx, ingestor, opts.SelfID, opts.SelfName, act, opts.Now().UTC())
+			appRef.Load().markInboundActionReplied(ctx, act)
+			return recordActionEvent(ctx, ingestor, opts.SelfName, act)
 		},
 	})
 	if err != nil {
