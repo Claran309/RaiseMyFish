@@ -167,7 +167,7 @@ func (r *companionReplay) reply(e event.Event, status attention.Status, wantCall
 	}
 	if err := json.Unmarshal(row.Payload, &payload); err != nil || payload.ActionID != act.ID ||
 		row.AddresseeID != act.AddresseeID || row.Text != act.Text || row.Scope != event.ScopeRoom ||
-		!row.OccurredAt.Equal(*attempts[0].FinishedAt) {
+		!row.OccurredAt.Equal(receipt.ReceivedAt) || !row.OccurredAt.Equal(r.clock.Now()) {
 		r.t.Fatalf("确认事件与回执或发送结果不符：%+v，%v", row, err)
 	}
 	r.note("动作 %s target=%s status=%s attempt=+%dms..+%dms verified=%t 记账=+%dms seq=%d text=%q",

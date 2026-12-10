@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"RaiseMyFish/internal/core/action"
+	"RaiseMyFish/internal/core/attention"
 	"RaiseMyFish/internal/core/event"
 )
 
@@ -237,6 +238,37 @@ func (l *ActionLedger) Resume(ctx context.Context, limit int) ([]action.Action, 
 		out = out[:limit]
 	}
 	return out, nil
+}
+
+// ListUnsettledAcks 查找已确认但缺少经历事件或尚有机会未完成的动作。
+func (l *ActionLedger) ListUnsettledAcks(ctx context.Context, limit int) ([]action.Action, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	l.db.mu.RLock()
+	defer l.db.mu.RUnlock()
+	var pending []action.Action
+	for _, act := range l.db.actions {
+		if !act.Said() || !l.db.receipts[act.ID].Verified {
+			continue
+		}
+		_, eventExists := l.db.eventsByDedupe[action.AckedEventKey(act.ID)]
+		op, hasOpportunity := l.db.opportunities[act.OpportunityID]
+		if !eventExists || (hasOpportunity && op.Status != attention.StatusCompleted) {
+			pending = append(pending, act)
+		}
+	}
+	sort.Slice(pending, func(i, j int) bool {
+		left, right := pending[i], pending[j]
+		if left.CreatedAt.Equal(right.CreatedAt) {
+			return left.ID < right.ID
+		}
+		return left.CreatedAt.Before(right.CreatedAt)
+	})
+	if limit <= 0 {
+		limit = 100
+	}
+	return pending[:min(limit, len(pending))], nil
 }
 
 // Attempts 是测试辅助：返回动作尝试。

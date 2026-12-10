@@ -243,6 +243,26 @@ func (s *ActionStore) Resume(ctx context.Context, limit int) ([]action.Action, e
 	return out, nil
 }
 
+// ListUnsettledAcks 查询待补账的已确认动作，也覆盖升级前已持久化的回执。
+func (s *ActionStore) ListUnsettledAcks(ctx context.Context, limit int) ([]action.Action, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	var rows []actionRow
+	if err := s.db.WithContext(ctx).Raw(actionSelectSQL+` WHERE status='acked' AND acked_at IS NOT NULL
+		AND EXISTS (SELECT 1 FROM receipt r WHERE r.action_id=action.id AND r.verified)
+		AND (NOT EXISTS (SELECT 1 FROM event_log e WHERE e.dedupe_key=? || action.id)
+		  OR EXISTS (SELECT 1 FROM reply_opportunity o WHERE o.id=action.opportunity_id AND o.status<>'completed'))
+		ORDER BY created_at ASC, id ASC LIMIT ?`, action.AckedEventKey(""), limit).Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	out := make([]action.Action, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, row.toDomain())
+	}
+	return out, nil
+}
+
 var _ action.Ledger = (*ActionStore)(nil)
 
 // ListActions 按状态列出动作。

@@ -16,6 +16,7 @@ import (
 type Sender struct {
 	mu         sync.Mutex
 	sent       map[string]action.Receipt
+	now        func() time.Time
 	attempts   int64
 	duplicates int64
 	delay      time.Duration
@@ -24,7 +25,12 @@ type Sender struct {
 
 // New 构造 dry-run 发送器。
 func New() *Sender {
-	return &Sender{sent: map[string]action.Receipt{}}
+	return NewWithClock(time.Now)
+}
+
+// NewWithClock 允许离线回放使用与调度器相同的时间源。
+func NewWithClock(now func() time.Time) *Sender {
+	return &Sender{sent: map[string]action.Receipt{}, now: now}
 }
 
 // SetDelay 模拟平台延迟。
@@ -75,7 +81,7 @@ func (s *Sender) Send(ctx context.Context, act action.Action) (action.Receipt, e
 	}
 	receipt := action.Receipt{
 		ActionID: act.ID, PlatformMsgID: fmt.Sprintf("dry-%s", act.ID),
-		Verified: true, Evidence: "dryrun", ReceivedAt: time.Now().UTC(),
+		Verified: true, Evidence: "dryrun", ReceivedAt: s.now().UTC(),
 	}
 	s.sent[act.ID] = receipt
 	return receipt, nil

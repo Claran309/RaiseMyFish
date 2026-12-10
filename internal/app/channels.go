@@ -21,17 +21,6 @@ import (
 	webv2 "RaiseMyFish/internal/web"
 )
 
-func recordActionEvent(ctx context.Context, ingestor event.Ingestor, selfID, selfName string, act action.Action, at time.Time) error {
-	payload, _ := json.Marshal(map[string]string{"action_id": act.ID})
-	_, err := ingestor.Ingest(ctx, event.Event{
-		DedupeKey: "action-acked:" + act.ID, Source: "action_ledger",
-		Channel: act.Channel, ThreadID: act.ThreadID, ActorID: selfID, ActorName: selfName,
-		AddresseeID: act.AddresseeID, ReplyTo: act.ReplyToEventID, Kind: event.KindActionSent,
-		Text: act.Text, Scope: act.EventScope(), Payload: payload, OccurredAt: at,
-	})
-	return err
-}
-
 type channelRouter struct {
 	mu      sync.RWMutex
 	senders map[event.Channel]action.Sender

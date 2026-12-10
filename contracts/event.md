@@ -72,6 +72,8 @@ Ingest(ctx, Event) (AppendResult, error)
 
 ingest 成功才回 ack。
 
+正常投递、审批和恢复都从账本中的已确认动作生成经历事件。去重键为 `action-acked:<action id>`，来源为 `action_ledger`，发生时间取持久化的回执时间。动作保留账本身份、线程、接收者和被回复事件，私信与 QQ 使用 `user_private`，直播与评论使用 `room`。
+
 ## 场景与投影提交
 
 - 事件日志先落盘。场景通知携带该线程的消费上界，actor 从已提交的 `LastSeq` 分页读取并按序投影。重复追加或通知可重新唤醒消费，已提交的事件幂等跳过。

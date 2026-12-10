@@ -317,7 +317,7 @@ func (p *Pool) process(ctx context.Context, j job) {
 	}
 	if expiration != "" {
 		if err := p.deps.Attention.MarkOpportunity(ctx, j.opportunity.ID, attention.StatusExpired, expiration); err != nil {
-			p.deps.Logger.Error("保存机会过期状态失败", zap.String("opportunity_id", j.opportunity.ID), zap.Error(err))
+			p.deps.Logger.Error("保存机会过期状态失败", zap.String("opportunity_id", j.opportunity.ID))
 			p.retry(ctx, j.opportunity, "opportunity_expire_failed", time.Time{})
 		}
 		return
@@ -482,7 +482,7 @@ func (p *Pool) process(ctx context.Context, j job) {
 				reason = "live_room_proactive_disabled"
 			}
 			if err := p.deps.Attention.MarkOpportunity(ctx, j.opportunity.ID, attention.StatusExpired, reason); err != nil {
-				p.deps.Logger.Error("保存主动接话关闭过期状态失败", zap.String("opportunity_id", j.opportunity.ID), zap.Error(err))
+				p.deps.Logger.Error("保存主动接话关闭过期状态失败", zap.String("opportunity_id", j.opportunity.ID))
 			}
 			return
 		}
@@ -533,22 +533,26 @@ func (p *Pool) process(ctx context.Context, j job) {
 	p.deps.Metrics.IncProposed()
 	act, err := p.deps.Dispatcher.Submit(ctx, proposal)
 	if err != nil {
-		p.fail(ctx, j, "action_failed", true, time.Time{})
-		p.deps.Logger.Error("动作提交失败", zap.String("action", "action_failed"), zap.String("opportunity_id", j.opportunity.ID))
-		return
+		if act.ID == "" {
+			p.fail(ctx, j, "action_failed", true, time.Time{})
+			return
+		}
+		p.deps.Metrics.IncFailed()
+		p.deps.Logger.Error("投递账本写入失败", zap.String("action_id", act.ID),
+			zap.String("status", string(act.Status)), zap.String("opportunity_id", j.opportunity.ID), zap.Error(err))
 	}
 	switch act.Status {
 	case action.StatusAcked:
 		p.deps.Metrics.IncAcked()
-		if err := p.recordAcked(ctx, act); err != nil {
-			p.fail(ctx, j, "ack_record_failed", true, time.Time{})
-			return
-		}
 		if claimedEventID != "" && p.deps.OnInboundReplied != nil {
 			p.deps.OnInboundReplied(ctx, claimedEventID, act.ID, p.deps.Now().UTC())
 			claimSettled = true
 		}
-		_ = p.deps.Attention.MarkOpportunity(ctx, j.opportunity.ID, attention.StatusCompleted)
+		if err := p.recordAcked(ctx, act, j.opportunity.ID); err != nil {
+			p.deps.Metrics.IncFailed()
+			p.deps.Logger.Error("确认动作待补账", zap.String("action_id", act.ID),
+				zap.String("opportunity_id", j.opportunity.ID), zap.Error(err))
+		}
 	case action.StatusWaitingApproval:
 		p.deps.Metrics.IncApproval()
 		if claimedEventID != "" && p.deps.ReleaseInboundReply != nil {
@@ -566,7 +570,7 @@ func (p *Pool) process(ctx context.Context, j job) {
 			claimSettled = true
 		}
 		p.fail(ctx, j, safeFailureCode(act), true, next)
-	case action.StatusUnknown:
+	case action.StatusUnknown, action.StatusSending:
 		p.deps.Metrics.IncFailed()
 		if claimedEventID != "" && p.deps.OnInboundUnknown != nil {
 			p.deps.OnInboundUnknown(ctx, claimedEventID, act.ID, "发送结果未知，禁止自动重试，已转入待核对（action="+act.ID+"）", p.deps.Now().UTC())
@@ -651,17 +655,18 @@ func safeFailureCode(act action.Action) string {
 	return "action_retry"
 }
 
-func (p *Pool) recordAcked(ctx context.Context, act action.Action) error {
-	payload, _ := json.Marshal(map[string]string{"action_id": act.ID})
-	e := event.Event{
-		DedupeKey: "action-acked:" + act.ID, Source: "action_ledger",
-		Channel: act.Channel, ThreadID: act.ThreadID, ActorID: p.deps.SelfID,
-		ActorName: p.deps.SelfName, AddresseeID: act.AddresseeID, ReplyTo: act.ReplyToEventID,
-		Kind: event.KindActionSent, Text: act.Text, Scope: act.EventScope(),
-		Payload: payload, OccurredAt: p.deps.Now().UTC(),
+func (p *Pool) recordAcked(ctx context.Context, act action.Action, opportunityID string) error {
+	e, ok := act.AckedEvent(p.deps.SelfName)
+	if !ok {
+		return action.ErrInvalidTransition
 	}
-	_, err := p.deps.Ingest.Ingest(ctx, e)
-	return err
+	if _, err := p.deps.Ingest.Ingest(ctx, e); err != nil {
+		return &action.RecordError{ActionID: act.ID, Step: "action-acked", Err: err}
+	}
+	if err := p.deps.Attention.MarkOpportunity(ctx, opportunityID, attention.StatusCompleted); err != nil {
+		return &action.RecordError{ActionID: act.ID, Step: "reply_opportunity", Err: err}
+	}
+	return nil
 }
 
 func (p *Pool) acquireUserLock(key string) *userLock {

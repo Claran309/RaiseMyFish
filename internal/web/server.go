@@ -673,7 +673,11 @@ func (s *Server) handleApprove(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body)
 	act, _, err := s.deps.Operator.Approve(r.Context(), id, "operator", body.Reason)
 	if err != nil {
-		writeJSON(w, http.StatusConflict, map[string]string{"error": "approve_failed", "message": err.Error()})
+		message := err.Error()
+		if act.Said() {
+			message = "平台投递已确认，内部记账异常。 " + message
+		}
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "approve_failed", "message": message})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"action": s.enrichAction(r.Context(), act)})
