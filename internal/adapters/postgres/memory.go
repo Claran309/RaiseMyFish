@@ -17,7 +17,11 @@ type MemoryStore struct{ db *gorm.DB }
 
 // Upsert 写入/更新记忆。
 func (s *MemoryStore) Upsert(ctx context.Context, item memory.Item) (memory.Item, error) {
-	item, err := item.Normalize(time.Now().UTC())
+	return s.upsertAt(ctx, item, time.Now().UTC())
+}
+
+func (s *MemoryStore) upsertAt(ctx context.Context, item memory.Item, at time.Time) (memory.Item, error) {
+	item, err := item.Normalize(at)
 	if err != nil {
 		return memory.Item{}, err
 	}

@@ -210,6 +210,15 @@ func nullableTime(t time.Time) any {
 	return t
 }
 
+// UpdateRelationshipSummary 更新精确的关系行，保留互动字段。
+func (s *SelfStore) UpdateRelationshipSummary(ctx context.Context, threadID, actorID, displayName, summary string, at time.Time) error {
+	r := self.NormalizeRelationship(self.Relationship{ActorID: actorID, DisplayName: displayName, Summary: summary})
+	return s.db.WithContext(ctx).Exec(`INSERT INTO relationship(thread_id,actor_id,display_name,summary,updated_at)
+		VALUES (?,?,?,?,?) ON CONFLICT (thread_id,actor_id) DO UPDATE SET
+		summary=EXCLUDED.summary, updated_at=GREATEST(relationship.updated_at,EXCLUDED.updated_at)`,
+		threadID, r.ActorID, r.DisplayName, r.Summary, at).Error
+}
+
 // OpenPresence 插入在线区间。
 func (s *SelfStore) OpenPresence(ctx context.Context, p self.PresenceInterval) (self.PresenceInterval, error) {
 	var id int64

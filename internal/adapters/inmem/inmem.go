@@ -56,7 +56,7 @@ func New() *Backend {
 		aliases:           map[string][]self.AliasBinding{},
 		boundaries:        map[string][]self.Boundary{},
 		commitments:       map[string][]self.Commitment{},
-		relationships:     map[string]self.Relationship{},
+		relationships:     map[[2]string]self.Relationship{},
 		memories:          map[string]memory.Item{},
 		memoryEvidence:    map[string][]memory.Evidence{},
 		links:             map[string][]memory.Link{},
@@ -113,7 +113,7 @@ type database struct {
 	aliases       map[string][]self.AliasBinding
 	boundaries    map[string][]self.Boundary
 	commitments   map[string][]self.Commitment
-	relationships map[string]self.Relationship
+	relationships map[[2]string]self.Relationship
 
 	presence    []self.PresenceInterval
 	presenceSeq int64
@@ -175,4 +175,4 @@ func (d *database) currentTime() time.Time {
 	return time.Now().UTC()
 }
 
-func relationshipKey(threadID, actorID string) string { return threadID + "|" + actorID }
+func relationshipKey(threadID, actorID string) [2]string { return [2]string{threadID, actorID} }

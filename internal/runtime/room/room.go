@@ -35,12 +35,14 @@ type Options struct {
 	OverloadQueue     int
 }
 
-// WarmOptions 限制启动恢复的扫描范围，避免线程数 × 事件数无界增长。
+// WarmOptions 限制优先预热的线程扫描范围和每页事件数。
 type WarmOptions struct {
 	Window           time.Duration
 	MaxThreads       int
 	ScanThreads      int
 	MaxCatchupEvents int
+	// ThroughSeq 固定启动回放的上界；空值时由预热读取当前日志水位。
+	ThroughSeq *int64
 }
 
 // WarmResult 是一次有界启动恢复的摘要。
@@ -55,27 +57,34 @@ type WarmResult struct {
 type Deps struct {
 	Events      event.Log
 	Scenes      scene.Store
-	Self        self.Repository
-	Memory      memory.Repository
-	Perception  perception.Store
-	State       *self.StateService
-	Attention   attention.Store
-	Sink        Sink
-	Metrics     *obs.Metrics
-	Logger      *zap.Logger
-	Clock       func() time.Time
-	Options     Options
-	ChannelGate func(event.Channel) (allowReply bool, autoReplySince time.Time, blockReason string)
+	Projections scene.ProjectionStore
+	// PrepareProjection 检查回放前置条件并确定场景采用的回复资格。
+	PrepareProjection func(context.Context, event.Event) (event.Event, bool, error)
+	Self              self.Repository
+	Memory            memory.Repository
+	Perception        perception.Store
+	State             *self.StateService
+	Attention         attention.Store
+	Sink              Sink
+	Metrics           *obs.Metrics
+	Logger            *zap.Logger
+	Clock             func() time.Time
+	Options           Options
+	ChannelGate       func(event.Channel) (allowReply bool, autoReplySince time.Time, blockReason string)
 }
 
 // Manager 管理线程 actor 与注意力评估。
 type Manager struct {
 	deps                   Deps
+	projections            scene.ProjectionStore
+	ctx                    context.Context
+	cancel                 context.CancelFunc
 	mu                     sync.RWMutex
 	actors                 map[string]*actor
 	errCh                  chan error
 	closed                 chan struct{}
 	closeOnce              sync.Once
+	actorWG                sync.WaitGroup
 	proactiveMu            sync.RWMutex
 	liveRoomProactive      bool
 	liveRoomProactiveSince time.Time
@@ -85,6 +94,14 @@ type Manager struct {
 func NewManager(deps Deps) (*Manager, error) {
 	if deps.Events == nil || deps.Scenes == nil || deps.Attention == nil || deps.Sink == nil {
 		return nil, errors.New("房间管理器缺少事件/场景/注意力/下游依赖")
+	}
+	projections := deps.Projections
+	if projections == nil {
+		var ok bool
+		projections, ok = deps.Scenes.(scene.ProjectionStore)
+		if !ok {
+			return nil, errors.New("房间管理器缺少原子投影依赖")
+		}
 	}
 	if deps.Clock == nil {
 		deps.Clock = time.Now
@@ -107,8 +124,12 @@ func NewManager(deps Deps) (*Manager, error) {
 	if deps.Options.OverloadQueue <= 0 {
 		deps.Options.OverloadQueue = 128
 	}
+	ctx, cancel := context.WithCancel(context.Background())
 	m := &Manager{
 		deps:              deps,
+		projections:       projections,
+		ctx:               ctx,
+		cancel:            cancel,
 		actors:            map[string]*actor{},
 		errCh:             make(chan error, 16),
 		closed:            make(chan struct{}),
@@ -162,7 +183,6 @@ func (m *Manager) Ingest(ctx context.Context, e event.Event) (event.AppendResult
 	}
 	if !result.Inserted {
 		m.deps.Metrics.IncDeduped()
-		return result, nil
 	}
 	if err := m.DispatchPersisted(ctx, result.Event); err != nil {
 		return result, err
@@ -173,13 +193,19 @@ func (m *Manager) Ingest(ctx context.Context, e event.Event) (event.AppendResult
 // DispatchPersisted 将已经持久化到事件日志的事件分发给对应线程 actor。
 // 供调用方在完成事件落库与回复处理账本登记之后再暴露给场景与注意力评估。
 func (m *Manager) DispatchPersisted(ctx context.Context, e event.Event) error {
+	if e.Seq <= 0 {
+		return errors.New("场景交接需要已持久化的事件序号")
+	}
 	m.deps.Metrics.IncEventsIn()
-	a, err := m.actorFor(e) //nolint:contextcheck // actor 生命周期独立于单次请求 context
+	a, err := m.acquireOrCreate(e.ThreadID, true) //nolint:contextcheck // actor 生命周期独立于单次请求 context
 	if err != nil {
 		return err
 	}
 	defer m.release(a)
-	msg := message{event: &e}
+	return m.enqueue(ctx, a, message{through: e.Seq})
+}
+
+func (m *Manager) enqueue(ctx context.Context, a *actor, msg message) error {
 	a.pending.Add(1)
 	select {
 	case <-ctx.Done():
@@ -193,15 +219,7 @@ func (m *Manager) DispatchPersisted(ctx context.Context, e event.Event) error {
 	}
 }
 
-func (m *Manager) actorFor(e event.Event) (*actor, error) {
-	thread := scene.Thread{
-		ID: e.ThreadID, Kind: kindFor(e), Channel: e.Channel, Private: e.Private(),
-		CreatedAt: e.ReceivedAt, UpdatedAt: e.ReceivedAt,
-	}
-	return m.acquireOrCreate(thread)
-}
-
-func (m *Manager) acquireOrCreate(thread scene.Thread) (*actor, error) {
+func (m *Manager) acquireOrCreate(threadID string, retain bool) (*actor, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	select {
@@ -209,20 +227,19 @@ func (m *Manager) acquireOrCreate(thread scene.Thread) (*actor, error) {
 		return nil, errors.New("房间管理器已关闭")
 	default:
 	}
-	a := m.actors[thread.ID]
+	a := m.actors[threadID]
 	if a == nil {
-		if err := m.deps.Scenes.EnsureThread(context.Background(), thread); err != nil {
-			return nil, err
-		}
+		// 事件落库已注册线程，预热也只从仓储读取已注册线程。
 		now := m.deps.Clock().UTC()
 		a = &actor{
-			manager: m, thread: thread, queue: make(chan message, m.deps.Options.ActorQueue),
+			manager: m, threadID: threadID, queue: make(chan message, m.deps.Options.ActorQueue),
 			lastOpportunity: map[string]time.Time{}, lastRoomTopics: map[string]time.Time{},
 			lastRoomObs: map[string]time.Time{}, lastUsed: now, stopCh: make(chan struct{}),
 		}
-		m.actors[thread.ID] = a
-		go a.run()
+		m.actors[threadID] = a
+		m.actorWG.Go(a.run)
 	}
+	a.retainAfterWarm = a.retainAfterWarm || retain
 	a.refs++
 	a.lastUsed = m.deps.Clock().UTC()
 	return a, nil
@@ -250,20 +267,23 @@ func (m *Manager) release(a *actor) {
 	m.mu.Unlock()
 }
 
-func kindFor(e event.Event) scene.Kind {
+func initialThread(e event.Event) scene.Thread {
+	thread := scene.Thread{
+		ID: e.ThreadID, Kind: scene.KindThread, Channel: e.Channel, Private: e.Private(),
+		CreatedAt: e.ReceivedAt, UpdatedAt: e.ReceivedAt,
+	}
 	switch e.Channel {
 	case event.ChannelLive:
-		return scene.KindRoom
+		thread.Kind, thread.RoomID = scene.KindRoom, e.ThreadID
 	case event.ChannelDM:
-		return scene.KindDM
+		thread.Kind, thread.PeerID = scene.KindDM, e.ActorID
 	case event.ChannelQQ:
+		thread.Kind = scene.KindQQ
 		if e.Private() {
-			return scene.KindDM
+			thread.Kind, thread.PeerID = scene.KindDM, e.ActorID
 		}
-		return scene.KindQQ
-	default:
-		return scene.KindThread
 	}
+	return thread
 }
 
 // Wait 等待某个线程此前入队事件全部应用到场景。
@@ -284,6 +304,8 @@ func (m *Manager) Wait(ctx context.Context, threadID string) error {
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
+	case <-m.closed:
+		return errors.New("房间管理器已关闭")
 	case err := <-done:
 		return err
 	}
@@ -294,7 +316,7 @@ func (m *Manager) Snapshot(ctx context.Context, threadID string) (scene.Scene, e
 	a := m.acquire(threadID)
 	if a != nil {
 		defer m.release(a)
-		return a.snapshot(), nil
+		return a.snapshot(false), nil
 	}
 	return m.deps.Scenes.Load(ctx, threadID)
 }
@@ -344,7 +366,7 @@ func (m *Manager) Evaluate(ctx context.Context, now time.Time) (TickResult, erro
 			return out, ctx.Err()
 		default:
 		}
-		sc := a.snapshot()
+		sc := a.snapshot(true)
 		if sc.ThreadID == "" {
 			continue
 		}
@@ -616,6 +638,7 @@ func names(value string) []string {
 // Close 停止所有 actor。
 func (m *Manager) Close() {
 	m.closeOnce.Do(func() {
+		m.cancel()
 		close(m.closed)
 		m.mu.RLock()
 		actors := make([]*actor, 0, len(m.actors))
@@ -626,6 +649,7 @@ func (m *Manager) Close() {
 		for _, a := range actors {
 			a.stop()
 		}
+		m.actorWG.Wait()
 	})
 }
 

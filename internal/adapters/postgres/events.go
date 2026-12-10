@@ -163,6 +163,10 @@ func (s *EventStore) List(ctx context.Context, q event.Query) ([]event.Event, er
 		where = append(where, "seq > ?")
 		args = append(args, q.AfterSeq)
 	}
+	if q.ThroughSeq > 0 {
+		where = append(where, "seq <= ?")
+		args = append(args, q.ThroughSeq)
+	}
 	if len(q.ThreadIDs) > 0 {
 		where = append(where, "thread_id = ANY(?::text[])")
 		args = append(args, stringArray(q.ThreadIDs))

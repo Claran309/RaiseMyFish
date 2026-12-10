@@ -128,6 +128,28 @@ func (s *SelfStore) SaveRelationship(ctx context.Context, r self.Relationship) e
 	return nil
 }
 
+// UpdateRelationshipSummary 更新精确的关系行，保留互动字段。
+func (s *SelfStore) UpdateRelationshipSummary(ctx context.Context, threadID, actorID, displayName, summary string, at time.Time) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	next := self.NormalizeRelationship(self.Relationship{
+		ThreadID: threadID, ActorID: actorID, DisplayName: displayName, Summary: summary, UpdatedAt: at,
+	})
+	s.db.mu.Lock()
+	defer s.db.mu.Unlock()
+	key := relationshipKey(next.ThreadID, next.ActorID)
+	if current, ok := s.db.relationships[key]; ok {
+		current.Summary = next.Summary
+		if at.After(current.UpdatedAt) {
+			current.UpdatedAt = at
+		}
+		next = current
+	}
+	s.db.relationships[key] = next
+	return nil
+}
+
 // OpenPresence 打开在线区间。
 func (s *SelfStore) OpenPresence(ctx context.Context, p self.PresenceInterval) (self.PresenceInterval, error) {
 	if err := ctx.Err(); err != nil {

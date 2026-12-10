@@ -17,7 +17,7 @@ func (a *App) repairUntrackedInbound(ctx context.Context) error {
 		return nil
 	}
 	until := a.Now().UTC()
-	since := until.AddDate(0, 0, -14)
+	since := inboundRepairCutoff(until)
 	query := event.Query{
 		Channels: []event.Channel{event.ChannelDM, event.ChannelComment},
 		Kinds:    []event.Kind{event.KindMessage}, Since: &since, Until: &until, Limit: 200,
@@ -40,7 +40,8 @@ func (a *App) repairUntrackedInbound(ctx context.Context) error {
 }
 
 func (a *App) repairUntrackedEvent(ctx context.Context, incoming event.Event) error {
-	if !requiresInboundLedger(incoming) || (incoming.Source != "bilibili-dm" && incoming.Source != "bilibili-comment") {
+	if !requiresInboundLedger(incoming) || (incoming.Source != "bilibili-dm" &&
+		incoming.Source != "bilibili-comment" && !event.HasTag(incoming.Tags, inboundLedgerRequiredTag)) {
 		return nil
 	}
 	if _, err := a.Stores.Continuity.GetInboundReply(ctx, incoming.ID); err == nil {
@@ -48,22 +49,39 @@ func (a *App) repairUntrackedEvent(ctx context.Context, incoming event.Event) er
 	} else if !errors.Is(err, channel.ErrContinuityNotFound) {
 		return fmt.Errorf("查询入站回复账本：%w", err)
 	}
+	_, err := a.recordMissingInbound(ctx, incoming)
+	return err
+}
+
+func (a *App) recordMissingInbound(ctx context.Context, incoming event.Event) (channel.InboundReplyRecord, error) {
 	_, record := a.prepareInboundContinuity(ctx, incoming)
 	if record == nil {
-		return nil
+		return channel.InboundReplyRecord{}, nil
 	}
 	// 批量建基线产生的旧历史没有回复资格，也无需重复堆入待核对。
-	switch record.ReasonCode {
-	case "dm_history_backfill", "dm_not_post_baseline", "dm_session_summary", "comment_first_sync_baseline":
-		return nil
+	if !event.HasTag(incoming.Tags, inboundLedgerRequiredTag) && inboundHistoryExemption(record.ReasonCode) {
+		return channel.InboundReplyRecord{}, nil
 	}
 	if record.Status == channel.InboundPendingReply {
 		record.Status = channel.InboundNeedsReview
 		record.ReasonCode = "inbound_recovered_needs_recheck"
 		record.ReasonDetail = "已恢复此前漏记的入站。原采集时的未回复证据需要重新核对后才能自动处理。"
 	}
-	_, _, err := a.Stores.Continuity.UpsertInboundReply(ctx, *record)
-	return err
+	saved, _, err := a.Stores.Continuity.UpsertInboundReply(ctx, *record)
+	return saved, err
+}
+
+func inboundHistoryExemption(reason string) bool {
+	switch reason {
+	case "dm_history_backfill", "dm_not_post_baseline", "dm_session_summary", "comment_first_sync_baseline":
+		return true
+	default:
+		return false
+	}
+}
+
+func inboundRepairCutoff(now time.Time) time.Time {
+	return now.AddDate(0, 0, -14)
 }
 
 const inboundRepairTimeout = 30 * time.Second

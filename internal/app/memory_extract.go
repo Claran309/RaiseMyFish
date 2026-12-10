@@ -12,7 +12,6 @@ import (
 
 	"RaiseMyFish/internal/core/event"
 	"RaiseMyFish/internal/core/memory"
-	"RaiseMyFish/internal/core/self"
 	"RaiseMyFish/internal/core/viewer"
 	"RaiseMyFish/internal/runtime/jobs"
 )
@@ -237,22 +236,13 @@ func (a *App) updateViewerProfile(ctx context.Context, e event.Event, candidate 
 	}
 	if a.Stores.Self != nil {
 		threads := []string{candidate.ThreadID}
-		if candidate.ThreadID == "" && e.ThreadID != "" {
+		if e.Private() || scope == event.ScopeUserPrivate {
+			threads = []string{e.ThreadID}
+		} else if candidate.ThreadID == "" && e.ThreadID != "" {
 			threads = append(threads, e.ThreadID)
 		}
 		for _, threadID := range threads {
-			relationship, relErr := a.Stores.Self.GetRelationship(ctx, threadID, candidate.OwnerID)
-			if relErr != nil && !errors.Is(relErr, self.ErrNotFound) {
-				return false, relErr
-			}
-			if errors.Is(relErr, self.ErrNotFound) {
-				relationship = self.Relationship{ThreadID: threadID, ActorID: candidate.OwnerID}
-			}
-			relationship.ThreadID = threadID
-			relationship.DisplayName = profile.DisplayName
-			relationship.Summary = profile.Summary
-			relationship.UpdatedAt = a.Now().UTC()
-			if err := a.Stores.Self.SaveRelationship(ctx, self.NormalizeRelationship(relationship)); err != nil {
+			if err := a.Stores.Self.UpdateRelationshipSummary(ctx, threadID, candidate.OwnerID, profile.DisplayName, profile.Summary, a.Now().UTC()); err != nil {
 				return false, err
 			}
 		}
