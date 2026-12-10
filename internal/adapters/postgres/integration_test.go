@@ -388,7 +388,7 @@ func TestPostgresOpportunityRetryAndActionResume(t *testing.T) {
 	if err != nil || unknown.Status != action.StatusUnknown || unknown.Attempts != 1 {
 		t.Fatalf("动作 unknown 状态错误：%+v %v", unknown, err)
 	}
-	resumed, err := store.Actions.Resume(ctx, 100)
+	resumed, err := store.Actions.Resume(ctx, action.ResumeCursor{}, 100)
 	if err != nil {
 		t.Fatal(err)
 	}

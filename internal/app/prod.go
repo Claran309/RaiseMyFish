@@ -41,6 +41,7 @@ import (
 	webv2 "RaiseMyFish/internal/web"
 	"RaiseMyFish/internal/webtools"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 )
 
 // New 从 v2 配置装配生产运行实例。
@@ -320,6 +321,8 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 	}
 	roomRef.Store(manager)
 	ingestor := &lateIngestor{manager: manager}
+	workerLogger := zap.New(zapcore.NewCore(zapcore.NewJSONEncoder(zap.NewProductionEncoderConfig()),
+		zapcore.Lock(os.Stderr), zap.ErrorLevel))
 	var messageImages worker.MessageImageReader
 	if cfg.LLM.Enabled && cfg.Watch.VisionEnabled {
 		if imageModel, imageErr := buildVisionDescriber(cfg, usageRecorder); imageErr == nil {
@@ -334,7 +337,7 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 		Queue: cfg.Worker.Queue, MaxLiveRunes: cfg.Worker.FastMaxRunes,
 		MaxDeepRunes: cfg.Worker.DeepMaxRunes, Metrics: metrics, Usage: usageRecorder,
 		MaxReplyTokens: cfg.LLM.MaxTokens,
-		DefaultModel:   defaultModel, ProviderScope: llmProviderScope, Logger: zap.NewNop(), Now: now,
+		DefaultModel:   defaultModel, ProviderScope: llmProviderScope, Logger: workerLogger, Now: now,
 		ToolLoop:          toolLoop,
 		AllowReply:        allowGlobal,
 		CheckChannelReply: channelModes.checkOpportunity,
@@ -376,10 +379,8 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 		Injections: stores.Injections, FactGuard: factGuard,
 		Audit: stores.Audit, Metrics: metrics, Now: now,
 		OnAcked: func(ctx context.Context, act action.Action) error {
-			if a := appRef.Load(); a != nil && (act.Channel == event.ChannelDM || act.Channel == event.ChannelComment) {
-				a.markInboundRepliedForWorker(ctx, act.ReplyToEventID, act.ID, now().UTC())
-			}
-			return recordActionEvent(ctx, ingestor, cfg.Identity.SelfID, cfg.Identity.SelfName, act, now().UTC())
+			appRef.Load().markInboundActionReplied(ctx, act)
+			return recordActionEvent(ctx, ingestor, cfg.Identity.SelfName, act)
 		},
 	})
 	if err != nil {

@@ -91,7 +91,7 @@ func NewDemo(ctx context.Context, opts DemoOptions) (*App, error) {
 		opts.Script = llm.RuleReplier(nil, "嗯，我在。")
 	}
 	if opts.Sender == nil {
-		opts.Sender = dryrun.New()
+		opts.Sender = dryrun.NewWithClock(opts.Now)
 	}
 	sender := opts.ActionSender
 	if sender == nil {
@@ -282,7 +282,8 @@ func NewDemo(ctx context.Context, opts DemoOptions) (*App, error) {
 		Injections: backend.Injections,
 		FactGuard:  factGuard, Audit: backend.Audit, Metrics: opts.Metrics, Now: opts.Now,
 		OnAcked: func(ctx context.Context, act action.Action) error {
-			return recordActionEvent(ctx, ingestor, opts.SelfID, opts.SelfName, act, opts.Now().UTC())
+			appRef.Load().markInboundActionReplied(ctx, act)
+			return recordActionEvent(ctx, ingestor, opts.SelfName, act)
 		},
 	})
 	if err != nil {

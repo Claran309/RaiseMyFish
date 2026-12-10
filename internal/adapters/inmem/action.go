@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"RaiseMyFish/internal/core/action"
+	"RaiseMyFish/internal/core/attention"
 	"RaiseMyFish/internal/core/event"
 )
 
@@ -217,8 +218,8 @@ func (l *ActionLedger) ClaimRetry(ctx context.Context, id string, now time.Time)
 	return act, true, nil
 }
 
-// Resume 返回需要启动核验/续跑的动作。
-func (l *ActionLedger) Resume(ctx context.Context, limit int) ([]action.Action, error) {
+// Resume 在游标之后返回需要启动核验或续跑的一页动作。
+func (l *ActionLedger) Resume(ctx context.Context, after action.ResumeCursor, limit int) ([]action.Action, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -227,16 +228,57 @@ func (l *ActionLedger) Resume(ctx context.Context, limit int) ([]action.Action, 
 	out := make([]action.Action, 0)
 	now := l.db.currentTime()
 	for _, act := range l.db.actions {
+		if after.ID != "" && (act.CreatedAt.Before(after.CreatedAt) ||
+			(act.CreatedAt.Equal(after.CreatedAt) && act.ID <= after.ID)) {
+			continue
+		}
 		if act.Status == action.StatusSending || act.Status == action.StatusUnknown ||
 			(act.Status == action.StatusRetryWait && (act.NextRetryAt == nil || !act.NextRetryAt.After(now))) {
 			out = append(out, act)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
-	if limit > 0 && len(out) > limit {
-		out = out[:limit]
+	sort.Slice(out, func(i, j int) bool {
+		left, right := out[i], out[j]
+		if left.CreatedAt.Equal(right.CreatedAt) {
+			return left.ID < right.ID
+		}
+		return left.CreatedAt.Before(right.CreatedAt)
+	})
+	if limit <= 0 {
+		limit = 100
 	}
-	return out, nil
+	return out[:min(limit, len(out))], nil
+}
+
+// ListUnsettledAcks 查找已确认但缺少经历事件或尚有机会未完成的动作。
+func (l *ActionLedger) ListUnsettledAcks(ctx context.Context, limit int) ([]action.Action, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	l.db.mu.RLock()
+	defer l.db.mu.RUnlock()
+	var pending []action.Action
+	for _, act := range l.db.actions {
+		if !act.Said() || !l.db.receipts[act.ID].Verified {
+			continue
+		}
+		_, eventExists := l.db.eventsByDedupe[action.AckedEventKey(act.ID)]
+		op, hasOpportunity := l.db.opportunities[act.OpportunityID]
+		if !eventExists || (hasOpportunity && op.Status != attention.StatusCompleted) {
+			pending = append(pending, act)
+		}
+	}
+	sort.Slice(pending, func(i, j int) bool {
+		left, right := pending[i], pending[j]
+		if left.CreatedAt.Equal(right.CreatedAt) {
+			return left.ID < right.ID
+		}
+		return left.CreatedAt.Before(right.CreatedAt)
+	})
+	if limit <= 0 {
+		limit = 100
+	}
+	return pending[:min(limit, len(pending))], nil
 }
 
 // Attempts 是测试辅助：返回动作尝试。

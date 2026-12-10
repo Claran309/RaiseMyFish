@@ -42,9 +42,10 @@ func newCompanionReplay(t *testing.T) (*companionReplay, func(), func()) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	r := &companionReplay{
 		t: t, ctx: ctx, start: start, clock: newMutableClock(start),
-		backend: inmem.New(), sender: dryrun.New(), watch: &replayModalityWatch{},
+		backend: inmem.New(), watch: &replayModalityWatch{},
 		entered: make(chan struct{}), release: make(chan struct{}),
 	}
+	r.sender = dryrun.NewWithClock(r.clock.Now)
 	// 失败路径也要释放模型同步点，再等待 worker 退出。
 	var releaseOnce sync.Once
 	release := func() { releaseOnce.Do(func() { close(r.release) }) }

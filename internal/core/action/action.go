@@ -202,11 +202,29 @@ func (e *Error) ErrorCode() string {
 	return e.Code
 }
 
+// RecordError 定位内部写点并保留原错误供调用方判断。消息仅包含账本标识和写点。
+type RecordError struct {
+	ActionID string
+	Step     string
+	Err      error
+}
+
+func (e *RecordError) Error() string {
+	return fmt.Sprintf("动作 %s 写入 %s 失败", e.ActionID, e.Step)
+}
+func (e *RecordError) Unwrap() error { return e.Err }
+
 // ErrNotFound 表示动作不存在。
 var ErrNotFound = errors.New("动作不存在")
 
 // ErrInvalidTransition 表示原子状态迁移的前置状态不匹配。
 var ErrInvalidTransition = errors.New("动作状态迁移无效")
+
+// ResumeCursor 是恢复扫描的排他下界，空 ID 表示从最早的动作开始。
+type ResumeCursor struct {
+	CreatedAt time.Time
+	ID        string
+}
 
 // Ledger 是动作账本端口；实现必须保证幂等键唯一与发送状态原子迁移。
 type Ledger interface {
@@ -219,7 +237,8 @@ type Ledger interface {
 	RecordReceipt(context.Context, Receipt) (Action, error)
 	MarkFailure(context.Context, string, Failure) (Action, error)
 	ClaimRetry(context.Context, string, time.Time) (Action, bool, error)
-	Resume(context.Context, int) ([]Action, error)
+	Resume(context.Context, ResumeCursor, int) ([]Action, error)
+	ListUnsettledAcks(context.Context, int) ([]Action, error)
 }
 
 // Lister 是运维面板需要的只读动作查询端口。
@@ -333,43 +352,71 @@ func (d *Dispatcher) dispatch(ctx context.Context, act Action) (Action, error) {
 		return Action{}, err
 	}
 	if !ok {
-		return d.resumeOne(ctx, act)
+		return d.resumeOne(ctx, claimed)
 	}
 	started := d.now().UTC()
-	receipt, err := d.sender.Send(ctx, claimed)
-	if err != nil {
-		_ = d.ledger.RecordAttempt(ctx, Attempt{
-			ID: id.New("attempt"), ActionID: claimed.ID, Number: claimed.Attempts, Status: "failed",
-			Channel: claimed.Channel, ErrorCode: safeCode(err), StartedAt: started,
-			FinishedAt: timePtr(d.now().UTC()),
-		})
-		failure := classifyFailure(err, claimed.Attempts, d.now().UTC())
-		failure = d.exhausted(claimed, failure)
-		failed, failErr := d.ledger.MarkFailure(ctx, claimed.ID, failure)
-		if failErr != nil {
-			return Action{}, errors.Join(fmt.Errorf("发送失败：%w", err), failErr)
-		}
-		return failed, nil
-	}
+	receipt, sendErr := d.sender.Send(ctx, claimed)
 	finished := d.now().UTC()
-	_ = d.ledger.RecordAttempt(ctx, Attempt{
+	attempt := Attempt{
 		ID: id.New("attempt"), ActionID: claimed.ID, Number: claimed.Attempts, Status: "sent",
 		Channel: claimed.Channel, PlatformMsgID: receipt.PlatformMsgID, StartedAt: started,
 		FinishedAt: &finished,
-	})
+	}
+	if sendErr != nil {
+		attempt.Status, attempt.ErrorCode = "failed", safeCode(sendErr)
+	}
+	// 保全平台已经返回的结果。每个账本写点独立计时，尝试日志超时也保留回执写入窗口。
+	const writeTimeout = 5 * time.Second
+	bookkeeping := context.WithoutCancel(ctx)
+	attemptCtx, cancelAttempt := context.WithTimeout(bookkeeping, writeTimeout)
+	attemptErr := recordError(claimed, "delivery_attempt", d.ledger.RecordAttempt(attemptCtx, attempt))
+	cancelAttempt()
+	resultCtx, cancelResult := context.WithTimeout(bookkeeping, writeTimeout)
+	defer cancelResult()
+	next, resultErr := d.settleDelivery(resultCtx, claimed, receipt, sendErr, finished)
+	return next, errors.Join(attemptErr, resultErr)
+}
+
+func (d *Dispatcher) settleDelivery(ctx context.Context, claimed Action, receipt Receipt, sendErr error, finished time.Time) (Action, error) {
+	if sendErr != nil {
+		failure := classifyFailure(sendErr, claimed.Attempts, finished)
+		return d.markFailure(ctx, claimed, d.exhausted(claimed, failure))
+	}
 	if !receipt.Verified {
 		failure := Failure{Code: "unverified", Unknown: !receipt.ConfirmedNotSent, Retryable: receipt.ConfirmedNotSent}
 		if receipt.ConfirmedNotSent {
-			failure.RetryAt = d.now().UTC().Add(backoff(claimed.Attempts))
+			failure.RetryAt = finished.Add(backoff(claimed.Attempts))
 		}
-		failure = d.exhausted(claimed, failure)
-		return d.ledger.MarkFailure(ctx, claimed.ID, failure)
+		return d.markFailure(ctx, claimed, d.exhausted(claimed, failure))
 	}
+	return d.recordReceipt(ctx, claimed, receipt, finished)
+}
+
+func (d *Dispatcher) recordReceipt(ctx context.Context, claimed Action, receipt Receipt, finished time.Time) (Action, error) {
 	receipt.ActionID = claimed.ID
 	if receipt.ReceivedAt.IsZero() {
 		receipt.ReceivedAt = finished
 	}
-	return d.ledger.RecordReceipt(ctx, receipt)
+	next, err := d.ledger.RecordReceipt(ctx, receipt)
+	if err != nil {
+		return claimed, recordError(claimed, "verified_receipt", err)
+	}
+	return next, nil
+}
+
+func (d *Dispatcher) markFailure(ctx context.Context, act Action, failure Failure) (Action, error) {
+	next, err := d.ledger.MarkFailure(ctx, act.ID, failure)
+	if err != nil {
+		return act, recordError(act, "delivery_status", err)
+	}
+	return next, nil
+}
+
+func recordError(act Action, step string, err error) error {
+	if err == nil {
+		return nil
+	}
+	return &RecordError{ActionID: act.ID, Step: step, Err: err}
 }
 
 func (d *Dispatcher) exhausted(act Action, failure Failure) Failure {
@@ -381,58 +428,66 @@ func (d *Dispatcher) exhausted(act Action, failure Failure) Failure {
 }
 
 func (d *Dispatcher) resumeOne(ctx context.Context, act Action) (Action, error) {
+	if act.Status != StatusSending && act.Status != StatusUnknown {
+		return act, nil
+	}
 	receipt, err := d.sender.Verify(ctx, act)
 	if err != nil {
-		return d.ledger.MarkFailure(ctx, act.ID, Failure{
+		return d.markFailure(ctx, act, Failure{
 			Code: "verify_failed", Unknown: true, ManualOnly: true,
 		})
 	}
 	if !receipt.Verified {
 		if receipt.ConfirmedNotSent {
-			return d.ledger.MarkFailure(ctx, act.ID, Failure{
+			return d.markFailure(ctx, act, Failure{
 				Code: "confirmed_not_sent", Retryable: true,
 				RetryAt: d.now().UTC().Add(backoff(act.Attempts)),
 			})
 		}
 		return act, nil
 	}
-	receipt.ActionID = act.ID
-	if receipt.ReceivedAt.IsZero() {
-		receipt.ReceivedAt = d.now().UTC()
-	}
-	return d.ledger.RecordReceipt(ctx, receipt)
+	return d.recordReceipt(ctx, act, receipt, d.now().UTC())
 }
 
-// Resume 恢复崩溃时停留在 sending 的动作；只核验，不盲目重发。
+// Resume 分页核验未决动作并执行已到期的安全重试。
 func (d *Dispatcher) Resume(ctx context.Context) ([]Action, error) {
-	actions, err := d.ledger.Resume(ctx, 100)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]Action, 0, len(actions))
-	for _, act := range actions {
-		if act.Status == StatusRetryWait {
-			claimed, ok, claimErr := d.ledger.ClaimRetry(ctx, act.ID, d.now().UTC())
-			if claimErr != nil {
-				return out, claimErr
-			}
-			if !ok {
-				continue
-			}
-			next, dispatchErr := d.dispatch(ctx, claimed)
-			if dispatchErr != nil {
-				return out, dispatchErr
-			}
-			out = append(out, next)
-			continue
-		}
-		next, err := d.resumeOne(ctx, act)
+	const batch = 100
+	var out []Action
+	var after ResumeCursor
+	for {
+		actions, err := d.ledger.Resume(ctx, after, batch)
 		if err != nil {
 			return out, err
 		}
-		out = append(out, next)
+		for _, act := range actions {
+			next, err := d.resumePending(ctx, act)
+			if next.ID != "" {
+				out = append(out, next)
+			}
+			if err != nil {
+				return out, err
+			}
+		}
+		if len(actions) < batch {
+			return out, nil
+		}
+		last := actions[len(actions)-1]
+		after = ResumeCursor{CreatedAt: last.CreatedAt, ID: last.ID}
 	}
-	return out, nil
+}
+
+func (d *Dispatcher) resumePending(ctx context.Context, act Action) (Action, error) {
+	if act.Status != StatusRetryWait {
+		return d.resumeOne(ctx, act)
+	}
+	claimed, ok, err := d.ledger.ClaimRetry(ctx, act.ID, d.now().UTC())
+	if err != nil {
+		return Action{}, recordError(act, "retry_claim", err)
+	}
+	if !ok {
+		return Action{}, nil
+	}
+	return d.dispatch(ctx, claimed)
 }
 
 // Approve 放行等待审批的动作并立即投递。
@@ -538,5 +593,3 @@ func dedupe(values []string) []string {
 	}
 	return out
 }
-
-func timePtr(t time.Time) *time.Time { return &t }

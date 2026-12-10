@@ -275,37 +275,11 @@ func (a *App) Run(ctx context.Context, tick time.Duration) error {
 		}
 	}
 	if a.Dispatcher != nil {
-		resumed, err := a.Dispatcher.Resume(runCtx)
-		if err != nil {
-			return fmt.Errorf("恢复发送账本：%w", err)
-		}
-		for _, act := range resumed {
-			if a.Metrics != nil {
-				a.Metrics.IncActionResumed()
+		if err := a.restoreActions(runCtx); err != nil {
+			if runCtx.Err() != nil {
+				return nil
 			}
-			if act.OpportunityID != "" && a.Stores.Attention != nil {
-				status := attention.StatusClaimed
-				switch act.Status {
-				case action.StatusAcked:
-					status = attention.StatusCompleted
-				case action.StatusDead, action.StatusUnknown:
-					status = attention.StatusDead
-				case action.StatusRejected:
-					status = attention.StatusRejected
-				case action.StatusRetryWait:
-					status = attention.StatusRetryWait
-				}
-				_ = a.Stores.Attention.MarkOpportunity(runCtx, act.OpportunityID, status)
-			}
-			if act.Status == action.StatusAcked {
-				if act.Channel == event.ChannelDM || act.Channel == event.ChannelComment {
-					a.markInboundRepliedForWorker(runCtx, act.ReplyToEventID, act.ID, a.Now().UTC())
-				}
-				_ = recordActionEvent(runCtx, a.Room, a.Config.Identity.SelfID,
-					a.Config.Identity.SelfName, act, a.Now().UTC())
-			} else if act.Status == action.StatusUnknown && (act.Channel == event.ChannelDM || act.Channel == event.ChannelComment) {
-				a.markInboundUnknownForWorker(runCtx, act.ReplyToEventID, act.ID, "重启恢复时无法确认平台投递结果。", a.Now().UTC())
-			}
+			return err
 		}
 		a.sweepStaleDMApprovals(runCtx)
 	}
