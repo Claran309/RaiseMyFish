@@ -7,7 +7,9 @@ Confirmed 表示可复现或从代码足以推出；Suspected 表示影响仍需
 
 现行排期一律以 [Roadmap V3.1](roadmap.md) §二为准：优先处理**留骨层**（`EF-09`、`EF-02`、`EF-01/06`、`EF-08/16`，待 `R3-1` 集成后由主人另行授权启动 Stage 4 Phase 1）；`EF-04`/`EF-05`/`EF-15` 已关闭；`R2-F1`/`EF-03`/`EF-07`/`R2-F3` 标为 `deferred_to_replacement`（不提前关闭，触发持续记忆损失、隐私风险或严重影响日常使用时可重新升级为独立修复）；`EF-10` 纳入 `ARC-01` 前置重评。（历史 2026-12-05 审计条目正文中保留的旧排期建议仅作审计溯源，不再作为现行派单指令。）
 
-## EF-01 场景完成早于自我与关系投影
+## EF-01 场景完成早于自我与关系投影（`[已本地集成 · stage4/integration @ 0ee1cf63，待里程碑 PR 合入 master]`）
+
+> **本地集成证据（2026-12-10）**：与 `EF-06` 合并完成（Reviewed SHA `c1abcc2dbf53f1c9c8b0bc30d9a4efc490610213`，独立 Codex `R3/High` Reviewer Round 2 签发 `APPROVE`，本机 `golangci-lint v2.15.0` 棘轮新增 0；本地 `--no-ff` 集成至 `stage4/integration @ 0ee1cf63ef9de7c5164cff70d6ed4746272d852c`）：实现场景/结构化事实/自我状态/事实记忆/关系互动单事务原子投影（复用 `0001..0011` 零新增迁移）、按持久水位补齐与幂等重放、超 500 条分页续接且不回收已接在线点名的 actor、预热瞬时故障有限退避重试与持续故障显式报错、超 14 天缺账本前缀受控补录及 `HistoryOnly` 账本门控。合并后全仓单测/竞态/Node 52/串行原生 PG17（`postgres 23/0`、`app 108/0`、`bilibili 5/0`）全绿，Worktree 已四道门归档。待 Stage 4 里程碑 PR 合入 `master` 后最终关闭。
 
 | 项目 | 记录 |
 |---|---|
@@ -20,7 +22,9 @@ Confirmed 表示可复现或从代码足以推出；Suspected 表示影响仍需
 | 依赖与演进阻塞 | 无；与 EF-06 共用关系写接口。阻塞 CE-02 的持久化和以经历为证的成长。 |
 | 验收与回归 | 事件写入、场景提交、各投影前后逐点中断；重启两次及倒序到达后，逐事件对照无故障快照。加一组超过 500 条的积压，在线点名仍可工作。 |
 
-## EF-02 持久任务的租约到期后不能接管
+## EF-02 持久任务的租约到期后不能接管（`[已本地集成 · stage4/integration @ 5c5eaca1，待里程碑 PR 合入 master]`）
+
+> **本地集成证据（2026-12-09）**：已于 `EF-02`（Reviewed SHA `bd3d4df2f6ccc21d31b13f0c7743156f071d4eea`，独立 `R3/High` Reviewer 签发 `APPROVE`；本地 `--no-ff` 集成至 `stage4/integration @ 5c5eaca10bed986fe39d85788a4edd54173a9cbe`）新增迁移 `0011_jobs_lease_generation.sql`，落实 PG/inmem 原子过期租约接管、代次校验（失租返 `ErrLeaseLost` 影响 0 行）、慢任务续租、`Runner.dead` 显式错误传播及双端先红后绿回归（合并后全量原生 PG17 门禁 8/8 PASS：`migrations 0001..0011`、`adapters/postgres` 16/0、`internal/app` 104/0、`adapters/bilibili` 5/0）。待 Stage 4 里程碑 PR 合入 `master` 后最终关闭。
 
 | 项目 | 记录 |
 |---|---|
@@ -78,7 +82,9 @@ Confirmed 表示可复现或从代码足以推出；Suspected 表示影响仍需
 | 依赖与演进阻塞 | 无；不阻塞纯领域实验。 |
 | 验收与回归 | TestLocalExportsEndedSpans -count=100 全过；慢导出器、队列满和取消均在期限内结束，出口明确已导出/丢弃量。 |
 
-## EF-06 关系查询的回退结果被当成写目标
+## EF-06 关系查询的回退结果被当成写目标（`[已本地集成 · stage4/integration @ 0ee1cf63，待里程碑 PR 合入 master]`）
+
+> **本地集成证据（2026-12-10）**：与 `EF-01` 合并完成（Reviewed SHA `c1abcc2dbf53f1c9c8b0bc30d9a4efc490610213`，独立 Codex `R3/High` Reviewer `APPROVE`；本地集成 `stage4/integration @ 0ee1cf63ef9de7c5164cff70d6ed4746272d852c`）：将全局关系回退严格限定于同人物只读展示，互动计数按 `(thread, actor)` 精确原子累加，`memory_extract` 摘要仅更新指定关系行的摘要字段，`inmem` 与 PG17 共用契约并通过双私聊/公开/全局脱敏矩阵与并发摘要保真回归。待 Stage 4 里程碑 PR 合入 `master` 后最终关闭。
 
 | 项目 | 记录 |
 |---|---|
@@ -106,7 +112,9 @@ Confirmed 表示可复现或从代码足以推出；Suspected 表示影响仍需
 | 依赖与演进阻塞 | 无；阻塞基于活跃记忆的 CE-04。 |
 | 验收与回归 | PG 用事务屏障交错 Sweep 与撤回/证据强化，撤回绝不复活；超过 500 行多轮均得到处理；保留小时与日衰减等价测试。 |
 
-## EF-08 投递尝试和已确认动作事件可静默缺账
+## EF-08 投递尝试和已确认动作事件可静默缺账（`[已本地集成 · stage4/integration @ 19c40776，待里程碑 PR 合入 master]`）
+
+> **本地集成证据（2026-12-10）**：与 `EF-16` 合并完成（Reviewed SHA `76c37819d23d3c5b2408de05eb908494de215411`，独立 Codex `R3/High` Reviewer Round 2 签发 `APPROVE`，本机 `golangci-lint v2.15.0` 棘轮新增 0；本地 `--no-ff` 集成至 `stage4/integration @ 19c407768d931416d87c2de45bbdb1c990346061`）：实现 `Send` 返回后独立 5s 无取消超时窗口保全尝试日志与已验证回执、`(created_at, id)` 排他游标跨页恢复（首批 100 条长期未知不阻塞后续可确认动作）、启动基于持久化回执安全补齐 `action-acked` 事件与机会状态且绝不重复外发、Web 审批 409 响应显式暴露平台已确认与失败写点（复用 `0001..0011` 零新增迁移）。合并后全仓单测/竞态/Node 52/串行原生 PG17（`postgres 23/0`、`app 110/0`、`bilibili 5/0`）全绿，Worktree 已四道门归档。待 Stage 4 里程碑 PR 合入 `master` 后最终关闭。
 
 | 项目 | 记录 |
 |---|---|
@@ -119,7 +127,9 @@ Confirmed 表示可复现或从代码足以推出；Suspected 表示影响仍需
 | 依赖与演进阻塞 | 与 EF-01 定义投影契约；阻塞将真实动作当认知奖励。 |
 | 验收与回归 | 假发送一次后断开各写点；恢复两次，Send 次数始终为 1、动作事件恰一条；失败可定位到动作、回执与补账状态。 |
 
-## EF-09 系统级内部离线原因会进入普通私聊的模型上下文
+## EF-09 系统级内部离线原因会进入普通私聊的模型上下文（`[已本地集成 · stage4/integration @ ec9b2a8a，待里程碑 PR 合入 master]`）
+
+> **本地集成证据（2026-12-09）**：已于 `EF-09`（Reviewed SHA `3ffc5ff7d8fbfae2d4f677a9881ba7708ba0f746`，独立 `R3/High` Reviewer 签发 `APPROVE`；本地 `--no-ff` 集成至 `stage4/integration @ ec9b2a8aa53cb03ae096d16e116234257bcee9d0`）完成四层隐私隔离（PG SQL `CASE WHEN` / `inmem` 查询层 + `selfProvider` + `presence_history`/`live_status` 工具 + `Compiler` 兜底脱敏），顺带消除 `internal/web/actions_enrich.go:221` `SA9003` 空分支并补齐四受众矩阵与 PG17 集成回归（合并后全量原生 PG17 门禁 8/8 PASS：`adapters/postgres` 10/0、`internal/app` 103/0、`adapters/bilibili` 5/0）。待 Stage 4 里程碑 PR 合入 `master` 后最终关闭。
 
 | 项目 | 记录 |
 |---|---|
@@ -132,9 +142,9 @@ Confirmed 表示可复现或从代码足以推出；Suspected 表示影响仍需
 | 依赖与演进阻塞 | 决策已落地（2026-12-07）；代码修复排入 [Roadmap V3.1](roadmap.md) Stage 4 Phase 1 留骨层（待 `R3-1` 集成后另行授权启动），修复前阻塞把该信息接入新的共享状态。 |
 | 验收与回归 | 用公开、主人私聊、普通私聊、后台共享四种受众做可见性断言，覆盖跨线程与二次编译；只比对合成标记。 |
 
-## EF-10 重试时保存的上下文可能属于旧一次生成
+## EF-10 重试时保存的上下文可能属于旧一次生成（`[已本地集成 · stage4/integration @ 9a399f95，待里程碑 PR 合入 master]`）
 
-> **排期复核说明（2026-12-08）**：纳入 `ARC-01` 专项架构研究进行前置重评——重点评估其对认知回放与反事实归因验证（`CE-01` 等）的影响；如确认阻塞对照基线归因，则提前升级排入优先修复。
+> **本地集成证据（2026-12-10）**：已于 `EF-10`（Reviewed SHA `d4f1c9b4fe5a4d9c5a9f08cedf52ec148a366010`，独立 Codex `R2/Medium` Reviewer 签发 `APPROVE`，本地 `golangci-lint v2.15.0` 棘轮新增 0；本地 `--no-ff` 集成至 `stage4/integration @ 9a399f95a92103fec614a9335a8aecfb3088e2b7`）完成随机无碰撞尝试快照 ID（保留 `-final` 尾缀）、`inmem`/PG 双端冲突返回 `ErrSnapshotExists`、初编/二次编译保存失败禁止投递且预算耗尽落库末次失败码、`Explain` 精确匹配与历史 `ctx-<opID>` 只读兼容（无新增 SQL 迁移）；合并后全仓单测/竞态/Node 52/原生 PG17 回归全绿，Worktree 已四道门归档。待 Stage 4 里程碑 PR 合入 `master` 后最终关闭。
 
 | 项目 | 记录 |
 |---|---|
@@ -214,7 +224,9 @@ Confirmed 表示可复现或从代码足以推出；Suspected 表示影响仍需
 | 依赖与演进阻塞 | 无；不阻塞研发。 |
 | 验收与回归 | 给定一个主张，能定位是代码、隔离、影子还是真实样本；未验的新私信、QQ、预算、跨模型仍单列。 |
 
-## EF-16 同一已确认动作有两份事件构建代码
+## EF-16 同一已确认动作有两份事件构建代码（`[已本地集成 · stage4/integration @ 19c40776，待里程碑 PR 合入 master]`）
+
+> **本地集成证据（2026-12-10）**：与 `EF-08` 合并完成（Reviewed SHA `76c37819d23d3c5b2408de05eb908494de215411`，本地集成 `stage4/integration @ 19c407768d931416d87c2de45bbdb1c990346061`）：提取纯领域映射 `internal/core/action/acked_event.go`（`AckedEvent`），统一正常发送、审批执行与异常恢复/补账三条路径的去重键（`action-acked:<id>`）、回执时间、来源、目标与 `EventScope`（私信/QQ `user_private`、直播/评论 `room`），并通过双后端共同契约测试。待 Stage 4 里程碑 PR 合入 `master` 后最终关闭。
 
 | 项目 | 记录 |
 |---|---|
