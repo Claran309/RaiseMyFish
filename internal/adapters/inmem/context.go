@@ -17,6 +17,9 @@ func (s *ContextStore) SaveSnapshot(ctx context.Context, snapshot corecontext.Sn
 	}
 	s.db.mu.Lock()
 	defer s.db.mu.Unlock()
+	if _, exists := s.db.snapshots[snapshot.ID]; exists {
+		return corecontext.ErrSnapshotExists
+	}
 	s.db.snapshots[snapshot.ID] = snapshot
 	return nil
 }

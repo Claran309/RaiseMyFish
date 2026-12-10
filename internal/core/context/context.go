@@ -528,6 +528,7 @@ func truncateToTokens(text string, maxTokens int) string {
 
 // Store 保存上下文快照与 manifest，用于解释与重放。
 type Store interface {
+	// SaveSnapshot 新建快照，ID 已存在时返回 ErrSnapshotExists。
 	SaveSnapshot(context.Context, Snapshot) error
 	GetSnapshot(context.Context, string) (Snapshot, error)
 	ListSnapshots(context.Context, string, int) ([]Snapshot, error)
@@ -535,6 +536,9 @@ type Store interface {
 
 // ErrNotFound 表示上下文快照不存在。
 var ErrNotFound = errors.New("上下文快照不存在")
+
+// ErrSnapshotExists 表示快照 ID 已存在，原快照保持不变。
+var ErrSnapshotExists = errors.New("上下文快照已存在")
 
 // ProviderFunc 便于把纯函数 provider 接入编译器。
 type ProviderFunc struct {

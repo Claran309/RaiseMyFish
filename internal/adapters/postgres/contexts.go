@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"time"
 
 	corecontext "RaiseMyFish/internal/core/context"
@@ -22,11 +23,18 @@ func (s *ContextStore) SaveSnapshot(ctx context.Context, snapshot corecontext.Sn
 	if err != nil {
 		return err
 	}
-	return s.db.WithContext(ctx).Exec(`INSERT INTO context_snapshot(
+	result := s.db.WithContext(ctx).Exec(`INSERT INTO context_snapshot(
 		id,thread_id,event_seq,scene_version,snapshot,manifest,rendered,created_at
 	) VALUES (?,?,?,?,?::jsonb,?::jsonb,?,?)
 	ON CONFLICT (id) DO NOTHING`, snapshot.ID, snapshot.ThreadID, snapshot.EventSeq,
-		snapshot.SceneVersion, string(raw), string(manifest), snapshot.Rendered, snapshot.CreatedAt).Error
+		snapshot.SceneVersion, string(raw), string(manifest), snapshot.Rendered, snapshot.CreatedAt)
+	if result.Error != nil {
+		return fmt.Errorf("写入上下文快照：%w", result.Error)
+	}
+	if result.RowsAffected == 0 {
+		return corecontext.ErrSnapshotExists
+	}
+	return nil
 }
 
 // GetSnapshot 返回快照。
