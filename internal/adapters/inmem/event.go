@@ -38,6 +38,9 @@ func (s *EventStore) Append(ctx context.Context, e event.Event) (event.AppendRes
 			ID: e.ThreadID, Kind: kind, Channel: e.Channel, Private: e.Private(),
 			CreatedAt: e.ReceivedAt, UpdatedAt: e.ReceivedAt,
 		}
+	} else if t := s.db.threads[e.ThreadID]; e.ReceivedAt.After(t.UpdatedAt) {
+		t.UpdatedAt = e.ReceivedAt
+		s.db.threads[e.ThreadID] = t
 	}
 	return event.AppendResult{Event: e, Inserted: true}, nil
 }
@@ -84,9 +87,10 @@ func (s *EventStore) List(ctx context.Context, q event.Query) ([]event.Event, er
 		limit = 1000
 	}
 	out := make([]event.Event, 0, limit)
-	for _, e := range s.db.events {
-		if q.AfterSeq > 0 && e.Seq <= q.AfterSeq {
-			continue
+	start := sort.Search(len(s.db.events), func(i int) bool { return s.db.events[i].Seq > q.AfterSeq })
+	for _, e := range s.db.events[start:] {
+		if q.ThroughSeq > 0 && e.Seq > q.ThroughSeq {
+			break
 		}
 		if !containsString(q.ThreadIDs, e.ThreadID) {
 			continue

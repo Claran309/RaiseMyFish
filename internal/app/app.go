@@ -239,27 +239,6 @@ func (a *App) Run(ctx context.Context, tick time.Duration) error {
 		}
 		return fmt.Errorf("补录漏记入站回复账本：%w", err)
 	}
-	if a.Room != nil {
-		warmTimeout := a.WarmTimeout
-		if warmTimeout <= 0 {
-			warmTimeout = 30 * time.Second
-		}
-		warmCtx, cancel := context.WithTimeout(runCtx, warmTimeout)
-		warmStart := a.Now().UTC()
-		_, err := a.Room.WarmRecent(warmCtx, a.WarmOptions)
-		cancel()
-		if err != nil {
-			return fmt.Errorf("恢复活跃场景失败：%w", err)
-		}
-		a.warmOnce.Do(func() {
-			if a.warmDone != nil {
-				close(a.warmDone)
-			}
-		})
-		if a.Metrics != nil {
-			a.Metrics.Observe("room_warm", a.Now().UTC().Sub(warmStart))
-		}
-	}
 	if a.Presence != nil {
 		gap, err := a.StartPresence(runCtx)
 		if err != nil {
@@ -374,6 +353,32 @@ func (a *App) Run(ctx context.Context, tick time.Duration) error {
 		}
 		a.startChannelSupervisor(ch, rev)
 	}
+	warmErr := make(chan error, 1)
+	if a.Room != nil {
+		a.background.Add(1)
+		go func() {
+			defer a.background.Done()
+			warmCtx := runCtx
+			if a.WarmTimeout > 0 {
+				var cancel context.CancelFunc
+				warmCtx, cancel = context.WithTimeout(runCtx, a.WarmTimeout)
+				defer cancel()
+			}
+			warmStart := a.Now().UTC()
+			if _, err := a.Room.WarmRecent(warmCtx, a.WarmOptions); err != nil {
+				warmErr <- err
+				return
+			}
+			a.warmOnce.Do(func() {
+				if a.warmDone != nil {
+					close(a.warmDone)
+				}
+			})
+			if a.Metrics != nil {
+				a.Metrics.Observe("room_warm", a.Now().UTC().Sub(warmStart))
+			}
+		}()
+	}
 	a.startWatchLoop(runCtx)
 	a.startedOnce.Do(func() {
 		if a.startedDone != nil {
@@ -386,6 +391,10 @@ func (a *App) Run(ctx context.Context, tick time.Duration) error {
 			return nil
 		case err := <-a.Room.Errors():
 			return fmt.Errorf("场景 actor 失败：%w", err)
+		case err := <-warmErr:
+			if runCtx.Err() == nil {
+				return fmt.Errorf("恢复活跃场景失败：%w", err)
+			}
 		case err := <-webErr:
 			if err != nil {
 				return fmt.Errorf("web 服务失败：%w", err)

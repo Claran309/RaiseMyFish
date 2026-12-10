@@ -418,6 +418,30 @@ func requiresInboundLedger(ev event.Event) bool {
 	return false
 }
 
+// inboundProjectionReady 在回复账本落盘前暂停线程水位，禁止回放绕过入站交接。
+func inboundProjectionReady(store channel.ContinuityStore) func(context.Context, event.Event) (bool, error) {
+	return func(ctx context.Context, e event.Event) (bool, error) {
+		if store == nil || !requiresInboundLedger(e) ||
+			event.HasTag(e.Tags, event.TagDMHistoryOnly) || event.HasTag(e.Tags, event.TagCommentHistoryOnly) {
+			return true, nil
+		}
+		_, err := store.GetInboundReply(ctx, e.ID)
+		if errors.Is(err, channel.ErrContinuityNotFound) {
+			// 启动补录有意跳过建基线历史与会话摘要，此类记录只供场景回放。
+			if e.Channel == event.ChannelDM {
+				_, reason := event.CheckDMReplyEligibility(e, e.ReceivedAt, 0)
+				switch reason {
+				case "dm_history_backfill", "dm_not_post_baseline", "dm_session_summary":
+					return true, nil
+				}
+			}
+			_, reason, _ := event.CheckCommentReplyEligibility(e)
+			return reason == "comment_first_sync_baseline", nil
+		}
+		return err == nil, err
+	}
+}
+
 // claimInboundForWorker 为当前实例原子抢占单条入站的生成权，防止多端共享账本时重复生成或发送。
 func (a *App) claimInboundForWorker(ctx context.Context, eventID string, now time.Time) (bool, error) {
 	if a == nil || a.Stores.Continuity == nil {

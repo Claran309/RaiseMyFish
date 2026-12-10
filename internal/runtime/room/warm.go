@@ -6,7 +6,6 @@ import (
 	"sort"
 	"time"
 
-	"RaiseMyFish/internal/core/event"
 	"RaiseMyFish/internal/core/scene"
 	"RaiseMyFish/internal/core/self"
 	"go.uber.org/zap"
@@ -18,7 +17,7 @@ func (m *Manager) Warm(ctx context.Context) error {
 	return err
 }
 
-// WarmRecent 恢复最近时间窗或带未结事项的活跃线程，只补快照之后的事件。
+// WarmRecent 优先预热活跃线程，再补齐启动时日志上界内的待投影事件。
 func (m *Manager) WarmRecent(ctx context.Context, opts WarmOptions) (WarmResult, error) {
 	if ctx == nil {
 		return WarmResult{}, errors.New("warm ctx 不能为空")
@@ -38,8 +37,12 @@ func (m *Manager) WarmRecent(ctx context.Context, opts WarmOptions) (WarmResult,
 	if opts.ScanThreads > 512 {
 		opts.ScanThreads = 512
 	}
-	if opts.MaxCatchupEvents <= 0 {
+	if opts.MaxCatchupEvents <= 0 || opts.MaxCatchupEvents > 10000 {
 		opts.MaxCatchupEvents = 500
+	}
+	target, err := m.deps.Events.LastSeq(ctx)
+	if err != nil {
+		return WarmResult{}, err
 	}
 	now := m.deps.Clock().UTC()
 	cutoff := now.Add(-opts.Window)
@@ -48,9 +51,8 @@ func (m *Manager) WarmRecent(ctx context.Context, opts WarmOptions) (WarmResult,
 		return WarmResult{}, err
 	}
 	type candidate struct {
-		thread   scene.Thread
-		snapshot scene.Scene
-		score    int
+		thread scene.Thread
+		score  int
 	}
 	candidates := make([]candidate, 0, len(threads))
 	result := WarmResult{Scanned: len(threads)}
@@ -81,7 +83,7 @@ func (m *Manager) WarmRecent(ctx context.Context, opts WarmOptions) (WarmResult,
 		score += capScore(openCommitments) * 4
 		score += capScore(activeAliases) * 2
 		score += capScore(activeBoundaries) * 2
-		candidates = append(candidates, candidate{thread: thread, snapshot: snapshot, score: score})
+		candidates = append(candidates, candidate{thread: thread, score: score})
 	}
 	sort.SliceStable(candidates, func(i, j int) bool {
 		if candidates[i].score != candidates[j].score {
@@ -92,58 +94,79 @@ func (m *Manager) WarmRecent(ctx context.Context, opts WarmOptions) (WarmResult,
 	if len(candidates) > opts.MaxThreads {
 		candidates = candidates[:opts.MaxThreads]
 	}
+	warmed := make(map[string]bool, len(candidates))
 	for _, item := range candidates {
-		if err := ctx.Err(); err != nil {
+		warmed[item.thread.ID] = true
+		if err := m.warmThread(ctx, item.thread.ID, target, opts.MaxCatchupEvents, true, &result); err != nil {
 			return result, err
 		}
-		a, err := m.acquireOrCreate(item.thread) //nolint:contextcheck // 恢复阶段使用独立生命周期 context
+	}
+	// 活跃线程评分只决定预热优先级与常驻范围，日志里剩余的缺口也须补齐。
+	const threadPage = 32
+	for after := ""; ; {
+		queryCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		pending, err := m.projections.PendingProjectionThreads(queryCtx, after, target, threadPage)
+		cancel()
 		if err != nil {
 			return result, err
 		}
-		afterSeq := a.restore(item.snapshot)
-		events, err := m.deps.Events.List(ctx, event.Query{
-			ThreadIDs: []string{item.thread.ID}, AfterSeq: afterSeq, Limit: opts.MaxCatchupEvents,
-		})
-		if err != nil {
-			m.release(a)
-			return result, err
-		}
-		for _, e := range events {
-			msg := message{event: &e}
-			a.pending.Add(1)
-			select {
-			case <-ctx.Done():
-				a.pending.Add(-1)
-				m.release(a)
-				return result, ctx.Err()
-			case a.queue <- msg:
-			}
-		}
-		done := make(chan error, 1)
-		select {
-		case <-ctx.Done():
-			m.release(a)
-			return result, ctx.Err()
-		case a.queue <- message{barrier: done}:
-		}
-		select {
-		case <-ctx.Done():
-			m.release(a)
-			return result, ctx.Err()
-		case err := <-done:
-			if err != nil {
-				m.release(a)
-				m.evict(item.thread.ID, a)
-				result.Skipped = append(result.Skipped, item.thread.ID)
-				m.deps.Logger.Warn("启动恢复线程回放失败", zap.String("thread_id", item.thread.ID))
+		for _, thread := range pending {
+			after = thread.ID
+			if warmed[thread.ID] {
 				continue
 			}
+			if err := m.warmThread(ctx, thread.ID, target, opts.MaxCatchupEvents, false, &result); err != nil {
+				return result, err
+			}
 		}
-		m.release(a)
-		result.Recovered++
-		result.CatchupEvents += len(events)
+		if len(pending) < threadPage {
+			return result, nil
+		}
 	}
-	return result, nil
+}
+
+func (m *Manager) warmThread(ctx context.Context, threadID string, target int64, pageSize int, keep bool, result *WarmResult) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	a, err := m.acquireOrCreate(threadID) //nolint:contextcheck // actor 生命周期独立于预热调用
+	if err != nil {
+		return err
+	}
+	defer func() {
+		m.release(a)
+		if !keep {
+			m.evictIdle(a)
+		}
+	}()
+	done := make(chan recoveryResult, 1)
+	if err := m.enqueue(ctx, a, message{through: target, pageSize: pageSize, recovery: done}); err != nil {
+		return err
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-m.closed:
+		return errors.New("房间管理器已关闭")
+	case recovered := <-done:
+		result.CatchupEvents += recovered.count
+		if recovered.err != nil {
+			result.Skipped = append(result.Skipped, threadID)
+			m.deps.Logger.Warn("启动恢复线程回放失败", zap.String("thread_id", threadID), zap.Error(recovered.err))
+		} else {
+			result.Recovered++
+		}
+		return nil
+	}
+}
+
+func (m *Manager) evictIdle(a *actor) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.actors[a.threadID] == a && a.refs == 0 && a.pending.Load() == 0 && !a.processing.Load() && len(a.queue) == 0 {
+		delete(m.actors, a.threadID)
+		a.stop()
+	}
 }
 
 func capScore(value int) int {
@@ -165,14 +188,5 @@ func (m *Manager) sweepIdle(now time.Time) {
 		}
 		delete(m.actors, id)
 		a.stop()
-	}
-}
-
-func (m *Manager) evict(threadID string, target *actor) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.actors[threadID] == target {
-		delete(m.actors, threadID)
-		target.stop()
 	}
 }

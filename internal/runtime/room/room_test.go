@@ -146,7 +146,8 @@ func TestWarmSkipsCorruptThread(t *testing.T) {
 
 	manager, err := room.NewManager(room.Deps{
 		Events: backend.EventLog, Scenes: corruptScenes{Store: backend.Scenes, bad: "room-bad"},
-		Self: backend.Self, Memory: backend.Memory, Attention: backend.Attention,
+		Projections: backend.Scenes,
+		Self:        backend.Self, Memory: backend.Memory, Attention: backend.Attention,
 		Sink: discardSink{}, Clock: clock,
 		Options: room.Options{SelfID: "fish", SelfName: "鱼", ActorIdleTTL: time.Hour},
 	})
@@ -201,5 +202,63 @@ func ingestEvent(t *testing.T, ctx context.Context, manager *room.Manager, e eve
 	t.Helper()
 	if _, err := manager.Ingest(ctx, e); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestProjectionRecoversOrderedBacklogWithoutDuplicate(t *testing.T) {
+	ctx := t.Context()
+	now := time.Date(2026, 11, 26, 7, 0, 0, 0, time.UTC)
+	backend := inmem.New()
+	var last event.Event
+	for i := range 503 {
+		result, err := backend.EventLog.Append(ctx, event.Event{
+			ID: fmt.Sprintf("projection-%d", i), ThreadID: "room-projection",
+			Channel: event.ChannelLive, ActorID: "actor-projection", Kind: event.KindMessage,
+			Text: "测试消息", OccurredAt: now, ReceivedAt: now,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		last = result.Event
+	}
+	manager := newTestManager(t, backend, func() time.Time { return now }, time.Hour)
+	t.Cleanup(manager.Close)
+	result, err := manager.WarmRecent(ctx, room.WarmOptions{})
+	if err != nil || result.CatchupEvents != 503 {
+		t.Errorf("预热应跨页完成，结果 %+v，错误 %v", result, err)
+	}
+	if err := manager.DispatchPersisted(ctx, last); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Wait(ctx, last.ThreadID); err != nil {
+		t.Fatal(err)
+	}
+	rel, err := backend.Self.GetRelationship(ctx, last.ThreadID, last.ActorID)
+	if err != nil || rel.InteractionCount != 503 {
+		t.Fatalf("每条事件应投影一次，关系 %+v，错误 %v", rel, err)
+	}
+}
+
+func TestProjectionDoesNotWriteGlobalFallback(t *testing.T) {
+	ctx := t.Context()
+	now := time.Date(2026, 11, 26, 8, 0, 0, 0, time.UTC)
+	backend := inmem.New()
+	global := self.Relationship{ActorID: "actor-projection", DisplayName: "公开名", Summary: "公开摘要", UpdatedAt: now}
+	if err := backend.Self.SaveRelationship(ctx, global); err != nil {
+		t.Fatal(err)
+	}
+	manager := newTestManager(t, backend, func() time.Time { return now }, time.Hour)
+	t.Cleanup(manager.Close)
+	ingestEvent(t, ctx, manager, event.Event{
+		ID: "projection-private", ThreadID: "dm-projection", Channel: event.ChannelDM,
+		ActorID: global.ActorID, ActorName: "私聊名", Kind: event.KindMessage,
+		OccurredAt: now, ReceivedAt: now,
+	})
+	if err := manager.Wait(ctx, "dm-projection"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := backend.Self.GetRelationship(ctx, "", global.ActorID)
+	if err != nil || got != global {
+		t.Fatalf("全局关系应逐字段保持一致，关系 %+v，错误 %v", got, err)
 	}
 }
