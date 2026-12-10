@@ -30,6 +30,11 @@ Manifest
 Rendered
 ```
 
+- Worker 每次领取机会并开始编译时分配独立的 `ctx-<随机标识>`。同次工具二次编译追加 `-final`。通过 `Manifest.Opportunity` 查找机会。
+- 快照按 ID 只写一次。保存同一 ID 时返回 `context.ErrSnapshotExists`，保留原记录。
+- 初编快照保存成功后才调用回复模型。工具循环产出证据时，最终快照必须编译并保存成功，才能继续生成或提交动作。失败按原机会的预算退避重试。最终编译或保存失败分别记录 `final_context_failed` 或 `final_snapshot_save_failed`。
+- Explain 按快照 ID 精确读取，历史 `ctx-<opID>` 与 `ctx-<opID>-final` 仍可查询。传入动作 ID 时使用账本记录的快照，若同时指定快照 ID，则两者必须匹配。
+
 ## Provider
 
 ```go

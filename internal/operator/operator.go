@@ -340,7 +340,7 @@ type Explanation struct {
 	AppliedInjections []corecontext.InjectionRef `json:"applied_injections,omitempty"`
 }
 
-// Explain 返回上下文 manifest 与可选动作；仅传 action_id 时自动反查关联快照。
+// Explain 返回上下文 manifest 与可选动作，动作必须和快照精确关联。
 func (s *Service) Explain(ctx context.Context, snapshotID, actionID string) (Explanation, error) {
 	snapshotID = strings.TrimSpace(snapshotID)
 	actionID = strings.TrimSpace(actionID)
@@ -351,9 +351,11 @@ func (s *Service) Explain(ctx context.Context, snapshotID, actionID string) (Exp
 			return Explanation{}, err
 		}
 		loadedAction = &act
-		if snapshotID == "" {
-			snapshotID = strings.TrimSpace(act.ContextSnapshotID)
+		actionSnapshotID := strings.TrimSpace(act.ContextSnapshotID)
+		if snapshotID != "" && snapshotID != actionSnapshotID {
+			return Explanation{}, corecontext.ErrNotFound
 		}
+		snapshotID = actionSnapshotID
 	}
 	if snapshotID == "" {
 		return Explanation{}, corecontext.ErrNotFound

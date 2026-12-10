@@ -3,6 +3,7 @@ package worker
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -347,7 +348,8 @@ func (p *Pool) process(ctx context.Context, j job) {
 		}()
 	}
 	_ = p.deps.Attention.MarkOpportunity(ctx, j.opportunity.ID, attention.StatusClaimed)
-	snapshotID := "ctx-" + j.opportunity.ID
+	// 接管可能沿用原 Attempts，快照标识独立于机会状态和进程生命周期。
+	snapshotID := "ctx-" + rand.Text()
 	sc := j.scene
 	audience := event.Audience{
 		Channel: j.opportunity.Channel, ThreadID: j.opportunity.ThreadID,
@@ -397,7 +399,7 @@ func (p *Pool) process(ctx context.Context, j job) {
 		p.fail(ctx, j, "visual_evidence_not_compiled", true, time.Time{})
 		return
 	}
-	if err := p.deps.Contexts.SaveSnapshot(ctx, snapshot); err != nil {
+	if err := p.saveSnapshot(ctx, snapshot); err != nil {
 		p.fail(ctx, j, "snapshot_save_failed", true, time.Time{})
 		return
 	}
@@ -428,17 +430,15 @@ func (p *Pool) process(ctx context.Context, j job) {
 			finalCtx, finalCancel := context.WithTimeout(ctx, 10*time.Second)
 			finalSnapshot, compileErr := p.deps.Compiler.Compile(finalCtx, finalReq)
 			finalCancel()
-			if compileErr == nil {
-				if saveErr := p.deps.Contexts.SaveSnapshot(ctx, finalSnapshot); saveErr == nil {
-					snapshot = finalSnapshot
-				} else {
-					p.deps.Logger.Warn("最终工具上下文快照保存失败",
-						zap.String("opportunity_id", j.opportunity.ID), zap.Error(saveErr))
-				}
-			} else {
-				p.deps.Logger.Warn("最终工具上下文编译失败",
-					zap.String("opportunity_id", j.opportunity.ID), zap.Error(compileErr))
+			if compileErr != nil {
+				p.fail(ctx, j, "final_context_failed", true, time.Time{})
+				return
 			}
+			if err := p.saveSnapshot(ctx, finalSnapshot); err != nil {
+				p.fail(ctx, j, "final_snapshot_save_failed", true, time.Time{})
+				return
+			}
+			snapshot = finalSnapshot
 		}
 	}
 	if strings.TrimSpace(text) == "" {
@@ -587,6 +587,12 @@ func (p *Pool) process(ctx context.Context, j job) {
 		_ = p.deps.Attention.MarkOpportunity(ctx, j.opportunity.ID, attention.StatusDead)
 		p.deps.Metrics.IncDead()
 	}
+}
+
+func (p *Pool) saveSnapshot(ctx context.Context, snapshot corecontext.Snapshot) error {
+	saveCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	return p.deps.Contexts.SaveSnapshot(saveCtx, snapshot)
 }
 
 func (p *Pool) fail(ctx context.Context, j job, code string, retryable bool, next time.Time) {
