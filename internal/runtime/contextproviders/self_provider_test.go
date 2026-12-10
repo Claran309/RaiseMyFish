@@ -15,7 +15,7 @@ import (
 
 func TestSelfProviderInternalPresenceReasonIsolation(t *testing.T) {
 	const (
-		internalSecret = "SYNTH_SELF_PROVIDER_SECRET"
+		internalReason = "SYNTH_SELF_PROVIDER_INTERNAL_MARKER"
 		publicReason   = "SYNTH_SELF_PROVIDER_PUBLIC"
 		ownerID        = "synth-owner-1"
 	)
@@ -26,14 +26,14 @@ func TestSelfProviderInternalPresenceReasonIsolation(t *testing.T) {
 	store.DB.SetNow(func() time.Time { return now })
 	if _, err := store.Self.RecordGap(ctx, self.PresenceInterval{
 		Online: false, StartedAt: now.Add(-4 * time.Hour), LastSeenAt: end, EndedAt: &end,
-		ReasonCode: "owner_injected", ReasonText: internalSecret, PublicText: publicReason,
+		ReasonCode: "owner_injected", ReasonText: internalReason, PublicText: publicReason,
 		Source: "test", Confidence: 1, CreatedAt: end,
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.Self.OpenPresence(ctx, self.PresenceInterval{
 		Online: true, StartedAt: end, LastSeenAt: now,
-		ReasonCode: "resumed", ReasonText: internalSecret, PublicText: publicReason,
+		ReasonCode: "resumed", ReasonText: internalReason, PublicText: publicReason,
 		Source: "test", Confidence: 1, CreatedAt: end,
 	}); err != nil {
 		t.Fatal(err)
@@ -93,10 +93,10 @@ func TestSelfProviderInternalPresenceReasonIsolation(t *testing.T) {
 				t.Fatalf("公开原因应始终保留：%+v", card.Gap)
 			}
 			if tc.wantVisible {
-				if card.Gap.InternalText != internalSecret {
+				if card.Gap.InternalText != internalReason {
 					t.Fatalf("应可见 Gap.InternalText，实际 %q", card.Gap.InternalText)
 				}
-				if !strings.Contains(data.Text, internalSecret) {
+				if !strings.Contains(data.Text, internalReason) {
 					t.Fatalf("渲染文本应包含内部原因：\n%s", data.Text)
 				}
 			} else {
@@ -106,7 +106,7 @@ func TestSelfProviderInternalPresenceReasonIsolation(t *testing.T) {
 				if card.Presence.ReasonText != "" {
 					t.Fatalf("不得暴露 Presence.ReasonText，实际 %q", card.Presence.ReasonText)
 				}
-				if strings.Contains(data.Text, internalSecret) {
+				if strings.Contains(data.Text, internalReason) {
 					t.Fatalf("渲染文本不得包含内部原因：\n%s", data.Text)
 				}
 			}

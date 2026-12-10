@@ -415,14 +415,14 @@ func TestPostgresPresenceScopedQueryIsolation(t *testing.T) {
 	defer store.Close()
 
 	const (
-		secret = "SYNTH_PG_INTERNAL_REASON_EF09"
-		public = "SYNTH_PG_PUBLIC_REASON_EF09"
+		internalReason = "SYNTH_PG_INTERNAL_REASON_EF09"
+		public         = "SYNTH_PG_PUBLIC_REASON_EF09"
 	)
 	now := time.Now().UTC().Add(1 * time.Hour)
 	end := now.Add(-10 * time.Minute)
 	gap, err := store.Self.RecordGap(ctx, self.PresenceInterval{
 		Online: false, StartedAt: now.Add(-2 * time.Hour), LastSeenAt: end, EndedAt: &end,
-		ReasonCode: "owner_injected", ReasonText: secret, PublicText: public,
+		ReasonCode: "owner_injected", ReasonText: internalReason, PublicText: public,
 		Source: "test", Confidence: 1, CreatedAt: end,
 	})
 	if err != nil {
@@ -430,7 +430,7 @@ func TestPostgresPresenceScopedQueryIsolation(t *testing.T) {
 	}
 	cur, err := store.Self.OpenPresence(ctx, self.PresenceInterval{
 		Online: true, StartedAt: now, LastSeenAt: now,
-		ReasonCode: "resumed", ReasonText: secret, PublicText: public,
+		ReasonCode: "resumed", ReasonText: internalReason, PublicText: public,
 		Source: "test", Confidence: 1, CreatedAt: now,
 	})
 	if err != nil {
@@ -448,7 +448,7 @@ func TestPostgresPresenceScopedQueryIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if gotVisibleCur.ID != cur.ID || gotVisibleCur.ReasonText != secret {
+	if gotVisibleCur.ID != cur.ID || gotVisibleCur.ReasonText != internalReason {
 		t.Fatalf("授权 SQL 查询应返回 CurrentPresence ReasonText：%+v", gotVisibleCur)
 	}
 
@@ -475,7 +475,7 @@ func TestPostgresPresenceScopedQueryIsolation(t *testing.T) {
 	}
 	foundGapVisible := false
 	for _, p := range visibleList {
-		if p.ID == gap.ID && p.ReasonText == secret {
+		if p.ID == gap.ID && p.ReasonText == internalReason {
 			foundGapVisible = true
 		}
 	}

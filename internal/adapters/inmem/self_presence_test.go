@@ -13,14 +13,14 @@ func TestInmemPresenceScopedQueryIsolation(t *testing.T) {
 	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
 	end := now.Add(-30 * time.Minute)
 	const (
-		secret = "SYNTH_INMEM_INTERNAL_REASON_EF09"
-		public = "SYNTH_INMEM_PUBLIC_REASON_EF09"
+		internalReason = "SYNTH_INMEM_INTERNAL_REASON_EF09"
+		public         = "SYNTH_INMEM_PUBLIC_REASON_EF09"
 	)
 
 	store := New()
 	gap, err := store.Self.RecordGap(ctx, self.PresenceInterval{
 		Online: false, StartedAt: now.Add(-2 * time.Hour), LastSeenAt: end, EndedAt: &end,
-		ReasonCode: "owner_injected", ReasonText: secret, PublicText: public,
+		ReasonCode: "owner_injected", ReasonText: internalReason, PublicText: public,
 		Source: "test", Confidence: 1, CreatedAt: end,
 	})
 	if err != nil {
@@ -28,7 +28,7 @@ func TestInmemPresenceScopedQueryIsolation(t *testing.T) {
 	}
 	cur, err := store.Self.OpenPresence(ctx, self.PresenceInterval{
 		Online: true, StartedAt: now, LastSeenAt: now,
-		ReasonCode: "resumed", ReasonText: secret, PublicText: public,
+		ReasonCode: "resumed", ReasonText: internalReason, PublicText: public,
 		Source: "test", Confidence: 1, CreatedAt: now,
 	})
 	if err != nil {
@@ -40,7 +40,7 @@ func TestInmemPresenceScopedQueryIsolation(t *testing.T) {
 		t.Fatalf("未授权内存查询不得返回 CurrentPresence ReasonText：%+v %v", hiddenCur, err)
 	}
 	visibleCur, err := self.CurrentPresenceFor(ctx, store.Self, true)
-	if err != nil || visibleCur.ID != cur.ID || visibleCur.ReasonText != secret {
+	if err != nil || visibleCur.ID != cur.ID || visibleCur.ReasonText != internalReason {
 		t.Fatalf("授权内存查询应返回 CurrentPresence ReasonText：%+v %v", visibleCur, err)
 	}
 
@@ -60,7 +60,7 @@ func TestInmemPresenceScopedQueryIsolation(t *testing.T) {
 	}
 	foundGap := false
 	for _, p := range visibleList {
-		if p.ID == gap.ID && p.ReasonText == secret {
+		if p.ID == gap.ID && p.ReasonText == internalReason {
 			foundGap = true
 		}
 	}

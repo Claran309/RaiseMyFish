@@ -96,7 +96,7 @@ func (r *ef09RecordingReasoner) reflectionPromptsForContext(ctxID string) string
 // 公开通道、普通私聊与后台共享在初编、工具调用、二次编译与反思全链路均不可见。
 func TestEF09InternalPresenceReasonAudienceMatrix(t *testing.T) {
 	const (
-		internalSecret = "SYNTH_INTERNAL_REASON_EF09_SECRET"
+		internalReason = "SYNTH_INTERNAL_REASON_EF09_MARKER"
 		publicReason   = "SYNTH_PUBLIC_REASON_EF09"
 		ownerID        = "synth-owner-100"
 		normalDMUser   = "synth-user-200"
@@ -108,7 +108,7 @@ func TestEF09InternalPresenceReasonAudienceMatrix(t *testing.T) {
 	end := now.Add(-1 * time.Hour)
 	gap, err := backend.Self.RecordGap(ctx, self.PresenceInterval{
 		Online: false, StartedAt: now.Add(-5 * time.Hour), LastSeenAt: end, EndedAt: &end,
-		ReasonCode: "owner_injected", ReasonText: internalSecret, PublicText: publicReason,
+		ReasonCode: "owner_injected", ReasonText: internalReason, PublicText: publicReason,
 		Source: "test", Confidence: 1, CreatedAt: end,
 	})
 	if err != nil {
@@ -117,7 +117,7 @@ func TestEF09InternalPresenceReasonAudienceMatrix(t *testing.T) {
 	// 同时构造当前在场记录含内部原因标记，验证 SelfCard.Presence.ReasonText 也不会在非授权受众下泄漏。
 	if _, err := backend.Self.OpenPresence(ctx, self.PresenceInterval{
 		Online: true, StartedAt: end, LastSeenAt: now,
-		ReasonCode: "resumed", ReasonText: internalSecret, PublicText: publicReason,
+		ReasonCode: "resumed", ReasonText: internalReason, PublicText: publicReason,
 		Source: "test", Confidence: 1, CreatedAt: end,
 	}); err != nil {
 		t.Fatal(err)
@@ -143,7 +143,7 @@ func TestEF09InternalPresenceReasonAudienceMatrix(t *testing.T) {
 	}
 	defer a.Close(ctx)
 
-	if _, err := a.Operator.InjectPresenceReason(ctx, gap.ID, internalSecret, publicReason, "owner"); err != nil {
+	if _, err := a.Operator.InjectPresenceReason(ctx, gap.ID, internalReason, publicReason, "owner"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -198,19 +198,19 @@ func TestEF09InternalPresenceReasonAudienceMatrix(t *testing.T) {
 			if snap.SelfCard.Presence.ReasonText != "" {
 				t.Errorf("%s(%s) 不得包含 Presence.ReasonText：%q", label, snap.ID, snap.SelfCard.Presence.ReasonText)
 			}
-			if strings.Contains(snap.Rendered, internalSecret) {
+			if strings.Contains(snap.Rendered, internalReason) {
 				t.Errorf("%s(%s) 渲染上下文不得泄漏内部原因", label, snap.ID)
 			}
 			for _, ev := range snap.ToolEvidence {
-				if strings.Contains(ev.Summary, internalSecret) {
+				if strings.Contains(ev.Summary, internalReason) {
 					t.Errorf("%s(%s) 工具证据(%s)不得泄漏内部原因", label, snap.ID, ev.Tool)
 				}
 			}
 			baseID := strings.TrimSuffix(snap.ID, "-final")
-			if payload := recorder.toolPayloadsForContext(baseID); strings.Contains(payload, internalSecret) {
+			if payload := recorder.toolPayloadsForContext(baseID); strings.Contains(payload, internalReason) {
 				t.Errorf("%s(%s) 工具循环输入/输出不得泄漏内部原因", label, baseID)
 			}
-			if refl := recorder.reflectionPromptsForContext(baseID); strings.Contains(refl, internalSecret) {
+			if refl := recorder.reflectionPromptsForContext(baseID); strings.Contains(refl, internalReason) {
 				t.Errorf("%s(%s) 反思上下文不得泄漏内部原因", label, baseID)
 			}
 		}
@@ -243,15 +243,15 @@ func TestEF09InternalPresenceReasonAudienceMatrix(t *testing.T) {
 		}
 		hasFinalWithTool := false
 		for _, snap := range ownerDMSnaps {
-			if snap.SelfCard.Gap == nil || snap.SelfCard.Gap.InternalText != internalSecret {
+			if snap.SelfCard.Gap == nil || snap.SelfCard.Gap.InternalText != internalReason {
 				t.Fatalf("主人私聊应可见 Gap.InternalText：%+v", snap.SelfCard.Gap)
 			}
-			if !strings.Contains(snap.Rendered, internalSecret) {
+			if !strings.Contains(snap.Rendered, internalReason) {
 				t.Fatalf("主人私聊渲染文本应包含内部原因：\n%s", snap.Rendered)
 			}
 			if strings.HasSuffix(snap.ID, "-final") {
 				for _, ev := range snap.ToolEvidence {
-					if ev.Tool == "presence_history" && strings.Contains(ev.Summary, internalSecret) {
+					if ev.Tool == "presence_history" && strings.Contains(ev.Summary, internalReason) {
 						hasFinalWithTool = true
 					}
 				}
@@ -271,7 +271,7 @@ func TestEF09InternalPresenceReasonAudienceMatrix(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(nar.Text, internalSecret) {
+		if strings.Contains(nar.Text, internalReason) {
 			t.Fatalf("后台共享自述不得包含内部原因：%s", nar.Text)
 		}
 		bgScene := scene.New(scene.Thread{ID: "system:shared-bg", Kind: scene.KindRoom, Channel: event.ChannelSystem, CreatedAt: now})
@@ -303,7 +303,7 @@ func TestEF09InternalPresenceReasonAudienceMatrix(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if opSnap.SelfCard.Gap == nil || opSnap.SelfCard.Gap.InternalText != internalSecret || !strings.Contains(opSnap.Rendered, internalSecret) {
+		if opSnap.SelfCard.Gap == nil || opSnap.SelfCard.Gap.InternalText != internalReason || !strings.Contains(opSnap.Rendered, internalReason) {
 			t.Fatalf("授权控制面应可见内部原因：gap=%+v rendered=%s", opSnap.SelfCard.Gap, opSnap.Rendered)
 		}
 	})
