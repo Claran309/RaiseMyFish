@@ -17,7 +17,7 @@
 | **PR #8 远端 CI Run ID** | 仓内尚未回填 PR #8 的远端 CI Run ID | `[待补录]` | `docs/status.md` |
 | **SQL 迁移基线** | `0001_baseline.sql` .. `0010_injection_history.sql`（10 份）；当前尚未为新认知层锁死具体存储结构或迁移编号 | `[已验证事实]` | `internal/adapters/postgres/schema/` |
 | **已关闭历史缺陷** | `EF-04`、`EF-05`（`R2-1` / PR #7 `5c7d2f0d`）、`EF-15`（`R1-2/R2-4`）已关闭核销 | `[已验证事实]` | `docs/status.md`、[engineering-foundation-backlog.md](engineering-foundation-backlog.md) |
-| **模型调度与能力边界** | 2026-12-08 主人正式批准三档常规模型池（经济档 DeepSeek V4.1 Flash / 中间档 Gemini Hydrogen / 主力档 Sol & Neon），第四档 Astra & Carbon 及最高推理档位继续维持逐次授权；非逐级试错，风险与推理分离；继承 `SR-01`/`Baseline v1`/`H-001`/`Growing` 样本，保留 DSH 自主建子 Agent、权限模式（`modes: []`）、复杂 Go/PG 及完整 Harness 沙箱未验证边界 | `[已验证事实]` + `[主人批准]` | `AGENTS.md` §4.1、[global-planner-handoff.md](global-planner-handoff.md#四模型调度规范三档常规模型池--受控升级档与能力边界) |
+| **模型调度与能力边界** | 2026-12-12 主人正式批准 **`GPT-6.3 Astra` 模型调度政策**（经济档 `DSH Flash / Hydrogen`、轻量档 `GPT-6.2 Sol Low`、核心主力档 `GPT-6.3 Astra Medium`、深度推理档 `GPT-6.3 Astra High`、调剂与异构协作档 `Gemini 4 Neon`、受控升级档 `GPT-6.3 Astra 更高推理档位 / Gemini 4 Carbon`；`GPT-6.2 Astra` 移出现役池但保留历史记录；R3 审查不得机械降档至 Medium）；继承 `SR-01`/`Baseline v1`/`H-001`/`Growing` 样本，保留 DSH 未验证边界 | `[已验证事实]` + `[主人批准]` | `AGENTS.md` §4.1、[global-planner-handoff.md](global-planner-handoff.md#四模型调度规范2026-12-12-gpt-63-astra-主力模型池--受控升级档) |
 
 ### 1.2 从 V3 初稿到 V3.1 的核心战略校准（2026-12-08 协作共识）
 
@@ -131,7 +131,7 @@ flowchart TD
 - **第三阶段（领域模型稳定后）**：结合松绑后的技术栈政策选择合适前端技术栈，实现完整产品界面与控制能力（如已完成 `WEB-P2` 原型则作为可选设计输入吸收，未完成时在 Phase 4 内一并设计）。
 
 ### 4.5 护航轨道：模型调度能力边界与不可达包
-- **模型分层与能力边界**：已于 2026-12-08 获主人正式批准三档常规模型池（DeepSeek V4.1 Flash / Gemini Hydrogen / Sol & Neon），第四档 Astra & Carbon 及最高推理档位仍须逐次明确授权（详见 [global-planner-handoff.md §四](global-planner-handoff.md#四模型调度规范三档常规模型池--受控升级档与能力边界)），严格遵守 DSH 未验证能力边界、Hydrogen 共享 Gemini 池与 15%/10% 预留红线。
+- **模型分层与能力边界**：2026-12-12 已获主人正式批准 **`GPT-6.3 Astra` 核心主力模型池政策**（经济档 `DSH Flash / Hydrogen`、轻量档 `GPT-6.2 Sol Low`、核心主力档 `GPT-6.3 Astra Medium`、深度推理档 `GPT-6.3 Astra High`、调剂与异构协作档 `Gemini 4 Neon`、受控升级档 `GPT-6.3 Astra 更高推理档位 / Gemini 4 Carbon`；详见 [global-planner-handoff.md §四](global-planner-handoff.md#四模型调度规范2026-12-12-gpt-63-astra-主力模型池--受控升级档)），严格遵守 R3 审查不降档、DSH 未验证边界、Hydrogen 共享 Gemini 池与 15%/10% 预留红线。
 - **不可达 Go 包（`trace` / `gift` / `skills`）**：列为 `OQ-05`，不阻塞核心主线，待合适节点顺手确认去留。
 
 ---
@@ -149,7 +149,7 @@ flowchart TD
 | `EF-01+06` | Phase 1 · 留骨层（已完成本地集成） | `stage4/ef-01-06-projection`（已四道门归档）；`runtime/room/{actor,room,warm}.go`、`adapters/{inmem,postgres}/projection*`、`adapters/{inmem,postgres}/{self,scenes,events,memory}.go`、`app/{app,continuity,inbound_repair,memory_extract}.go`、`contracts/event.md`（单事务原子投影、分页续接与重试预热、超窗缺账受控补录、`HistoryOnly` 账本门控、关系回退只读与精确写入隔离，复用 `0001..0011` 零新增迁移） | 2026-12-10 批次授权 | R3 | `archived`（Reviewed SHA `c1abcc2dbf53f1c9c8b0bc30d9a4efc490610213` 独立 Codex `R3/High` `APPROVE`；本地集成 `stage4/integration @ 0ee1cf63ef9de7c5164cff70d6ed4746272d852c` 全量回归 PASS） | Codex `GPT-6.2 Sol` Medium 实现 → 独立 Codex `GPT-6.2 Sol` High 审查 `APPROVE`（保护紧缺 Gemini 额度池） |
 | `EF-08+16` | Phase 1 · 留骨层（已完成本地集成） | `stage4/ef-08-16-receipts`（已四道门归档）；`core/action/{action,acked_event}.go`、`adapters/{inmem,postgres}/action*`、`app/{action_recovery,app,channels}.go`、`runtime/worker/worker.go`、`operator/operator.go`、`web/server.go`、`contracts/{event,sender}.md`（独立无取消超时保全已验证回执、`(created_at, id)` 游标跨页恢复、启动补账绝不重发、三条路径统一 `AckedEvent` 映射与受众隔离，复用 `0001..0011` 零新增迁移） | `EF-01+06` | R3 | `archived`（Reviewed SHA `76c37819d23d3c5b2408de05eb908494de215411` 独立 Codex `R3/High` `APPROVE`；本地集成 `stage4/integration @ 19c407768d931416d87c2de45bbdb1c990346061` 全量回归 PASS） | Codex `GPT-6.2 Sol` Medium 实现 → 独立 Codex `GPT-6.2 Sol` High 审查 `APPROVE`（保护紧缺 Gemini 额度池） |
 | `EF-10` | Phase 1 · 留骨层（已完成本地集成） | `stage4/ef-10-snapshot-versioning`（已四道门归档）；`runtime/worker/worker.go`、`core/context/context.go`、`adapters/{inmem,postgres}/contexts*`、`operator/operator.go`、`contracts/brain.md`（随机无碰撞快照 ID、重复冲突 `ErrSnapshotExists`、初编/终编保存失败禁发且耗尽落库末次失败码、Explain 精确匹配与历史只读兼容） | 2026-12-10 批次授权 | R2 | `archived`（Reviewed SHA `d4f1c9b4fe5a4d9c5a9f08cedf52ec148a366010` 独立 Codex `R2/Medium` `APPROVE`；本地集成 `stage4/integration @ 9a399f95a92103fec614a9335a8aecfb3088e2b7` 全量回归 PASS） | Codex `GPT-6.2 Sol` Medium 实现 → 独立 Codex `GPT-6.2 Sol` Medium 审查 `APPROVE`（保护紧缺 Gemini 额度池） |
-| `QQ-Lite` | Phase 2 · 适度并行 | `adapters/qq/*`、`core/channel/mode.go`、`app/{channel_modes,continuity}.go`、`core/{action,policy}/*`、`internal/web/*`（不降安全底线） | Phase 1 留骨层 | R2/R3 | `proposed` | Sol/Neon + 独立 Reviewer (High) |
+| `QQ-Lite` | Phase 2 · 适度并行 | `adapters/qq/*`、`core/channel/mode.go`、`app/{channel_modes,continuity}.go`、`core/{action,policy}/*`、`internal/web/*`（不降安全底线） | Phase 1 留骨层 | R2/R3 | `proposed` | `GPT-6.3 Astra Medium/High` + 独立 Reviewer（R3 保持 `High`） |
 | `COG-MEM` | Phase 2 · 核心换脑 | 新经历与长期记忆内核渐进替换 + 阶段一认知观测 API/CLI | Phase 1 + `ARC-01` 定稿 | R3 | `proposed` | 经 `ARC-01` 拆分具体任务卡 |
 | `PersonEntity` | Phase 3 · 身份合流 | 跨通道统一身份与关系实体正式实施（契约已于 `ARC-01` 前置定义） | `COG-MEM` + `QQ-Lite` | R3 | `proposed` | 遵循 `ARC-01` 前置契约实施 |
 | `ARC-02` / `COG-LIFE` | Phase 3 · 认知扩展 | 经历驱动情绪 → 后台自主生活与动态主动关系 → 可追溯成长闭环 | `PersonEntity` + 双轨验收 | R3 | `proposed` | 先专项研究后渐进实施 |

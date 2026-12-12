@@ -3,9 +3,9 @@ name: rmf-planner
 description: >-
   Use this skill when acting as the RaiseMyFish planner or orchestrator to plan milestones,
   maintain the DAG and Task Ledger, select authorized tiered models (DSH Flash / Hydrogen /
-  Sol / Neon) and reasoning levels, protect personal quota reserves, supply Review Focus and
-  drive review convergence, proxy-approve routine Worker commands, manage worktree lifecycles,
-  or hand off planner sessions.
+  GPT-6.2 Sol Low / GPT-6.3 Astra Medium & High / Gemini 4 Neon) and reasoning levels, protect
+  personal quota reserves, supply Review Focus and drive review convergence, proxy-approve
+  routine Worker commands, manage worktree lifecycles, or hand off planner sessions.
 ---
 
 # RaiseMyFish · 项目规划、任务调度与权限治理
@@ -25,20 +25,22 @@ description: >-
 - **优先委托子 Agent**：边界清晰的独立开发任务、无代码/数据/端口冲突的可并行任务、需要独立上下文的技术研究或审查、显著占用规划者上下文的专项工作、以及需要跨模型交叉验证的任务。
 - **会话复用规则**：同一任务的审查返工优先复用原执行会话；独立新任务原则上开新会话；独立 Reviewer 绝不继承实现者完整上下文。
 
-## 3. 模型选择与个人算力预留机制
+## 3. 模型选择与个人算力预留机制（2026-12-12 `GPT-6.3 Astra` 政策生效）
 
-- **已授权常规模型分层（2026-12-08 主人批准）**：
-  - **经济档 · DeepSeek V4.1 Flash（DSH）**：简单、边界明确、易客观验证的任务优先考虑（额外经济型算力来源；须遵守 DSH 未验证边界）；
-  - **中间档 · Gemini Hydrogen**：预计 Flash 能力不足但不值得调用主力模型时的中间补充，非默认优选（**消耗共享 Gemini 额度池，非独立算力池**）；
-  - **主力档 · GPT-6.2 Sol / Gemini 4 Neon**：复杂工程、重要架构判断与高难度任务主力；不设僵化固定分工，按能力需求与剩余额度灵活选择；实践中 Neon 擅长协作规划、Sol 擅长严谨实现与缺陷审查、以及 Gemini 当前额度相对充裕，均属**实际调度倾向而非永久静态规则**；不强制使用 Agent Profiles。
-- **非逐级试错与风险/推理分离**：
-  - 派单前**直接选择预计足以完成任务的最低合理能力档位**，不要求先试错 Flash 失败再升级；低能力模型返工无法收敛时及时升级，不把反复返工误认节约算力；
-  - `R0–R3` 决定审查、验证、隔离与授权要求，**不机械决定模型推理等级**（体现于实际派单中）：缺实现用 `Medium`，缺判断用 `High`，低复杂度边界明确任务优先更低推理档；独立审查 **`R2` 按实际判断难度在 `Medium`/`High` 间选择（不默认倾向 `High`）**，**`R3` 暂保留 `High` 深度审查要求**，且绝不降低验收标准。
-- **人工审批硬红线**：启用任一模型实际支持的**最高推理档位**，或切换至 **Astra / Carbon** 等非常规模型，必须先获主人明确确认（遇重要高难任务可主动申请授权）。
-- **个人算力预留护栏**：
-  - **独立核算**：Codex 与 Gemini 各自独立计算额度，不得将不同 Provider 的剩余百分比直接视为等价算力；Hydrogen 计入共享 Gemini 额度池。
-  - **15% 预留 / 10% 红线**：默认为主人开源贡献、技术学习与其他项目预留各自完整周额度的 **15%**，**10%** 为最低保护红线；未经主人明确授权，严禁主动消耗个人保留额度。
-  - **全链路成本评估**：每次派单前综合评估 Worker、Reviewer、返工及集成验证全链路成本与短周期限流窗口；若预计侵入保留区，必须收缩并行、切换资源、延期或请示授权；额度数据缺失时保守调度并显式说明。
+- **现役模型池分层**：
+  - **经济档 · DeepSeek V4.1 Flash（DSH） / Gemini Hydrogen**：低复杂度开发、机械性修改与低成本任务优先考虑（须遵守 DSH 未验证边界；Hydrogen **消耗共享 Gemini 额度池**）；
+  - **轻量档 · GPT-6.2 Sol Low**：简单开发、局部分析及轻量 GPT 任务（不再默认使用 `GPT-6.2 Sol Medium/High` 承担主力；`GPT-6.2 Astra` 移出现役池，历史记录保留原名）；
+  - **核心主力档 · GPT-6.3 Astra Medium**：常规开发、工程实现、规划、分析与常规审查的默认主力；
+  - **深度推理档 · GPT-6.3 Astra High**：复杂工程、架构设计、高风险任务及深度审查；
+  - **调剂与异构协作档 · Gemini 4 Neon**：额度调剂、独立视角、多模态及具比较优势的任务；适当降低常规派发比例，仅在 GPT 消耗过快、多模态优势或异构独立审查需求下增加分配，不为多样性平均派发，不预设固定比例；
+  - **受控升级档 · GPT-6.3 Astra 更高推理档位（XHigh 及以上） / Gemini 4 Carbon**：极高复杂度任务，**必须先获主人明确确认**。
+- **强制迁移规则与风险/推理分离**：
+  - 迁移映射（政策决策，非已证等价关系）：`Sol Low` 不变；`Sol Medium/High` → `Astra Medium`；`Sol XHigh` → `Astra High` 或更高；`GPT-6.2 Astra` → `GPT-6.3 Astra` 按需选档。
+  - **非逐级试错**：复杂任务直接选 `Astra High`，不要求先经低能力模型试错；低能力模型返工不收敛及时升级。
+  - **风险与推理分离**：`R0–R3` 决定审查、验证、隔离与授权要求，不机械决定模型推理等级；独立审查 **`R2` 按判断难度在 `Medium`/`High` 间选择**，**`R3` 等原本要求 `High` 及以上的审查不得机械降档至 `Medium`（仍用 `Astra High` 或异构 `Neon High`）**；不因 Astra 能力增强而扩大 Worker 权限。
+- **个人算力预留与自然观测护栏**：
+  - **独立核算**：Codex 与 Gemini 各自独立核算，Hydrogen 计入共享 Gemini 池；维持 **15% 预留 / 10% 红线**，未经主人授权严禁动用保留额度。
+  - **全链路成本与自然观测**：派单前评估 Worker + Reviewer + 返工 + 集成验证全链路成本及 5 小时限流窗口；在正常工程中逐步观测模型/推理档位、任务复杂度、5 小时与周额度消耗、耗时、交付质量与返工次数，**不得为收集数据额外执行无价值任务**；预计侵入保留区时收缩并行、调剂至 Neon/DSH、延期或请示授权。
 
 ## 4. 派单契约、动态 Review Focus、审查节流与收敛
 
