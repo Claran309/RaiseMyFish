@@ -207,12 +207,64 @@ func blocked(t *testing.T, s ShadowContract, want c.Status, refs []c.Evidence) {
 }
 
 func RunCognitionContract(t *testing.T, newStore Factory) {
+	t.Run("明确事实需要核验支撑", func(t *testing.T) {
+		s := newStore(t)
+		ctx := t.Context()
+		a, _ := pair(t, s)
+		x, y, z := experience(a, "fact", 1), experience(a, "rumor", 2), experience(a, "action", 3)
+		x.ClaimVeracity = c.VerifiedFact
+		y.SourceType = c.ThirdPartyHearsay
+		z.EventAuthenticity, z.SourceType = c.ActionUnverified, c.SystemObs
+		check(t, s.RecordExperience(ctx, x))
+		for _, e := range []c.ExperienceEvent{y, z} {
+			check(t, s.RecordExperience(ctx, e))
+			v := projection(e)
+			v.ID = e.ID
+			if s.UpsertUnit(ctx, c.CognitionUnit{Projection: v, Kind: c.ExplicitFact}) == nil {
+				t.Errorf("仅凭 %s 写入事实", e.ID)
+			}
+		}
+		check(t, s.UpsertUnit(ctx, c.CognitionUnit{Projection: projection(x, y, z), Kind: c.ExplicitFact}))
+		key := c.Target{ID: "item", IsUnit: true}
+		check(t, s.ApplyTombstone(ctx, stone(z, c.Retract)))
+		before, err := s.ProjectionState(ctx, key)
+		check(t, err)
+		check(t, s.Rebuild(ctx, key, before.Version))
+		fact, err := s.Unit(ctx, key.ID, p.Audience{})
+		check(t, err)
+		if fact.Body != x.Body {
+			t.Fatal("事实重建混入未核验正文")
+		}
+		check(t, s.UpsertUnit(ctx, fact))
+		fact, err = s.Unit(ctx, key.ID, p.Audience{})
+		check(t, err)
+		fact.Body = y.Body
+		rejected(t, s.UpsertUnit(ctx, fact))
+		check(t, s.ApplyTombstone(ctx, stone(x, c.PrivacyDelete)))
+		v, err := s.ProjectionState(ctx, key)
+		check(t, err)
+		rejected(t, s.Rebuild(ctx, key, v.Version))
+		state, err := s.ProjectionState(ctx, key)
+		check(t, err)
+		if state.Status != c.Disputed || state.Version <= v.Version {
+			t.Fatal("缺少核验支撑时未转为争议状态")
+		}
+		got, err := s.Unit(ctx, key.ID, p.Audience{})
+		rejected(t, err)
+		if got.Body != "" {
+			t.Fatal("争议事实仍可读")
+		}
+	})
 	t.Run("先墓碑后回放", func(t *testing.T) {
 		ctx := t.Context()
 		s := newStore(t)
 		a, _ := pair(t, s)
 		e := experience(a, "late", 1)
 		bad := stone(e, c.PrivacyDelete)
+		source, operator := bad, bad
+		source.SourceEventID, operator.OperatorID = e.Body, e.Body
+		rejected(t, s.ApplyTombstone(ctx, source))
+		rejected(t, s.ApplyTombstone(ctx, operator))
 		bad.Reason = c.ReasonCode(e.Body)
 		rejected(t, s.ApplyTombstone(ctx, bad))
 		for _, op := range []c.Operation{c.Retract, c.PrivacyDelete, c.Retract} {
@@ -355,7 +407,43 @@ func RunCognitionContract(t *testing.T, newStore Factory) {
 			if rebuilt.Body != y.Body || episode.Body != y.Body || !slices.Equal(episode.Participants, []string{b.PersonID}) {
 				t.Fatal("重建污染")
 			}
+			rebuilt.Body, episode.Body = v.Body, v.Body
+			if s.UpsertUnit(ctx, rebuilt) == nil {
+				t.Error("最新版本回注了旧认知正文")
+			}
+			if s.UpsertEpisode(ctx, episode) == nil {
+				t.Error("最新版本回注了旧情景正文")
+			}
 			check(t, s.ApplyTombstone(ctx, stone(y, c.PrivacyDelete)))
+			blocked(t, s, c.Retracted, nil)
+		})
+	}
+	for _, op := range []string{"删除", "解绑"} {
+		t.Run("重建并发二次"+op, func(t *testing.T) {
+			ctx := t.Context()
+			s := newStore(t)
+			a, b := pair(t, s)
+			x, y := experience(a, "x", 1), experience(b, "y", 2)
+			check(t, s.RecordExperience(ctx, x))
+			check(t, s.RecordExperience(ctx, y))
+			put(t, s, projection(x, y))
+			check(t, s.ApplyTombstone(ctx, stone(x, c.PrivacyDelete)))
+			start := make(chan struct{})
+			var wg sync.WaitGroup
+			for _, key := range []c.Target{{ID: "item"}, {ID: "item", IsUnit: true}} {
+				v, err := s.ProjectionState(ctx, key)
+				check(t, err)
+				wg.Go(func() { <-start; _ = s.Rebuild(ctx, key, v.Version) })
+			}
+			close(start)
+			var err error
+			if op == "删除" {
+				err = s.ApplyTombstone(ctx, stone(y, c.PrivacyDelete))
+			} else {
+				_, err = s.Unbind(ctx, change(b))
+			}
+			wg.Wait()
+			check(t, err)
 			blocked(t, s, c.Retracted, nil)
 		})
 	}

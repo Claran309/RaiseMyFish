@@ -10,7 +10,7 @@ import (
 )
 
 func (e ExperienceEvent) Valid() bool {
-	if e.ID == "" || e.SourceEventID == "" || e.SourceSeq <= 0 || e.Body == "" || e.Status != Active || !e.Access.Valid() {
+	if e.ID == "" || !opaqueID(e.SourceEventID) || e.SourceSeq <= 0 || e.Body == "" || e.Status != Active || !e.Access.Valid() {
 		return false
 	}
 	if e.Scope == event.ScopeUserPrivate && e.OwnerPersonID != e.PersonID || e.Scope == event.ScopeRoom && e.Channel != e.Original.Channel {
@@ -59,9 +59,37 @@ func (e ExperienceEvent) Reassign(v person.ChannelIdentity) ExperienceEvent {
 	return e
 }
 
+// 经历与墓碑共用来源标识约束，避免写入后无法为其建立墓碑。
+func opaqueID(id string) bool {
+	if len(id) == 0 || len(id) > 128 {
+		return false
+	}
+	for _, r := range id {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune(":._-", r)) {
+			return false
+		}
+	}
+	return true
+}
+
 func (t RedactionTombstone) Valid() bool {
-	return t.SourceEventID != "" && t.OperatorID != "" && !t.At.IsZero() &&
+	return opaqueID(t.SourceEventID) && opaqueID(t.OperatorID) && !t.At.IsZero() &&
 		(t.Operation == PrivacyDelete && t.Reason == PrivacyRequest || t.Operation == Retract && t.Reason == Correction)
+}
+
+// SupportingEvents 从仓储已核对版本和受众的证据中筛选正文依据。
+// 明确事实可追溯到混合来源，但重建正文时只采用合法已核验命题。
+func (kind UnitKind) SupportingEvents(events []ExperienceEvent) []ExperienceEvent {
+	if kind != ExplicitFact {
+		return events
+	}
+	var verified []ExperienceEvent
+	for _, e := range events {
+		if e.ClaimVeracity == VerifiedFact && e.Valid() {
+			verified = append(verified, e)
+		}
+	}
+	return verified
 }
 
 func (u CognitionUnit) Valid() bool {

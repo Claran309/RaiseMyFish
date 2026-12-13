@@ -103,12 +103,14 @@ type view struct {
 	from, until time.Time
 	people      []string
 	sources     []c.SourceType
+	governed    bool // 仅由仓储置位，重建和普通更新均保留。
 }
 
 func (s *ShadowStore) invalidate(id string) {
 	for key := range s.reverse[id] {
 		v := s.views[key]
 		v.Projection = v.Invalidate(id)
+		v.governed = true
 		v.people = nil
 		v.sources = nil
 		s.views[key] = v
@@ -137,6 +139,10 @@ func (s *ShadowStore) upsert(ctx context.Context, key c.Target, v view) error {
 		return errors.New("派生条目无效或版本冲突")
 	}
 	if exists {
+		v.governed = old.governed
+		if v.governed && v.Body != old.Body {
+			return errors.New("受治理条目的正文只能由仓储重建")
+		}
 		if old.Status != c.Active || v.Access != old.Access || v.kind != old.kind || v.supersedes != old.supersedes {
 			return errors.New("禁止覆盖受阻条目或改变归属")
 		}
@@ -149,6 +155,9 @@ func (s *ShadowStore) upsert(ctx context.Context, key c.Target, v view) error {
 	events, err := s.evidence(v)
 	if err != nil {
 		return err
+	}
+	if len(v.kind.SupportingEvents(events)) == 0 {
+		return errors.New("明确事实缺少已核验证据")
 	}
 	if !exists && v.supersedes != "" {
 		prevKey := c.Target{ID: v.supersedes, IsUnit: true}
@@ -211,7 +220,14 @@ func (s *ShadowStore) Rebuild(ctx context.Context, key c.Target, version uint64)
 	if err != nil {
 		return err
 	}
-	v.Body = c.RebuildBody(events)
+	support := v.kind.SupportingEvents(events)
+	if len(support) == 0 {
+		v.Status = c.Disputed
+		v.Version++
+		s.views[key] = v
+		return errors.New("明确事实失去核验支撑，已标记为争议")
+	}
+	v.Body = c.RebuildBody(support)
 	v.Status = c.Active
 	s.publish(key, v, events)
 	return nil

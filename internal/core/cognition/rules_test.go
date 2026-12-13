@@ -1,11 +1,28 @@
 package cognition
 
 import (
+	"strings"
 	"testing"
+	"time"
 
 	"RaiseMyFish/internal/core/event"
 	"RaiseMyFish/internal/core/person"
 )
+
+func TestTombstoneIDs(t *testing.T) {
+	base := RedactionTombstone{SourceEventID: strings.Repeat("x", 128), OperatorID: "person:owner_A.1-2", At: time.Unix(1, 0), Operation: PrivacyDelete, Reason: PrivacyRequest}
+	if !base.Valid() {
+		t.Fatal("合法不透明标识被拒绝")
+	}
+	for _, bad := range []string{"", "合成正文", "free text", "a\nb", "a\x00b", "a/b", strings.Repeat("x", 129)} {
+		source, operator := base, base
+		source.SourceEventID = bad
+		operator.OperatorID = bad
+		if source.Valid() || operator.Valid() {
+			t.Errorf("墓碑接受了非法标识 %q", bad)
+		}
+	}
+}
 
 func TestAuthenticity(t *testing.T) {
 	e := ExperienceEvent{ID: "x", SourceEventID: "s", SourceSeq: 1, Body: "合成", Status: Active, Access: person.Access{Scope: event.ScopePublic}}
