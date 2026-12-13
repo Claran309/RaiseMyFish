@@ -218,6 +218,11 @@ Global Planner 是长期逻辑角色，而非永久运行的单个会话。旧 P
     - 本地集成分支 `stage4/integration @ 19c407768d931416d87c2de45bbdb1c990346061`（`rmf-stage4-integration` / `wks_d460bca094c571ae`）已按序 `--no-ff` 合齐全部 5 组留骨层任务：`EF-09`（`ec9b2a8a`）→ `EF-02`（`5c5eaca1`，含 `0011` 迁移）→ `EF-10`（`9a399f95`）→ `EF-01+06`（`0ee1cf63`）→ **`EF-08+16`（`19c40776`，Reviewed SHA `76c37819d23d3c5b2408de05eb908494de215411`，Codex Sol High 独立审查 `APPROVE`，本机 `golangci-lint v2.15.0` 棘轮新增 0）**；
     - 合并后全量回归 PASS：`gofmt` / `go vet` / `go build` / Node **52/52** / Go 全仓单测 / 核心 `-race` / 串行独立库原生 PG17（`adapters/postgres 23/0`、`internal/app 110/0`、`adapters/bilibili 5/0`），迁移 `0001..0011` 单调无重号；
     - **硬阻塞状态**：Stage 4 Phase 1（研究 `ARC-01` + 留骨层 5 组）全部收口完成，全部执行 Agent 归档静止，不自动 `git push`、不发起里程碑 PR、不合并主干、不启动 Phase 2，等待主人另行授权；
+  - **Stage 4 Phase 2A · Batch 1（`P2A-1`）收口与本地集成完成（2026-12-13）**：
+    - 本地集成分支 `stage4/phase2-integration @ 558dd4a937c60fd880081a6a05fcd2ddeaa70d5b`（`rmf-stage4-p2-integration` / `wks_bfd527dd249e5fc6`）已按已审 40 位 SHA `80852caa53177b94a8e79880e82f305e38ce78ef` 完成 `--no-ff` 集成；`rmf-p2a1-cog-domain` 已通过四道门归档，全部执行 Agent 归档静止；
+    - 合并后全量回归 PASS：`gofmt` / `go vet` / 架构边界 / 迁移 `0001..0011` 单调 / 隐私门禁（0 命中） / Node **52/52** / Go 全仓单测 / 全 `core` + `runtime` + `inmem` `-race` / `go build ./...`；
+    - **`GPT-6.3 Astra Medium` 首轮实测观测**：总耗时 ~26min（含 3 轮审查与 2 轮极速收敛关闭 F1/F2/F3 + N2），`paseo usage` 实测 Codex 消耗 **5h +30%（剩 44%）/ 周 +5%（剩 68%）**，Gemini 池（Planner 编排）消耗 **5h +10.48%（剩 79.19%）/ 周 +1.87%（剩 94.82%）**；
+    - **硬阻塞状态**：恢复严格硬阻塞，等待主人授权是否启动 `P2A-2`（PG17 迁移 `0012` + 仓储实现 + 乱序提交安全水位/隐私删除传播/NaN 防线实测），不自动启动 `P2A-2`、不 `git push`、不动生产或 `QQ-Lite`；
   - 生产运行状态：`v2.0.3 LIVE` 正常运行中，`BUG-001` 保持 `Observed / 待调查` 暂不启动修复；严禁触碰生产库或未授权 `git push`。
 - **当前算力调度格局（2026-12-12 政策更新，不解除现有研发硬阻塞）**：
   - **核心主力迁移至 `GPT-6.3 Astra`**：常规主力采用 `GPT-6.3 Astra Medium`，复杂工程/架构/R3 深度审查采用 `GPT-6.3 Astra High`，轻量 GPT 任务保留 `GPT-6.2 Sol Low`；**就绪核验（2026-12-12）**：本机 Codex CLI 已升级至 `0.177.3`，Paseo `codex` Provider 已暴露并默认选中 `gpt-6.3-astra`（常规档 `low`/`medium`/`high`，受控升级档 `xhigh`/`max`/`ultra`/`persistent` 须主人逐次授权）；
