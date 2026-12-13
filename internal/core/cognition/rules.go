@@ -72,8 +72,12 @@ func opaqueID(id string) bool {
 	return true
 }
 
+// OperatorSystem 是系统治理任务写入影子墓碑时使用的固定主体。
+const OperatorSystem = "system:governance"
+
 func (t RedactionTombstone) Valid() bool {
-	return opaqueID(t.SourceEventID) && opaqueID(t.OperatorID) && !t.At.IsZero() &&
+	trusted := t.OperatorID == person.OwnerID || t.OperatorID == OperatorSystem
+	return opaqueID(t.SourceEventID) && trusted && !t.At.IsZero() &&
 		(t.Operation == PrivacyDelete && t.Reason == PrivacyRequest || t.Operation == Retract && t.Reason == Correction)
 }
 

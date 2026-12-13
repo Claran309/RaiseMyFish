@@ -10,9 +10,21 @@ import (
 )
 
 func TestTombstoneIDs(t *testing.T) {
-	base := RedactionTombstone{SourceEventID: strings.Repeat("x", 128), OperatorID: "person:owner_A.1-2", At: time.Unix(1, 0), Operation: PrivacyDelete, Reason: PrivacyRequest}
+	base := RedactionTombstone{SourceEventID: strings.Repeat("x", 128), OperatorID: person.OwnerID, At: time.Unix(1, 0), Operation: PrivacyDelete, Reason: PrivacyRequest}
 	if !base.Valid() {
 		t.Fatal("合法不透明标识被拒绝")
+	}
+	system := base
+	system.OperatorID = "system:governance"
+	if !system.Valid() {
+		t.Fatal("系统治理主体被拒绝")
+	}
+	for _, id := range []string{"private-note-42", "person:owner_A.1-2", "system:other"} {
+		operator := base
+		operator.OperatorID = id
+		if operator.Valid() {
+			t.Errorf("接受了非治理主体 %q", id)
+		}
 	}
 	for _, bad := range []string{"", "合成正文", "free text", "a\nb", "a\x00b", "a/b", strings.Repeat("x", 129)} {
 		source, operator := base, base

@@ -265,6 +265,10 @@ func RunCognitionContract(t *testing.T, newStore Factory) {
 		source.SourceEventID, operator.OperatorID = e.Body, e.Body
 		rejected(t, s.ApplyTombstone(ctx, source))
 		rejected(t, s.ApplyTombstone(ctx, operator))
+		operator.OperatorID = "private-note-42"
+		rejected(t, s.ApplyTombstone(ctx, operator))
+		_, err := s.Tombstone(ctx, e.SourceEventID)
+		rejected(t, err)
 		bad.Reason = c.ReasonCode(e.Body)
 		rejected(t, s.ApplyTombstone(ctx, bad))
 		for _, op := range []c.Operation{c.Retract, c.PrivacyDelete, c.Retract} {
