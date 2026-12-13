@@ -15,6 +15,8 @@
 | 文件 | 契约 |
 |---|---|
 | [event.md](event.md) | Event、Scope、EventLog、Audience |
+| [person.md](person.md) | 影子主体、账号治理与受众门控 |
+| [cognition.md](cognition.md) | 影子经历、情景、认知与墓碑传播 |
 | [collector.md](collector.md) | Channel、入站 ack、游标语义 |
 | [sender.md](sender.md) | ActionLedger、Sender、Receipt、重试/核验 |
 | [brain.md](brain.md) | Reasoner、ContextSnapshot、预算、事实帧 |
