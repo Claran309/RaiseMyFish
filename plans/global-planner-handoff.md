@@ -220,6 +220,6 @@ Global Planner 是长期逻辑角色，而非永久运行的单个会话。旧 P
     - **硬阻塞状态**：Stage 4 Phase 1（研究 `ARC-01` + 留骨层 5 组）全部收口完成，全部执行 Agent 归档静止，不自动 `git push`、不发起里程碑 PR、不合并主干、不启动 Phase 2，等待主人另行授权；
   - 生产运行状态：`v2.0.3 LIVE` 正常运行中，`BUG-001` 保持 `Observed / 待调查` 暂不启动修复；严禁触碰生产库或未授权 `git push`。
 - **当前算力调度格局（2026-12-12 政策更新，不解除现有研发硬阻塞）**：
-  - **核心主力迁移至 `GPT-6.3 Astra`**：常规主力采用 `GPT-6.3 Astra Medium`，复杂工程/架构/R3 深度审查采用 `GPT-6.3 Astra High`，轻量 GPT 任务保留 `GPT-6.2 Sol Low`；**兼容性注意**：截至 2026-12-12 实测本机 Paseo `codex` Provider 尚未暴露 `gpt-6.3-astra` 模型 ID（当前列表最高为 `gpt-6.2-sol`/`gpt-6.2-astra`），下一批实际派单前须先刷新或升级本地 Codex/Paseo 模型路由；
+  - **核心主力迁移至 `GPT-6.3 Astra`**：常规主力采用 `GPT-6.3 Astra Medium`，复杂工程/架构/R3 深度审查采用 `GPT-6.3 Astra High`，轻量 GPT 任务保留 `GPT-6.2 Sol Low`；**就绪核验（2026-12-12）**：本机 Codex CLI 已升级至 `0.177.3`，Paseo `codex` Provider 已暴露并默认选中 `gpt-6.3-astra`（常规档 `low`/`medium`/`high`，受控升级档 `xhigh`/`max`/`ultra`/`persistent` 须主人逐次授权）；
   - **`Gemini 4 Neon`**：转为调剂与异构协作档（适当降低常规派发，按需用于额度调剂、多模态或异构独立审查）；维持 15% 预留 / 10% 红线；
   - **经济档（`DSH Flash` / `Hydrogen`）**：用于低复杂度、机械性、低成本任务（遵守 DSH 未验证边界与 Hydrogen 共享 Gemini 池约束）。
