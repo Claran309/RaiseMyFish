@@ -221,7 +221,7 @@ Global Planner 是长期逻辑角色，而非永久运行的单个会话。旧 P
   - **Stage 4 Phase 2A · Batch 1（`P2A-1`）收口与本地集成完成（2026-12-13）**：
     - 本地集成分支 `stage4/phase2-integration @ 558dd4a937c60fd880081a6a05fcd2ddeaa70d5b`（`rmf-stage4-p2-integration` / `wks_bfd527dd249e5fc6`）已按已审 40 位 SHA `80852caa53177b94a8e79880e82f305e38ce78ef` 完成 `--no-ff` 集成；`rmf-p2a1-cog-domain` 已通过四道门归档，全部执行 Agent 归档静止；
     - 合并后全量回归 PASS：`gofmt` / `go vet` / 架构边界 / 迁移 `0001..0011` 单调 / 隐私门禁（0 命中） / Node **52/52** / Go 全仓单测 / 全 `core` + `runtime` + `inmem` `-race` / `go build ./...`；
-    - **`GPT-6.3 Astra Medium` 首轮实测观测**：总耗时 ~26min（含 3 轮审查与 2 轮极速收敛关闭 F1/F2/F3 + N2），`paseo usage` 实测 Codex 消耗 **5h +30%（剩 44%）/ 周 +5%（剩 68%）**，Gemini 池（Planner 编排）消耗 **5h +10.48%（剩 79.19%）/ 周 +1.87%（剩 94.82%）**；
+    - **`GPT-6.3 Astra Medium` 首轮实测观测（2026-12-13）**：总耗时 **~26min**（首版 11min + 首审 3min + Round 1 修复 6min + Round 2 复审 2min + Round 2 修复 2min + Round 3 `APPROVE` 1min），发现 3 项实质 P1 阻塞项（F1/F2/F3）并经 2 轮返工收敛关闭，合并回归全绿；同期 `paseo usage` **账户级净变化**：Codex **5h +30%（剩 44%）/ 周 +5%（剩 68%）**，Gemini **5h +10.48%（剩 79.19%）/ 周 +1.87%（剩 94.82%）**（注：同一账户下可能存在其他并行 Agent 会话，上述净变化不直接全部归因于 `P2A-1` 单批次）；
     - **硬阻塞状态**：恢复严格硬阻塞，等待主人授权是否启动 `P2A-2`（PG17 迁移 `0012` + 仓储实现 + 乱序提交安全水位/隐私删除传播/NaN 防线实测），不自动启动 `P2A-2`、不 `git push`、不动生产或 `QQ-Lite`；
   - 生产运行状态：`v2.0.3 LIVE` 正常运行中，`BUG-001` 保持 `Observed / 待调查` 暂不启动修复；严禁触碰生产库或未授权 `git push`。
 - **当前算力调度格局（2026-12-12 政策更新，不解除现有研发硬阻塞）**：
