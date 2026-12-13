@@ -1,0 +1,178 @@
+package inmem
+
+import (
+	"context"
+	"errors"
+	"maps"
+	"slices"
+	"sync"
+
+	c "RaiseMyFish/internal/core/cognition"
+	"RaiseMyFish/internal/core/id"
+	"RaiseMyFish/internal/core/person"
+)
+
+// ShadowStore 令身份、影子经历和派生数据共用同一个提交边界。
+type ShadowStore struct {
+	mu          sync.RWMutex
+	accounts    map[person.Account]person.ChannelIdentity
+	history     map[person.Account][]person.MergeLogEntry
+	relations   map[string]person.Relationship
+	experiences map[string]c.ExperienceEvent
+	bySource    map[string]string
+	bySeq       map[int64]string
+	tombstones  map[string]c.RedactionTombstone
+	views       map[c.Target]view
+	reverse     map[string]map[c.Target]bool
+}
+
+var _ person.Store = (*ShadowStore)(nil)
+var _ c.Store = (*ShadowStore)(nil)
+
+func NewShadowStore() *ShadowStore {
+	return &ShadowStore{
+		accounts:    make(map[person.Account]person.ChannelIdentity),
+		history:     make(map[person.Account][]person.MergeLogEntry),
+		relations:   map[string]person.Relationship{person.OwnerID: {PersonID: person.OwnerID, Role: "owner"}},
+		experiences: make(map[string]c.ExperienceEvent),
+		bySource:    make(map[string]string),
+		bySeq:       make(map[int64]string),
+		tombstones:  make(map[string]c.RedactionTombstone),
+		views:       make(map[c.Target]view),
+		reverse:     make(map[string]map[c.Target]bool),
+	}
+}
+
+func (s *ShadowStore) newPerson() string {
+	p := "person:" + id.New("p")
+	s.relations[p] = person.Relationship{PersonID: p, Role: "stranger"}
+	return p
+}
+
+func (s *ShadowStore) ResolveOrCreate(ctx context.Context, a person.Account) (person.ChannelIdentity, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return person.ChannelIdentity{}, err
+	}
+	if !a.Channel.Valid() || a.ExternalUserID == "" {
+		return person.ChannelIdentity{}, errors.New("账号无效")
+	}
+	if v, ok := s.accounts[a]; ok {
+		return v, nil
+	}
+	v := person.ChannelIdentity{Account: a, PersonID: s.newPerson(), Version: 1}
+	s.accounts[a] = v
+	return v, nil
+}
+
+func (s *ShadowStore) Bind(ctx context.Context, x person.Change, to string, trust bool) (person.ChannelIdentity, error) {
+	return s.change(ctx, x, person.Bind, to, trust)
+}
+func (s *ShadowStore) Unbind(ctx context.Context, x person.Change) (person.ChannelIdentity, error) {
+	return s.change(ctx, x, person.Unbind, "", false)
+}
+func (s *ShadowStore) SplitMerged(ctx context.Context, x person.Change) (person.ChannelIdentity, error) {
+	return s.change(ctx, x, person.Split, "", false)
+}
+
+func (s *ShadowStore) change(ctx context.Context, x person.Change, op person.Operation, to string, trust bool) (person.ChannelIdentity, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var zero person.ChannelIdentity
+	if err := ctx.Err(); err != nil {
+		return zero, err
+	}
+	a := x.Account
+	v, ok := s.accounts[a]
+	if !ok || v.Version != x.Version || x.Operator == "" || x.At.IsZero() || x.Reason == "" {
+		return zero, errors.New("身份变更无效或版本过期")
+	}
+	log := s.history[a]
+	switch op {
+	case person.Unbind:
+		to = s.newPerson()
+	case person.Split:
+		to = person.SplitTarget(log)
+		if to == "" {
+			return zero, errors.New("无可拆分的绑定")
+		}
+	case person.Bind:
+		if _, exists := s.relations[to]; !exists || to == v.PersonID && trust == v.AllowPrivateChannel {
+			return zero, errors.New("绑定目标无效")
+		}
+	}
+	s.history[a] = append(log, person.MergeLogEntry{Change: x, Operation: op, FromPersonID: v.PersonID, ToPersonID: to, AllowPrivateChannel: trust})
+	for _, p := range slices.Compact([]string{v.PersonID, to}) {
+		r := s.relations[p]
+		r.Disputed = true
+		r.Version++
+		r.SharedTopics = nil
+		r.LastSeenByChannel = nil
+		r.InteractionStyle = ""
+		r.TrustBoundary = ""
+		s.relations[p] = r
+	}
+	v.PersonID = to
+	v.Version++
+	v.AllowPrivateChannel = trust
+	s.accounts[a] = v
+	// 即使经历已撤回也只改变归属，绝不重置正文与状态。
+	for key, e := range s.experiences {
+		if e.Original != a {
+			continue
+		}
+		s.experiences[key] = e.Reassign(v)
+		s.invalidate(key)
+	}
+	return v, nil
+}
+
+func (s *ShadowStore) MergeLog(ctx context.Context, a person.Account) ([]person.MergeLogEntry, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return slices.Clone(s.history[a]), nil
+}
+
+func cloneRelation(r person.Relationship) person.Relationship {
+	r.SharedTopics = slices.Clone(r.SharedTopics)
+	r.LastSeenByChannel = maps.Clone(r.LastSeenByChannel)
+	return r
+}
+
+func (s *ShadowStore) Relationship(ctx context.Context, p string) (person.Relationship, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if err := ctx.Err(); err != nil {
+		return person.Relationship{}, err
+	}
+	r, ok := s.relations[p]
+	if !ok {
+		return person.Relationship{}, errors.New("未知主体")
+	}
+	return cloneRelation(r), nil
+}
+
+func (s *ShadowStore) SaveRelationship(ctx context.Context, r person.Relationship) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	old, ok := s.relations[r.PersonID]
+	if !ok || r.Version != old.Version || (r.Role == "owner") != (r.PersonID == person.OwnerID) {
+		return errors.New("关系版本或角色无效")
+	}
+	r.Version++
+	s.relations[r.PersonID] = cloneRelation(r)
+	return nil
+}
+
+func (s *ShadowStore) visible(access person.Access, u person.Audience) bool {
+	v, ok := s.accounts[u.Account]
+	u.AllowPrivateChannel = u.AllowPrivateChannel && ok && v.PersonID == u.PersonID && v.AllowPrivateChannel
+	return person.Visible(access, u)
+}

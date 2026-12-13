@@ -1,0 +1,267 @@
+package inmem
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"time"
+
+	c "RaiseMyFish/internal/core/cognition"
+	"RaiseMyFish/internal/core/person"
+)
+
+func (s *ShadowStore) RecordExperience(ctx context.Context, e c.ExperienceEvent) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if _, blocked := s.tombstones[e.SourceEventID]; blocked {
+		return errors.New("来源已被影子墓碑屏蔽")
+	}
+	owner, ok := s.accounts[e.Original]
+	if !ok || owner.Version != e.BindingVersion || owner.PersonID != e.PersonID || !e.Valid() {
+		return errors.New("经历或身份版本无效")
+	}
+	if old, exists := s.experiences[e.ID]; exists && old == e {
+		return nil
+	}
+	if s.bySource[e.SourceEventID] != "" || s.bySeq[e.SourceSeq] != "" || s.experiences[e.ID].ID != "" {
+		return errors.New("经历唯一键冲突")
+	}
+	if e.SupersedesID != "" {
+		prev, exists := s.experiences[e.SupersedesID]
+		if !exists || prev.Access != e.Access || prev.SourceSeq >= e.SourceSeq {
+			return errors.New("更正链无效")
+		}
+	}
+	s.experiences[e.ID] = e
+	s.bySource[e.SourceEventID] = e.ID
+	s.bySeq[e.SourceSeq] = e.ID
+	return nil
+}
+
+func (s *ShadowStore) Experience(ctx context.Context, id string, u person.Audience) (c.ExperienceEvent, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if err := ctx.Err(); err != nil {
+		return c.ExperienceEvent{}, err
+	}
+	e := s.experiences[id]
+	if e.Status != c.Active || !s.visible(e.Access, u) {
+		return c.ExperienceEvent{}, errors.New("经历不存在或不可见")
+	}
+	return e, nil
+}
+
+func (s *ShadowStore) ApplyTombstone(ctx context.Context, t c.RedactionTombstone) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !t.Valid() {
+		return errors.New("影子墓碑参数无效")
+	}
+	old := s.tombstones[t.SourceEventID]
+	if old.Operation == c.PrivacyDelete || old.Operation == t.Operation {
+		return nil
+	}
+	s.tombstones[t.SourceEventID] = t
+	if id, exists := s.bySource[t.SourceEventID]; exists {
+		e := s.experiences[id]
+		e.Body = ""
+		e.ClaimVeracity = c.RetractedClaim
+		e.Status = c.Retracted
+		if t.Operation == c.PrivacyDelete {
+			e.Status = c.Redacted
+		}
+		s.experiences[id] = e
+		s.invalidate(id)
+	}
+	return nil
+}
+
+func (s *ShadowStore) Tombstone(ctx context.Context, source string) (c.RedactionTombstone, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if err := ctx.Err(); err != nil {
+		return c.RedactionTombstone{}, err
+	}
+	t, ok := s.tombstones[source]
+	if !ok {
+		return t, errors.New("影子墓碑不存在")
+	}
+	return t, nil
+}
+
+// view 统一维护两类条目的正文、版本与反向证据索引。
+type view struct {
+	c.Projection
+	kind        c.UnitKind
+	supersedes  string
+	from, until time.Time
+	people      []string
+	sources     []c.SourceType
+}
+
+func (s *ShadowStore) invalidate(id string) {
+	for key := range s.reverse[id] {
+		v := s.views[key]
+		v.Projection = v.Invalidate(id)
+		v.people = nil
+		v.sources = nil
+		s.views[key] = v
+	}
+	delete(s.reverse, id)
+}
+
+func (s *ShadowStore) UpsertEpisode(ctx context.Context, p c.ParentEpisode) error {
+	return s.upsert(ctx, c.Target{ID: p.ID}, view{Projection: p.Projection})
+}
+func (s *ShadowStore) UpsertUnit(ctx context.Context, u c.CognitionUnit) error {
+	if !u.Valid() {
+		return errors.New("认知类型或有效期无效")
+	}
+	return s.upsert(ctx, c.Target{ID: u.ID, IsUnit: true}, view{Projection: u.Projection, kind: u.Kind, supersedes: u.SupersedesID, from: u.ValidFrom, until: u.ValidUntil})
+}
+
+func (s *ShadowStore) upsert(ctx context.Context, key c.Target, v view) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	old, exists := s.views[key]
+	if v.ID == "" || v.Body == "" || v.Status != c.Active || v.Version != old.Version {
+		return errors.New("派生条目无效或版本冲突")
+	}
+	if exists {
+		if old.Status != c.Active || v.Access != old.Access || v.kind != old.kind || v.supersedes != old.supersedes {
+			return errors.New("禁止覆盖受阻条目或改变归属")
+		}
+		for _, ref := range old.EvidenceIDs {
+			if !slices.Contains(v.EvidenceIDs, ref) {
+				return errors.New("禁止静默移除证据")
+			}
+		}
+	}
+	events, err := s.evidence(v)
+	if err != nil {
+		return err
+	}
+	if !exists && v.supersedes != "" {
+		prevKey := c.Target{ID: v.supersedes, IsUnit: true}
+		prev := s.views[prevKey]
+		if prev.Status != c.Active || prev.Access != v.Access {
+			return errors.New("被取代的认知无效")
+		}
+		prev.Version++
+		prev.Status = c.Superseded
+		prev.Body = ""
+		s.views[prevKey] = prev
+	}
+	s.publish(key, v, events)
+	return nil
+}
+
+// evidence 在同一写锁下读取，连新 ID 的首次写入也校验每份证据的代次。
+func (s *ShadowStore) evidence(v view) ([]c.ExperienceEvent, error) {
+	if len(v.EvidenceIDs) == 0 {
+		return nil, errors.New("缺少证据")
+	}
+	seen := make(map[string]bool)
+	var events []c.ExperienceEvent
+	for _, ref := range v.EvidenceIDs {
+		e := s.experiences[ref.ID]
+		_, blocked := s.tombstones[e.SourceEventID]
+		if blocked || seen[ref.ID] || !e.Supports(ref, v.Access) {
+			return nil, errors.New("证据重复、失效或越权")
+		}
+		seen[ref.ID] = true
+		events = append(events, e)
+	}
+	return events, nil
+}
+
+func (s *ShadowStore) publish(key c.Target, v view, events []c.ExperienceEvent) {
+	v.EvidenceIDs = slices.Clone(v.EvidenceIDs)
+	v.Version++
+	v.people, v.sources = c.Summarize(events)
+	s.views[key] = v
+	for _, ref := range v.EvidenceIDs {
+		if s.reverse[ref.ID] == nil {
+			s.reverse[ref.ID] = make(map[c.Target]bool)
+		}
+		s.reverse[ref.ID][key] = true
+	}
+}
+
+func (s *ShadowStore) Rebuild(ctx context.Context, key c.Target, version uint64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	v := s.views[key]
+	if v.Status != c.NeedsRebuild || version != v.Version {
+		return errors.New("不可重建或版本冲突")
+	}
+	events, err := s.evidence(v)
+	if err != nil {
+		return err
+	}
+	v.Body = c.RebuildBody(events)
+	v.Status = c.Active
+	s.publish(key, v, events)
+	return nil
+}
+
+func (s *ShadowStore) ProjectionState(ctx context.Context, key c.Target) (c.Projection, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if err := ctx.Err(); err != nil {
+		return c.Projection{}, err
+	}
+	v, ok := s.views[key]
+	if !ok {
+		return c.Projection{}, errors.New("条目不存在")
+	}
+	v.Body = ""
+	v.EvidenceIDs = slices.Clone(v.EvidenceIDs)
+	return v.Projection, nil
+}
+
+func (s *ShadowStore) read(ctx context.Context, key c.Target, u person.Audience) (view, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if err := ctx.Err(); err != nil {
+		return view{}, err
+	}
+	v := s.views[key]
+	if v.Status != c.Active || !s.visible(v.Access, u) {
+		return view{}, errors.New("条目不存在或不可见")
+	}
+	v.EvidenceIDs = slices.Clone(v.EvidenceIDs)
+	return v, nil
+}
+
+func (s *ShadowStore) Episode(ctx context.Context, id string, u person.Audience) (c.ParentEpisode, error) {
+	v, err := s.read(ctx, c.Target{ID: id}, u)
+	if err != nil {
+		return c.ParentEpisode{}, err
+	}
+	return c.ParentEpisode{Projection: v.Projection, Participants: slices.Clone(v.people)}, nil
+}
+
+func (s *ShadowStore) Unit(ctx context.Context, id string, u person.Audience) (c.CognitionUnit, error) {
+	v, err := s.read(ctx, c.Target{ID: id, IsUnit: true}, u)
+	if err != nil {
+		return c.CognitionUnit{}, err
+	}
+	unit := c.CognitionUnit{Projection: v.Projection, Kind: v.kind, SourceTypes: slices.Clone(v.sources), IndependentSourceCount: len(v.people), SupersedesID: v.supersedes, ValidFrom: v.from, ValidUntil: v.until}
+	if !unit.Current(time.Now()) {
+		return c.CognitionUnit{}, errors.New("条目不存在或不可见")
+	}
+	return unit, nil
+}
