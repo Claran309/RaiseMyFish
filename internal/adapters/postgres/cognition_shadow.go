@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 
 	"gorm.io/gorm"
@@ -252,15 +253,15 @@ func upsertShadow(tx *gorm.DB, u c.CognitionUnit) error {
 		return err
 	}
 	if u.Version != old.Version {
-		return errors.New("条目版本冲突")
+		return fmt.Errorf("条目版本冲突: %w", c.ErrConflict)
 	}
 	if err == nil {
 		if old.Status != c.Active || old.Access != u.Access || old.Kind != u.Kind || old.SupersedesID != u.SupersedesID || old.governed && old.Body != u.Body {
-			return errors.New("非法覆盖派生条目")
+			return fmt.Errorf("非法覆盖派生条目: %w", c.ErrConflict)
 		}
 		for _, ref := range old.EvidenceIDs {
 			if !slices.Contains(u.EvidenceIDs, ref) {
-				return errors.New("禁止移除证据")
+				return fmt.Errorf("禁止移除证据: %w", c.ErrConflict)
 			}
 		}
 	} else if u.SupersedesID != "" {

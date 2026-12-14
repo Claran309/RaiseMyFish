@@ -67,10 +67,11 @@ func readSnapshot(tx *gorm.DB, r c.Request, l c.Limits, coveredTo *int64) (c.Par
 		}
 		events = append(events, c.Observation{ExperienceEvent: e, Thread: row.Thread, Occurred: row.Occurred.UTC()})
 	}
-	const histories = `SELECT id,false AS is_unit FROM cog_episode WHERE status='active' AND ` + partitionFilter +
-		` UNION ALL SELECT id,true FROM cog_unit d WHERE status='active' AND ` + partitionFilter + currentUnit + ` ORDER BY id,is_unit LIMIT 16`
+	const histories = `SELECT id,false AS is_unit,false AS priority FROM cog_episode WHERE status='active' AND ` + partitionFilter +
+		` UNION ALL SELECT id,true,(? AND kind='open_intent') FROM cog_unit d WHERE status='active' AND ` + partitionFilter + currentUnit + ` ORDER BY priority DESC,id,is_unit LIMIT 16`
 	var keys []c.Target
-	if err := tx.Raw(histories, append(args, args...)...).Scan(&keys).Error; err != nil {
+	historyArgs := slices.Concat(args, []any{r.Trigger == c.IntentTrigger}, args)
+	if err := tx.Raw(histories, historyArgs...).Scan(&keys).Error; err != nil {
 		return zero, err
 	}
 	var history []c.CognitionUnit

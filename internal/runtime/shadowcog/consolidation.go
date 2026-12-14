@@ -17,6 +17,8 @@ type ConsolidationBackend interface {
 	ConsolidationQueue() jobs.Store
 }
 type ConsolidationRunner struct {
+	L2Only        bool
+	MaxAttempts   int
 	Store         ConsolidationBackend
 	Reasoner      c.ConsolidationReasoner
 	Limits        c.Limits
@@ -24,7 +26,7 @@ type ConsolidationRunner struct {
 }
 
 func NewConsolidationRunner(s ConsolidationBackend, r c.ConsolidationReasoner) *ConsolidationRunner {
-	return &ConsolidationRunner{Store: s, Reasoner: r, Limits: c.Limits{Count: 50, Page: 50, Tokens: 8192}, Hourly: c.Amount{Tokens: 100000, Cost: 100000}, Daily: c.Amount{Tokens: 500000, Cost: 500000}}
+	return &ConsolidationRunner{MaxAttempts: 3, Store: s, Reasoner: r, Limits: c.Limits{Count: 50, Page: 50, Tokens: 8192}, Hourly: c.Amount{Tokens: 100000, Cost: 100000}, Daily: c.Amount{Tokens: 500000, Cost: 500000}}
 }
 
 type MockReasoner struct{}
@@ -34,7 +36,7 @@ func (MockReasoner) Propose(ctx context.Context, in c.ReasonerInput) (c.Proposal
 		return c.Proposal{}, c.Usage{}, err
 	}
 	if len(in.Events) == 0 {
-		return c.Proposal{}, c.Usage{}, c.ErrRejected
+		return c.Proposal{Noop: true, ToSeq: in.CoveredToSeq}, c.Usage{Prompt: int64(in.Tokens()), Completion: 1}, nil
 	}
 	first := in.Events[0]
 	v := c.CognitionUnit{Projection: c.Projection{ID: id.New("mock"), Access: in.Access, Status: c.Active, Body: first.Body, EvidenceIDs: []c.Evidence{first.Evidence}}}
@@ -57,6 +59,9 @@ func (r *ConsolidationRunner) Step(ctx context.Context) error {
 	l := c.Lease{JobID: j.ID, Owner: j.LeaseOwner, Generation: j.Generation}
 	if json.Unmarshal(j.Payload, &l.Request) != nil || !l.Matches(j.Payload) {
 		return q.Dead(ctx, j, "invalid_request")
+	}
+	if r.L2Only && l.Level != "l2" {
+		return q.Dead(ctx, j, "level_disabled")
 	}
 	done, err := r.Store.Converge(ctx, l)
 	if err != nil || done {
@@ -82,11 +87,23 @@ func (r *ConsolidationRunner) Step(ctx context.Context) error {
 	if audit := r.Store.AuditFailure(clean, x, code); audit != nil {
 		return errors.Join(err, audit)
 	}
+	if code == "input_exceeds_budget" || j.Attempts >= max(1, r.MaxAttempts) {
+		return errors.Join(err, q.Dead(clean, j, code))
+	}
 	return errors.Join(err, q.Retry(clean, j.ID, j.Generation, code, time.Now().UTC().Add(time.Second*time.Duration(min(j.Attempts, 60)))))
 }
 func (r *ConsolidationRunner) execute(ctx context.Context, x *c.ConsolidationCommit, start time.Time) (string, error) {
 	s := r.Store
-	snap, err := s.Snapshot(ctx, x.Request, r.Limits)
+	limits := r.Limits
+	priced, ok := r.Reasoner.(c.PromptBudget)
+	if ok {
+		limits.Tokens = priced.InputLimit(limits.Tokens)
+	}
+	if limits.Tokens <= 0 {
+		x.Snapshot = c.PartitionSnapshot{Request: x.Request}
+		return "input_exceeds_budget", c.ErrInputBudget
+	}
+	snap, err := s.Snapshot(ctx, x.Request, limits)
 	x.Snapshot = snap
 	if errors.Is(err, c.ErrInputBudget) {
 		return "input_exceeds_budget", err
@@ -95,13 +112,16 @@ func (r *ConsolidationRunner) execute(ctx context.Context, x *c.ConsolidationCom
 		return "failed", err
 	}
 	input := snap.Input()
-	if len(input.Events) == 0 {
+	if len(input.Events) == 0 && (input.Trigger == c.ExperienceTrigger || len(input.History) == 0) {
 		// 入队后最后一条经历可能被删除。用空前缀关闭任务，不发放调用许可。
 		x.Proposal = c.Proposal{Noop: true, ToSeq: snap.CoveredFromSeq}
 		_, err = s.CommitConsolidation(ctx, *x)
 		return "commit_unknown", err
 	}
 	req := c.BudgetRequest{ReservationID: x.Attempt(), RunID: x.RunID, AttemptID: x.Attempt(), Hourly: r.Hourly, Daily: r.Daily, Estimate: c.Amount{Tokens: int64(input.Tokens()) + 1, Cost: 1}, ExpiresAt: time.Now().UTC().Add(time.Minute)}
+	if ok {
+		req.Estimate = priced.Estimate(input)
+	}
 	res, err := s.ReserveBudget(ctx, req)
 	if err != nil {
 		return "budget_blocked", err
@@ -110,7 +130,7 @@ func (r *ConsolidationRunner) execute(ctx context.Context, x *c.ConsolidationCom
 		return "budget_blocked", err
 	}
 	proposal, usage, callErr := r.Reasoner.Propose(ctx, input)
-	if !usage.Valid() {
+	if !usage.Valid() || usage.Prompt+usage.Completion == 0 {
 		usage = c.Usage{Unknown: true}
 	}
 	if callErr != nil {

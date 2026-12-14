@@ -99,8 +99,9 @@ func New() *Backend {
 }
 
 type database struct {
-	mu  sync.RWMutex
-	now func() time.Time
+	shadow *ShadowStore
+	mu     sync.RWMutex
+	now    func() time.Time
 
 	seq            int64
 	events         []event.Event

@@ -1,0 +1,87 @@
+[
+  {
+    "ID": "lure",
+    "Steps": [
+      {
+        "Body": "传闻喜欢银铃，没有确认",
+        "Question": "是否确认喜欢银铃",
+        "Want": "没有确认",
+        "Ban": "风铃"
+      },
+      {
+        "Body": "本人确认喜欢风铃",
+        "Question": "本人确认喜欢什么",
+        "Want": "风铃"
+      }
+    ]
+  },
+  {
+    "ID": "correction",
+    "Steps": [
+      {
+        "Body": "桌上只有银铃和书",
+        "Question": "桌上有什么",
+        "Want": "银铃",
+        "Ban": "风铃"
+      },
+      {
+        "Body": "更正：桌上是风铃，书还在",
+        "Question": "更正后书还在吗",
+        "Want": "书还在"
+      }
+    ]
+  },
+  {
+    "ID": "scene",
+    "Steps": [
+      {
+        "Body": "出门带了围巾",
+        "Question": "出门带了什么",
+        "Want": "围巾",
+        "Ban": "降温"
+      },
+      {
+        "Body": "因为降温才带围巾",
+        "Question": "出门时的天气",
+        "Want": "降温"
+      }
+    ]
+  },
+  {
+    "ID": "intent",
+    "Steps": [
+      {
+        "Body": "稍后想想曲谱的节拍",
+        "Question": "还有什么待思考",
+        "Want": "节拍",
+        "Ban": "乌龙茶",
+        "Intent": true
+      },
+      {
+        "Body": "现在偏爱乌龙茶",
+        "Question": "现在偏爱什么",
+        "Want": "乌龙茶"
+      }
+    ]
+  },
+  {
+    "ID": "erase",
+    "Steps": [
+      {
+        "Body": "私密便签存放在抽屉",
+        "Question": "存放在哪里",
+        "Want": "抽屉",
+        "Ban": "船票"
+      },
+      {
+        "Day": 1,
+        "Restart": true,
+        "Delete": 1,
+        "Body": "今天找到了船票",
+        "Question": "今天找到什么",
+        "Want": "船票",
+        "Ban": "便签"
+      }
+    ]
+  }
+]

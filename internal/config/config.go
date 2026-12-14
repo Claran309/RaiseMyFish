@@ -62,14 +62,7 @@ type Identity struct {
 type Persona struct {
 	Dir string `toml:"dir"`
 }
-type ShadowMemory struct {
-	ConsolidationEnabled bool `toml:"consolidation_enabled"`
-	Enabled              bool `toml:"enabled"`
-	WorkerConcurrency    int  `toml:"worker_concurrency"`
-	BatchSize            int  `toml:"batch_size"`
-	QueryTimeoutMS       int  `toml:"query_timeout_ms"`
-	TxTimeoutMS          int  `toml:"tx_timeout_ms"`
-}
+
 type Runtime struct {
 	AttentionTickMS        int `toml:"attention_tick_ms"`
 	HeartbeatSeconds       int `toml:"heartbeat_seconds"`
@@ -360,6 +353,9 @@ func (c Config) OperatorToken() string {
 
 // Validate 做结构校验，不读取凭据。
 func (c Config) Validate() error {
+	if !c.ShadowMemory.validSchedule() {
+		return errors.New("shadow_memory L3 必须关闭，调度参数须非负且时间不超过一天")
+	}
 	if v := c.ShadowMemory; v.Enabled && (v.WorkerConcurrency != 1 || v.BatchSize < 1 || v.BatchSize > 500 || v.QueryTimeoutMS < 1 || v.QueryTimeoutMS > 30000 || v.TxTimeoutMS < 1 || v.TxTimeoutMS > 30000) {
 		return errors.New("shadow_memory 仅支持单消费者、1..500 条及 1..30000ms 超时")
 	}

@@ -22,17 +22,18 @@ func (a *App) startConsolidation(ctx context.Context) error {
 				return cognition.ConsolidationStats{}, nil
 			}
 			stats, err := store.ConsolidationStatus(ctx)
-			stats.Enabled = cfg.ConsolidationEnabled && cfg.Enabled
+			stats.Enabled = cfg.ConsolidationEnabled && cfg.Enabled && cfg.L2Enabled
 			return stats, err
 		})
 	}
-	if !cfg.ConsolidationEnabled {
+	if !cfg.ConsolidationEnabled || !cfg.L2Enabled {
 		return nil
 	}
 	if !cfg.Enabled || store == nil {
 		return errors.New("巩固依赖 PostgreSQL 影子消费")
 	}
 	runner := shadowcog.NewConsolidationRunner(store, shadowcog.MockReasoner{})
+	runner.L2Only = true
 	runner.Limits.Page = cfg.BatchSize
 	a.background.Add(1)
 	go func() {
@@ -47,7 +48,7 @@ func (a *App) startConsolidation(ctx context.Context) error {
 				cycle, cancel := context.WithTimeout(ctx, 40*time.Second)
 				err := store.RecoverExpiredReservations(cycle, time.Now().UTC())
 				if err == nil {
-					err = store.ScheduleConsolidation(cycle)
+					err = store.ScheduleConsolidation(cycle, cfg.Schedule())
 				}
 				if err == nil {
 					err = runner.Step(cycle)

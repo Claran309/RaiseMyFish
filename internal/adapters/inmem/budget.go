@@ -81,6 +81,13 @@ func (s *ShadowStore) RecoverExpiredReservations(ctx context.Context, at time.Ti
 	if at.IsZero() {
 		return c.ErrBudget
 	}
+	for id, v := range s.experiments {
+		if !v.r.ExpiresAt.After(at) {
+			if err := s.finishExperiment(ctx, id, c.Usage{}, at, false); err != nil {
+				return err
+			}
+		}
+	}
 	for id, r := range s.reservations {
 		if err := ctx.Err(); err != nil {
 			return err
