@@ -84,6 +84,7 @@ type CognitionUnit struct {
 	SourceTypes            []SourceType
 	IndependentSourceCount int
 	SupersedesID           string
+	SupersedesVersion      uint64
 	ValidFrom, ValidUntil  time.Time
 }
 

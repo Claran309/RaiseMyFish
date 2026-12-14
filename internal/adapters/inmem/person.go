@@ -14,7 +14,9 @@ import (
 
 // ShadowStore 令身份、影子经历和派生数据共用同一个提交边界。
 type ShadowStore struct {
-	mu          sync.RWMutex
+	mu *sync.RWMutex
+	db *database
+	consolidationState
 	accounts    map[person.Account]person.ChannelIdentity
 	history     map[person.Account][]person.MergeLogEntry
 	relations   map[string]person.Relationship
@@ -30,7 +32,10 @@ var _ person.Store = (*ShadowStore)(nil)
 var _ c.Store = (*ShadowStore)(nil)
 
 func NewShadowStore() *ShadowStore {
-	return &ShadowStore{
+	return New().Shadow()
+}
+func (b *Backend) Shadow() *ShadowStore {
+	return &ShadowStore{mu: &b.DB.mu, db: b.DB, consolidationState: newConsolidationState(),
 		accounts:    make(map[person.Account]person.ChannelIdentity),
 		history:     make(map[person.Account][]person.MergeLogEntry),
 		relations:   map[string]person.Relationship{person.OwnerID: {PersonID: person.OwnerID, Role: "owner"}},

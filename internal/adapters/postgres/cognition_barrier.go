@@ -103,11 +103,14 @@ func (s *ShadowStore) Verified(ctx context.Context, e event.Event, id string) (b
 // 影子和常规执行器分别领取，关闭影子时遗留任务保持原状。
 type scopedQueue struct {
 	*JobStore
-	shadow bool
+	kind string
 }
 
-func (s *JobStore) Regular() jobs.Store  { return scopedQueue{s, false} }
-func (s *ShadowStore) Queue() jobs.Store { return scopedQueue{&JobStore{s.db}, true} }
+func (s *JobStore) Regular() jobs.Store  { return scopedQueue{s, ""} }
+func (s *ShadowStore) Queue() jobs.Store { return scopedQueue{&JobStore{s.db}, shadowcog.Kind} }
+func (s *ShadowStore) ConsolidationQueue() jobs.Store {
+	return scopedQueue{&JobStore{s.db}, c.ConsolidationKind}
+}
 
 func (s scopedQueue) Claim(ctx context.Context, owner string, limit int, now time.Time) ([]jobs.Job, error) {
 	if limit <= 0 {
@@ -119,14 +122,14 @@ func (s scopedQueue) Claim(ctx context.Context, owner string, limit int, now tim
 		now = now.UTC()
 	}
 	const query = `WITH picked AS (
- SELECT id FROM job WHERE (kind=?)=? AND
+ SELECT id FROM job WHERE ((?='' AND kind NOT IN (?,?)) OR (?<>'' AND kind=?)) AND
  ((status='ready' AND run_at<=?) OR (status='running' AND (lease_until IS NULL OR lease_until<=?)))
  ORDER BY CASE WHEN status='running' THEN coalesce(lease_until,run_at) ELSE run_at END,created_at,id
  LIMIT ? FOR UPDATE SKIP LOCKED)
  UPDATE job j SET status='running',attempts=attempts+1,generation=generation+1,
  lease_owner=?,lease_until=?,updated_at=? FROM picked WHERE j.id=picked.id RETURNING j.*`
 	var rows []jobRow
-	if err := s.db.WithContext(ctx).Raw(query, shadowcog.Kind, s.shadow, now, now, limit, owner, now.Add(jobs.DefaultLeaseDuration), now).Scan(&rows).Error; err != nil {
+	if err := s.db.WithContext(ctx).Raw(query, s.kind, shadowcog.Kind, c.ConsolidationKind, s.kind, s.kind, now, now, limit, owner, now.Add(jobs.DefaultLeaseDuration), now).Scan(&rows).Error; err != nil {
 		return nil, err
 	}
 	out := make([]jobs.Job, len(rows))

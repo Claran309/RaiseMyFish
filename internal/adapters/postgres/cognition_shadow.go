@@ -135,7 +135,7 @@ func invalidateLinks(tx *gorm.DB, id string) error {
 		IsUnit   bool
 		TargetID string
 	}
-	if err := tx.Raw("DELETE FROM cog_evidence_link WHERE experience_id=? RETURNING is_unit,target_id", id).Scan(&targets).Error; err != nil {
+	if err := tx.Raw(`WITH direct AS (DELETE FROM cog_evidence_link WHERE experience_id=? RETURNING is_unit,target_id), indirect AS (DELETE FROM cog_privacy_dependency WHERE experience_id=? RETURNING is_unit,target_id) SELECT * FROM direct UNION SELECT * FROM indirect`, id, id).Scan(&targets).Error; err != nil {
 		return err
 	}
 	const invalidate = `body='',summary=NULL,version=version+1,governed=true,
@@ -240,42 +240,43 @@ func (s *ShadowStore) UpsertUnit(ctx context.Context, u c.CognitionUnit) error {
 	return s.upsert(ctx, u)
 }
 func (s *ShadowStore) upsert(ctx context.Context, u c.CognitionUnit) error {
+	return s.write(ctx, func(tx *gorm.DB) error { return upsertShadow(tx, u) })
+}
+func upsertShadow(tx *gorm.DB, u c.CognitionUnit) error {
 	if u.ID == "" || u.Body == "" || u.Status != c.Active || !u.Access.Valid() {
 		return errors.New("派生条目无效")
 	}
-	return s.write(ctx, func(tx *gorm.DB) error {
-		key := c.Target{ID: u.ID, IsUnit: u.Kind != ""}
-		old, err := loadView(tx, key, nil, false)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	key := c.Target{ID: u.ID, IsUnit: u.Kind != ""}
+	old, err := loadView(tx, key, nil, false)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if u.Version != old.Version {
+		return errors.New("条目版本冲突")
+	}
+	if err == nil {
+		if old.Status != c.Active || old.Access != u.Access || old.Kind != u.Kind || old.SupersedesID != u.SupersedesID || old.governed && old.Body != u.Body {
+			return errors.New("非法覆盖派生条目")
+		}
+		for _, ref := range old.EvidenceIDs {
+			if !slices.Contains(u.EvidenceIDs, ref) {
+				return errors.New("禁止移除证据")
+			}
+		}
+	} else if u.SupersedesID != "" {
+		if err := shadowCAS(tx.Exec(`UPDATE cog_unit SET version=version+1,status='superseded',body='',embedding=NULL
+ WHERE id=? AND version=? AND governed=false AND status='active' AND scope=? AND owner_person_id=? AND thread_id=? AND channel=?`, u.SupersedesID, u.SupersedesVersion, u.Scope, u.OwnerPersonID, u.ThreadID, u.Channel)); err != nil {
 			return err
 		}
-		if u.Version != old.Version {
-			return errors.New("条目版本冲突")
-		}
-		if err == nil {
-			if old.Status != c.Active || old.Access != u.Access || old.Kind != u.Kind || old.SupersedesID != u.SupersedesID || old.governed && old.Body != u.Body {
-				return errors.New("非法覆盖派生条目")
-			}
-			for _, ref := range old.EvidenceIDs {
-				if !slices.Contains(u.EvidenceIDs, ref) {
-					return errors.New("禁止移除证据")
-				}
-			}
-		} else if u.SupersedesID != "" {
-			if err := shadowCAS(tx.Exec(`UPDATE cog_unit SET version=version+1,status='superseded',body='',embedding=NULL
- WHERE id=? AND status='active' AND scope=? AND owner_person_id=? AND thread_id=? AND channel=?`, u.SupersedesID, u.Scope, u.OwnerPersonID, u.ThreadID, u.Channel)); err != nil {
-				return err
-			}
-		}
-		events, err := shadowEvidence(tx, u.Projection)
-		if err != nil {
-			return err
-		}
-		if len(u.Kind.SupportingEvents(events)) == 0 {
-			return errors.New("缺少核验支撑")
-		}
-		return publishView(tx, u, events)
-	})
+	}
+	events, err := shadowEvidence(tx, u.Projection)
+	if err != nil {
+		return err
+	}
+	if len(u.Kind.SupportingEvents(events)) == 0 {
+		return errors.New("缺少核验支撑")
+	}
+	return publishView(tx, u, events)
 }
 
 func shadowEvidence(tx *gorm.DB, v c.Projection) ([]c.ExperienceEvent, error) {

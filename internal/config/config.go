@@ -62,13 +62,13 @@ type Identity struct {
 type Persona struct {
 	Dir string `toml:"dir"`
 }
-
 type ShadowMemory struct {
-	Enabled           bool `toml:"enabled"`
-	WorkerConcurrency int  `toml:"worker_concurrency"`
-	BatchSize         int  `toml:"batch_size"`
-	QueryTimeoutMS    int  `toml:"query_timeout_ms"`
-	TxTimeoutMS       int  `toml:"tx_timeout_ms"`
+	ConsolidationEnabled bool `toml:"consolidation_enabled"`
+	Enabled              bool `toml:"enabled"`
+	WorkerConcurrency    int  `toml:"worker_concurrency"`
+	BatchSize            int  `toml:"batch_size"`
+	QueryTimeoutMS       int  `toml:"query_timeout_ms"`
+	TxTimeoutMS          int  `toml:"tx_timeout_ms"`
 }
 type Runtime struct {
 	AttentionTickMS        int `toml:"attention_tick_ms"`

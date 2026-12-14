@@ -7,7 +7,9 @@ import (
 	"sort"
 	"time"
 
+	c "RaiseMyFish/internal/core/cognition"
 	"RaiseMyFish/internal/runtime/jobs"
+	"RaiseMyFish/internal/runtime/shadowcog"
 )
 
 // JobStore 实现 jobs.Store。
@@ -36,6 +38,9 @@ func (s *JobStore) Enqueue(ctx context.Context, kind string, payload json.RawMes
 
 // Claim 领取 ready 任务或已过期租约的 running 任务，并单调递增代次。
 func (s *JobStore) Claim(ctx context.Context, owner string, limit int, now time.Time) ([]jobs.Job, error) {
+	return s.Regular().Claim(ctx, owner, limit, now)
+}
+func (s scopedQueue) Claim(ctx context.Context, owner string, limit int, now time.Time) ([]jobs.Job, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -52,6 +57,9 @@ func (s *JobStore) Claim(ctx context.Context, owner string, limit int, now time.
 
 	candidates := make([]jobs.Job, 0, len(s.db.jobs))
 	for _, job := range s.db.jobs {
+		if s.kind != "" && job.Kind != s.kind || s.kind == "" && (job.Kind == shadowcog.Kind || job.Kind == c.ConsolidationKind) {
+			continue
+		}
 		if job.Status == jobs.StatusReady && !job.RunAt.After(now) {
 			candidates = append(candidates, job)
 			continue
@@ -206,3 +214,14 @@ func cloneJob(job jobs.Job) jobs.Job {
 }
 
 var _ jobs.Store = (*JobStore)(nil)
+
+type scopedQueue struct {
+	*JobStore
+	kind string
+}
+
+func (s *JobStore) Regular() jobs.Store  { return scopedQueue{s, ""} }
+func (s *ShadowStore) Queue() jobs.Store { return scopedQueue{&JobStore{s.db}, shadowcog.Kind} }
+func (s *ShadowStore) ConsolidationQueue() jobs.Store {
+	return scopedQueue{&JobStore{s.db}, c.ConsolidationKind}
+}

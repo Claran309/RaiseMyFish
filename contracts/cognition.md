@@ -27,3 +27,13 @@
 - A5。默认关闭，开启单消费者、每页 50、读和事务各 3000ms、200ms 至 5s 退避。无 LLM、巩固或现役上下文写入。
 - A6。只读 M1 复用 context.EstimateTokens，按受众读主视图、按需读情景。不可拆分的正文有任一重复证据即整体跳过。最近 200 次保留耗时分位数，空窗为 null。p95 50ms、Token 增幅 50% 仅为候选观察线。
 - A7/B5。主人 Token 鉴权 GET /api/shadow/status、GET /api/shadow/compare 和 fishctl shadow status 仅返回聚合快照。POST /api/shadow/dead-jobs/retry 仅接受 source_seq 和固定原因码，记录主体、原因、任务与序号。四层数据的正文和账号不得进入成功响应、错误、日志、CLI 或指标标签。
+
+## P2B-1 巩固
+
+- consolidation_enabled 默认关闭，依赖影子消费。仅内部 experience、state、intent 触发，禁止外发。按 Access 和 l2/l3 分别排序，取 safe_seq 内的连续有效经历前缀。页大小、条数及序列化输入估算均为硬截断点，首条超限报 input_exceeds_budget。历史条目仅在完整容纳时纳入。只读快照结束后才调用 Mock，锁内重读同一前缀、历史、证据、身份版本与私密授权。游标同时比较序号与版本，只有 committed 和显式 noop 可推进到实际覆盖末尾。拒绝、冲突、预算阻断、失败、失租、崩溃均不推进。
+- CommitConsolidation 同时发布视图、直接证据、隐私闭包、成功审计、游标和任务完成态。run_id 标识业务，attempt_id 绑定任务与领取代次。失败独立留痕，重试先查成功记录。审计只存固定码、受限标识、计数和操作摘要。隐私闭包并入全部输入与历史隐私依赖，仅用于失效传播，永不参与支撑统计和重建。
+- 证据等级由仓储经历确定。普通声明重复不能升级事实，个人偏好限本人私域，推断与自我叙述不能生成经历。0012 缺少发生时间与会话 ID，只有可核实的事件元数据才计入时段统计。
+- 预算以 UTC 小时、日顺序预占，两项限额任一为零即阻断。估算只作为调用前准入护栏，无法保证外部 Provider 实际计费上限。一次性许可后未知用量按全额估算结算，迟到可信用量只补正差额，绑定原窗口。主人 GET /api/shadow/consolidation 和 fishctl shadow consolidation 仅显示聚合数字及开关。
+
+- L2 写情景，L3 可原子写情景与认知。supersede 创建新认知时必须提交 SupersedesVersion，被取代者须未治理且仍激活。expire 只处理匹配类型和版本、未治理的激活认知，并清空正文和向量。入队后经历全部失效时以空前缀 noop 完成任务，序号不变。
+- 会话按来源通道与事件线程去重，日期按 UTC 统计。普通声明即使在同一人私域也不能写 stable_cognition，个人偏好可写 tentative_interest。稳定认知需要核验支撑，主人直接自述仅允许单条原样保留。自我叙述限系统分区的自我观察。Mock 每批最多 50 条、8192 估算 Token、16 条历史，每小时与每天分别预设 10 万和 50 万 Token 及同数微成本单位，仅用于离线模拟。

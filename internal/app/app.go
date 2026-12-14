@@ -475,6 +475,9 @@ func (a *App) startShadow(ctx context.Context) error {
 	if a.Web != nil {
 		a.Web.MountShadow(consumer)
 	}
+	if err := a.startConsolidation(ctx); err != nil {
+		return err
+	}
 	if consumer != nil {
 		a.background.Add(1)
 		go func() { defer a.background.Done(); consumer.Run(ctx) }()
