@@ -2,7 +2,7 @@
 
 > **状态**：`Active Ledger` · 最后更新：2026-12-14
 > **当前主干与运行版本**：`master @ 427265b8f6973fd3ba9dffc017142f00949ea03f`（Stage 4 Phase 2A 里程碑 PR #13 已正式合入 `master`，PR CI Run `49274803050` 与 master 合并后 CI Run `49276812054` 均 4/4 `SUCCESS`；生产运行独立部署的 **`v2.0.3 LIVE`**；PR #8 远端 CI Run ID 待补录）
-> **当前工程阶段**：Stage 0–3、Stage 4 Phase 1、Stage 4 Phase 2A（PR #13）已合入 `master`；**Stage 4 Phase 2B Batch 1（`P2B-1`）已完成独立审查与本地集成（`stage4/phase2b-integration @ 20f14bed7ddf48c79b8a63f45da0a70a6dfd4288`）并获验收**；当前处于 **`P2B-2` Collaborative Planning Mode**（L2 后台反思真 LLM 接入与 `G0 vs G1` 消融规划，`QQ-Lite` 暂缓；唯一有效控制者：`Global Planner 2` / `3115d430-5e9c-4db6-b4ad-b9cf87bf6d6b`）。
+> **当前工程阶段**：Stage 0–3、Stage 4 Phase 1、Stage 4 Phase 2A（PR #13）已合入 `master`；**`P2B-1`（`20f14bed`）与 `P2B-2` 阶段 A（`3201e5b6`）已完成独立审查与本地集成并获验收**；`P2B-2` 阶段 B 已完成真实 DeepSeek Flash 协议 Probe 与 Dev Round 1（累计消耗约 ¥0.0203，Holdout 未使用），主人裁决选择 **路线 A（`H1–H5` 修订 L2 协议、Prompt 与评测集后再测）**，当前保持 **严格硬阻塞**，待 Codex 5h 窗口恢复后准备最小修订契约（唯一有效控制者：`Global Planner 2` / `3115d430-5e9c-4db6-b4ad-b9cf87bf6d6b`）。
 
 ---
 
@@ -22,7 +22,11 @@
   3. **Stage 4 Phase 2B · Batch 1（`P2B-1`）验收收口（2026-12-14）**：
      - 本地集成分支 `stage4/phase2b-integration @ 20f14bed7ddf48c79b8a63f45da0a70a6dfd4288`（基于 `origin/master @ 427265b8` `--no-ff` 合并已审 40 位 SHA `f407fbbcfaad499d1c3f01db459378a999d664d3`），交付纯增量迁移 `0013`（5 表）、双后端原子认知变更集、传递性隐私依赖传播闭包、逐次预占预算状态机、三队列互斥隔离、Mock 巩固闭环与默认关闭只读观测；
      - 独立异构 R3 审查（`Gemini 4 Neon High`）经 2 轮收口（关闭唯一 P1 F1 Stage 3 前缀上界重读活锁）签发 `APPROVE`；合并后原生 PG17 五库全量门禁 **169 PASS / 0 SKIP**（含 5 项非阻塞改进候选留待 `P2B-2` 评估；稳定性探针 4 轮全新空库 `internal/app` 4/4 PASS，但因 `verify.ps1` 曾截断偶发 `120/121` 日志，暂不认定波动彻底消除，拟在 `verify.ps1` 补失败行输出）；
-     - 全部执行 Agent 与 Worktree `rmf-p2b1-consolidation-core` 已归档回收；当前进入 **`P2B-2` Collaborative Planning Mode**（严格硬阻塞，`QQ-Lite` 暂不启动）。
+     - 全部执行 Agent 与 Worktree `rmf-p2b1-consolidation-core` 已归档回收；
+  4. **Stage 4 Phase 2B · Batch 2（`P2B-2`）阶段 A 验收与阶段 B Dev Round 1 裁决（2026-12-15）**：
+     - **阶段 A 验收收口**：本地集成分支 `stage4/phase2b-integration @ 3201e5b63bfbd82d4d99d3cc9b44261be4490aaf`（`--no-ff` 合并已审 40 位 SHA `da99993f3aa3bd9e9fb061797e8634ee5cbb7881`，43 文件，+2503/-73），经 `Gemini 4 Neon High` R3 独立审查 2 轮收口签发 `APPROVE`，合并后原生 PG17 五库集成 **171 PASS / 0 SKIP**、Node 52/52、迁移 `0001..0014` 单调、隐私 0 命中；Worktree 与执行 Agent 已归档回收；
+     - **阶段 B 真实 API Probe + Dev Round 1 实测**：在 `deepseek-flash`（`thinking: disabled`）下完成单次 Probe 与 5 轨迹 / 10 配对样本 Dev Round 1（41 次真实调用、8,306 tokens、持久化 PG17 `dev` 账本累计 **¥0.0203 / ¥5.00**，不重置；`holdout` 0 次调用 / ¥0.00，保持未使用）。结果：协议 100% 兼容、隐私/未来泄漏 0/10，但暴露 `parseChanges` 仅支持新建且不支持 `supersede`/`expire` 与历史证据引用（1/10 失败）、短消息扩写退化（`G1` 回答 Token +8.0%）及短轨迹天花板效应（`G0` 已 20/20 满分）；
+     - **路线 A 裁决（`H1–H5`）与硬阻塞**：主人裁决暂不进入 `P2B-3`、不运行 Holdout，待 Codex 5h 窗口恢复后起草聚焦 `H1–H4`（真实认知操作协议、反思质量防扩写、S/M/L 多预算评测集重写与公平 `G0` 召回、Holdout 独立构造冻结）的最小修订契约；保留原 Dev ¥5 / Holdout ¥5 累计预算不追加、保留失败证据，当前严格硬阻塞。
   3. **现役模型池与 `GPT-6.3 Astra` 调度政策（2026-12-12 生效，12-13 补充经济档与 `paseo usage`）**：主人已于 2026-12-12 正式将 `GPT-6.3 Astra` 纳入现役池并提升为核心主力（经济档 `DSH Flash / Hydrogen`、轻量档 `GPT-6.2 Sol Low`、核心主力档 `GPT-6.3 Astra Medium`、深度推理档 `GPT-6.3 Astra High`、调剂与异构协作档 `Gemini 4 Neon`、受控升级档 `GPT-6.3 Astra 更高推理档位 / Gemini 4 Carbon`；`GPT-6.2 Astra` 移出现役池但保留历史记录；R3 审查不得机械降档至 Medium；已纳入经济模型主动识别与证据积累原则及 `paseo usage` 标准检查点）。
   4. **严格停止边界**：不提前授权记忆架构正式替换、生产迁移、生产部署或开启生产影子开关；不自动启动 Phase 2B 或 `QQ-Lite`；合并 `master` 须待里程碑 PR 远端 CI 全绿、最终独立审查通过并获主人单独批准。
 
