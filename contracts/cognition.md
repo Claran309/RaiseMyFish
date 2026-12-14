@@ -16,3 +16,14 @@
 - WatermarkStore 持久化单条全局水位。Watermark 初始为双零，AdvanceFastSeq 与 AdvanceSafeSeq 分别显式推进，拒绝倒退及违反 0 ≤ safe_seq ≤ fast_seq 的请求。只有外部协调者证明安全后才能调用后者。
 - Gaps 按序返回 (safe_seq, fast_seq] 内已提交可见、缺少匹配来源 ID 和序号的经历且无来源墓碑的事件标识与序号。空结果不能证明安全，未提交事务可能稍后可见，永久序号空洞也不会返回。内存版用 NewWatermarkStore 关联同一影子仓储和事件日志。
 - 经历与认知可选 vector(1024)，默认 NULL。写入和检索拒绝错误维度、非有限值和零范数。pgvector 检查维度与有限性，CHECK 阻断零范数，检索在 SQL 排除 NULL、零范数及非有限距离。无在线调用或向量索引。
+
+## P2A-3 消费与控制面
+
+- A1/B1。只允许 EventStore.Append 在同一事务先写 thread 取得 XID 再取号。event_log_seq_seq 须 CACHE 1、正增量、NO CYCLE。禁止 setval 回拨、RESTART、显式历史 seq、绕过入口及运行期改变缓存或生成规则。现值无法证明历史连接未留预分配号。配置变更须停用、清退旧会话并由运维重新裁决水位，告警期间禁止推进安全线。
+- B2。单写消费者仅在 fast > safe 时冻结 target=fast，独立短事务获取完整 xid8 并提交。新快照 xmin ≥ 栅栏后才按序分页。此时更早取号的事务均已结束，后续取号必大于 target。不得使用 xmax、低 32 位或扩大旧栅栏覆盖范围。失败不推进，重启从持久化水位重新采样。
+- A2/B3。先落经历、确认墓碑或按来源持久化唯一 shadow_cognition_compensate 任务，再更新 fast。完整扫描 (safe,target] 的真实行，跳过永久空洞，检查经历来源与序号、墓碑和任务。页大小只限制单次资源。不得用空 Gaps 或一页成功证明安全。
+- A3/B4。最早缺口或 ready/running/dead 任务阻断至 seq−1，无阻断才到 target。补偿重新读取原事件，经历持久化或确认墓碑才完成。任务删除不代表成功。影子与常规领取按 kind 互斥，租约过期可重做。死信仅主人显式重试，审计与状态同事务。
+- A4。实时、闭区间回放、补偿共用投影。经历 ID 为来源 ID，消息只算未核验声明。动作须匹配账本和已验证回执。系统更正以可信 system 通道的 operator_note 载荷 supersedes_id 指向更早同受众经历，前件未到先补偿。当前账号版本由共享身份仓储复核。墓碑优先，禁止复活。
+- A5。默认关闭，开启单消费者、每页 50、读和事务各 3000ms、200ms 至 5s 退避。无 LLM、巩固或现役上下文写入。
+- A6。只读 M1 复用 context.EstimateTokens，按受众读主视图、按需读情景。不可拆分的正文有任一重复证据即整体跳过。最近 200 次保留耗时分位数，空窗为 null。p95 50ms、Token 增幅 50% 仅为候选观察线。
+- A7/B5。主人 Token 鉴权 GET /api/shadow/status、GET /api/shadow/compare 和 fishctl shadow status 仅返回聚合快照。POST /api/shadow/dead-jobs/retry 仅接受 source_seq 和固定原因码，记录主体、原因、任务与序号。四层数据的正文和账号不得进入成功响应、错误、日志、CLI 或指标标签。
