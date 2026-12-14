@@ -191,7 +191,7 @@ func TestShadowCrashesPG(t *testing.T) {
 			t.Fatal(mark)
 		}
 	}
-	shadowCheck(t, db.Exec("UPDATE job SET lease_until=now()").Error)
+	shadowCheck(t, db.Exec("UPDATE job SET lease_until=?", time.Now().UTC().Add(-time.Second)).Error)
 	shadowCheck(t, shadowWorker(store).Step(ctx))
 	shadowAppend(t, ctx, db, 2)
 	if shadowWorker(shadowFault{store, 0, "fast"}).Step(ctx) == nil {
@@ -247,7 +247,7 @@ func TestShadowDeadPG(t *testing.T) {
 	}
 	w := shadowWorker(shadowFault{store, 3, ""})
 	for range 4 {
-		shadowCheck(t, db.Exec("UPDATE job SET run_at=now()").Error)
+		shadowCheck(t, db.Exec("UPDATE job SET run_at=?", time.Now().UTC().Add(-time.Second)).Error)
 		shadowCheck(t, w.Step(ctx))
 		shadowCheck(t, w.Replay(ctx, 1, 5))
 	}
@@ -332,7 +332,7 @@ func TestShadowContentionPG(t *testing.T) {
 	cfg.ShadowMemory.TxTimeoutMS = 150
 	a, err := New(ctx, cfg)
 	shadowCheck(t, err)
-	defer a.Close(ctx)
+	defer func() { shadowCheck(t, a.Close(ctx)) }()
 	for i := 1; i <= 10; i++ {
 		shadowAppend(t, ctx, s.DB, i)
 	}
@@ -400,7 +400,7 @@ func TestShadowAudiencePG(t *testing.T) {
 	t.Setenv(cfg.Operator.TokenEnv, "fixture")
 	a, err := New(ctx, cfg)
 	shadowCheck(t, err)
-	defer a.Close(ctx)
+	defer func() { shadowCheck(t, a.Close(ctx)) }()
 	a.Web.MountShadow(w)
 	for _, scope := range []event.Scope{event.ScopePublic, event.ScopeRoom, event.ScopeUserPrivate, event.ScopeSystem} {
 		id := string(scope) + "-canary"

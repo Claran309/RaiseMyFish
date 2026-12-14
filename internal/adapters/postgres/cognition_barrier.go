@@ -110,6 +110,14 @@ func (s *JobStore) Regular() jobs.Store  { return scopedQueue{s, false} }
 func (s *ShadowStore) Queue() jobs.Store { return scopedQueue{&JobStore{s.db}, true} }
 
 func (s scopedQueue) Claim(ctx context.Context, owner string, limit int, now time.Time) ([]jobs.Job, error) {
+	if limit <= 0 {
+		limit = 10
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	} else {
+		now = now.UTC()
+	}
 	const query = `WITH picked AS (
  SELECT id FROM job WHERE (kind=?)=? AND
  ((status='ready' AND run_at<=?) OR (status='running' AND (lease_until IS NULL OR lease_until<=?)))
@@ -130,13 +138,14 @@ func (s scopedQueue) Claim(ctx context.Context, owner string, limit int, now tim
 
 func (s *ShadowStore) Schedule(ctx context.Context, r shadowcog.Row) error {
 	const query = `INSERT INTO job(id,kind,payload,status,attempts,run_at,created_at,updated_at)
- SELECT ?,?,jsonb_build_object('source_event_id',e.id,'source_seq',e.seq),'ready',0,now(),now(),now()
+ SELECT ?,?,jsonb_build_object('source_event_id',e.id,'source_seq',e.seq),'ready',0,?,?,?
  FROM event_log e WHERE e.id=? AND e.seq=?
  AND NOT EXISTS(SELECT 1 FROM job WHERE kind=? AND payload->>'source_event_id'=e.id AND status IN ('ready','running','dead'))
  AND NOT EXISTS(SELECT 1 FROM cog_experience WHERE source_event_id=e.id AND source_seq=e.seq)
  AND NOT EXISTS(SELECT 1 FROM cog_redaction_tombstone WHERE source_event_id=e.id)`
 	return s.write(ctx, func(tx *gorm.DB) error {
-		res := tx.Exec(query, newJobID(), shadowcog.Kind, r.ID, r.Seq, shadowcog.Kind)
+		now := time.Now().UTC()
+		res := tx.Exec(query, newJobID(), shadowcog.Kind, now, now, now, r.ID, r.Seq, shadowcog.Kind)
 		if res.Error != nil || res.RowsAffected == 1 {
 			return res.Error
 		}
@@ -152,14 +161,15 @@ func (s *ShadowStore) Schedule(ctx context.Context, r shadowcog.Row) error {
 }
 
 func (s *ShadowStore) RetryDead(ctx context.Context, seq int64, reason string) error {
-	const retry = `UPDATE job j SET status='ready',attempts=0,run_at=now(),updated_at=now(),last_error=''
+	const retry = `UPDATE job j SET status='ready',attempts=0,run_at=?,updated_at=?,last_error=''
  FROM event_log e WHERE j.kind=? AND j.status='dead' AND e.seq=? AND j.payload->>'source_event_id'=e.id
  RETURNING j.id`
 	const audit = `INSERT INTO audit_log(id,actor,action,subject,decision,detail,at)
  VALUES (?,'person:owner','shadow_dead_retry',?,'ready',jsonb_build_object('reason',?::text,'source_seq',?::bigint)::text,now())`
 	return s.write(ctx, func(tx *gorm.DB) error {
 		var key string
-		if err := tx.Raw(retry, shadowcog.Kind, seq).Row().Scan(&key); err != nil {
+		now := time.Now().UTC()
+		if err := tx.Raw(retry, now, now, shadowcog.Kind, seq).Row().Scan(&key); err != nil {
 			return err
 		}
 		// Dead 的主键由任务 ID 决定，归档旧记录给下一次失败留出位置。

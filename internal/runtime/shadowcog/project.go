@@ -139,7 +139,7 @@ func (w *Consumer) project(ctx context.Context, r Row) error {
 
 func (w *Consumer) compensate(ctx context.Context) error {
 	queue := w.store.Queue()
-	claimed, err := bounded(ctx, w.tx, func(q context.Context) ([]jobs.Job, error) { return queue.Claim(q, "shadow", 1, time.Now()) })
+	claimed, err := bounded(ctx, w.tx, func(q context.Context) ([]jobs.Job, error) { return queue.Claim(q, "shadow", 1, time.Now().UTC()) })
 	if err != nil || len(claimed) == 0 {
 		return err
 	}
@@ -160,7 +160,7 @@ func (w *Consumer) compensate(ctx context.Context) error {
 			return queue.Dead(q, j, "projection_failed")
 		}
 		delay := 200 * time.Millisecond << max(0, j.Attempts-1)
-		return queue.Retry(q, j.ID, j.Generation, "projection_failed", time.Now().Add(delay))
+		return queue.Retry(q, j.ID, j.Generation, "projection_failed", time.Now().UTC().Add(delay))
 	})
 }
 
