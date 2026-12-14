@@ -26,6 +26,7 @@ func TestStageA(t *testing.T) {
 	for _, backend := range []string{"memory", "postgres"} {
 		for name, test := range map[string]func(*testing.T, stageA, c.WatermarkStore, func() stageA){
 			"budget": phaseBudget, "trigger": triggers, "dead": dead, "privacy": privateGate, "fair": fair,
+			"emptyPrefix": emptyPrefix,
 		} {
 			t.Run(backend+"/"+name, func(t *testing.T) {
 				if backend == "postgres" {
@@ -40,6 +41,69 @@ func TestStageA(t *testing.T) {
 		}
 	}
 }
+
+type countedBudget struct {
+	stageA
+	reserves, permits int
+}
+
+func (s *countedBudget) ReserveBudget(ctx context.Context, q c.BudgetRequest) (c.Reservation, error) {
+	s.reserves++
+	return s.stageA.ReserveBudget(ctx, q)
+}
+
+func (s *countedBudget) MarkInFlight(ctx context.Context, id string) error {
+	s.permits++
+	return s.stageA.MarkInFlight(ctx, id)
+}
+
+func emptyPrefix(t *testing.T, s stageA, w c.WatermarkStore, _ func() stageA) {
+	ctx := t.Context()
+	a, _ := pair(t, s)
+	f := fixture{combined: s, w: w, t: t, ctx: ctx, a: experience(a, "A", 1), b: experience(a, "B", 2)}
+	f.add(f.a)
+	f.add(f.b)
+	f.apply(f.start("seed", "l2"))
+	check(t, s.UpsertEpisode(ctx, c.ParentEpisode{Projection: projection(f.a)}))
+	check(t, s.UpsertUnit(ctx, proposal("intent", f.b, c.OpenIntent).Value))
+
+	for _, trigger := range []c.TriggerKind{c.StateTrigger, c.IntentTrigger} {
+		t.Run(string(trigger), func(t *testing.T) {
+			ctx := t.Context()
+			req := f.request(string(trigger), "l2")
+			req.Trigger = trigger
+			f.enqueue(req)
+			if trigger == c.IntentTrigger {
+				// 入队后撤回意图的唯一证据，保留另一条经历支撑的普通情景。
+				check(t, s.ApplyTombstone(ctx, c.RedactionTombstone{SourceEventID: f.b.SourceEventID,
+					OperatorID: c.OperatorSystem, At: time.Now(), Operation: c.Retract, Reason: c.Correction}))
+			}
+			store := &countedBudget{stageA: s}
+			calls := 0
+			runner := sc.NewConsolidationRunner(store, script(func(ctx context.Context, in c.ReasonerInput) (c.Proposal, c.Usage, error) {
+				calls++
+				return sc.MockReasoner{}.Propose(ctx, in)
+			}))
+			snap, err := s.Snapshot(ctx, req, runner.Limits)
+			check(t, err)
+			in := snap.Input()
+			if len(in.Events) != 0 || len(in.History) == 0 || trigger == c.IntentTrigger && (len(in.History) != 1 || in.History[0].Kind != "") {
+				t.Fatal("空前缀历史夹具不符合预期")
+			}
+			before, err := s.ConsolidationStatus(ctx)
+			check(t, err)
+			check(t, runner.Step(ctx))
+			after, err := s.ConsolidationStatus(ctx)
+			check(t, err)
+			before.Success++
+			if calls != 0 || store.reserves != 0 || store.permits != 0 || after != before {
+				t.Fatalf("空前缀应直接收敛，预占=%d 许可=%d 推理=%d 消耗=%d", store.reserves, store.permits, calls, after.UsedTokens-before.UsedTokens)
+			}
+			emptyQueue(t, s)
+		})
+	}
+}
+
 func phaseBudget(t *testing.T, s stageA, _ c.WatermarkStore, reopen func() stageA) {
 	ctx := t.Context()
 	q := c.Experiment{Phase: "dev", Estimate: c.Amount{Tokens: 10, Cost: 1_000_000}, ExpiresAt: time.Now().Add(time.Minute)}
