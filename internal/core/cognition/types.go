@@ -76,6 +76,8 @@ type ParentEpisode struct {
 	Projection
 	Participants []string
 }
+
+//nolint:revive // 沿用 ADR-01 领域术语 CognitionUnit，避免大范围跨包更名破坏契约引用。
 type CognitionUnit struct {
 	Projection
 	Kind                   UnitKind
