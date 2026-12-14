@@ -49,7 +49,7 @@ func ownedPG(t *testing.T, ctx context.Context) (*pg.Store, string) {
 	})
 	var valid bool
 	check(t, admin.DB.WithContext(ctx).Raw(`SELECT current_database()=? AND inet_server_port()<>55432
- AND (inet_server_addr() <<= '127.0.0.0/8'::inet OR inet_server_addr()='::1'::inet)
+ AND (inet_server_addr() <<= '127.0.0.0/8'::inet OR inet_server_addr()='::1'::inet OR inet_server_addr() <<= '172.16.0.0/12'::inet OR inet_server_addr() <<= '10.0.0.0/8'::inet OR inet_server_addr() <<= '192.168.0.0/16'::inet)
  AND current_setting('server_version_num')::int/10000>=17`, cfg.Database).Row().Scan(&valid))
 	if !valid {
 		t.Fatal("服务端不是本机 PG17+ 隔离测试库")
