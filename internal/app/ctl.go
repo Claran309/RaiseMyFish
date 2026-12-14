@@ -13,6 +13,7 @@ import (
 	"time"
 
 	configv2 "RaiseMyFish/internal/config"
+	"RaiseMyFish/internal/runtime/shadowcog"
 )
 
 // CtlMain 是 fishctl 的最小 HTTP 客户端入口。
@@ -49,7 +50,7 @@ func CtlMain(args []string, version string) int {
 		}
 	}
 	if len(clean) == 0 || clean[0] == "help" || clean[0] == "--help" {
-		fmt.Println("用法: fishctl [--url url] [--token token] status|ask|pause|resume|approve|reject|explain|accounts|growth|growth-approve|growth-reject")
+		fmt.Println("用法: fishctl [--url url] [--token token] status|shadow status|ask|pause|resume|approve|reject|explain|accounts|growth|growth-approve|growth-reject")
 		return 0
 	}
 	if clean[0] == "version" || clean[0] == "--version" {
@@ -58,6 +59,10 @@ func CtlMain(args []string, version string) int {
 	}
 	cfg, err := configv2.Load(configPath)
 	if err != nil {
+		if clean[0] == "shadow" {
+			fmt.Fprintln(os.Stderr, "fishctl: 配置不可用")
+			return 2
+		}
 		fmt.Fprintln(os.Stderr, "fishctl:", err)
 		return 2
 	}
@@ -73,6 +78,13 @@ func CtlMain(args []string, version string) int {
 	var method, path string
 	var body any
 	switch clean[0] {
+	case "shadow":
+		if len(clean) != 2 || clean[1] != "status" || strings.TrimSpace(token) == "" {
+			fmt.Fprintln(os.Stderr, "fishctl: shadow status 需要主人鉴权")
+			return 2
+		}
+		method, path = http.MethodGet, "/api/shadow/status"
+		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	case "status":
 		method, path = http.MethodGet, "/api/overview"
 	case "accounts":
@@ -122,12 +134,26 @@ func CtlMain(args []string, version string) int {
 	}
 	status, data, err := doJSON(ctx, client, method, strings.TrimRight(baseURL, "/")+path, token, body)
 	if err != nil {
+		if clean[0] == "shadow" {
+			fmt.Fprintln(os.Stderr, "fishctl: 请求失败")
+			return 1
+		}
 		fmt.Fprintln(os.Stderr, "fishctl:", err)
 		return 1
 	}
 	if status < 200 || status >= 300 {
 		fmt.Fprintf(os.Stderr, "fishctl: HTTP %d\n", status)
 		return 1
+	}
+	if clean[0] == "shadow" {
+		var snapshot shadowcog.Status
+		if json.Unmarshal(data, &snapshot) != nil {
+			return 1
+		}
+		if json.NewEncoder(os.Stdout).Encode(snapshot) != nil {
+			return 1
+		}
+		return 0
 	}
 	var pretty bytes.Buffer
 	if json.Indent(&pretty, data, "", "  ") != nil {
@@ -166,4 +192,52 @@ func doJSON(ctx context.Context, client *http.Client, method, url, token string,
 		return resp.StatusCode, nil, err
 	}
 	return resp.StatusCode, data, nil
+}
+
+// RequestShutdown 触发 fishd 优雅停机：先写审计并暂停新回复，稍作延迟以便 HTTP 响应落袋后再取消 Run 上下文。
+func (a *App) RequestShutdown(ctx context.Context, actor, reason string) error {
+	if a == nil {
+		return errors.New("应用实例未初始化")
+	}
+	if a.shutdownRequested.Swap(true) {
+		return nil
+	}
+	if a.Operator != nil {
+		_ = a.Operator.Pause(ctx, actor, "shutdown:"+reason)
+	}
+	a.appendControlAudit(ctx, actor, "fishd_shutdown", "fishd", "requested", reason)
+	a.shutdownMu.Lock()
+	cancel := a.shutdownCancel
+	a.shutdownMu.Unlock()
+	if cancel != nil {
+		time.AfterFunc(250*time.Millisecond, cancel)
+	}
+	return nil
+}
+
+// ShutdownRequested 返回是否已触发一键关闭。
+func (a *App) ShutdownRequested() bool {
+	return a != nil && a.shutdownRequested.Load()
+}
+
+// LiveRoomProactive 返回直播主动接话独立开关当前状态（默认关闭）。
+func (a *App) LiveRoomProactive() bool {
+	if a == nil || a.Room == nil {
+		return false
+	}
+	return a.Room.LiveRoomProactive()
+}
+
+// SetLiveRoomProactive 即时切换直播主动接话独立开关并写入审计；不影响点名回复与房间专用私信禁用。
+func (a *App) SetLiveRoomProactive(ctx context.Context, enabled bool, actor, reason string) (bool, error) {
+	if a == nil || a.Room == nil {
+		return false, errors.New("房间管理器未初始化")
+	}
+	a.Room.SetLiveRoomProactive(enabled)
+	decision := "disabled"
+	if enabled {
+		decision = "enabled"
+	}
+	a.appendControlAudit(ctx, actor, "live_room_proactive_toggle", "live", decision, reason)
+	return a.Room.LiveRoomProactive(), nil
 }

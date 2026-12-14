@@ -431,6 +431,7 @@ jobs:
           psql -h 127.0.0.1 -U fish -d postgres -c "CREATE DATABASE rmf_ci_app_test;"
           psql -h 127.0.0.1 -U fish -d postgres -c "CREATE DATABASE rmf_ci_continuity_test;"
           psql -h 127.0.0.1 -U fish -d postgres -c "CREATE DATABASE rmf_ci_bili_test;"
+          psql -h 127.0.0.1 -U fish -d postgres -c "CREATE DATABASE rmf_ci_inmem_test;"
       - name: adapters/postgres 隔离集成
         env:
           FISH_REFACTOR_DSN: postgres://fish:fish@127.0.0.1:5432/rmf_ci_postgres_test?sslmode=disable
@@ -440,6 +441,14 @@ jobs:
           FISH_REFACTOR_DSN: postgres://fish:fish@127.0.0.1:5432/rmf_ci_app_test?sslmode=disable
           FISH_CONTINUITY_TEST_DSN: postgres://fish:fish@127.0.0.1:5432/rmf_ci_continuity_test?sslmode=disable
         run: go test -timeout 15m -count=1 ./internal/app
+      - name: adapters/inmem PG17 契约隔离集成
+        env:
+          FISH_REFACTOR_DSN: postgres://fish:fish@127.0.0.1:5432/rmf_ci_inmem_test?sslmode=disable
+        run: |
+          set -eo pipefail
+          go test -timeout 15m -v -count=1 ./internal/adapters/inmem | tee "$RUNNER_TEMP/inmem.log"
+          grep -q '^--- PASS: TestPostgresShadow ' "$RUNNER_TEMP/inmem.log"
+          if grep -Eq '^[[:space:]]*--- SKIP:' "$RUNNER_TEMP/inmem.log"; then exit 1; fi
       - name: adapters/bilibili 跨天回放隔离集成
         env:
           FISH_BILI_REPLAY_TEST_DSN: postgres://fish:fish@127.0.0.1:5432/rmf_ci_bili_test?sslmode=disable

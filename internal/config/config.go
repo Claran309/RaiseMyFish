@@ -15,27 +15,28 @@ import (
 
 // Config 是新架构唯一配置入口。
 type Config struct {
-	ConfigVersion int       `toml:"config_version"`
-	DB            DB        `toml:"db"`
-	Log           Log       `toml:"log"`
-	Identity      Identity  `toml:"identity"`
-	Persona       Persona   `toml:"persona"`
-	Runtime       Runtime   `toml:"runtime"`
-	Attention     Attention `toml:"attention"`
-	Worker        Worker    `toml:"worker"`
-	Context       Context   `toml:"context"`
-	Action        Action    `toml:"action"`
-	Policy        Policy    `toml:"policy"`
-	LLM           LLM       `toml:"llm"`
-	Billing       Billing   `toml:"billing"`
-	Memory        Memory    `toml:"memory"`
-	Knowledge     Knowledge `toml:"knowledge"`
-	Operator      Operator  `toml:"operator"`
-	Web           Web       `toml:"web"`
-	Watch         Watch     `toml:"watch"`
-	Legacy        Legacy    `toml:"legacy"`
-	Tools         Tools     `toml:"tools"`
-	Channels      Channels  `toml:"channels"`
+	ShadowMemory  ShadowMemory `toml:"shadow_memory"`
+	ConfigVersion int          `toml:"config_version"`
+	DB            DB           `toml:"db"`
+	Log           Log          `toml:"log"`
+	Identity      Identity     `toml:"identity"`
+	Persona       Persona      `toml:"persona"`
+	Runtime       Runtime      `toml:"runtime"`
+	Attention     Attention    `toml:"attention"`
+	Worker        Worker       `toml:"worker"`
+	Context       Context      `toml:"context"`
+	Action        Action       `toml:"action"`
+	Policy        Policy       `toml:"policy"`
+	LLM           LLM          `toml:"llm"`
+	Billing       Billing      `toml:"billing"`
+	Memory        Memory       `toml:"memory"`
+	Knowledge     Knowledge    `toml:"knowledge"`
+	Operator      Operator     `toml:"operator"`
+	Web           Web          `toml:"web"`
+	Watch         Watch        `toml:"watch"`
+	Legacy        Legacy       `toml:"legacy"`
+	Tools         Tools        `toml:"tools"`
+	Channels      Channels     `toml:"channels"`
 }
 
 type DB struct {
@@ -62,6 +63,13 @@ type Persona struct {
 	Dir string `toml:"dir"`
 }
 
+type ShadowMemory struct {
+	Enabled           bool `toml:"enabled"`
+	WorkerConcurrency int  `toml:"worker_concurrency"`
+	BatchSize         int  `toml:"batch_size"`
+	QueryTimeoutMS    int  `toml:"query_timeout_ms"`
+	TxTimeoutMS       int  `toml:"tx_timeout_ms"`
+}
 type Runtime struct {
 	AttentionTickMS        int `toml:"attention_tick_ms"`
 	HeartbeatSeconds       int `toml:"heartbeat_seconds"`
@@ -240,7 +248,7 @@ type QQ struct {
 // Default 返回安全的本地默认值。
 func Default() Config {
 	return Config{
-		ConfigVersion: 2,
+		ConfigVersion: 2, ShadowMemory: ShadowMemory{WorkerConcurrency: 1, BatchSize: 50, QueryTimeoutMS: 3000, TxTimeoutMS: 3000},
 		DB: DB{DSNEnv: "FISH_REFACTOR_DSN", TimeoutSeconds: 5, MaxOpen: 20, MaxIdle: 10,
 			ConnMaxLifetimeSeconds: 1800, MigrateOnStart: true},
 		Log:       Log{Level: "info", Dir: "logs"},
@@ -352,6 +360,9 @@ func (c Config) OperatorToken() string {
 
 // Validate 做结构校验，不读取凭据。
 func (c Config) Validate() error {
+	if v := c.ShadowMemory; v.Enabled && (v.WorkerConcurrency != 1 || v.BatchSize < 1 || v.BatchSize > 500 || v.QueryTimeoutMS < 1 || v.QueryTimeoutMS > 30000 || v.TxTimeoutMS < 1 || v.TxTimeoutMS > 30000) {
+		return errors.New("shadow_memory 仅支持单消费者、1..500 条及 1..30000ms 超时")
+	}
 	if c.ConfigVersion != 2 {
 		return fmt.Errorf("config_version 必须为 2，当前 %d", c.ConfigVersion)
 	}

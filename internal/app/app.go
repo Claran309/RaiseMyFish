@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"RaiseMyFish/internal/adapters/dryrun"
+	"RaiseMyFish/internal/adapters/postgres"
 	configv2 "RaiseMyFish/internal/config"
 	"RaiseMyFish/internal/core/action"
 	"RaiseMyFish/internal/core/attention"
@@ -29,6 +30,7 @@ import (
 	"RaiseMyFish/internal/operator"
 	"RaiseMyFish/internal/runtime/jobs"
 	"RaiseMyFish/internal/runtime/room"
+	"RaiseMyFish/internal/runtime/shadowcog"
 	"RaiseMyFish/internal/runtime/toolruntime"
 	"RaiseMyFish/internal/runtime/worker"
 	webv2 "RaiseMyFish/internal/web"
@@ -283,6 +285,9 @@ func (a *App) Run(ctx context.Context, tick time.Duration) error {
 		}
 		a.sweepStaleDMApprovals(runCtx)
 	}
+	if err := a.startShadow(runCtx); err != nil {
+		return err
+	}
 	jobErr := make(chan error, 1)
 	if a.Jobs != nil {
 		a.background.Add(1)
@@ -416,54 +421,6 @@ func (a *App) Run(ctx context.Context, tick time.Duration) error {
 	}
 }
 
-// RequestShutdown 触发 fishd 优雅停机：先写审计并暂停新回复，稍作延迟以便 HTTP 响应落袋后再取消 Run 上下文。
-func (a *App) RequestShutdown(ctx context.Context, actor, reason string) error {
-	if a == nil {
-		return errors.New("应用实例未初始化")
-	}
-	if a.shutdownRequested.Swap(true) {
-		return nil
-	}
-	if a.Operator != nil {
-		_ = a.Operator.Pause(ctx, actor, "shutdown:"+reason)
-	}
-	a.appendControlAudit(ctx, actor, "fishd_shutdown", "fishd", "requested", reason)
-	a.shutdownMu.Lock()
-	cancel := a.shutdownCancel
-	a.shutdownMu.Unlock()
-	if cancel != nil {
-		time.AfterFunc(250*time.Millisecond, cancel)
-	}
-	return nil
-}
-
-// ShutdownRequested 返回是否已触发一键关闭。
-func (a *App) ShutdownRequested() bool {
-	return a != nil && a.shutdownRequested.Load()
-}
-
-// LiveRoomProactive 返回直播主动接话独立开关当前状态（默认关闭）。
-func (a *App) LiveRoomProactive() bool {
-	if a == nil || a.Room == nil {
-		return false
-	}
-	return a.Room.LiveRoomProactive()
-}
-
-// SetLiveRoomProactive 即时切换直播主动接话独立开关并写入审计；不影响点名回复与房间专用私信禁用。
-func (a *App) SetLiveRoomProactive(ctx context.Context, enabled bool, actor, reason string) (bool, error) {
-	if a == nil || a.Room == nil {
-		return false, errors.New("房间管理器未初始化")
-	}
-	a.Room.SetLiveRoomProactive(enabled)
-	decision := "disabled"
-	if enabled {
-		decision = "enabled"
-	}
-	a.appendControlAudit(ctx, actor, "live_room_proactive_toggle", "live", decision, reason)
-	return a.Room.LiveRoomProactive(), nil
-}
-
 // WarmDone 在启动场景恢复完成后关闭；用于运维/测试确认 attention 已可安全开始。
 func (a *App) WarmDone() <-chan struct{} { return a.warmDone }
 
@@ -497,4 +454,30 @@ func (a *App) Close(ctx context.Context) error {
 		}
 	})
 	return a.closeErr
+}
+
+func (a *App) startShadow(ctx context.Context) error {
+	var consumer *shadowcog.Consumer
+	if a.Config.ShadowMemory.Enabled {
+		events, ok := a.Stores.Events.(*postgres.EventStore)
+		if !ok {
+			return errors.New("影子消费需要 PostgreSQL 事件仓储")
+		}
+		consumer = shadowcog.New(events.Shadow(), a.Config.ShadowMemory, a.Metrics, nil).WithBudget(a.Config.Context.MaxPromptTokens)
+	}
+	// 即使关闭也要防止通用执行器误领上次遗留的影子任务。
+	if store, ok := a.Stores.Jobs.(*postgres.JobStore); ok && a.Jobs != nil {
+		a.Stores.Jobs = store.Regular()
+		if err := a.initJobs(); err != nil {
+			return err
+		}
+	}
+	if a.Web != nil {
+		a.Web.MountShadow(consumer)
+	}
+	if consumer != nil {
+		a.background.Add(1)
+		go func() { defer a.background.Done(); consumer.Run(ctx) }()
+	}
+	return nil
 }

@@ -2,9 +2,14 @@ package web
 
 import (
 	_ "embed"
+	"encoding/json"
 	"fmt"
 	"html"
+	"io"
+	"net/http"
 	"strings"
+
+	"RaiseMyFish/internal/runtime/shadowcog"
 )
 
 //go:embed static/styles.css
@@ -122,6 +127,13 @@ func renderNav(active pageKind) string {
 func renderOverviewBody() string {
 	return `
 <div id="ov-error-slot"></div>
+<section aria-label="影子认知只读状态"><strong>影子认知</strong> <span id="shadow-progress">需主人登录</span></section>
+<script>
+fetch('/api/shadow/status',{cache:'no-store'}).then(r=>r.ok?r.json():null).then(s=>{
+ if(s) document.getElementById('shadow-progress').textContent=s.enabled?
+ '安全进度 '+s.safe_seq+' / '+s.fast_seq+' · 死信 '+s.dead_jobs+(s.sequence_alert?' · 序列异常':'')+(s.failed?' · 消费失败':''):'已关闭'
+}).catch(()=>{})
+</script>
 <section class="hero-banner" id="ov-hero" aria-label="直播与投递总览">
   <div>
     <div class="muted">当前房间 / 直播流</div>
@@ -427,4 +439,46 @@ func renderPage(kind pageKind, tokenMode bool) string {
 <script>` + embeddedAppJS + "\n" + embeddedPagesRuntimeJS + "\n" + embeddedPagesOpsJS + "\n" + boot + `</script>
 </body>
 </html>`
+}
+
+// MountShadow 在启动 HTTP 服务之前注册，关闭时仍允许主人查看开关状态。
+func (s *Server) MountShadow(worker *shadowcog.Consumer) {
+	handler := func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		token := strings.TrimSpace(s.deps.Token)
+		if token == "" || !s.isTokenAuthorized(r, token) {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/shadow/status":
+			writeJSON(w, 200, worker.Status())
+		case r.Method == http.MethodGet && r.URL.Path == "/api/shadow/compare":
+			writeJSON(w, 200, worker.Compare())
+		case r.Method == http.MethodPost && r.URL.Path == "/api/shadow/dead-jobs/retry":
+			if !constantTimeEqual(r.Header.Get("Authorization"), "Bearer "+token) && !constantTimeEqual(r.Header.Get("X-Operator-Token"), token) {
+				http.Error(w, "forbidden", http.StatusForbidden)
+				return
+			}
+			var input struct {
+				Seq    int64  `json:"source_seq"`
+				Reason string `json:"reason"`
+			}
+			decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+			decoder.DisallowUnknownFields()
+			if decoder.Decode(&input) != nil || decoder.Decode(new(any)) != io.EOF || input.Seq <= 0 || input.Reason != "repair_confirmed" {
+				http.Error(w, "invalid request", http.StatusBadRequest)
+				return
+			}
+			if worker.Retry(r.Context(), input.Seq, input.Reason) != nil {
+				http.Error(w, "retry unavailable", http.StatusConflict)
+				return
+			}
+			writeJSON(w, 200, map[string]bool{"retried": true})
+		default:
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		}
+	}
+	s.mux.HandleFunc("GET /api/shadow/", handler)
+	s.mux.HandleFunc("POST /api/shadow/", handler)
 }
