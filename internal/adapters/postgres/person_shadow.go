@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 
 	"gorm.io/gorm"
@@ -39,7 +40,7 @@ func shadowCAS(r *gorm.DB) error {
 		return r.Error
 	}
 	if r.RowsAffected != 1 {
-		return errors.New("影子对象不存在或版本冲突")
+		return fmt.Errorf("影子对象不存在或版本冲突: %w", c.ErrConflict)
 	}
 	return nil
 }

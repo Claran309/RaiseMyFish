@@ -35,7 +35,12 @@ func NewShadowStore() *ShadowStore {
 	return New().Shadow()
 }
 func (b *Backend) Shadow() *ShadowStore {
-	return &ShadowStore{mu: &b.DB.mu, db: b.DB, consolidationState: newConsolidationState(),
+	b.DB.mu.Lock()
+	defer b.DB.mu.Unlock()
+	if b.DB.shadow != nil {
+		return b.DB.shadow
+	}
+	b.DB.shadow = &ShadowStore{mu: &b.DB.mu, db: b.DB, consolidationState: newConsolidationState(),
 		accounts:    make(map[person.Account]person.ChannelIdentity),
 		history:     make(map[person.Account][]person.MergeLogEntry),
 		relations:   map[string]person.Relationship{person.OwnerID: {PersonID: person.OwnerID, Role: "owner"}},
@@ -46,6 +51,7 @@ func (b *Backend) Shadow() *ShadowStore {
 		views:       make(map[c.Target]view),
 		reverse:     make(map[string]map[c.Target]bool),
 	}
+	return b.DB.shadow
 }
 
 func (s *ShadowStore) newPerson() string {

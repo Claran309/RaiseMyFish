@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	c "RaiseMyFish/internal/core/cognition"
 	sc "RaiseMyFish/internal/runtime/shadowcog"
 )
 
@@ -17,17 +18,18 @@ func TestConsolidationSchedulePG(t *testing.T) {
 	shadowCheck(t, shadowWorker(s).Replay(ctx, e.Seq, e.Seq))
 	shadowCheck(t, s.AdvanceFastSeq(ctx, e.Seq))
 	shadowCheck(t, s.AdvanceSafeSeq(ctx, e.Seq))
+	shadowCheck(t, s.ScheduleConsolidation(ctx, c.Schedule{}))
 	for range 2 {
-		shadowCheck(t, s.ScheduleConsolidation(ctx))
+		shadowCheck(t, s.ScheduleConsolidation(ctx, c.Schedule{L2Enabled: true, Backlog: 1}))
 	}
 	runner := sc.NewConsolidationRunner(s, sc.MockReasoner{})
 	for range 2 {
 		shadowCheck(t, runner.Step(ctx))
 	}
-	shadowCheck(t, s.ScheduleConsolidation(ctx))
+	shadowCheck(t, s.ScheduleConsolidation(ctx, c.Schedule{L2Enabled: true, Backlog: 1}))
 	var total, done int
 	shadowCheck(t, db.DB.WithContext(ctx).Raw("SELECT count(*),count(*) FILTER (WHERE status='done') FROM job WHERE kind='shadow_cognition_consolidate'").Row().Scan(&total, &done))
-	if done != 2 || total != done {
+	if done != 1 || total != done {
 		t.Fatal("分层调度或幂等错误", total, done)
 	}
 	var leak bool

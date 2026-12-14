@@ -94,6 +94,14 @@ func applyChange(tx *gorm.DB, ch c.Change, ids []string) error {
 		const expire = `UPDATE cog_unit SET status='expired',body='',embedding=NULL,version=version+1 WHERE id=? AND kind=? AND version=? AND status='active' AND governed=false AND ` + partitionFilter
 		return shadowCAS(tx.Exec(expire, u.ID, u.Kind, u.Version, u.Scope, u.OwnerPersonID, u.ThreadID, u.Channel))
 	}
+	const protected = "SELECT EXISTS(SELECT 1 FROM cog_episode WHERE id=? AND governed AND NOT ? UNION ALL SELECT 1 FROM cog_unit WHERE id=? AND governed AND ?)"
+	var blocked bool
+	if err := tx.Raw(protected, u.ID, u.Kind != "", u.ID, u.Kind != "").Row().Scan(&blocked); err != nil {
+		return err
+	}
+	if blocked {
+		return c.ErrConflict
+	}
 	if err := upsertShadow(tx, u); err != nil {
 		return err
 	}
@@ -108,7 +116,7 @@ func advanceCursor(tx *gorm.DB, a c.RunAudit) error {
 	if err := tx.Exec("INSERT INTO cog_consolidation_cursor(scope,owner_person_id,thread_id,channel) VALUES(?,?,?,?) ON CONFLICT DO NOTHING", a.Scope, a.OwnerPersonID, a.ThreadID, a.Channel).Error; err != nil {
 		return err
 	}
-	const guard = " AND " + partitionFilter + " AND ?<=(SELECT safe_seq FROM cog_shadow_watermark)"
+	const guard = " AND " + partitionFilter + " AND ?<=coalesce((SELECT safe_seq FROM cog_shadow_watermark),0)"
 	const l2 = `UPDATE cog_consolidation_cursor SET l2_watermark_seq=?,l2_version=l2_version+1,l2_last_run_at=now(),updated_at=now() WHERE l2_watermark_seq=? AND l2_version=?` + guard
 	const l3 = `UPDATE cog_consolidation_cursor SET l3_watermark_seq=?,l3_version=l3_version+1,l3_last_run_at=now(),updated_at=now() WHERE l3_watermark_seq=? AND l3_version=?` + guard
 	query := l2
@@ -147,6 +155,9 @@ func (s *ShadowStore) CommitConsolidation(ctx context.Context, x c.Consolidation
 			return err
 		}
 		result = c.ConsolidationResult{Status: a.Status, ToSeq: a.To}
+		if err := finishSignal(tx, x); err != nil {
+			return err
+		}
 		return finishJob(tx, x.Lease)
 	})
 	if err != nil {

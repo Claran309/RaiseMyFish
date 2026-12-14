@@ -30,7 +30,7 @@ func (s *ShadowStore) BudgetWindow(ctx context.Context, w c.Window) (c.Ledger, e
 func storeLedgers(tx *gorm.DB, r c.Reservation, ls [2]c.Ledger) error {
 	for i, w := range r.Windows() {
 		l := ls[i]
-		if err := shadowCAS(tx.Exec(`UPDATE cog_budget_ledger SET used_tokens=?,used_cost_micros=?,reserved_tokens=?,reserved_cost_micros=?,call_count=?,failed_call_count=?,unknown_call_count=?,updated_at=now() WHERE window_kind=? AND window_key=?`, l.Used.Tokens, l.Used.Cost, l.Reserved.Tokens, l.Reserved.Cost, l.Calls, l.Failed, l.Unknown, w.Kind, w.Key)); err != nil {
+		if err := shadowCAS(tx.Exec(`UPDATE cog_budget_ledger SET hard_limit_tokens=?,hard_limit_cost_micros=?,used_tokens=?,used_cost_micros=?,reserved_tokens=?,reserved_cost_micros=?,call_count=?,failed_call_count=?,unknown_call_count=?,updated_at=now() WHERE window_kind=? AND window_key=?`, l.Limit.Tokens, l.Limit.Cost, l.Used.Tokens, l.Used.Cost, l.Reserved.Tokens, l.Reserved.Cost, l.Calls, l.Failed, l.Unknown, w.Kind, w.Key)); err != nil {
 			return err
 		}
 	}
@@ -55,6 +55,9 @@ func (s *ShadowStore) ReserveBudget(ctx context.Context, q c.BudgetRequest) (c.R
 		}
 		if res.RowsAffected == 0 {
 			old, err := lockReservation(tx, r.ReservationID)
+			if errors.Is(err, sql.ErrNoRows) {
+				return c.ErrBudget
+			}
 			if err != nil {
 				return err
 			}
@@ -152,5 +155,5 @@ func (s *ShadowStore) RecoverExpiredReservations(ctx context.Context, at time.Ti
 			return err
 		}
 	}
-	return nil
+	return s.recoverExperiments(ctx, at)
 }

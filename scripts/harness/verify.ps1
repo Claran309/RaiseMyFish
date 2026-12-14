@@ -17,6 +17,30 @@ $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 Set-Location $repoRoot
 
 function Step-Log([string]$msg) { Write-Output ("[verify] " + $msg) }
+function Show-PgFailure([object[]]$Lines) {
+  # Only structural identifiers survive. Arbitrary error text may contain payloads.
+  $near = 0
+  for ($i = 0; $i -lt $Lines.Count; $i++) {
+    $line = [string]$Lines[$i]
+    if ($line -cmatch '^\s*--- FAIL: (Test[A-Za-z0-9_]+)') {
+      Write-Output ("--- FAIL: " + $Matches[1])
+      $near = 2
+      continue
+    }
+    $adjacent = $i + 1 -lt $Lines.Count -and $Lines[$i+1] -match '^\s*--- FAIL:'
+    if ($near -gt 0 -or $adjacent -or $i -ge $Lines.Count - 40) {
+      if ($line -cmatch '^\s*--- (PASS|SKIP): (Test[A-Za-z0-9_]+)') {
+        Write-Output ("--- " + $Matches[1] + ": " + $Matches[2])
+      } elseif ($line -match '([a-z0-9_]+\.go:\d+):') {
+        $location = $Matches[1]
+        $detail = if ($line -cmatch 'SQLSTATE ([A-Z0-9]{5})\b') { " SQLSTATE " + $Matches[1] } else { "" }
+        Write-Output ("  " + $location + $detail + " [redacted]")
+      } elseif ($line -match '^FAIL\b') { Write-Output "FAIL" }
+      elseif ($near -gt 0 -or $adjacent) { Write-Output "  [redacted]" }
+    }
+    if ($near -gt 0) { $near-- }
+  }
+}
 function Fail-Gate([string]$msg) { Write-Error ("[FAIL] " + $msg); exit 1 }
 
 function Test-SegmentReparsePoint([string]$path) {
@@ -908,7 +932,7 @@ try {
       $pass1 = @($pgOut1 | Where-Object { $_ -match '^--- PASS:' }).Count
       $skip1 = @($pgOut1 | Where-Object { $_ -match '^--- SKIP:' }).Count
       if ($pgCode1 -ne 0 -or $pass1 -eq 0) {
-        $pgOut1 | Select-Object -Last 40 | ForEach-Object { Write-Output $_ }
+        Show-PgFailure $pgOut1
         throw ("PG integration failed: internal/adapters/postgres (exit={0}, pass={1}, skip={2})" -f $pgCode1, $pass1, $skip1)
       }
       Step-Log ("     adapters/postgres OK (pass={0}, skip={1})" -f $pass1, $skip1)
@@ -924,7 +948,7 @@ try {
       $contPassed = @($pgOut2 | Where-Object { $_ -match '^--- PASS: TestOfflineContinuityPostgresEndToEnd\b' }).Count
       $contSkipped = @($pgOut2 | Where-Object { $_ -match '^--- SKIP: TestOfflineContinuityPostgresEndToEnd\b' }).Count
       if ($pgCode2 -ne 0 -or $contPassed -lt 1 -or $contSkipped -gt 0) {
-        $pgOut2 | Select-Object -Last 40 | ForEach-Object { Write-Output $_ }
+        Show-PgFailure $pgOut2
         throw ("PG integration failed: internal/app (exit={0}, pass={1}, skip={2}, continuityPass={3}, continuitySkip={4})" -f $pgCode2, $pass2, $skip2, $contPassed, $contSkipped)
       }
       Step-Log ("     internal/app OK (pass={0}, skip={1}, TestOfflineContinuityPostgresEndToEnd=PASS)" -f $pass2, $skip2)
@@ -939,7 +963,7 @@ try {
       $pass3 = @($pgOut3 | Where-Object { $_ -match '^--- PASS:' }).Count
       $skip3 = @($pgOut3 | Where-Object { $_ -match '^--- SKIP:' }).Count
       if ($pgCode3 -ne 0 -or $pass3 -eq 0) {
-        $pgOut3 | Select-Object -Last 40 | ForEach-Object { Write-Output $_ }
+        Show-PgFailure $pgOut3
         throw ("PG integration failed: internal/adapters/bilibili (exit={0}, pass={1}, skip={2})" -f $pgCode3, $pass3, $skip3)
       }
       Step-Log ("     adapters/bilibili OK (pass={0}, skip={1})" -f $pass3, $skip3)
@@ -949,7 +973,7 @@ try {
       $pgCode4 = $LASTEXITCODE
       $pass4 = @($pgOut4 | Where-Object { $_ -match '^--- PASS:' }).Count
       if ($pgCode4 -ne 0 -or $pass4 -eq 0 -or ($pgOut4 -match '^\s*--- SKIP:') -or -not ($pgOut4 -match '^--- PASS: TestPostgresShadow ')) {
-        $pgOut4 | Select-Object -Last 40 | ForEach-Object { Write-Output $_ }
+        Show-PgFailure $pgOut4
         throw "PG integration failed or skipped: internal/adapters/inmem"
       }
       Step-Log ("     adapters/inmem OK (pass={0}, skip=0)" -f $pass4)

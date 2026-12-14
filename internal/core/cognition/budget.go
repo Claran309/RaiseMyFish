@@ -55,9 +55,7 @@ func (r Reservation) Windows() [2]Window {
 }
 func (r Reservation) Admit(l *Ledger, i int) error {
 	limit := [2]Amount{r.Hourly, r.Daily}[i]
-	if l.Limit != (Amount{}) && l.Limit != limit {
-		return ErrBudget
-	}
+
 	l.Limit = limit
 	e := r.Estimate
 	if e.Tokens > limit.Tokens-l.Used.Tokens-l.Reserved.Tokens || e.Cost > limit.Cost-l.Used.Cost-l.Reserved.Cost {
@@ -72,6 +70,9 @@ func (r Reservation) Admit(l *Ledger, i int) error {
 func (r *Reservation) Finish(ls *[2]Ledger, u Usage, recoverAt time.Time) error {
 	if !u.Valid() {
 		return ErrBudget
+	}
+	if u.Prompt+u.Completion == 0 {
+		u.Unknown = true
 	}
 	recovery := !recoverAt.IsZero()
 	if recovery && (r.ExpiresAt.After(recoverAt) || r.State != "reserved" && r.State != "in_flight") {

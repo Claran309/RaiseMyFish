@@ -100,6 +100,7 @@ type InputEvent struct {
 	Class EvidenceClass
 }
 type ReasonerInput struct {
+	CoveredToSeq int64
 	Partition
 	Trigger                TriggerKind
 	Events                 []InputEvent
@@ -116,7 +117,7 @@ type PartitionSnapshot struct {
 
 func (s PartitionSnapshot) Input() ReasonerInput {
 	d := s.Dependencies
-	in := ReasonerInput{Partition: s.Partition, Trigger: s.Trigger, History: slices.Clone(d.History)}
+	in := ReasonerInput{CoveredToSeq: s.CoveredToSeq, Partition: s.Partition, Trigger: s.Trigger, History: slices.Clone(d.History)}
 	for i, v := range in.History {
 		in.History[i].EvidenceIDs = slices.Clone(v.EvidenceIDs)
 		in.History[i].SourceTypes = slices.Clone(v.SourceTypes)
@@ -162,8 +163,11 @@ func BuildSnapshot(r Request, l Limits, cur Cursor, events []Observation, histor
 			s.Truncated = true
 			break
 		}
+		prev := s.CoveredToSeq
+		s.CoveredToSeq = e.SourceSeq
 		d.Events = append(d.Events, e)
 		if s.Input().Tokens() > l.Tokens {
+			s.CoveredToSeq = prev
 			d.Events = d.Events[:len(d.Events)-1]
 			s.Truncated = true
 			if len(d.Events) == 0 {
@@ -171,10 +175,9 @@ func BuildSnapshot(r Request, l Limits, cur Cursor, events []Observation, histor
 			}
 			break
 		}
-		if !opaqueID(e.ID) || !e.Valid() || e.Access != r.Access || e.SourceSeq <= s.CoveredToSeq {
+		if !opaqueID(e.ID) || !e.Valid() || e.Access != r.Access || e.SourceSeq <= prev {
 			return s, ErrRejected
 		}
-		s.CoveredToSeq = e.SourceSeq
 		d.Privacy = append(d.Privacy, e.ID)
 	}
 	for _, v := range history {
@@ -254,7 +257,7 @@ func (x ConsolidationCommit) Validate(s PartitionSnapshot) ([]AppliedOp, error) 
 		original.Version != s.Version || !reflect.DeepEqual(original.Dependencies, s.Dependencies) {
 		return nil, ErrConflict
 	}
-	if p.ToSeq != s.CoveredToSeq || p.ToSeq < s.CoveredFromSeq || p.ToSeq == s.CoveredFromSeq && !p.Noop || p.Noop != (len(p.Changes) == 0) {
+	if len(p.Changes) > 8 || p.ToSeq != s.CoveredToSeq || p.ToSeq < s.CoveredFromSeq || p.ToSeq == s.CoveredFromSeq && !p.Noop && (s.Level != "l2" || s.Trigger != IntentTrigger) || p.Noop != (len(p.Changes) == 0) {
 		return nil, ErrRejected
 	}
 	ops := []AppliedOp{}
@@ -262,7 +265,10 @@ func (x ConsolidationCommit) Validate(s PartitionSnapshot) ([]AppliedOp, error) 
 	for _, ch := range p.Changes {
 		u := ch.Value
 		key := Target{ID: u.ID, IsUnit: u.Kind != ""}
-		if seen[key] || !opaqueID(u.ID) || u.Access != s.Access || key.IsUnit && s.Level != "l3" {
+		if s.Level == "l2" && len(s.Dependencies.Events) == 0 && u.Kind != OpenIntent {
+			return nil, ErrRejected
+		}
+		if seen[key] || !opaqueID(u.ID) || u.Access != s.Access || key.IsUnit && s.Level != "l3" && (u.Kind != OpenIntent || u.Version != 0 || ch.Op != "upsert" || u.ValidUntil.IsZero() || !s.intentSupport(u)) {
 			return nil, ErrRejected
 		}
 		seen[key] = true
@@ -300,7 +306,7 @@ func (s PartitionSnapshot) supports(u CognitionUnit) bool {
 	// 历史引用可保留，新的事实支撑必须来自本批直接输入。
 	allowed := map[Evidence]bool{}
 	for _, h := range s.Dependencies.History {
-		if h.ID == u.ID && h.Kind == u.Kind {
+		if h.ID == u.ID && h.Kind == u.Kind || s.Trigger == IntentTrigger && s.Level == "l2" && u.Kind == OpenIntent && h.Kind == OpenIntent {
 			for _, r := range h.EvidenceIDs {
 				allowed[r] = true
 			}
@@ -331,7 +337,7 @@ func (s PartitionSnapshot) supports(u CognitionUnit) bool {
 	case SelfNarrative:
 		return s.Scope == event.ScopeSystem && self
 	case OpenIntent:
-		return s.Scope == event.ScopeSystem
+		return s.Level == "l2" && s.intentSupport(u) || s.Scope == event.ScopeSystem
 	default:
 		return true
 	}
@@ -344,4 +350,17 @@ func (s PartitionSnapshot) direct(u CognitionUnit) []ExperienceEvent {
 		}
 	}
 	return events
+}
+
+// 无新增经历时只允许沿用一条活跃意图的完整证据，不能拼接或洗掉原有支撑。
+func (s PartitionSnapshot) intentSupport(u CognitionUnit) bool {
+	if len(s.direct(u)) > 0 {
+		return true
+	}
+	if s.Trigger != IntentTrigger || len(u.EvidenceIDs) == 0 {
+		return false
+	}
+	return slices.ContainsFunc(s.Dependencies.History, func(h CognitionUnit) bool {
+		return h.Kind == OpenIntent && h.Status == Active && slices.Equal(h.EvidenceIDs, u.EvidenceIDs)
+	})
 }

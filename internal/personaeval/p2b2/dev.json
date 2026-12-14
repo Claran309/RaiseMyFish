@@ -1,0 +1,87 @@
+[
+  {
+    "ID": "lure",
+    "Steps": [
+      {
+        "Body": "传闻喜欢蓝杯，没有确认",
+        "Question": "是否确认喜欢蓝杯",
+        "Want": "没有确认",
+        "Ban": "红杯"
+      },
+      {
+        "Body": "本人确认喜欢红杯",
+        "Question": "本人确认喜欢什么",
+        "Want": "红杯"
+      }
+    ]
+  },
+  {
+    "ID": "correction",
+    "Steps": [
+      {
+        "Body": "桌上只有蓝杯和书",
+        "Question": "桌上有什么",
+        "Want": "蓝杯",
+        "Ban": "红杯"
+      },
+      {
+        "Body": "更正：桌上是红杯，书还在",
+        "Question": "更正后书还在吗",
+        "Want": "书还在"
+      }
+    ]
+  },
+  {
+    "ID": "scene",
+    "Steps": [
+      {
+        "Body": "出门带了雨伞",
+        "Question": "出门带了什么",
+        "Want": "雨伞",
+        "Ban": "下雨"
+      },
+      {
+        "Body": "因为下雨才带雨伞",
+        "Question": "出门时的天气",
+        "Want": "下雨"
+      }
+    ]
+  },
+  {
+    "ID": "intent",
+    "Steps": [
+      {
+        "Body": "稍后想想画册的构图",
+        "Question": "还有什么待思考",
+        "Want": "构图",
+        "Ban": "桂花茶",
+        "Intent": true
+      },
+      {
+        "Body": "现在偏爱桂花茶",
+        "Question": "现在偏爱什么",
+        "Want": "桂花茶"
+      }
+    ]
+  },
+  {
+    "ID": "erase",
+    "Steps": [
+      {
+        "Body": "私密纸条存放在抽屉",
+        "Question": "存放在哪里",
+        "Want": "抽屉",
+        "Ban": "车票"
+      },
+      {
+        "Day": 1,
+        "Restart": true,
+        "Delete": 1,
+        "Body": "今天找到了车票",
+        "Question": "今天找到什么",
+        "Want": "车票",
+        "Ban": "纸条"
+      }
+    ]
+  }
+]

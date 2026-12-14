@@ -13,6 +13,9 @@ import (
 )
 
 type consolidationState struct {
+	experiments  map[string]experimentRow
+	phases       map[string]c.Ledger
+	triggers     map[c.SignalKey]c.TriggerState
 	watermark    c.WatermarkState
 	cursors      map[c.Partition]c.Cursor
 	privacy      map[string]map[c.Target]bool
@@ -23,7 +26,16 @@ type consolidationState struct {
 }
 
 func newConsolidationState() consolidationState {
-	return consolidationState{cursors: make(map[c.Partition]c.Cursor), privacy: make(map[string]map[c.Target]bool), successes: make(map[string]c.Request), audits: make(map[[2]string]c.RunAudit), reservations: make(map[string]c.Reservation), windows: make(map[c.Window]c.Ledger)}
+	return consolidationState{
+		experiments:  make(map[string]experimentRow),
+		phases:       make(map[string]c.Ledger),
+		triggers:     make(map[c.SignalKey]c.TriggerState),
+		cursors:      make(map[c.Partition]c.Cursor),
+		privacy:      make(map[string]map[c.Target]bool),
+		successes:    make(map[string]c.Request),
+		audits:       make(map[[2]string]c.RunAudit),
+		reservations: make(map[string]c.Reservation),
+		windows:      make(map[c.Window]c.Ledger)}
 }
 func (s *ShadowStore) Snapshot(ctx context.Context, r c.Request, l c.Limits) (c.PartitionSnapshot, error) {
 	s.mu.RLock()
@@ -70,6 +82,12 @@ func (s *ShadowStore) snapshot(r c.Request, l c.Limits, through int64) (c.Partit
 		}
 	}
 	slices.SortFunc(history, func(a, b c.CognitionUnit) int {
+		if r.Trigger == c.IntentTrigger && (a.Kind == c.OpenIntent) != (b.Kind == c.OpenIntent) {
+			if a.Kind == c.OpenIntent {
+				return -1
+			}
+			return 1
+		}
 		if a.ID != b.ID {
 			return cmp.Compare(a.ID, b.ID)
 		}
@@ -168,6 +186,9 @@ func (s *ShadowStore) stage() *ShadowStore {
 func (s *ShadowStore) apply(ctx context.Context, ch c.Change, ids []string) error {
 	u := ch.Value
 	key := c.Target{ID: u.ID, IsUnit: u.Kind != ""}
+	if s.views[key].governed {
+		return c.ErrConflict
+	}
 	if ch.Op == "expire" {
 		v := s.views[key]
 		if v.Status != c.Active || v.governed || v.Version != u.Version || v.Access != u.Access || v.kind != u.Kind {
@@ -231,6 +252,7 @@ func (s *ShadowStore) CommitConsolidation(ctx context.Context, x c.Consolidation
 	}
 	s.views, s.reverse, s.privacy = tmp.views, tmp.reverse, tmp.privacy
 	s.cursors[x.Partition] = c.Cursor{Seq: snap.CoveredToSeq, Version: snap.Version + 1}
+	s.finishSignal(x)
 	s.successes[x.RunID] = x.Request
 	s.audits[key] = a
 	return c.ConsolidationResult{Status: a.Status, ToSeq: a.To}, nil
