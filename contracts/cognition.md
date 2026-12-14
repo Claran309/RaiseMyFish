@@ -9,3 +9,10 @@
 - explicit_fact 在创建、更新和重建时均须有至少一条合法 verified_fact 支撑。重建正文只采用已核验命题，传言和未验证动作不计。若失去全部核验支撑，重建时提交 disputed 状态并返回错误，正文保持为空且不可见。
 - 水位 fast_seq 记录已见上界，safe_seq 只由调用者证明无遗漏后推进，不能从最大值推断。
 - P2A-2 可在 internal/adapters/inmem 的外部测试包 inmem_test 中增设 PG17 工厂入口，调用 RunPersonContract 和 RunCognitionContract，每个用例提供全新隔离仓储。这样可共享断言，生产包无需依赖 testing。
+
+## 0012 影子持久化
+
+- PostgreSQL 的 NewShadowStore 在 READ COMMITTED 下先取同一事务级 advisory 锁，再读身份、目标、证据和墓碑。单机影子写入串行，覆盖尚不存在的键。读取用单条 SQL 的一致快照复核受众、状态和有效期。身份变更按 person 契约修正原经历归属并擦除派生正文，撤回或删除还擦除经历正文。失效时同步清空相关向量。
+- WatermarkStore 持久化单条全局水位。Watermark 初始为双零，AdvanceFastSeq 与 AdvanceSafeSeq 分别显式推进，拒绝倒退及违反 0 ≤ safe_seq ≤ fast_seq 的请求。只有外部协调者证明安全后才能调用后者。
+- Gaps 按序返回 (safe_seq, fast_seq] 内已提交可见、缺少匹配来源 ID 和序号的经历且无来源墓碑的事件标识与序号。空结果不能证明安全，未提交事务可能稍后可见，永久序号空洞也不会返回。内存版用 NewWatermarkStore 关联同一影子仓储和事件日志。
+- 经历与认知可选 vector(1024)，默认 NULL。写入和检索拒绝错误维度、非有限值和零范数。pgvector 检查维度与有限性，CHECK 阻断零范数，检索在 SQL 排除 NULL、零范数及非有限距离。无在线调用或向量索引。
