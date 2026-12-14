@@ -674,6 +674,7 @@ try {
     $dbPostgres = "rmf_pg_${shortHash}_test"
     $dbApp = "rmf_app_${shortHash}_test"
     $dbContinuity = "rmf_cont_${shortHash}_test"
+    $dbInmem = "rmf_inmem_${shortHash}_test"
     $dbBili = "rmf_bili_${shortHash}_test"
 
     $portRangeStart = 56000
@@ -881,7 +882,7 @@ try {
         if ($extRes.ExitCode -ne 0 -or $extRes.Stdout.Trim() -ne "2") {
           throw ("Required extensions vector/pg_trgm missing in Docker PG17 (count={0})" -f $extRes.Stdout.Trim())
         }
-        foreach ($dbName in @($dbPostgres, $dbApp, $dbContinuity, $dbBili)) {
+        foreach ($dbName in @($dbPostgres, $dbApp, $dbContinuity, $dbBili, $dbInmem)) {
           $cRes = Invoke-NativeRaw $dockerCmd.Source @("exec", $containerId, "psql", "-U", "fish", "-d", "postgres", "-c", ("CREATE DATABASE " + $dbName + ";")) $repoRoot
           if ($cRes.ExitCode -ne 0) { throw ("Failed creating DB " + $dbName + ": " + $cRes.Stderr.Trim()) }
         }
@@ -892,7 +893,7 @@ try {
         if ($extRes.ExitCode -ne 0 -or $extRes.Stdout.Trim() -ne "2") {
           throw ("Required extensions vector/pg_trgm missing in local PG17 (count={0})" -f $extRes.Stdout.Trim())
         }
-        foreach ($dbName in @($dbPostgres, $dbApp, $dbContinuity, $dbBili)) {
+        foreach ($dbName in @($dbPostgres, $dbApp, $dbContinuity, $dbBili, $dbInmem)) {
           $cRes = Invoke-NativeRaw $psqlExe @("-h", "127.0.0.1", "-p", "$activePort", "-U", "postgres", "-d", "postgres", "-c", ("CREATE DATABASE " + $dbName + ";")) $repoRoot
           if ($cRes.ExitCode -ne 0) { throw ("Failed creating DB " + $dbName + ": " + $cRes.Stderr.Trim()) }
         }
@@ -942,6 +943,17 @@ try {
         throw ("PG integration failed: internal/adapters/bilibili (exit={0}, pass={1}, skip={2})" -f $pgCode3, $pass3, $skip3)
       }
       Step-Log ("     adapters/bilibili OK (pass={0}, skip={1})" -f $pass3, $skip3)
+      # 8d. internal/adapters/inmem
+      $env:FISH_REFACTOR_DSN = ("postgres://{0}@127.0.0.1:{1}/{2}?sslmode=disable" -f $dsnUserPass, $activePort, $dbInmem)
+      $pgOut4 = & go test -timeout 15m -v -count=1 ./internal/adapters/inmem 2>&1
+      $pgCode4 = $LASTEXITCODE
+      $pass4 = @($pgOut4 | Where-Object { $_ -match '^--- PASS:' }).Count
+      if ($pgCode4 -ne 0 -or $pass4 -eq 0 -or ($pgOut4 -match '^\s*--- SKIP:') -or -not ($pgOut4 -match '^--- PASS: TestPostgresShadow ')) {
+        $pgOut4 | Select-Object -Last 40 | ForEach-Object { Write-Output $_ }
+        throw "PG integration failed or skipped: internal/adapters/inmem"
+      }
+      Step-Log ("     adapters/inmem OK (pass={0}, skip=0)" -f $pass4)
+      Remove-Item env:FISH_REFACTOR_DSN -ErrorAction SilentlyContinue
       Remove-Item env:FISH_BILI_REPLAY_TEST_DSN -ErrorAction SilentlyContinue
     } catch {
       $pgSuiteFailed = $true

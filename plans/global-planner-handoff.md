@@ -78,9 +78,9 @@ Global Planner 不只是工程任务调度器，而是**与主人共同探索项
 
 | 权限级别 | 允许动作 | 禁止越界红线 |
 |---|---|---|
-| **A · Global Planner 自主执行** | 读取仓库/文档/运行态（非凭据/非生产库）；维护产品知识层、L2 Roadmap、系统缺陷台账与日常 Bug 清单；在已批准阶段内拆解任务、分配独立 Worktree 与预留迁移号、在已批准三档常规模型池（经济档 DSH Flash / 中间档 Hydrogen / 主力档 Sol & Neon，遵守各自能力边界）内派发 Worker 与独立 Reviewer；在本地集成分支按已审 40 位 SHA 做 `--no-ff` 集成与原生 PG17 回归；通过四道门后归档 Worktree；在满足换代阈值时按 §3.4 发起主动上下文换代 | 不得擅改 L0 宪法/Skills；不得未经授权启动未批准的 Stage/Phase 业务开发；不得擅自关闭未完成替换验证的 `deferred_to_replacement` 缺陷 |
+| **A · Global Planner 自主执行** | 读取仓库/文档/运行态（非凭据/非生产库）；维护产品知识层、L2 Roadmap、系统缺陷台账与日常 Bug 清单；在已批准阶段内拆解任务、分配独立 Worktree 与预留迁移号、在已批准现役模型池（经济档 DSH Flash / Hydrogen、轻量档 GPT-6.2 Sol Low、核心主力档 GPT-6.3 Astra Medium、深度推理档 GPT-6.3 Astra High、调剂与异构协作档 Gemini 4 Neon，遵守各自能力边界与 R3 High 审查约束）内派发 Worker 与独立 Reviewer；在本地集成分支按已审 40 位 SHA 做 `--no-ff` 集成与原生 PG17 回归；通过四道门后归档 Worktree；在满足换代阈值时按 §3.4 发起主动上下文换代 | 不得擅改 L0 宪法/Skills；不得未经授权启动未批准的 Stage/Phase 业务开发；不得擅自关闭未完成替换验证的 `deferred_to_replacement` 缺陷 |
 | **B · Planner 核查后代审批（Worker 常规权限）** | Codex Worker 保持 `auto-review`；Antigravity Worker 保持 `accept-edits`；仅当命令严格处于任务契约与安全边界内（`gofmt`/`go vet`/`go test`/`node --test`/`scripts/harness/*`/只读 `git` 检查）时，核查后代审批 | 超出文件所有权、涉及未授权联网或系统级变更的命令一律拒绝代批 |
-| **C · 必须升级主人明确授权（硬红线）** | ① 任何 `git push`、创建/合入 `master` 的里程碑 PR、打正式 Tag 或发版；② 破坏性 Git/磁盘操作（`reset --hard`、`clean`、`force-push`、改写历史）；③ 访问真实凭据、账号、生产库或 LIVE 实例、执行生产切换；④ 启用模型最高推理档位或切换至非常规模型（Astra/Carbon）；⑤ 新增未授权外部模型或动用 15%/10% 个人保留额度；⑥ Worker/Reviewer 权限升级至 `full-access`、系统级安装或未授权联网下载；⑦ 修改 L0 宪法核心边界或远端仓库保护规则 | **零例外**：严禁以 Worktree 隔离为由放宽任何安全与生产红线 |
+| **C · 必须升级主人明确授权（硬红线）** | ① 任何 `git push`、创建/合入 `master` 的里程碑 PR、打正式 Tag 或发版；② 破坏性 Git/磁盘操作（`reset --hard`、`clean`、`force-push`、改写历史）；③ 访问真实凭据、账号、生产库或 LIVE 实例、执行生产切换；④ 启用任一模型最高推理档位或切换至受控升级档（`GPT-6.3 Astra` 更高推理档位、`Gemini 4 Carbon`）；⑤ 新增未授权外部模型或动用 15%/10% 个人保留额度；⑥ Worker/Reviewer 权限升级至 `full-access`、系统级安装或未授权联网下载；⑦ 修改 L0 宪法核心边界或远端仓库保护规则 | **零例外**：严禁以 Worktree 隔离或 Astra 能力增强为由放宽任何安全、权限与生产红线 |
 
 > **Global Planner 运行权限常设授权（2026-12-08 主人明确授予）**：仅 **Global Planner 本身**获准在 `full-access` 模式下运行，以减少控制面常规操作的机械弹窗打扰；该授权**不连带放开** Worker/Reviewer 权限，且**不放松**上表 C 级任何行为与安全红线。
 
@@ -149,37 +149,42 @@ Global Planner 是长期逻辑角色，而非永久运行的单个会话。旧 P
 
 ---
 
-## 四、模型调度规范（三档常规模型池 + 受控升级档与能力边界）
+## 四、模型调度规范（2026-12-12 `GPT-6.3 Astra` 主力模型池 + 受控升级档）
 
-> **继承与批准记录（`PD-14`）**：本节落实主人与小白讨论形成的模型调度规范，并于 **2026-12-08 获主人正式批准 `DeepSeek V4.1 Flash` 与 `Gemini Hydrogen` 准入常规模型池**（与主力 `Sol`/`Neon` 组成三档常规池；`Astra`/`Carbon` 与任一模型最高推理档位仍属第四档受控升级，须逐次授权）。已同步更新 `AGENTS.md` §4.1、`.agents/skills/rmf-planner/SKILL.md` 与 `rmf-reviewer/SKILL.md`。不再重复开展模型选型研究或重提相同决策；仅当出现新能力限制、政策冲突或新实验证据时针对具体分歧讨论。
+> **继承与批准记录（`PD-14`）**：2026-12-08 准入 `DeepSeek V4.1 Flash` 与 `Gemini Hydrogen`；**2026-12-12 主人正式批准 `GPT-6.3 Astra` 纳入现役模型池并提升为核心主力模型**，同时将 `GPT-6.2 Astra` 移出现役调度池（历史记录、评测证据与审查报告中的原始模型名称必须保留）。已同步更新 `AGENTS.md` §4.1、`.agents/skills/rmf-planner/SKILL.md`、`rmf-reviewer/SKILL.md` 与 `docs/governance/harness-playbook.md`。
 
-### 4.1 现行授权边界（2026-12-08 正式生效）
+### 4.1 强制迁移规则与政策边界（2026-12-12 正式生效）
 
-- **已批准三档常规模型池**：`DeepSeek V4.1 Flash（DSH）`（经济档）、`Gemini Hydrogen`（中间档，共享 Gemini 额度池）、`GPT-6.2 Sol` & `Gemini 4 Neon`（主力档）均已获准按各自定位与能力边界常规使用。
-- **DSH 未验证边界硬约束**：批准入池不等于放开未验证能力——在复杂 Go/PG 并发、DSH 自主建子 Agent、权限模式对等性（`modes: []`）及 DSH 沙箱完整 Harness/PG17/Node 运行补齐验证前，严禁越界将高风险复杂任务直接压给 DSH。
-- **第四档受控升级红线（非默认常规池，不变）**：**Astra / Carbon 与任一模型的最高推理档位**继续维持人工逐次明确授权机制；遇极其重要或判断值得调用的任务时，由 Global Planner 主动向主人申请授权。
+| 原调度配置 | 新调度配置 |
+|---|---|
+| `GPT-6.2 Sol Low` | 保持不变 |
+| `GPT-6.2 Sol Medium` | `GPT-6.3 Astra Medium` |
+| `GPT-6.2 Sol High` | `GPT-6.3 Astra Medium` |
+| `GPT-6.2 Sol XHigh` | `GPT-6.3 Astra High` 或更高档位 |
+| `GPT-6.2 Astra` | 全面迁移至 `GPT-6.3 Astra`（按任务要求选档），`GPT-6.2 Astra` 移出现役池 |
 
-### 4.2 四档模型定位与实际调度倾向
+- **政策非等价声明**：以上映射属于主人明确制定的调度政策，**不代表已经通过实验证明的模型能力等价关系**。
+- **DSH 未验证边界与非偏见演进约束**：批准入池不等于放开未验证能力——在复杂 Go/PG 并发、DSH 自主建子 Agent、权限模式对等性（`modes: []`）及 DSH 沙箱完整 Harness/PG17/Node 运行补齐验证前，严禁越界将高风险复杂任务直接压给 DSH；同时**不因此形成永久性的模型使用偏见**，应通过适当的低风险真实工程任务逐步积累其能力证据，并据此动态修正调度策略。
+- **受控升级档红线（不变）**：**`GPT-6.3 Astra` 更高推理档位（如 XHigh 及以上）、`Gemini 4 Carbon` 与任一模型的最高推理档位**继续维持人工逐次明确授权机制；不因 Astra 能力增强而自动扩大 Worker 权限或解除研发硬阻塞。
 
-| 模型 / 档位 | 定位与适用场景 | 算力池与授权状态 |
-|---|---|---|
-| **DeepSeek V4.1 Flash（DSH）** | 简单、边界明确、易于客观验证的任务优先考虑，避免无意义占用主力算力（遵守 §4.4 未验证能力边界） | 额外经济型算力来源；**2026-12-08 已获批准入池** |
-| **Gemini Hydrogen** | 预计 DeepSeek V4.1 Flash 能力不足、但任务又不值得调用 Sol / Neon 时的中间能力档补充（非默认优选） | **消耗共享 Gemini 额度池（非独立算力池）**；**2026-12-08 已获批准入池** |
-| **GPT-6.2 Sol / Gemini 4 Neon** | 复杂工程、重要架构判断与高难度任务主力；无永久僵化分工，前两档不足的普通开发可选 `Medium`，更高开发任务及架构判断/架构推理/功能推理/链路追踪等可选 `High`（实践中 Neon 擅长协作规划、Sol 擅长严谨实现与缺陷审查、Gemini 当前额度相对充裕，均属**实际调度倾向而非永久静态规则**） | **现役主力常规模型池**；Codex 与 Gemini 各自独立核算（当前 Gemini 额度池总体 > Codex） |
-| **Astra / Carbon & 最高推理档位** | 极其重要或高难疑难任务的受控升级 | **需主人逐次明确授权** |
+### 4.2 现役模型池与职责定位
 
-### 4.3 选档、风险解耦与算力调度原则
+| 层级 | 模型 | 主要职责 | 算力池与授权状态 |
+|---|---|---|---|
+| **经济档** | `DeepSeek V4.1 Flash`、`Gemini Hydrogen` | 低复杂度开发、机械性修改、低成本任务（遵守 DSH 未验证边界） | DSH 为额外经济来源；Hydrogen **共享 Gemini 额度池**；现役 |
+| **轻量档** | `GPT-6.2 Sol Low` | 简单开发、局部分析及轻量 GPT 任务（`Sol Medium/High` 不再作默认主力） | Codex 池；现役 |
+| **核心主力档** | `GPT-6.3 Astra Medium` | 常规开发、工程实现、规划、分析与常规审查的**默认主力** | Codex 池；现役 |
+| **深度推理档** | `GPT-6.3 Astra High` | 复杂工程、架构设计、高风险任务及深度审查 | Codex 池；现役 |
+| **调剂与异构协作档** | `Gemini 4 Neon` | 额度调剂、独立视角、多模态及具备比较优势的任务（适当降低常规派发，按需动态调剂） | Gemini 池；现役 |
+| **受控升级档** | `GPT-6.3 Astra` 更高推理档位、`Gemini 4 Carbon` | 极高复杂度任务 | **需主人逐次明确授权** |
 
-1. **非逐级试错**：模型能力分档**不是逐级试错机制**；派单前直接选择预计足以完成任务的最低合理能力档位，不要求先使用 Flash 失败后才能使用 Hydrogen 或主力模型。
-2. **风险等级与推理难度分离（须体现在实际派单中）**：`R0–R3` 决定工程审查、验证、隔离与授权要求，**不机械决定模型推理等级**；缺实现用 `Medium`，缺判断用 `High`，低复杂度边界明确任务优先更低推理等级。
-3. **独立 Reviewer 选档规则（已与 `rmf-reviewer` §1 完全对齐）**：
-   - **`R3`**：深度独立审查**暂保留 `High` 要求**；
-   - **`R2`**：**不默认倾向 `High`**，按实际判断难度在 `Medium` / `High` 之间选择（首轮重审查可用 `High`，定向小范围增量复审可降档 `Medium`）；
-   - **`R1`**：由 Planner 审查，或按实际审查难度选择独立 Reviewer；
-   - **`R0`**：由 Planner 检查；
-   - **红线**：任何选档均**不得降低既有审查与验收标准**。
-4. **独立核算与预留红线**：Codex 与 Gemini 各自独立核算，维持 **15% 个人周额度预留 + 10% 最低保护红线**（Hydrogen 共享 Gemini 额度池；DSH 为额外经济型来源）。
-5. **全链路成本与及时升级**：调度综合评估 **Worker + Reviewer + 返工 + 集成验证** 的全链路成本，而非单次调用成本；低能力模型返工无法收敛时及时升级，绝不将低成本模型反复返工误认作节约算力。
+### 4.3 默认调度原则、风险解耦与性价比自然观测
+
+1. **默认主力、经济档主动识别与非逐级试错**：`GPT-6.3 Astra Medium` 为常规工程开发与复杂任务的默认主力，不再默认使用 `GPT-6.2 Sol Medium/High`；复杂任务直接选择 `GPT-6.3 Astra High`，不要求先经低能力模型试错；低能力模型返工不收敛时及时升级。同时在任务拆解与调度时，**主动识别**适合 `DeepSeek V4.1 Flash`、`Gemini Hydrogen` 等经济模型的独立子任务（边界明确的局部实现、辅助脚本、测试夹具构建、源码梳理、文档治理等）——不设强制派发比例、不为使用经济模型刻意拆碎任务、不逐级试错，综合能力、可用额度、实际费用、通信与审查成本及返工风险，在满足工程质量要求的前提下选择最低合理能力档位。
+2. **动态调剂与不平均派发**：适当降低 `Gemini 4 Neon` 常规派发比例；仅在 GPT 额度消耗过快、存在明显多模态优势或需要异构独立审查时增加 Neon 分配；不为追求多样性而无意义平均派发，不预设固定 Provider 派发比例。
+3. **风险等级与推理难度分离（严禁 R3 机械降档）**：`R0–R3` 决定工程审查、验证、隔离与授权要求，不机械决定模型推理等级；**`R3` 等原本要求 `High` 或更高推理等级的审查，不得因迁移表机械迁移至 `Medium`**（仍保持 `GPT-6.3 Astra High` 或异构 `Gemini 4 Neon High`）；`R2` 按实际判断难度在 `Medium` / `High` 间选择。
+4. **独立核算、预留红线与 `paseo usage` 标准检查**：Codex 与 Gemini 各自独立核算，维持 **15% 个人周额度预留 + 10% 最低保护红线**（Hydrogen 共享 Gemini 池；DSH 独立核算）。Global Planner 在**批次规划前、派单前及关键批次收口后**执行 `paseo usage` 核对实时额度；查询失败或数据源未覆盖时明确标记「未知」，严禁伪造实时数据。
+5. **实际额度与性价比自然观测**：在正常工程活动中逐步记录模型与推理档位、任务类型及复杂度、5 小时额度消耗、周额度消耗、执行耗时、交付质量与返工次数、相较旧模型的实际效率；**不得将官方有效用量提升直接等同于固定成本倍率，也不得为收集数据额外执行无价值任务**。
 
 ### 4.4 已有能力样本继承与未验证边界
 
@@ -213,8 +218,22 @@ Global Planner 是长期逻辑角色，而非永久运行的单个会话。旧 P
     - 本地集成分支 `stage4/integration @ 19c407768d931416d87c2de45bbdb1c990346061`（`rmf-stage4-integration` / `wks_d460bca094c571ae`）已按序 `--no-ff` 合齐全部 5 组留骨层任务：`EF-09`（`ec9b2a8a`）→ `EF-02`（`5c5eaca1`，含 `0011` 迁移）→ `EF-10`（`9a399f95`）→ `EF-01+06`（`0ee1cf63`）→ **`EF-08+16`（`19c40776`，Reviewed SHA `76c37819d23d3c5b2408de05eb908494de215411`，Codex Sol High 独立审查 `APPROVE`，本机 `golangci-lint v2.15.0` 棘轮新增 0）**；
     - 合并后全量回归 PASS：`gofmt` / `go vet` / `go build` / Node **52/52** / Go 全仓单测 / 核心 `-race` / 串行独立库原生 PG17（`adapters/postgres 23/0`、`internal/app 110/0`、`adapters/bilibili 5/0`），迁移 `0001..0011` 单调无重号；
     - **硬阻塞状态**：Stage 4 Phase 1（研究 `ARC-01` + 留骨层 5 组）全部收口完成，全部执行 Agent 归档静止，不自动 `git push`、不发起里程碑 PR、不合并主干、不启动 Phase 2，等待主人另行授权；
+  - **Stage 4 Phase 2A · Batch 1（`P2A-1`）收口与本地集成完成（2026-12-13）**：
+    - 本地集成分支 `stage4/phase2-integration @ 558dd4a937c60fd880081a6a05fcd2ddeaa70d5b`（`rmf-stage4-p2-integration` / `wks_bfd527dd249e5fc6`）已按已审 40 位 SHA `80852caa53177b94a8e79880e82f305e38ce78ef` 完成 `--no-ff` 集成；`rmf-p2a1-cog-domain` 已通过四道门归档，全部执行 Agent 归档静止；
+    - 合并后全量回归 PASS：`gofmt` / `go vet` / 架构边界 / 迁移 `0001..0011` 单调 / 隐私门禁（0 命中） / Node **52/52** / Go 全仓单测 / 全 `core` + `runtime` + `inmem` `-race` / `go build ./...`；
+    - **`GPT-6.3 Astra Medium` 首轮实测观测（2026-12-13）**：总耗时 **~26min**（首版 11min + 首审 3min + Round 1 修复 6min + Round 2 复审 2min + Round 2 修复 2min + Round 3 `APPROVE` 1min），发现 3 项实质 P1 阻塞项（F1/F2/F3）并经 2 轮返工收敛关闭，合并回归全绿；同期 `paseo usage` **账户级净变化**：Codex **5h +30%（剩 44%）/ 周 +5%（剩 68%）**，Gemini **5h +10.48%（剩 79.19%）/ 周 +1.87%（剩 94.82%）**（注：同一账户下可能存在其他并行 Agent 会话，上述净变化不直接全部归因于 `P2A-1` 单批次）；
+    - **Stage 4 Phase 2A · Batch 2（`P2A-2`）收口与本地集成完成（2026-12-14）**：
+      - 本地集成分支 `stage4/phase2-integration @ c1345b30c5897250d9d0ac3769421af836ef59e8`（`rmf-stage4-p2-integration` / `wks_bfd527dd249e5fc6`）已按已审 40 位 SHA `b7873946d0545db87013dd921e3c04e342c1fb4e` 完成 `--no-ff` 集成；`rmf-p2a2-pg-shadow` 已通过四道门归档，全部执行 Agent 归档静止；
+      - 合并后全量回归 PASS：`verify.ps1 -WithPG -PgBackend local`（`gofmt` / `go vet` / 架构边界 / 迁移 `0001..0012` 单调 / 隐私 0 命中 / Node 52/52 / 全仓单测与 `-race` / 隔离 PG17：`adapters/postgres 24/0`、`internal/app 110/0`、`adapters/bilibili 5/0`）+ 合并后独立无清单 PG17 实跑 `inmem -race` 与 `postgres -race` 全部 PASS（0 SKIP）；
+      - **异构组合实测观测（2026-12-14）**：`GPT-6.3 Astra Medium` 实现 + `Gemini 4 Neon High` 独立审查总耗时 **~44min**（含 1 轮 6min 极速收敛关闭 F1 `gosec G202` 与 F2 `ownedPG` 通用隔离护栏）；同期 `paseo usage` **账户级净变化**：Codex **5h +26%（剩 74%）/ 周 +4%（剩 62%）**，Gemini **5h +18.26%（剩 79.67%）/ 周 +5.24%（剩 82.52%）**（含潜在并行会话影响，不直接单归因本批）；
+      - **非阻塞收尾备忘**：后续需将 `./internal/adapters/inmem` 正式接入 `scripts/harness/verify.ps1` 第 8 步与 `.github/workflows/ci.yml` `integration` job，使影子 PG17 契约测试在标准门禁自动执行；
+    - **Stage 4 Phase 2A · Batch 3（`P2A-3`）与 Phase 2A 整体本地收官（2026-12-14）**：
+      - 本地集成分支 `stage4/phase2-integration @ a08158ae1ca1cd9a3ea9816d623a3ab91c6602fa`（`rmf-stage4-p2-integration` / `wks_bfd527dd249e5fc6`）已按序 `--no-ff` 合齐 Phase 2A 全部 3 批：`P2A-1`（`558dd4a9`，Reviewed `80852caa`）→ `P2A-2`（`c1345b30`，Reviewed `b7873946`）→ **`P2A-3`（`a08158ae`，Reviewed SHA `d0518ac8b294df5ba9a26707413572f6ecef5bce`，`Gemini 4 Neon High` 异构独立审查 Round 2 `APPROVE`）**；`rmf-p2a3-shadow-consumer` 已四道门归档，全部执行 Agent 归档静止；
+      - 合并后全量原生 PG17 回归 PASS（`verify.ps1 -WithPG -PgBackend local` 退出码 0）：`gofmt` / `go vet` / 架构边界 / 迁移 `0001..0012` 单调 / 隐私 719 文件 0 命中 / Node 52/52 / 全仓单测与核心 `-race` / 隔离原生 PG17 **165 PASS / 0 SKIP**（`adapters/postgres 24/0`、`internal/app 119/0` 含连续性端到端与全部 9 项影子测试、`adapters/bilibili 5/0`、`adapters/inmem 17/0` 含 `TestPostgresShadow`）；
+      - **`P2A-3` 异构实测观测（2026-12-14）**：总耗时 **~48min**（首版 20min + 异构审查 16min + 4min 收敛修复时钟源混用 F1 + 4min Round 2 复核 + 3min 合并全量回归）；同期 `paseo usage` **账户级净变化**：Codex **5h +37%（剩 37%）/ 周 +5%（剩 57%）**，Gemini **5h +22.97%（剩 52.90%）/ 周 +6.24%（剩 75.75%）**（含潜在并行会话影响，不直接单归因本批）；
+    - **硬阻塞状态**：Stage 4 Phase 2A 全部 3 批本地收官，恢复严格硬阻塞——不 `git push`、不发起里程碑 PR、不合并 `master`、不部署、不动生产或 `QQ-Lite`、不自动启动 Phase 2B，等待主人下一阶段明确授权；
   - 生产运行状态：`v2.0.3 LIVE` 正常运行中，`BUG-001` 保持 `Observed / 待调查` 暂不启动修复；严禁触碰生产库或未授权 `git push`。
-- **当前算力调度格局（2026-12-10 主人更新，不修改长期模型分工与质量标准）**：
-  - **GPT / Codex 额度已恢复**：解除 2026-12-09 暂停覆盖，恢复为主力实现与独立审查资源池（维持各自 15% 预留 / 10% 红线）；
-  - **Gemini 额度不足**：保护 Gemini 额度池，暂停派发 Gemini Worker/Reviewer 及共享 Gemini 池的 Hydrogen，仅保留 Global Planner 极轻量控制面编排；
-  - **DSH Flash**：已充值可用，适合边界明确、易客观验证的子任务（保留未验证边界）。
+- **当前算力调度格局（2026-12-12 政策更新，不解除现有研发硬阻塞）**：
+  - **核心主力迁移至 `GPT-6.3 Astra`**：常规主力采用 `GPT-6.3 Astra Medium`，复杂工程/架构/R3 深度审查采用 `GPT-6.3 Astra High`，轻量 GPT 任务保留 `GPT-6.2 Sol Low`；**就绪核验（2026-12-12）**：本机 Codex CLI 已升级至 `0.177.3`，Paseo `codex` Provider 已暴露并默认选中 `gpt-6.3-astra`（常规档 `low`/`medium`/`high`，受控升级档 `xhigh`/`max`/`ultra`/`persistent` 须主人逐次授权）；
+  - **`Gemini 4 Neon`**：转为调剂与异构协作档（适当降低常规派发，按需用于额度调剂、多模态或异构独立审查）；维持 15% 预留 / 10% 红线；
+  - **经济档（`DSH Flash` / `Hydrogen`）**：用于低复杂度、机械性、低成本任务（遵守 DSH 未验证边界与 Hydrogen 共享 Gemini 池约束）。

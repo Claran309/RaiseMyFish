@@ -1,0 +1,126 @@
+// Package person 定义影子主体与通道信任边界。
+package person
+
+import (
+	"context"
+	"time"
+
+	"RaiseMyFish/internal/core/event"
+)
+
+const OwnerID = "person:owner"
+
+type Entity struct{ PersonID string }
+type Account struct {
+	Channel        event.Channel
+	ExternalUserID string
+}
+
+type ChannelIdentity struct {
+	Account
+	PersonID            string
+	Version             uint64
+	AllowPrivateChannel bool
+}
+
+type Operation string
+
+const (
+	Bind   Operation = "bind"
+	Unbind Operation = "unbind"
+	Split  Operation = "split"
+)
+
+type Change struct {
+	Account
+	Version          uint64
+	Operator, Reason string
+	At               time.Time
+}
+type MergeLogEntry struct {
+	Change
+	Operation                Operation
+	FromPersonID, ToPersonID string
+	AllowPrivateChannel      bool
+}
+
+// SplitTarget 跳过已撤销的合并及原地信任调整，禁止跨越解绑边界。
+func SplitTarget(log []MergeLogEntry) string {
+	undone := 0
+	for i := len(log) - 1; i >= 0; i-- {
+		e := log[i]
+		switch e.Operation {
+		case Unbind:
+			return ""
+		case Split:
+			undone++
+		case Bind:
+			if e.FromPersonID == e.ToPersonID {
+				continue
+			}
+			if undone == 0 {
+				return e.FromPersonID
+			}
+			undone--
+		}
+	}
+	return ""
+}
+
+type Relationship struct {
+	PersonID, Role, TrustBoundary, InteractionStyle string
+	SharedTopics                                    []string
+	LastSeenByChannel                               map[event.Channel]time.Time
+	Version                                         uint64
+	Disputed                                        bool
+}
+
+type Store interface {
+	ResolveOrCreate(context.Context, Account) (ChannelIdentity, error)
+	Bind(context.Context, Change, string, bool) (ChannelIdentity, error)
+	Unbind(context.Context, Change) (ChannelIdentity, error)
+	SplitMerged(context.Context, Change) (ChannelIdentity, error)
+	MergeLog(context.Context, Account) ([]MergeLogEntry, error)
+	Relationship(context.Context, string) (Relationship, error)
+	SaveRelationship(context.Context, Relationship) error
+}
+
+type Audience struct {
+	Account
+	PersonID, ThreadID             string
+	IsPrivate, AllowPrivateChannel bool
+}
+type Access struct {
+	Scope                   event.Scope
+	OwnerPersonID, ThreadID string
+	Channel                 event.Channel
+}
+
+func (a Access) Valid() bool {
+	switch a.Scope {
+	case event.ScopeRoom:
+		return a.Channel.Valid() && a.ThreadID != "" && a.OwnerPersonID == ""
+	case event.ScopePublic:
+		return a.OwnerPersonID == "" && a.ThreadID == "" && a.Channel == ""
+	case event.ScopeSystem:
+		return a.OwnerPersonID == OwnerID && a.ThreadID == "" && a.Channel == ""
+	case event.ScopeUserPrivate:
+		return a.OwnerPersonID != "" && a.ThreadID == "" && a.Channel == ""
+	}
+	return false
+}
+
+// Visible 仅使用已由仓储复核的受众，角色或昵称不能替代授权。
+func Visible(a Access, u Audience) bool {
+	if !a.Valid() {
+		return false
+	}
+	switch a.Scope {
+	case event.ScopePublic:
+		return true
+	case event.ScopeRoom:
+		return u.Channel == a.Channel && u.ThreadID == a.ThreadID
+	default:
+		return u.PersonID == a.OwnerPersonID && u.IsPrivate && u.AllowPrivateChannel
+	}
+}
