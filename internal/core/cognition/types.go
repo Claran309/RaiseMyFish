@@ -104,6 +104,12 @@ type RedactionTombstone struct {
 }
 type WatermarkState struct{ FastSeq, SafeSeq int64 }
 
+// Gap 仅含事件锚点，不携带正文。
+type Gap struct {
+	SourceEventID string
+	SourceSeq     int64
+}
+
 func (w WatermarkState) CanAdvance(next WatermarkState) bool {
 	return next.FastSeq >= w.FastSeq && next.SafeSeq >= w.SafeSeq && next.SafeSeq <= next.FastSeq
 }

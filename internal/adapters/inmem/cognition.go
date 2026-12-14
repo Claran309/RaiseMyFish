@@ -281,3 +281,69 @@ func (s *ShadowStore) Unit(ctx context.Context, id string, u person.Audience) (c
 	}
 	return unit, nil
 }
+
+// WatermarkStore 由单个实例维护一个事件日志与影子仓储间的水位，复用影子锁。
+type WatermarkStore struct {
+	shadow *ShadowStore
+	log    *EventStore
+	state  c.WatermarkState
+}
+
+func NewWatermarkStore(shadow *ShadowStore, log *EventStore) *WatermarkStore {
+	return &WatermarkStore{shadow: shadow, log: log}
+}
+
+var _ c.WatermarkStore = (*WatermarkStore)(nil)
+
+func (w *WatermarkStore) Watermark(ctx context.Context) (c.WatermarkState, error) {
+	w.shadow.mu.RLock()
+	defer w.shadow.mu.RUnlock()
+	return w.state, ctx.Err()
+}
+func (w *WatermarkStore) AdvanceFastSeq(ctx context.Context, n int64) error {
+	return w.advance(ctx, n, false)
+}
+func (w *WatermarkStore) AdvanceSafeSeq(ctx context.Context, n int64) error {
+	return w.advance(ctx, n, true)
+}
+func (w *WatermarkStore) advance(ctx context.Context, n int64, safe bool) error {
+	w.shadow.mu.Lock()
+	defer w.shadow.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	next := w.state
+	if safe {
+		next.SafeSeq = n
+	} else {
+		next.FastSeq = n
+	}
+	if !w.state.CanAdvance(next) {
+		return errors.New("水位倒退或越界")
+	}
+	w.state = next
+	return nil
+}
+
+// Gaps 不把未提交事务或永久序号空洞当作可见事件，空结果不能证明安全。
+func (w *WatermarkStore) Gaps(ctx context.Context) ([]c.Gap, error) {
+	s := w.shadow
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	db := w.log.db
+	db.mu.RLock()
+	defer db.mu.RUnlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	var gaps []c.Gap
+	for _, e := range db.events {
+		if e.Seq <= w.state.SafeSeq || e.Seq > w.state.FastSeq {
+			continue
+		}
+		if _, ok := s.tombstones[e.ID]; !ok && s.experiences[s.bySource[e.ID]].SourceSeq != e.Seq {
+			gaps = append(gaps, c.Gap{SourceEventID: e.ID, SourceSeq: e.Seq})
+		}
+	}
+	return gaps, nil
+}
