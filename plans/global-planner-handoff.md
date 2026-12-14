@@ -233,7 +233,12 @@ Global Planner 是长期逻辑角色，而非永久运行的单个会话。旧 P
       - **`P2A-3` 异构实测观测（2026-12-14）**：总耗时 **~48min**（首版 20min + 异构审查 16min + 4min 收敛修复时钟源混用 F1 + 4min Round 2 复核 + 3min 合并全量回归）；同期 `paseo usage` **账户级净变化**：Codex **5h +37%（剩 37%）/ 周 +5%（剩 57%）**，Gemini **5h +22.97%（剩 52.90%）/ 周 +6.24%（剩 75.75%）**（含潜在并行会话影响，不直接单归因本批）；
     - **Stage 4 Phase 2A 里程碑 PR #13 已正式合入 `master @ 427265b8f6973fd3ba9dffc017142f00949ea03f`（2026-12-14）**：
       - PR #13（HEAD `c973fb01ba243df4d19085be39d0c64132510850`）已获 `PR #13 Final Reviewer`（`Gemini 4 Neon High`）独立整合审查 `APPROVE`，PR CI Run `49274803050` 与 master 合并后 CI Run `49276812054` 均 4/4 `SUCCESS`；`rmf-stage4-p2-integration` 及全部 Phase 2A 任务 Worktree 与临时分支均已归档清理，全部执行 Agent 静止；
-    - **当前模式与硬阻塞状态**：进入 **Collaborative Planning Mode**，规划 **Stage 4 Phase 2B（L2 后台反思 + L3 睡眠巩固）** 与 **`QQ-Lite` 并行评估**；不启动 Worker、不编码、不迁移、不部署、不 `git push`；
+    - **Stage 4 Phase 2B · Batch 1（`P2B-1`）验收收口与本地集成完成（2026-12-14）**：
+      - 本地集成分支 `stage4/phase2b-integration @ 20f14bed7ddf48c79b8a63f45da0a70a6dfd4288`（基于 `origin/master @ 427265b8` `--no-ff` 合并已审 40 位 SHA `f407fbbcfaad499d1c3f01db459378a999d664d3`），`rmf-p2b1-consolidation-core` 与全部执行 Agent 已四道门归档；
+      - **`P2B-1` 异构实测观测（2026-12-14）**：`GPT-6.3 Astra Medium` 实现 + `Gemini 4 Neon High` R3 独立审查总耗时 **~65min**（初版 25m + Round 1 16m 抓出唯一 P1 F1 Stage 3 前缀上界重读活锁 + F1 最小修复 10m + Round 2 `APPROVE` 7m + 本地集成回归与归档 7m）；合并后原生 PG17 五库集成 **169 PASS / 0 SKIP**、Node **52/52**；同期 `paseo usage` **账户级净变化**：Codex 5h `100%→49%`（-51%）/ 周 `57%→49%`（-8%），Gemini 5h `89.11%→69.16%`（-19.95%）/ 周 `68.62%→64.11%`（-4.52%）（含潜在并行会话影响，不机械单归因本批）；
+      - **5 项非阻塞改进候选（记入 `P2B-2` 评估）**：① PG `shadowCAS`/`upsertShadow` 冲突错误 `%w` 细分归类；② `input_exceeds_budget` 与未授权私域分区重试上限转死信/调度过滤；③ PG `ReserveBudget` 同 `(run_id,attempt_id)` 异 ID 冲突映射 `ErrBudget`；④ `advanceCursor` 补齐 `coalesce(...,0)` 对称性；⑤ 窗口内可配置预算上限调额兼容；
+      - **稳定性调查记录**：针对 `internal/app` PG 集成偶发 `120/121` 波动，独立 4 轮全新空库 PG17 探针 **4/4 PASS**（加上前次共 5/5 PASS），无证据指向 `P2B-1` 核心不变量；因 `verify.ps1` 失败输出截断了具体用例行，暂不认定波动已彻底消除，建议后续补充失败行过滤输出；
+    - **当前模式与硬阻塞状态**：进入 **`P2B-2` Collaborative Planning Mode**（L2 后台反思真 LLM 接入 + `G0 vs G1` 首次消融实验与预算报批；`QQ-Lite` 暂缓）；不启动 Worker、不调用付费 LLM API、不迁移、不部署、不 `git push`；
   - 生产运行状态：`v2.0.3 LIVE` 正常运行中，`BUG-001` 保持 `Observed / 待调查` 暂不启动修复；严禁触碰生产库或未授权 `git push`。
 - **当前算力调度格局（2026-12-12 政策更新，不解除现有研发硬阻塞）**：
   - **核心主力迁移至 `GPT-6.3 Astra`**：常规主力采用 `GPT-6.3 Astra Medium`，复杂工程/架构/R3 深度审查采用 `GPT-6.3 Astra High`，轻量 GPT 任务保留 `GPT-6.2 Sol Low`；**就绪核验（2026-12-12）**：本机 Codex CLI 已升级至 `0.177.3`，Paseo `codex` Provider 已暴露并默认选中 `gpt-6.3-astra`（常规档 `low`/`medium`/`high`，受控升级档 `xhigh`/`max`/`ultra`/`persistent` 须主人逐次授权）；

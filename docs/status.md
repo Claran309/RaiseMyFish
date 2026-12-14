@@ -2,7 +2,7 @@
 
 > **状态**：`Active Ledger` · 最后更新：2026-12-14
 > **当前主干与运行版本**：`master @ 427265b8f6973fd3ba9dffc017142f00949ea03f`（Stage 4 Phase 2A 里程碑 PR #13 已正式合入 `master`，PR CI Run `49274803050` 与 master 合并后 CI Run `49276812054` 均 4/4 `SUCCESS`；生产运行独立部署的 **`v2.0.3 LIVE`**；PR #8 远端 CI Run ID 待补录）
-> **当前工程阶段**：Stage 0–3、Stage 4 Phase 1 及 **Stage 4 Phase 2A（COG-MEM 影子地基）已全部合入 `master`**；当前进入 **Collaborative Planning Mode**，规划 **Stage 4 Phase 2B（L2 后台反思 + L3 睡眠巩固）** 与 **`QQ-Lite` 并行评估**（当前唯一有效控制者：`Global Planner 2` / `3115d430-5e9c-4db6-b4ad-b9cf87bf6d6b`）。
+> **当前工程阶段**：Stage 0–3、Stage 4 Phase 1、Stage 4 Phase 2A（PR #13）已合入 `master`；**Stage 4 Phase 2B Batch 1（`P2B-1`）已完成独立审查与本地集成（`stage4/phase2b-integration @ 20f14bed7ddf48c79b8a63f45da0a70a6dfd4288`）并获验收**；当前处于 **`P2B-2` Collaborative Planning Mode**（L2 后台反思真 LLM 接入与 `G0 vs G1` 消融规划，`QQ-Lite` 暂缓；唯一有效控制者：`Global Planner 2` / `3115d430-5e9c-4db6-b4ad-b9cf87bf6d6b`）。
 
 ---
 
@@ -19,6 +19,10 @@
      - **PR #13**（HEAD `c973fb01ba243df4d19085be39d0c64132510850`）：PR CI Run `49274803050` 与 master 合并后 CI Run `49276812054` 均 **4/4 `SUCCESS`**（含 `golangci-lint v2.15.0` 零增量棘轮、5 库 `pgvector/pgvector:pg17` 隔离全包集成、Node 52/52、Go `-race`）；独立上下文最终整合审查 `PR #13 Final Reviewer`（`Gemini 4 Neon High`）签发 **`APPROVE`**；
      - **`P2A-1`（R2）** `80852caa` / **`P2A-2`（R3）** `b7873946` / **`P2A-3`（R3）** `d0518ac8` 均已完整合入并归档；
      - **诚实保留未验证边界**：影子删除仅覆盖新认知影子仓储（现役 `event_log` 保留原文）；本机 Windows `verify.ps1 -PgBackend docker` 未实跑（Docker Desktop 未启动）；生产库副本 `0001..0011 → 0012` 离线迁移演练、长窗真实流量观测及 L2/L3 巩固机制留待后续阶段；现役生产配置未修改、`[shadow_memory].enabled` 默认 `false`。
+  3. **Stage 4 Phase 2B · Batch 1（`P2B-1`）验收收口（2026-12-14）**：
+     - 本地集成分支 `stage4/phase2b-integration @ 20f14bed7ddf48c79b8a63f45da0a70a6dfd4288`（基于 `origin/master @ 427265b8` `--no-ff` 合并已审 40 位 SHA `f407fbbcfaad499d1c3f01db459378a999d664d3`），交付纯增量迁移 `0013`（5 表）、双后端原子认知变更集、传递性隐私依赖传播闭包、逐次预占预算状态机、三队列互斥隔离、Mock 巩固闭环与默认关闭只读观测；
+     - 独立异构 R3 审查（`Gemini 4 Neon High`）经 2 轮收口（关闭唯一 P1 F1 Stage 3 前缀上界重读活锁）签发 `APPROVE`；合并后原生 PG17 五库全量门禁 **169 PASS / 0 SKIP**（含 5 项非阻塞改进候选留待 `P2B-2` 评估；稳定性探针 4 轮全新空库 `internal/app` 4/4 PASS，但因 `verify.ps1` 曾截断偶发 `120/121` 日志，暂不认定波动彻底消除，拟在 `verify.ps1` 补失败行输出）；
+     - 全部执行 Agent 与 Worktree `rmf-p2b1-consolidation-core` 已归档回收；当前进入 **`P2B-2` Collaborative Planning Mode**（严格硬阻塞，`QQ-Lite` 暂不启动）。
   3. **现役模型池与 `GPT-6.3 Astra` 调度政策（2026-12-12 生效，12-13 补充经济档与 `paseo usage`）**：主人已于 2026-12-12 正式将 `GPT-6.3 Astra` 纳入现役池并提升为核心主力（经济档 `DSH Flash / Hydrogen`、轻量档 `GPT-6.2 Sol Low`、核心主力档 `GPT-6.3 Astra Medium`、深度推理档 `GPT-6.3 Astra High`、调剂与异构协作档 `Gemini 4 Neon`、受控升级档 `GPT-6.3 Astra 更高推理档位 / Gemini 4 Carbon`；`GPT-6.2 Astra` 移出现役池但保留历史记录；R3 审查不得机械降档至 Medium；已纳入经济模型主动识别与证据积累原则及 `paseo usage` 标准检查点）。
   4. **严格停止边界**：不提前授权记忆架构正式替换、生产迁移、生产部署或开启生产影子开关；不自动启动 Phase 2B 或 `QQ-Lite`；合并 `master` 须待里程碑 PR 远端 CI 全绿、最终独立审查通过并获主人单独批准。
 
