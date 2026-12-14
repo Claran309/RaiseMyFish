@@ -62,15 +62,19 @@ func (s *ShadowStore) Nearest(ctx context.Context, unit bool, u p.Audience, valu
 	if limit <= 0 {
 		return nil, errors.New("检索数量无效")
 	}
-	source := "cog_experience d WHERE true"
+	const selectDistance = `SELECT id,distance FROM (
+ SELECT d.id,d.embedding <=> ?::vector AS distance FROM `
+	const rank = visibleShadow + `
+ AND d.embedding IS NOT NULL AND vector_norm(d.embedding)>0
+ ) ranked WHERE distance BETWEEN 0 AND 2 ORDER BY distance,id LIMIT ?`
+	const experiences = selectDistance + "cog_experience d WHERE true" + rank
+	const units = selectDistance + "cog_unit d WHERE true" + currentUnit + rank
+	query := experiences
 	if unit {
-		source = "cog_unit d WHERE true" + currentUnit
+		query = units
 	}
 	args := append([]any{vector}, audienceArgs(u)...)
 	var matches []ShadowMatch
-	err = s.db.WithContext(ctx).Raw(`SELECT id,distance FROM (
- SELECT d.id,d.embedding <=> ?::vector AS distance FROM `+source+visibleShadow+`
- AND d.embedding IS NOT NULL AND vector_norm(d.embedding)>0
- ) ranked WHERE distance BETWEEN 0 AND 2 ORDER BY distance,id LIMIT ?`, append(args, limit)...).Scan(&matches).Error
+	err = s.db.WithContext(ctx).Raw(query, append(args, limit)...).Scan(&matches).Error
 	return matches, err
 }

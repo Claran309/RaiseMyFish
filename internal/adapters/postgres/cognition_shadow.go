@@ -30,9 +30,11 @@ func audienceArgs(u p.Audience) []any {
 const experienceFields = `id,source_event_id,source_seq,original_channel,external_user_id,person_id,binding_version,
  scope,owner_person_id,thread_id,channel,authenticity,veracity,source_type,status,receipt_id,supersedes_id,body`
 
-func loadExperience(tx *gorm.DB, id, filter string, args ...any) (c.ExperienceEvent, error) {
+const experienceByID = "SELECT " + experienceFields + " FROM cog_experience d WHERE id=?"
+
+func scanExperience(row *sql.Row) (c.ExperienceEvent, error) {
 	var e c.ExperienceEvent
-	err := tx.Raw("SELECT "+experienceFields+" FROM cog_experience d WHERE id=?"+filter, append([]any{id}, args...)...).Row().Scan(
+	err := row.Scan(
 		&e.ID, &e.SourceEventID, &e.SourceSeq, &e.Original.Channel, &e.Original.ExternalUserID, &e.PersonID, &e.BindingVersion,
 		&e.Scope, &e.OwnerPersonID, &e.ThreadID, &e.Channel, &e.EventAuthenticity, &e.ClaimVeracity, &e.SourceType, &e.Status, &e.ReceiptID, &e.SupersedesID, &e.Body)
 	if err != nil {
@@ -42,7 +44,8 @@ func loadExperience(tx *gorm.DB, id, filter string, args ...any) (c.ExperienceEv
 }
 
 func (s *ShadowStore) Experience(ctx context.Context, id string, u p.Audience) (c.ExperienceEvent, error) {
-	return loadExperience(s.db.WithContext(ctx), id, visibleShadow, audienceArgs(u)...)
+	const query = experienceByID + visibleShadow
+	return scanExperience(s.db.WithContext(ctx).Raw(query, append([]any{id}, audienceArgs(u)...)...).Row())
 }
 
 func (s *ShadowStore) RecordExperience(ctx context.Context, e c.ExperienceEvent) error {
@@ -64,7 +67,7 @@ func (s *ShadowStore) RecordExperience(ctx context.Context, e c.ExperienceEvent)
 		if blocked {
 			return errors.New("来源已被墓碑屏蔽")
 		}
-		old, err := loadExperience(tx, e.ID, "")
+		old, err := scanExperience(tx.Raw(experienceByID, e.ID).Row())
 		if err == nil {
 			if old == e {
 				return nil
@@ -135,14 +138,17 @@ func invalidateLinks(tx *gorm.DB, id string) error {
 	if err := tx.Raw("DELETE FROM cog_evidence_link WHERE experience_id=? RETURNING is_unit,target_id", id).Scan(&targets).Error; err != nil {
 		return err
 	}
-	for _, k := range targets {
-		update := "UPDATE cog_episode SET "
-		if k.IsUnit {
-			update = "UPDATE cog_unit SET embedding=NULL, "
-		}
-		if err := shadowCAS(tx.Exec(update+`body='',summary=NULL,version=version+1,governed=true,
+	const invalidate = `body='',summary=NULL,version=version+1,governed=true,
  status=CASE WHEN NOT EXISTS(SELECT 1 FROM cog_evidence_link WHERE is_unit=? AND target_id=?) THEN 'retracted'
- WHEN status='active' THEN 'needs_rebuild' ELSE status END WHERE id=?`, k.IsUnit, k.TargetID, k.TargetID)); err != nil {
+ WHEN status='active' THEN 'needs_rebuild' ELSE status END WHERE id=?`
+	const episode = "UPDATE cog_episode SET " + invalidate
+	const unit = "UPDATE cog_unit SET embedding=NULL, " + invalidate
+	for _, k := range targets {
+		update := episode
+		if k.IsUnit {
+			update = unit
+		}
+		if err := shadowCAS(tx.Exec(update, k.IsUnit, k.TargetID, k.TargetID)); err != nil {
 			return err
 		}
 	}
@@ -164,27 +170,32 @@ func loadView(tx *gorm.DB, key c.Target, audience *p.Audience, metadata bool) (s
 	var v shadowView
 	var summary, refs []byte
 	var until sql.NullTime
-	body := "d.body"
-	if metadata {
-		body = "''"
-	}
-	fields := "d.id,d.scope,d.owner_person_id,d.thread_id,d.channel,d.version,d.status,d.governed,d.summary," + body
+	const fields = "SELECT d.id,d.scope,d.owner_person_id,d.thread_id,d.channel,d.version,d.status,d.governed,d.summary,"
+	const links = `,(SELECT jsonb_agg(jsonb_build_object('ID',experience_id,'BindingVersion',binding_version) ORDER BY ordinal)
+ FROM cog_evidence_link WHERE is_unit=? AND target_id=d.id) FROM `
+	const episode = links + "cog_episode d WHERE d.id=?"
+	const unit = ",d.kind,d.supersedes_id,d.valid_from,d.valid_until" + links + "cog_unit d WHERE d.id=?"
+	const fullEpisode = fields + "d.body" + episode
+	const fullUnit = fields + "d.body" + unit
 	dest := []any{&v.ID, &v.Scope, &v.OwnerPersonID, &v.ThreadID, &v.Channel, &v.Version, &v.Status, &v.governed, &summary, &v.Body}
-	table := "cog_episode"
 	if key.IsUnit {
-		table = "cog_unit"
-		fields += ",d.kind,d.supersedes_id,d.valid_from,d.valid_until"
 		dest = append(dest, &v.Kind, &v.SupersedesID, &v.ValidFrom, &until)
 	}
-	query := "SELECT " + fields + `,(SELECT jsonb_agg(jsonb_build_object('ID',experience_id,'BindingVersion',binding_version) ORDER BY ordinal)
- FROM cog_evidence_link WHERE is_unit=? AND target_id=d.id) FROM ` + table + " d WHERE d.id=?"
+	query := fullEpisode
 	args := []any{key.IsUnit, key.ID}
-	if audience != nil {
-		query += visibleShadow
+	switch {
+	case audience != nil:
+		query = fullEpisode + visibleShadow
 		args = append(args, audienceArgs(*audience)...)
 		if key.IsUnit {
-			query += currentUnit
+			query = fullUnit + visibleShadow + currentUnit
 		}
+	case metadata && key.IsUnit:
+		query = fields + "''" + unit
+	case metadata:
+		query = fields + "''" + episode
+	case key.IsUnit:
+		query = fullUnit
 	}
 	if err := tx.Raw(query, args...).Row().Scan(append(dest, &refs)...); err != nil {
 		return shadowView{}, err
@@ -278,9 +289,9 @@ func shadowEvidence(tx *gorm.DB, v c.Projection) ([]c.ExperienceEvent, error) {
 			return nil, errors.New("重复证据")
 		}
 		seen[ref.ID] = true
-		e, err := loadExperience(tx, ref.ID, ` AND status='active' AND binding_version=? AND scope=? AND owner_person_id=? AND thread_id=? AND channel=?
- AND NOT EXISTS(SELECT 1 FROM cog_redaction_tombstone t WHERE t.source_event_id=d.source_event_id)`,
-			ref.BindingVersion, v.Scope, v.OwnerPersonID, v.ThreadID, v.Channel)
+		const query = experienceByID + ` AND status='active' AND binding_version=? AND scope=? AND owner_person_id=? AND thread_id=? AND channel=?
+ AND NOT EXISTS(SELECT 1 FROM cog_redaction_tombstone t WHERE t.source_event_id=d.source_event_id)`
+		e, err := scanExperience(tx.Raw(query, ref.ID, ref.BindingVersion, v.Scope, v.OwnerPersonID, v.ThreadID, v.Channel).Row())
 		if err != nil {
 			return nil, err
 		}

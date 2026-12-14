@@ -13,9 +13,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
 
@@ -26,22 +28,35 @@ import (
 	p "RaiseMyFish/internal/core/person"
 )
 
-// 仅接受本 Worktree harness 当前拥有的原生临时集群。先校验 DSN 和运行记录，再核对服务端。
-func ownedPG(t *testing.T, ctx context.Context) (*pg.Store, *url.URL) {
+// 先限制单地址测试库，再核对服务端。仅原生 harness 同端口清单附加进程归属校验。
+func ownedPG(t *testing.T, ctx context.Context) (*pg.Store, string) {
 	t.Helper()
 	dsn := os.Getenv("FISH_REFACTOR_DSN")
 	if dsn == "" {
 		t.Skip("未提供隔离 PG17")
 	}
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil || !strings.HasSuffix(cfg.Database, "_test") || cfg.Port == 55432 ||
+		(cfg.Host != "127.0.0.1" && cfg.Host != "localhost") || len(cfg.Fallbacks) != 0 {
+		t.Fatal("拒绝非本地隔离目标")
+	}
+	admin, err := pg.Open(ctx, dsn, 5*time.Second, pg.PoolOptions{})
+	check(t, err)
+	t.Cleanup(func() {
+		if err := admin.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	var valid bool
+	check(t, admin.DB.WithContext(ctx).Raw(`SELECT current_database()=? AND inet_server_port()<>55432
+ AND (inet_server_addr() <<= '127.0.0.0/8'::inet OR inet_server_addr()='::1'::inet)
+ AND current_setting('server_version_num')::int/10000>=17`, cfg.Database).Row().Scan(&valid))
+	if !valid {
+		t.Fatal("服务端不是本机 PG17+ 隔离测试库")
+	}
 	root, err := filepath.Abs("../../..")
 	check(t, err)
 	hash := fmt.Sprintf("%x", sha256.Sum256([]byte(strings.ToLower(root))))
-	u, err := url.Parse(dsn)
-	if err != nil || u.Scheme != "postgres" || u.Hostname() != "127.0.0.1" || u.Path != "/rmf_pg_"+hash[:12]+"_test" || u.RawQuery != "sslmode=disable" {
-		t.Fatal("拒绝非本地隔离目标")
-	}
-	port, err := strconv.Atoi(u.Port())
-	check(t, err)
 	tmp := filepath.Join(root, ".worktree-tmp")
 	runs, err := filepath.Glob(filepath.Join(tmp, "active-runs", "*.json"))
 	check(t, err)
@@ -53,43 +68,34 @@ func ownedPG(t *testing.T, ctx context.Context) (*pg.Store, *url.URL) {
 		raw, err := os.ReadFile(file) // #nosec G304 -- 仅枚举当前工作树的运行清单
 		check(t, err)
 		check(t, json.Unmarshal(raw, &run))
-		dir := filepath.Join(tmp, "pg17-"+run.RunID, "pgdata")
-		if run.Backend != "local" || run.WorktreeSha256 != hash || run.Port != port || port < 56000 || port > 58999 || filepath.Base(file) != run.RunID+".json" || !strings.EqualFold(dir, filepath.Clean(run.PGDataDir)) {
+		if run.Backend != "local" || run.Port != int(cfg.Port) {
 			continue
+		}
+		dir := filepath.Join(tmp, "pg17-"+run.RunID, "pgdata")
+		if run.WorktreeSha256 != hash || filepath.Base(file) != run.RunID+".json" || !strings.EqualFold(dir, filepath.Clean(run.PGDataDir)) {
+			t.Fatal("原生清单归属不匹配")
 		}
 		pid, err := os.ReadFile(filepath.Join(dir, "postmaster.pid")) // #nosec G304 -- 已核对运行记录的目录
 		check(t, err)
 		lines := strings.Split(string(pid), "\n")
-		if len(lines) < 4 || strings.TrimSpace(lines[0]) != strconv.Itoa(run.PID) || strings.TrimSpace(lines[3]) != u.Port() {
+		if len(lines) < 4 || strings.TrimSpace(lines[0]) != strconv.Itoa(run.PID) || strings.TrimSpace(lines[3]) != strconv.Itoa(run.Port) {
 			t.Fatal("集群进程不匹配")
 		}
-		admin, err := pg.Open(ctx, dsn, 5*time.Second, pg.PoolOptions{})
-		check(t, err)
-		t.Cleanup(func() {
-			if err := admin.Close(); err != nil {
-				t.Error(err)
-			}
-		})
 		var data string
-		var valid bool
-		check(t, admin.DB.WithContext(ctx).Raw(`SELECT current_setting('data_directory'),
- current_database()=? AND inet_server_addr()='127.0.0.1'::inet AND inet_server_port()=?
- AND current_setting('server_version_num')::int/10000=17
- AND abs(extract(epoch from pg_postmaster_start_time())-?::bigint)<5`, u.Path[1:], port, strings.TrimSpace(lines[2])).Row().Scan(&data, &valid))
+		check(t, admin.DB.WithContext(ctx).Raw(`SELECT current_setting('data_directory'), inet_server_port()=?
+ AND abs(extract(epoch from pg_postmaster_start_time())-?::bigint)<5`, run.Port, strings.TrimSpace(lines[2])).Row().Scan(&data, &valid))
 		if !valid || !strings.EqualFold(filepath.Clean(data), dir) {
 			t.Fatal("服务端不属于当前运行")
 		}
-		return admin, u
 	}
-	t.Fatal("没有匹配的原生测试集群")
-	return nil, nil
+	return admin, dsn
 }
 
 func isolated(t *testing.T, upgrade bool) (*pg.ShadowStore, *gorm.DB) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	t.Cleanup(cancel)
-	admin, u := ownedPG(t, ctx)
+	admin, dsn := ownedPG(t, ctx)
 	schema := "shadow_" + strconv.FormatInt(time.Now().UnixNano(), 10)
 	check(t, admin.DB.WithContext(ctx).Exec("CREATE SCHEMA "+schema).Error)
 	t.Cleanup(func() {
@@ -99,10 +105,17 @@ func isolated(t *testing.T, upgrade bool) (*pg.ShadowStore, *gorm.DB) {
 			t.Error(err)
 		}
 	})
-	q := u.Query()
-	q.Set("search_path", schema+",public")
-	u.RawQuery = q.Encode()
-	store, err := pg.Open(ctx, u.String(), 5*time.Second, pg.PoolOptions{})
+	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
+		u, err := url.Parse(dsn)
+		check(t, err)
+		q := u.Query()
+		q.Set("search_path", schema+",public")
+		u.RawQuery = q.Encode()
+		dsn = u.String()
+	} else {
+		dsn += " search_path=" + schema + ",public"
+	}
+	store, err := pg.Open(ctx, dsn, 5*time.Second, pg.PoolOptions{})
 	check(t, err)
 	t.Cleanup(func() {
 		if err := store.Close(); err != nil {
@@ -236,25 +249,31 @@ func TestPGWatermarkLateCommit(t *testing.T) {
 func interleave(t *testing.T, db *gorm.DB, prefix string, first, second func() error) error {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
 	reached, release := make(chan int, 1), make(chan struct{})
+	var once sync.Once
 	check(t, db.Callback().Raw().Before("gorm:raw").Register("shadow:pause", func(tx *gorm.DB) {
 		if !strings.HasPrefix(tx.Statement.SQL.String(), prefix) {
 			return
 		}
-		var pid int
-		if err := tx.Statement.ConnPool.QueryRowContext(ctx, "SELECT pg_backend_pid()").Scan(&pid); err != nil {
-			t.Error(err)
-			return
-		}
-		reached <- pid
-		select {
-		case <-release:
-		case <-ctx.Done():
-		}
+		once.Do(func() {
+			var pid int
+			if err := tx.Statement.ConnPool.QueryRowContext(ctx, "SELECT pg_backend_pid()").Scan(&pid); err != nil {
+				t.Error(err)
+				return
+			}
+			reached <- pid
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		})
 	}))
+	defer func() { check(t, db.Callback().Raw().Remove("shadow:pause")) }()
+	var workers sync.WaitGroup
+	defer workers.Wait()
+	defer cancel()
 	a, b := make(chan error, 1), make(chan error, 1)
-	go func() { a <- first() }()
+	workers.Go(func() { a <- first() })
 	var pid int
 	select {
 	case pid = <-reached:
@@ -263,7 +282,7 @@ func interleave(t *testing.T, db *gorm.DB, prefix string, first, second func() e
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	go func() { b <- second() }()
+	workers.Go(func() { b <- second() })
 	for {
 		var waiting bool
 		check(t, db.WithContext(ctx).Raw(`SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype='advisory' AND NOT granted AND ?=ANY(pg_blocking_pids(pid)))`, pid).Row().Scan(&waiting))
