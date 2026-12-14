@@ -105,6 +105,30 @@ func TestConsolidation(t *testing.T) {
 					test(t, f)
 				})
 			}
+			run("F1推理期间新增经历", func(t *testing.T, f fixture) {
+				f.enqueue(f.request("prefix-first", "l2"))
+				r := shadowcog.NewConsolidationRunner(f, script(func(ctx context.Context, in c.ReasonerInput) (c.Proposal, c.Usage, error) {
+					e := f.b
+					e.ID, e.SourceEventID, e.SourceSeq = "C", "src-C", 4
+					f.add(e)
+					return shadowcog.MockReasoner{}.Propose(ctx, in)
+				}))
+				check(t, r.Step(f.ctx))
+				next := f.start("prefix-next", "l2")
+				s := next.Snapshot
+				if s.CoveredFromSeq != 3 || s.CoveredToSeq != 4 || len(s.Dependencies.Events) != 1 || s.Dependencies.Events[0].ID != "C" {
+					t.Fatal("未按原覆盖边界续读")
+				}
+				f.apply(next, proposal("next", s.Dependencies.Events[0].ExperienceEvent, ""))
+			})
+			run("F1区间内补入经历", func(t *testing.T, f fixture) {
+				x := f.start("gap", "l2")
+				e := f.a
+				e.ID, e.SourceEventID, e.SourceSeq = "gap", "src-gap", 2
+				check(t, f.RecordExperience(f.ctx, e))
+				_, err := f.CommitConsolidation(f.ctx, x)
+				requirePrefixConflict(t, err)
+			})
 			run("T1队列互斥", func(t *testing.T, f fixture) {
 				ctx := f.ctx
 				q := f.Queue()
@@ -197,7 +221,7 @@ func TestConsolidation(t *testing.T) {
 				x.Proposal.Noop = false
 				x.Proposal.Changes = []c.Change{proposal("C", f.a, "")}
 				_, err := f.CommitConsolidation(f.ctx, x)
-				rejected(t, err)
+				requirePrefixConflict(t, err)
 			})
 			run("T7_E1隐式与传递", privacyChain)
 			run("E1拆分与私域授权", splitPrivacy)
@@ -224,7 +248,7 @@ func TestConsolidation(t *testing.T) {
 				v.Body = "更新"
 				check(t, f.UpsertEpisode(f.ctx, c.ParentEpisode{Projection: v}))
 				_, err := f.CommitConsolidation(f.ctx, x)
-				rejected(t, err)
+				requirePrefixConflict(t, err)
 			})
 			run("T9证据分级", func(t *testing.T, f fixture) {
 				x := f.start("fact", "l3")
@@ -249,7 +273,7 @@ func TestConsolidation(t *testing.T) {
 				_, err = f.Unbind(f.ctx, change(v))
 				check(t, err)
 				_, err = f.CommitConsolidation(f.ctx, y)
-				rejected(t, err)
+				requirePrefixConflict(t, err)
 				p, err := f.ProjectionState(f.ctx, c.Target{ID: "C"})
 				check(t, err)
 				if p.Status != c.NeedsRebuild {
@@ -377,5 +401,12 @@ func parallelCommit(t *testing.T, f fixture) {
 	check(t, err)
 	if stats.Success != 1 {
 		t.Fatal(stats)
+	}
+}
+
+func requirePrefixConflict(t *testing.T, err error) {
+	t.Helper()
+	if !errors.Is(err, c.ErrConflict) {
+		t.Fatalf("原输入变更应返回 ErrConflict，实际 %v", err)
 	}
 }

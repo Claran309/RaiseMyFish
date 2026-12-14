@@ -247,7 +247,11 @@ type AppliedOp struct {
 
 func (x ConsolidationCommit) Validate(s PartitionSnapshot) ([]AppliedOp, error) {
 	p := x.Proposal
-	if x.Request != s.Request || !reflect.DeepEqual(x.Snapshot, s) {
+	// Truncated 描述前缀外是否还有输入，不属于本次推理依赖。
+	original := x.Snapshot
+	if x.Request != s.Request || original.Request != s.Request || original.Limits != s.Limits ||
+		original.CoveredFromSeq != s.CoveredFromSeq || original.CoveredToSeq != s.CoveredToSeq ||
+		original.Version != s.Version || !reflect.DeepEqual(original.Dependencies, s.Dependencies) {
 		return nil, ErrConflict
 	}
 	if p.ToSeq != s.CoveredToSeq || p.ToSeq < s.CoveredFromSeq || p.ToSeq == s.CoveredFromSeq && !p.Noop || p.Noop != (len(p.Changes) == 0) {

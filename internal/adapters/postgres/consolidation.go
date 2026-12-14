@@ -123,7 +123,7 @@ func (s *ShadowStore) CommitConsolidation(ctx context.Context, x c.Consolidation
 		if err := lockJob(tx, x.Lease); err != nil {
 			return err
 		}
-		snap, err := readSnapshot(tx, x.Request, x.Snapshot.Limits)
+		snap, err := readSnapshot(tx, x.Request, x.Snapshot.Limits, &x.Snapshot.CoveredToSeq)
 		if err != nil {
 			return err
 		}

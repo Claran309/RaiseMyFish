@@ -16,7 +16,7 @@ func (s *ShadowStore) Snapshot(ctx context.Context, r c.Request, l c.Limits) (c.
 	var snap c.PartitionSnapshot
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var err error
-		snap, err = readSnapshot(tx, r, l)
+		snap, err = readSnapshot(tx, r, l, nil)
 		return err
 	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
@@ -24,7 +24,9 @@ func (s *ShadowStore) Snapshot(ctx context.Context, r c.Request, l c.Limits) (c.
 	}
 	return snap, nil
 }
-func readSnapshot(tx *gorm.DB, r c.Request, l c.Limits) (c.PartitionSnapshot, error) {
+
+// 初读使用实时安全线。提交重验固定在原覆盖末尾，零也是有效上界。
+func readSnapshot(tx *gorm.DB, r c.Request, l c.Limits, coveredTo *int64) (c.PartitionSnapshot, error) {
 	var zero c.PartitionSnapshot
 	if !r.Valid() || l.Size() < 1 {
 		return zero, c.ErrRejected
@@ -39,6 +41,13 @@ func readSnapshot(tx *gorm.DB, r c.Request, l c.Limits) (c.PartitionSnapshot, er
 	if err := tx.Raw(cursor, append([]any{r.Level, r.Level}, args...)...).Row().Scan(&safe, &cur.Seq, &cur.Version); err != nil {
 		return zero, err
 	}
+	through := safe
+	if coveredTo != nil {
+		if *coveredTo > safe {
+			return zero, c.ErrConflict
+		}
+		through = *coveredTo
+	}
 	const page = `SELECT d.id,coalesce(e.thread_id,'') AS thread,e.occurred_at AS occurred
  FROM cog_experience d LEFT JOIN event_log e ON e.id=d.source_event_id AND e.seq=d.source_seq
  WHERE d.scope=? AND d.owner_person_id=? AND d.thread_id=? AND d.channel=? AND d.status='active'
@@ -47,7 +56,7 @@ func readSnapshot(tx *gorm.DB, r c.Request, l c.Limits) (c.PartitionSnapshot, er
 		ID, Thread string
 		Occurred   time.Time
 	}
-	if err := tx.Raw(page, append(args, cur.Seq, safe, l.Size()+1)...).Scan(&rows).Error; err != nil {
+	if err := tx.Raw(page, append(args, cur.Seq, through, l.Size()+1)...).Scan(&rows).Error; err != nil {
 		return zero, err
 	}
 	var events []c.Observation

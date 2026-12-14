@@ -31,20 +31,23 @@ func (s *ShadowStore) Snapshot(ctx context.Context, r c.Request, l c.Limits) (c.
 	if err := ctx.Err(); err != nil {
 		return c.PartitionSnapshot{}, err
 	}
-	snap, err := s.snapshot(r, l)
+	snap, err := s.snapshot(r, l, s.watermark.SafeSeq)
 	if err != nil {
 		return c.PartitionSnapshot{Request: r, Limits: l}, err
 	}
 	return snap, nil
 }
-func (s *ShadowStore) snapshot(r c.Request, l c.Limits) (c.PartitionSnapshot, error) {
+func (s *ShadowStore) snapshot(r c.Request, l c.Limits, through int64) (c.PartitionSnapshot, error) {
+	if through > s.watermark.SafeSeq {
+		return c.PartitionSnapshot{}, c.ErrConflict
+	}
 	cur := s.cursors[r.Partition]
 	if cur.Version == 0 {
 		cur.Version = 1
 	}
 	var events []c.Observation
 	for _, e := range s.experiences {
-		if e.Access == r.Access && e.Status == c.Active && e.SourceSeq > cur.Seq && e.SourceSeq <= s.watermark.SafeSeq {
+		if e.Access == r.Access && e.Status == c.Active && e.SourceSeq > cur.Seq && e.SourceSeq <= through {
 			o := c.Observation{ExperienceEvent: e}
 			if raw := s.db.eventsByID[e.SourceEventID]; raw.Seq == e.SourceSeq {
 				o.Thread = raw.ThreadID
@@ -202,7 +205,7 @@ func (s *ShadowStore) CommitConsolidation(ctx context.Context, x c.Consolidation
 	if _, ok := s.audits[key]; ok || s.successes[x.RunID].RunID != "" {
 		return zero, c.ErrConflict
 	}
-	snap, err := s.snapshot(x.Request, x.Snapshot.Limits)
+	snap, err := s.snapshot(x.Request, x.Snapshot.Limits, x.Snapshot.CoveredToSeq)
 	if err != nil {
 		return zero, err
 	}
