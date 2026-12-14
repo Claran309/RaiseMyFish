@@ -1,8 +1,8 @@
 # RaiseMyFish · 项目实时状态页（Status）
 
 > **状态**：`Active Ledger` · 最后更新：2026-12-14
-> **当前主干与运行版本**：`origin/master @ e5c6e8ab2b66ee3bee8d3aa5ac9805ce9b2c7cdc`（Stage 4 Phase 1 PR #10 已合入远端 `master`，Linux CI Run `48536071757` 4/4 PASS；生产运行独立部署的 **`v2.0.3 LIVE`**；PR #8 远端 CI Run ID 待补录）
-> **当前工程阶段**：Stage 0–3 及 Stage 4 Phase 1 已完结；**Stage 4 Phase 2A（COG-MEM 第一块地基：`P2A-1` / `P2A-2` / `P2A-3`）已完成本地集成与全量原生 PG17 回归（`stage4/phase2-integration @ a08158ae`），进入里程碑 PR 交付与远端 CI 验证阶段**（当前唯一有效控制者：`Global Planner 2` / `3115d430-5e9c-4db6-b4ad-b9cf87bf6d6b`）。
+> **当前主干与运行版本**：`master @ 427265b8f6973fd3ba9dffc017142f00949ea03f`（Stage 4 Phase 2A 里程碑 PR #13 已正式合入 `master`，PR CI Run `49274803050` 与 master 合并后 CI Run `49276812054` 均 4/4 `SUCCESS`；生产运行独立部署的 **`v2.0.3 LIVE`**；PR #8 远端 CI Run ID 待补录）
+> **当前工程阶段**：Stage 0–3、Stage 4 Phase 1 及 **Stage 4 Phase 2A（COG-MEM 影子地基）已全部合入 `master`**；当前进入 **Collaborative Planning Mode**，规划 **Stage 4 Phase 2B（L2 后台反思 + L3 睡眠巩固）** 与 **`QQ-Lite` 并行评估**（当前唯一有效控制者：`Global Planner 2` / `3115d430-5e9c-4db6-b4ad-b9cf87bf6d6b`）。
 
 ---
 
@@ -15,11 +15,10 @@
   1. **Stage 4 Phase 1 执行中（2026-12-09 主人正式授权）**：初期严格控制在 **1 研究 + 1 工程** 有限并行：
      - **`ARC-01`（2026-12-10 正式批准收口 · S4 ADR 已定稿，今晚停止并保持硬阻塞）**：主人正式批准 Memory-first 架构总体方向、`PersonEntity` 前置设计与 PostgreSQL 17 单库主存储选型；S4 ADR 已按 7 项边界约束（不将 `B1−M1` 全差归因 L2/L3、不可变经历与隐私删除传播、双层真实性与来源/撤回/冲突契约、`PersonEntity` 绑定/解绑/误合并修正与权限继承、NULL+全零向量 `NaN` 防线与影子双写五约束、Phase 2 供给效率与 Token 成本验收、跨模型与隐私样本口径纠偏）定稿落盘至 `stage4/arc-01-memory-first`（`docs/research/arc-01-s4-adr-and-closure.md`）；后续原则认可 `EF-10 → EF-01+06 → EF-08+16 → Phase 2` 顺序（**各批仍须单独授权**），全部实验档案、`GOV-01` 记录与成本账单完整留存，全部执行 Agent 归档静止，今晚不再启动新任务；
      - **Stage 4 Phase 1 留骨层全部收官（`EF-09`、`EF-02`、`EF-10`、`EF-01+06`、`EF-08+16` 均已完成本地集成并归档）**：已全部 `--no-ff` 集成至 `stage4/integration @ 19c40776`（迁移 `0001..0011` 单调无重号；`EF-08+16` Reviewed SHA `76c37819`，Codex Sol High 独立审查 `APPROVE`；合并后全仓单测/竞态/Node 52/串行原生 PG17 `23/110/5` 全绿）；**Stage 4 Phase 1 整体收口完成，严格硬阻塞等待主人审批里程碑 PR 或 Phase 2 方向（不自动推送、不合并主干、不启动 Phase 2）**。
-  2. **Stage 4 Phase 2A 本地收官与里程碑 PR 交付（2026-12-13～12-14）**：
-     - **`P2A-1`（R2 · 身份与认知领域底座）**：Reviewed SHA `80852caa`（`GPT-6.3 Astra Medium` Round 3 `APPROVE`）→ 本地集成 `558dd4a9`；纯领域模型、三重门控、双层真实性、部分证据失效阻断与墓碑防复活、`inmem` 契约测试套件；
-     - **`P2A-2`（R3 · PG17 迁移 `0012` 与影子仓储）**：Reviewed SHA `b7873946`（异构 `Gemini 4 Neon High` Round 2 `APPROVE`）→ 本地集成 `c1345b30`；纯增量 `0012_cognition_shadow.sql`（零改旧表）、事务级 advisory lock 防复活、SQL 查询层隐私、双后端共享契约、显式同步点多连接并发、回滚与 `pgvector` 三重防线；
-     - **`P2A-3`（R3 · 影子消费、PG17 `x_fence` 安全水位与 M1 观测）**：Reviewed SHA `d0518ac8`（异构 `Gemini 4 Neon High` Round 2 `APPROVE`）→ 本地集成 `a08158ae`；64 位 `xid8` `x_fence` 安全水位、超批分页与 5 崩溃点、死信不跨越与独立 POST 审计重试、M1 只读对照与五面隐私、默认关闭零侵入与 `MaxOpen=4` 共享 DB 隔离、并补齐 `verify.ps1` 8d 与 CI `inmem` 门禁；
-     - **合并后本地验证（`a08158ae`）**：`scripts/harness/verify.ps1 -WithPG -PgBackend local` 全绿（Node 52/52、迁移 `0001..0012` 单调、隐私 719 文件 0 命中、隔离原生 PG17 **165 PASS / 0 SKIP**：`postgres 24/0`、`app 119/0`、`bilibili 5/0`、`inmem 17/0`）；**诚实保留未验证边界**：影子删除仅覆盖新认知影子仓储（现役 `event_log` 保留原文）、本机 Docker Desktop daemon 未运行（`-PgBackend docker` 未验证）、生产库副本迁移演练/长窗真实流量/L2·L3 巩固机制留待后续阶段。
+  2. **Stage 4 Phase 2A 里程碑 PR #13 已正式合入 `master @ 427265b8f6973fd3ba9dffc017142f00949ea03f`（2026-12-14）**：
+     - **PR #13**（HEAD `c973fb01ba243df4d19085be39d0c64132510850`）：PR CI Run `49274803050` 与 master 合并后 CI Run `49276812054` 均 **4/4 `SUCCESS`**（含 `golangci-lint v2.15.0` 零增量棘轮、5 库 `pgvector/pgvector:pg17` 隔离全包集成、Node 52/52、Go `-race`）；独立上下文最终整合审查 `PR #13 Final Reviewer`（`Gemini 4 Neon High`）签发 **`APPROVE`**；
+     - **`P2A-1`（R2）** `80852caa` / **`P2A-2`（R3）** `b7873946` / **`P2A-3`（R3）** `d0518ac8` 均已完整合入并归档；
+     - **诚实保留未验证边界**：影子删除仅覆盖新认知影子仓储（现役 `event_log` 保留原文）；本机 Windows `verify.ps1 -PgBackend docker` 未实跑（Docker Desktop 未启动）；生产库副本 `0001..0011 → 0012` 离线迁移演练、长窗真实流量观测及 L2/L3 巩固机制留待后续阶段；现役生产配置未修改、`[shadow_memory].enabled` 默认 `false`。
   3. **现役模型池与 `GPT-6.3 Astra` 调度政策（2026-12-12 生效，12-13 补充经济档与 `paseo usage`）**：主人已于 2026-12-12 正式将 `GPT-6.3 Astra` 纳入现役池并提升为核心主力（经济档 `DSH Flash / Hydrogen`、轻量档 `GPT-6.2 Sol Low`、核心主力档 `GPT-6.3 Astra Medium`、深度推理档 `GPT-6.3 Astra High`、调剂与异构协作档 `Gemini 4 Neon`、受控升级档 `GPT-6.3 Astra 更高推理档位 / Gemini 4 Carbon`；`GPT-6.2 Astra` 移出现役池但保留历史记录；R3 审查不得机械降档至 Medium；已纳入经济模型主动识别与证据积累原则及 `paseo usage` 标准检查点）。
   4. **严格停止边界**：不提前授权记忆架构正式替换、生产迁移、生产部署或开启生产影子开关；不自动启动 Phase 2B 或 `QQ-Lite`；合并 `master` 须待里程碑 PR 远端 CI 全绿、最终独立审查通过并获主人单独批准。
 
