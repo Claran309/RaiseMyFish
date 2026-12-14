@@ -3,6 +3,7 @@ package inmem
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"time"
 
@@ -100,6 +101,7 @@ type view struct {
 	c.Projection
 	kind        c.UnitKind
 	supersedes  string
+	expected    uint64
 	from, until time.Time
 	people      []string
 	sources     []c.SourceType
@@ -107,7 +109,13 @@ type view struct {
 }
 
 func (s *ShadowStore) invalidate(id string) {
-	for key := range s.reverse[id] {
+	keys := maps.Clone(s.reverse[id])
+	if keys == nil {
+		keys = map[c.Target]bool{}
+	}
+	maps.Copy(keys, s.privacy[id])
+	delete(s.privacy, id)
+	for key := range keys {
 		v := s.views[key]
 		v.Projection = v.Invalidate(id)
 		v.governed = true
@@ -125,7 +133,7 @@ func (s *ShadowStore) UpsertUnit(ctx context.Context, u c.CognitionUnit) error {
 	if !u.Valid() {
 		return errors.New("认知类型或有效期无效")
 	}
-	return s.upsert(ctx, c.Target{ID: u.ID, IsUnit: true}, view{Projection: u.Projection, kind: u.Kind, supersedes: u.SupersedesID, from: u.ValidFrom, until: u.ValidUntil})
+	return s.upsert(ctx, c.Target{ID: u.ID, IsUnit: true}, view{Projection: u.Projection, kind: u.Kind, expected: u.SupersedesVersion, supersedes: u.SupersedesID, from: u.ValidFrom, until: u.ValidUntil})
 }
 
 func (s *ShadowStore) upsert(ctx context.Context, key c.Target, v view) error {
@@ -162,7 +170,7 @@ func (s *ShadowStore) upsert(ctx context.Context, key c.Target, v view) error {
 	if !exists && v.supersedes != "" {
 		prevKey := c.Target{ID: v.supersedes, IsUnit: true}
 		prev := s.views[prevKey]
-		if prev.Status != c.Active || prev.Access != v.Access {
+		if prev.governed || prev.Version != v.expected || prev.Status != c.Active || prev.Access != v.Access {
 			return errors.New("被取代的认知无效")
 		}
 		prev.Version++
@@ -286,7 +294,6 @@ func (s *ShadowStore) Unit(ctx context.Context, id string, u person.Audience) (c
 type WatermarkStore struct {
 	shadow *ShadowStore
 	log    *EventStore
-	state  c.WatermarkState
 }
 
 func NewWatermarkStore(shadow *ShadowStore, log *EventStore) *WatermarkStore {
@@ -298,7 +305,7 @@ var _ c.WatermarkStore = (*WatermarkStore)(nil)
 func (w *WatermarkStore) Watermark(ctx context.Context) (c.WatermarkState, error) {
 	w.shadow.mu.RLock()
 	defer w.shadow.mu.RUnlock()
-	return w.state, ctx.Err()
+	return w.shadow.watermark, ctx.Err()
 }
 func (w *WatermarkStore) AdvanceFastSeq(ctx context.Context, n int64) error {
 	return w.advance(ctx, n, false)
@@ -312,16 +319,16 @@ func (w *WatermarkStore) advance(ctx context.Context, n int64, safe bool) error 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	next := w.state
+	next := w.shadow.watermark
 	if safe {
 		next.SafeSeq = n
 	} else {
 		next.FastSeq = n
 	}
-	if !w.state.CanAdvance(next) {
+	if !w.shadow.watermark.CanAdvance(next) {
 		return errors.New("水位倒退或越界")
 	}
-	w.state = next
+	w.shadow.watermark = next
 	return nil
 }
 
@@ -331,14 +338,16 @@ func (w *WatermarkStore) Gaps(ctx context.Context) ([]c.Gap, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	db := w.log.db
-	db.mu.RLock()
-	defer db.mu.RUnlock()
+	if &db.mu != s.mu {
+		db.mu.RLock()
+		defer db.mu.RUnlock()
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	var gaps []c.Gap
 	for _, e := range db.events {
-		if e.Seq <= w.state.SafeSeq || e.Seq > w.state.FastSeq {
+		if e.Seq <= w.shadow.watermark.SafeSeq || e.Seq > w.shadow.watermark.FastSeq {
 			continue
 		}
 		if _, ok := s.tombstones[e.ID]; !ok && s.experiences[s.bySource[e.ID]].SourceSeq != e.Seq {

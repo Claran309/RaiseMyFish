@@ -128,7 +128,12 @@ func renderOverviewBody() string {
 	return `
 <div id="ov-error-slot"></div>
 <section aria-label="影子认知只读状态"><strong>影子认知</strong> <span id="shadow-progress">需主人登录</span></section>
+<section><strong>影子巩固</strong> <span id="shadow-consolidation">需主人登录</span></section>
 <script>
+fetch('/api/shadow/consolidation',{cache:'no-store'}).then(r=>r.ok?r.json():null).then(s=>{
+ if(s) document.getElementById('shadow-consolidation').textContent=(s.enabled?'运行中':'已关闭')+
+ ' · 成功 '+s.success+' · 失败 '+s.failures+' · 未结算 '+s.pending+' · 已用 Token '+s.used_tokens
+}).catch(()=>{})
 fetch('/api/shadow/status',{cache:'no-store'}).then(r=>r.ok?r.json():null).then(s=>{
  if(s) document.getElementById('shadow-progress').textContent=s.enabled?
  '安全进度 '+s.safe_seq+' / '+s.fast_seq+' · 死信 '+s.dead_jobs+(s.sequence_alert?' · 序列异常':'')+(s.failed?' · 消费失败':''):'已关闭'

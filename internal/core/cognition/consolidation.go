@@ -1,0 +1,343 @@
+package cognition
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"reflect"
+	"slices"
+	"time"
+
+	tokens "RaiseMyFish/internal/core/context"
+	"RaiseMyFish/internal/core/event"
+	"RaiseMyFish/internal/core/person"
+)
+
+const ConsolidationKind = "shadow_cognition_consolidate"
+
+type TriggerKind string
+
+const (
+	ExperienceTrigger TriggerKind = "experience"
+	StateTrigger      TriggerKind = "state"
+	IntentTrigger     TriggerKind = "intent"
+)
+
+type Partition struct {
+	person.Access
+	Level string
+}
+type Request struct {
+	Partition
+	RunID   string      `json:"run_id"`
+	Trigger TriggerKind `json:"trigger_kind"`
+}
+
+func (r Request) Valid() bool {
+	return opaqueID(r.RunID) && r.Access.Valid() && (r.Level == "l2" || r.Level == "l3") && (r.Trigger == ExperienceTrigger || r.Trigger == StateTrigger || r.Trigger == IntentTrigger)
+}
+
+type Lease struct {
+	Request
+	JobID, Owner string
+	Generation   int64
+}
+
+func (l Lease) Attempt() string { return fmt.Sprintf("%s:%d", l.JobID, l.Generation) }
+func (l Lease) Matches(payload []byte) bool {
+	var r Request
+	return l.Valid() && l.Owner != "" && opaqueID(l.JobID) && opaqueID(l.Attempt()) && l.Generation > 0 && json.Unmarshal(payload, &r) == nil && r == l.Request
+}
+
+type Limits struct{ Count, Page, Tokens int }
+
+func (l Limits) Size() int { return min(l.Count, l.Page, 500) }
+
+type Cursor struct{ Seq, Version int64 }
+type EvidenceClass string
+
+const (
+	Fact        EvidenceClass = "verified_fact"
+	Statement   EvidenceClass = "owner_statement"
+	Claim       EvidenceClass = "user_claim"
+	Inference   EvidenceClass = "model_inference"
+	SelfThought EvidenceClass = "self_cognition"
+)
+
+func Classify(e ExperienceEvent) EvidenceClass {
+	switch {
+	case !e.Valid():
+		return Inference
+	case e.SourceType == OwnerDirect:
+		return Statement
+	case e.SourceType == UserClaim || e.SourceType == ThirdPartyHearsay:
+		return Claim
+	case e.ClaimVeracity == VerifiedFact:
+		return Fact
+	case e.EventAuthenticity == SystemObserved && e.Scope == event.ScopeSystem:
+		return SelfThought
+	default:
+		return Inference
+	}
+}
+
+type Observation struct {
+	ExperienceEvent
+	Thread   string
+	Occurred time.Time
+}
+type InputDependencySet struct {
+	Events   []Observation
+	History  []CognitionUnit
+	Bindings map[person.Account]person.ChannelIdentity
+	Privacy  []string
+}
+type InputEvent struct {
+	Evidence
+	Seq   int64
+	Body  string
+	Class EvidenceClass
+}
+type ReasonerInput struct {
+	Partition
+	Trigger                TriggerKind
+	Events                 []InputEvent
+	History                []CognitionUnit
+	People, Sessions, Days int
+}
+type PartitionSnapshot struct {
+	Request
+	Limits                                Limits
+	CoveredFromSeq, CoveredToSeq, Version int64
+	Truncated                             bool
+	Dependencies                          InputDependencySet
+}
+
+func (s PartitionSnapshot) Input() ReasonerInput {
+	d := s.Dependencies
+	in := ReasonerInput{Partition: s.Partition, Trigger: s.Trigger, History: slices.Clone(d.History)}
+	for i, v := range in.History {
+		in.History[i].EvidenceIDs = slices.Clone(v.EvidenceIDs)
+		in.History[i].SourceTypes = slices.Clone(v.SourceTypes)
+	}
+	people, sessions, days := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	for _, x := range d.Events {
+		in.Events = append(in.Events, InputEvent{Evidence{x.ID, x.BindingVersion}, x.SourceSeq, x.Body, Classify(x.ExperienceEvent)})
+		people[x.PersonID] = true
+		if x.Thread != "" {
+			sessions[string(x.Original.Channel)+":"+x.Thread] = true
+		}
+		if !x.Occurred.IsZero() {
+			days[x.Occurred.UTC().Format(time.DateOnly)] = true
+		}
+	}
+	in.People, in.Sessions, in.Days = len(people), len(sessions), len(days)
+	return in
+}
+func (in ReasonerInput) Tokens() int {
+	raw, err := json.Marshal(in)
+	if err != nil {
+		return 1 << 30
+	}
+	return tokens.EstimateTokens(string(raw))
+}
+
+var (
+	ErrInputBudget = errors.New("input_exceeds_budget")
+	ErrConflict    = errors.New("conflict")
+	ErrRejected    = errors.New("rejected")
+)
+
+// BuildSnapshot 的输入已按来源顺序及分区过滤，多取一行只用于判断截断。
+func BuildSnapshot(r Request, l Limits, cur Cursor, events []Observation, history []CognitionUnit) (PartitionSnapshot, error) {
+	s := PartitionSnapshot{Request: r, Limits: l, CoveredFromSeq: cur.Seq, CoveredToSeq: cur.Seq, Version: cur.Version}
+	d := &s.Dependencies
+	d.Bindings = make(map[person.Account]person.ChannelIdentity)
+	if !r.Valid() || l.Size() < 1 || l.Tokens < 1 {
+		return s, ErrRejected
+	}
+	for _, e := range events {
+		if len(d.Events) >= l.Size() {
+			s.Truncated = true
+			break
+		}
+		d.Events = append(d.Events, e)
+		if s.Input().Tokens() > l.Tokens {
+			d.Events = d.Events[:len(d.Events)-1]
+			s.Truncated = true
+			if len(d.Events) == 0 {
+				return s, ErrInputBudget
+			}
+			break
+		}
+		if !opaqueID(e.ID) || !e.Valid() || e.Access != r.Access || e.SourceSeq <= s.CoveredToSeq {
+			return s, ErrRejected
+		}
+		s.CoveredToSeq = e.SourceSeq
+		d.Privacy = append(d.Privacy, e.ID)
+	}
+	for _, v := range history {
+		if v.Access != r.Access || v.Status != Active {
+			return s, ErrConflict
+		}
+		d.History = append(d.History, v)
+		if s.Input().Tokens() > l.Tokens {
+			d.History = d.History[:len(d.History)-1]
+			break
+		}
+		for _, ref := range v.EvidenceIDs {
+			d.Privacy = append(d.Privacy, ref.ID)
+		}
+	}
+	return s, nil
+}
+func (s *PartitionSnapshot) Bind(e ExperienceEvent, v person.ChannelIdentity) error {
+	if !e.Valid() || e.Access != s.Access || e.Original != v.Account || e.BindingVersion != v.Version || e.PersonID != v.PersonID ||
+		(s.Scope == event.ScopeUserPrivate || s.Scope == event.ScopeSystem) && !v.AllowPrivateChannel {
+		return ErrConflict
+	}
+	s.Dependencies.Bindings[v.Account] = v
+	return nil
+}
+
+type Change struct {
+	Op    string
+	Value CognitionUnit
+}
+type Proposal struct {
+	Noop    bool
+	ToSeq   int64
+	Changes []Change
+}
+type ConsolidationReasoner interface {
+	Propose(context.Context, ReasonerInput) (Proposal, Usage, error)
+}
+type ConsolidationCommit struct {
+	Lease
+	Snapshot   PartitionSnapshot
+	Proposal   Proposal
+	Usage      Usage
+	DurationMS int64
+}
+type ConsolidationResult struct {
+	Status string
+	ToSeq  int64
+}
+type ConsolidationStats struct {
+	Enabled    bool  `json:"enabled"`
+	Success    int64 `json:"success"`
+	Failures   int64 `json:"failures"`
+	Pending    int64 `json:"pending"`
+	UsedTokens int64 `json:"used_tokens"`
+}
+type ConsolidationStore interface {
+	Snapshot(context.Context, Request, Limits) (PartitionSnapshot, error)
+	CommitConsolidation(context.Context, ConsolidationCommit) (ConsolidationResult, error)
+	Converge(context.Context, Lease) (bool, error)
+	AuditFailure(context.Context, ConsolidationCommit, string) error
+	ConsolidationStatus(context.Context) (ConsolidationStats, error)
+}
+type AppliedOp struct {
+	TargetType string `json:"target_type"`
+	TargetID   string `json:"target_id"`
+	Op         string `json:"op"`
+	Version    uint64 `json:"version"`
+}
+
+func (x ConsolidationCommit) Validate(s PartitionSnapshot) ([]AppliedOp, error) {
+	p := x.Proposal
+	if x.Request != s.Request || !reflect.DeepEqual(x.Snapshot, s) {
+		return nil, ErrConflict
+	}
+	if p.ToSeq != s.CoveredToSeq || p.ToSeq < s.CoveredFromSeq || p.ToSeq == s.CoveredFromSeq && !p.Noop || p.Noop != (len(p.Changes) == 0) {
+		return nil, ErrRejected
+	}
+	ops := []AppliedOp{}
+	seen := map[Target]bool{}
+	for _, ch := range p.Changes {
+		u := ch.Value
+		key := Target{ID: u.ID, IsUnit: u.Kind != ""}
+		if seen[key] || !opaqueID(u.ID) || u.Access != s.Access || key.IsUnit && s.Level != "l3" {
+			return nil, ErrRejected
+		}
+		seen[key] = true
+		kind := "episode"
+		if key.IsUnit {
+			kind = "unit"
+		}
+		if ch.Op == "expire" {
+			if !key.IsUnit || u.Version == 0 || !u.Valid() {
+				return nil, ErrRejected
+			}
+		} else {
+			if ch.Op != "upsert" && ch.Op != "supersede" || key.IsUnit && !u.Valid() || !key.IsUnit && u.SupersedesID != "" {
+				return nil, ErrRejected
+			}
+			if (ch.Op == "supersede") != (u.SupersedesID != "" && u.Version == 0) {
+				return nil, ErrRejected
+			}
+			if ch.Op == "supersede" {
+				old := Target{ID: u.SupersedesID, IsUnit: true}
+				if !opaqueID(old.ID) || seen[old] || u.SupersedesVersion == 0 {
+					return nil, ErrRejected
+				}
+				seen[old] = true
+			}
+			if !s.supports(u) {
+				return nil, ErrRejected
+			}
+		}
+		ops = append(ops, AppliedOp{kind, u.ID, ch.Op, u.Version + 1})
+	}
+	return ops, nil
+}
+func (s PartitionSnapshot) supports(u CognitionUnit) bool {
+	// 历史引用可保留，新的事实支撑必须来自本批直接输入。
+	allowed := map[Evidence]bool{}
+	for _, h := range s.Dependencies.History {
+		if h.ID == u.ID && h.Kind == u.Kind {
+			for _, r := range h.EvidenceIDs {
+				allowed[r] = true
+			}
+		}
+	}
+	fact, owner, self := false, false, false
+	for _, e := range s.Dependencies.Events {
+		ref := Evidence{e.ID, e.BindingVersion}
+		allowed[ref] = true
+		if !slices.Contains(u.EvidenceIDs, ref) {
+			continue
+		}
+		class := Classify(e.ExperienceEvent)
+		fact = fact || class == Fact
+		owner = owner || class == Statement
+		self = self || class == SelfThought
+	}
+	for _, ref := range u.EvidenceIDs {
+		if !allowed[ref] {
+			return false
+		}
+	}
+	switch u.Kind {
+	case ExplicitFact:
+		return fact
+	case StableCognition:
+		return fact || owner && len(u.EvidenceIDs) == 1 && u.Body == RebuildBody(s.direct(u))
+	case SelfNarrative:
+		return s.Scope == event.ScopeSystem && self
+	case OpenIntent:
+		return s.Scope == event.ScopeSystem
+	default:
+		return true
+	}
+}
+func (s PartitionSnapshot) direct(u CognitionUnit) []ExperienceEvent {
+	var events []ExperienceEvent
+	for _, e := range s.Dependencies.Events {
+		if slices.Contains(u.EvidenceIDs, Evidence{e.ID, e.BindingVersion}) {
+			events = append(events, e.ExperienceEvent)
+		}
+	}
+	return events
+}
