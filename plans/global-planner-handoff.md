@@ -222,7 +222,12 @@ Global Planner 是长期逻辑角色，而非永久运行的单个会话。旧 P
     - 本地集成分支 `stage4/phase2-integration @ 558dd4a937c60fd880081a6a05fcd2ddeaa70d5b`（`rmf-stage4-p2-integration` / `wks_bfd527dd249e5fc6`）已按已审 40 位 SHA `80852caa53177b94a8e79880e82f305e38ce78ef` 完成 `--no-ff` 集成；`rmf-p2a1-cog-domain` 已通过四道门归档，全部执行 Agent 归档静止；
     - 合并后全量回归 PASS：`gofmt` / `go vet` / 架构边界 / 迁移 `0001..0011` 单调 / 隐私门禁（0 命中） / Node **52/52** / Go 全仓单测 / 全 `core` + `runtime` + `inmem` `-race` / `go build ./...`；
     - **`GPT-6.3 Astra Medium` 首轮实测观测（2026-12-13）**：总耗时 **~26min**（首版 11min + 首审 3min + Round 1 修复 6min + Round 2 复审 2min + Round 2 修复 2min + Round 3 `APPROVE` 1min），发现 3 项实质 P1 阻塞项（F1/F2/F3）并经 2 轮返工收敛关闭，合并回归全绿；同期 `paseo usage` **账户级净变化**：Codex **5h +30%（剩 44%）/ 周 +5%（剩 68%）**，Gemini **5h +10.48%（剩 79.19%）/ 周 +1.87%（剩 94.82%）**（注：同一账户下可能存在其他并行 Agent 会话，上述净变化不直接全部归因于 `P2A-1` 单批次）；
-    - **硬阻塞状态**：恢复严格硬阻塞，等待主人授权是否启动 `P2A-2`（PG17 迁移 `0012` + 仓储实现 + 乱序提交安全水位/隐私删除传播/NaN 防线实测），不自动启动 `P2A-2`、不 `git push`、不动生产或 `QQ-Lite`；
+    - **Stage 4 Phase 2A · Batch 2（`P2A-2`）收口与本地集成完成（2026-12-14）**：
+      - 本地集成分支 `stage4/phase2-integration @ c1345b30c5897250d9d0ac3769421af836ef59e8`（`rmf-stage4-p2-integration` / `wks_bfd527dd249e5fc6`）已按已审 40 位 SHA `b7873946d0545db87013dd921e3c04e342c1fb4e` 完成 `--no-ff` 集成；`rmf-p2a2-pg-shadow` 已通过四道门归档，全部执行 Agent 归档静止；
+      - 合并后全量回归 PASS：`verify.ps1 -WithPG -PgBackend local`（`gofmt` / `go vet` / 架构边界 / 迁移 `0001..0012` 单调 / 隐私 0 命中 / Node 52/52 / 全仓单测与 `-race` / 隔离 PG17：`adapters/postgres 24/0`、`internal/app 110/0`、`adapters/bilibili 5/0`）+ 合并后独立无清单 PG17 实跑 `inmem -race` 与 `postgres -race` 全部 PASS（0 SKIP）；
+      - **异构组合实测观测（2026-12-14）**：`GPT-6.3 Astra Medium` 实现 + `Gemini 4 Neon High` 独立审查总耗时 **~44min**（含 1 轮 6min 极速收敛关闭 F1 `gosec G202` 与 F2 `ownedPG` 通用隔离护栏）；同期 `paseo usage` **账户级净变化**：Codex **5h +26%（剩 74%）/ 周 +4%（剩 62%）**，Gemini **5h +18.26%（剩 79.67%）/ 周 +5.24%（剩 82.52%）**（含潜在并行会话影响，不直接单归因本批）；
+      - **非阻塞收尾备忘**：后续需将 `./internal/adapters/inmem` 正式接入 `scripts/harness/verify.ps1` 第 8 步与 `.github/workflows/ci.yml` `integration` job，使影子 PG17 契约测试在标准门禁自动执行；
+    - **硬阻塞状态**：恢复严格硬阻塞，等待主人授权是否启动 `P2A-3`（只读影子双写消费者 + 安全水位推进协调 + M1 编译观测 API/CLI），不自动启动 `P2A-3`、不 `git push`、不动生产或 `QQ-Lite`；
   - 生产运行状态：`v2.0.3 LIVE` 正常运行中，`BUG-001` 保持 `Observed / 待调查` 暂不启动修复；严禁触碰生产库或未授权 `git push`。
 - **当前算力调度格局（2026-12-12 政策更新，不解除现有研发硬阻塞）**：
   - **核心主力迁移至 `GPT-6.3 Astra`**：常规主力采用 `GPT-6.3 Astra Medium`，复杂工程/架构/R3 深度审查采用 `GPT-6.3 Astra High`，轻量 GPT 任务保留 `GPT-6.2 Sol Low`；**就绪核验（2026-12-12）**：本机 Codex CLI 已升级至 `0.177.3`，Paseo `codex` Provider 已暴露并默认选中 `gpt-6.3-astra`（常规档 `low`/`medium`/`high`，受控升级档 `xhigh`/`max`/`ultra`/`persistent` 须主人逐次授权）；
