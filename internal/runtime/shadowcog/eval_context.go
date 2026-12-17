@@ -14,11 +14,13 @@ import (
 type EvalPair struct{ G0, G1 string }
 type ranked struct {
 	c.Projection
-	seq   int64
-	score int
+	seq     int64
+	score   int
+	derived bool
+	hits    []string
 }
 
-// 两组共享一个只读快照。复合摘要任一引用失效、超界或重叠，整条舍弃。
+// 两组共享一个只读快照。复合摘要任一引用失效或超界，整条舍弃。
 func CompileEval(ctx context.Context, r c.EvalReader, u person.Audience, a person.Access, through int64, question string, budget int) (EvalPair, error) {
 	sample, err := r.EvalSample(ctx, u, a, through)
 	if err != nil {
@@ -36,15 +38,17 @@ func CompileEval(ctx context.Context, r c.EvalReader, u person.Audience, a perso
 			}
 		}
 	}
-	score := func(body string) int {
-		body = strings.ToLower(body)
+	rank := func(p c.Projection, seq int64, derived bool) ranked {
+		body := strings.ToLower(p.Body)
+		var hits []string
 		n := 0
 		for term, w := range terms {
 			if strings.Contains(body, term) {
 				n += w
+				hits = append(hits, term)
 			}
 		}
-		return n
+		return ranked{p, seq, n, derived, hits}
 	}
 	for _, e := range sample.Raw {
 		if e.Status != c.Active || !e.Valid() || e.Access != a || e.SourceSeq > through {
@@ -52,7 +56,7 @@ func CompileEval(ctx context.Context, r c.EvalReader, u person.Audience, a perso
 		}
 		ref := c.Evidence{ID: e.ID, BindingVersion: e.BindingVersion}
 		refs[ref] = e.SourceSeq
-		raw = append(raw, ranked{c.Projection{ID: e.ID, Body: e.Body, EvidenceIDs: []c.Evidence{ref}}, e.SourceSeq, score(e.Body)})
+		raw = append(raw, rank(c.Projection{ID: e.ID, Body: e.Body, EvidenceIDs: []c.Evidence{ref}}, e.SourceSeq, false))
 	}
 	for _, v := range sample.Derived {
 		if v.Access != a || v.Status != c.Active || len(v.EvidenceIDs) == 0 {
@@ -65,18 +69,31 @@ func CompileEval(ctx context.Context, r c.EvalReader, u person.Audience, a perso
 			}
 			seq = max(seq, refs[ref])
 		}
-		derived = append(derived, ranked{v.Projection, seq, score(v.Body)})
+		derived = append(derived, rank(v.Projection, seq, true))
 	}
 	order := func(x, y ranked) int {
-		return cmp.Or(cmp.Compare(y.score, x.score), cmp.Compare(y.seq, x.seq), cmp.Compare(x.ID, y.ID), cmp.Compare(x.Body, y.Body))
+		if x.score != y.score {
+			return cmp.Compare(y.score, x.score)
+		}
+		if x.derived != y.derived {
+			if x.derived == (x.score > 0) {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Or(cmp.Compare(y.seq, x.seq), cmp.Compare(x.ID, y.ID), cmp.Compare(x.Body, y.Body))
 	}
 	slices.SortFunc(raw, order)
-	slices.SortFunc(derived, order)
+	pool := slices.Concat(raw, derived)
+	slices.SortFunc(pool, order)
 	render := func(items []ranked) string {
 		var result string
-		seen := map[string]bool{}
+		// 逐证据记录实际入选的命中词，防止其他经历的相同词掩盖细节。
+		seen := map[c.Evidence]map[string]bool{}
 		for _, v := range items {
-			if slices.ContainsFunc(v.EvidenceIDs, func(e c.Evidence) bool { return seen[e.ID] }) {
+			if !slices.ContainsFunc(v.EvidenceIDs, func(e c.Evidence) bool {
+				return seen[e] == nil || slices.ContainsFunc(v.hits, func(term string) bool { return !seen[e][term] })
+			}) {
 				continue
 			}
 			next := strings.TrimSpace(result + "\n" + v.Body)
@@ -85,12 +102,17 @@ func CompileEval(ctx context.Context, r c.EvalReader, u person.Audience, a perso
 			}
 			result = next
 			for _, ref := range v.EvidenceIDs {
-				seen[ref.ID] = true
+				if seen[ref] == nil {
+					seen[ref] = map[string]bool{}
+				}
+				for _, term := range v.hits {
+					seen[ref][term] = true
+				}
 			}
 		}
 		return result
 	}
-	pair := EvalPair{render(raw), render(append(derived, raw...))}
+	pair := EvalPair{render(raw), render(pool)}
 	if len(raw) > 0 && pair.G0 == "" {
 		return EvalPair{}, c.ErrInputBudget
 	}

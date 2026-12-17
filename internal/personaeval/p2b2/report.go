@@ -8,7 +8,16 @@ import (
 type Costs struct {
 	Reflection, Answers, Judging int64
 }
+
+// 一次探针间隔内可有多个批次完成。触发数含尚未完成的请求。
+type Batch struct {
+	Noop, Written, L2Error, InfraError, OverBudget bool
+}
 type Pair struct {
+	State                    string
+	Triggered                int
+	Batches                  []Batch
+	MissedCritical           bool
 	Tier                     string
 	Budget                   int
 	Noop, Written, Critical  bool

@@ -40,6 +40,25 @@ func TestEvalCausality(t *testing.T) {
 	if err != nil || pair.G0 != "蓝色车票" || pair.G1 != pair.G0 {
 		t.Fatal(pair, err)
 	}
+	// 同一证据的压缩摘要丢了站名，另一条摘要仅部分重叠。
+	for _, tc := range []struct {
+		q, body, other string
+		views          []c.CognitionUnit
+		budget         int
+		want           string
+	}{
+		{"站", "北站", "聊天", []c.CognitionUnit{view("天气", "b")}, 1, "北站"},
+		{"车票 站", "北站", "车票", []c.CognitionUnit{view("车票", "a", "b")}, 20, "车票\n北站"},
+		{"车票 站", "北站", "普通", []c.CognitionUnit{view("车票", "a"), view("站名", "a", "b")}, 20, "车票\n站名"},
+		{"车票", "车票", "普通", []c.CognitionUnit{view("车票这段太长", "a")}, 1, "车票"},
+		{"站", "北站", "聊天", []c.CognitionUnit{view("晴朗", "a")}, 20, "北站\n聊天"},
+	} {
+		src := evalSource{c.EvalSample{Raw: []c.ExperienceEvent{raw("a", tc.body, 1), raw("b", tc.other, 2)}, Derived: tc.views}}
+		got, err := CompileEval(t.Context(), src, person.Audience{}, a, 2, tc.q, tc.budget)
+		if err != nil || got.G1 != tc.want {
+			t.Errorf("%q want %q: %v", got.G1, tc.want, err)
+		}
+	}
 	for _, body := range []string{"未来更正", "未来偏好"} {
 		s.sample.Raw = append(s.sample.Raw, raw("future", body, 4))
 		if _, err = compilePair(); err == nil {

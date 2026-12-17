@@ -14,6 +14,9 @@ import (
 )
 
 func TestReflectionProtocol(t *testing.T) {
+	if PromptVersion != "l2-v3" {
+		t.Fatal(PromptVersion)
+	}
 	const change = `{"op":"open_intent","ttl_seconds":3600,"body":"思考","evidence_ids":["a"]}`
 	const good = `{"changes":[` + change + `]}`
 	for _, mode := range []string{"", "omit", "enabled"} {
