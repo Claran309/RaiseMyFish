@@ -69,3 +69,23 @@ func TestClusterStatistics(t *testing.T) {
 		t.Fatal(m)
 	}
 }
+
+func TestRuleGainRounding(t *testing.T) {
+	r := Report{Manifest: Manifest{Protocol: Protocol{ContextTokens: []int{192}}}}
+	for i, n := range []int{8, 9, 10, 12} {
+		delta := []int{-2, 3, 0, -1}[i]
+		r.Clusters = append(r.Clusters, Cluster{Trace: []string{"a", "b", "c", "d"}[i], Tier: "M", Budget: 192, Samples: n, MeanGain: 1, RuleGain: float64(delta) / float64(n)})
+	}
+	r.summarize()
+	if r.Verdict != "PASS" {
+		t.Fatalf("等权持平误判 %s，增益 %g", r.ReasonCode, r.Budgets[0].M.RuleGain)
+	}
+	v := r.Budgets[0]
+	for _, tier := range []*Metrics{&v.S, &v.M, &v.L, &v.ML} {
+		tier.RuleGain = -1e-12
+		if got, why := Decide([]BudgetReport{v}, 0); got != "FAIL" || why != "RULE_REGRESSION" {
+			t.Fatal("遗漏真实退化", got, why)
+		}
+		tier.RuleGain = 0
+	}
+}

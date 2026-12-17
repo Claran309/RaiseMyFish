@@ -124,7 +124,7 @@ func Decide(rows []BudgetReport, minGain float64) (string, string) {
 		{"FAIL", "TRACE_BALANCE", func(v *BudgetReport) bool { return v.ML.Negative >= v.ML.Positive }},
 		{"FAIL", "SHORT_REGRESSION", func(v *BudgetReport) bool { return round(v.S.JudgeMeanGain) < -.05 || v.S.TokenGrowth > .15 }},
 		{"FAIL", "RULE_REGRESSION", func(v *BudgetReport) bool {
-			return v.S.RuleGain < 0 || v.M.RuleGain < 0 || v.L.RuleGain < 0 || v.ML.RuleGain < 0
+			return round(v.S.RuleGain) < 0 || round(v.M.RuleGain) < 0 || round(v.L.RuleGain) < 0 || round(v.ML.RuleGain) < 0
 		}},
 		{"INCONCLUSIVE", "MIN_GAIN", func(v *BudgetReport) bool { return round(v.ML.JudgeMeanGain) < minGain }},
 		{"INCONCLUSIVE", "UNCERTAIN", func(v *BudgetReport) bool { return round(v.ML.Low) <= 0 && round(v.ML.High) >= 0 && v.ML.SignP > .2 }},

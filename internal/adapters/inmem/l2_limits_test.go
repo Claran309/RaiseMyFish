@@ -74,7 +74,14 @@ func intentTTL(t *testing.T, s stageA, w c.WatermarkStore, _ func() stageA) {
 	x := f.start("create", "l2")
 	ch := proposal("intent", f.a, c.OpenIntent)
 	ch.Value.ValidFrom = time.Now().UTC()
+	rejectMissingEnd := func() {
+		bad := ch
+		bad.Value.ValidUntil = time.Time{}
+		bad.Value.ValidFrom = bad.Value.ValidUntil.Add(-time.Second)
+		rejectChange(t, f, x, bad)
+	}
 	commit := func() {
+		rejectMissingEnd()
 		for _, ttl := range []time.Duration{48 * time.Hour, 0, time.Second - time.Nanosecond, 24*time.Hour + time.Nanosecond} {
 			ch.Value.ValidUntil = ch.Value.ValidFrom.Add(ttl)
 			rejectChange(t, f, x, ch)
@@ -96,6 +103,7 @@ func intentTTL(t *testing.T, s stageA, w c.WatermarkStore, _ func() stageA) {
 	f.enqueue(req)
 	x = f.claim(req)
 	ch = proposal("continued", experience(a, "B", 2), c.OpenIntent)
+	rejectMissingEnd()
 	ch.Value.ValidFrom = time.Now().UTC()
 	ch.Value.ValidUntil = ch.Value.ValidFrom.Add(48 * time.Hour)
 	rejectChange(t, f, x, ch)

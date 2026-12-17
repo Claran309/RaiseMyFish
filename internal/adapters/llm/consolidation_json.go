@@ -8,6 +8,7 @@ import (
 	"io"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -141,7 +142,7 @@ func parseChanges(body string, in c.ReasonerInput) (c.Proposal, error) {
 		default:
 			return zero, c.ErrRejected
 		}
-		if ch.Body == nil || strings.TrimSpace(*ch.Body) == "" || strings.ContainsRune(*ch.Body, 0) || utf8.RuneCountInString(*ch.Body) > 1024 || len(ch.IDs) == 0 {
+		if ch.Body == nil || strings.TrimFunc(*ch.Body, reflectionSpace) == "" || strings.ContainsRune(*ch.Body, 0) || utf8.RuneCountInString(*ch.Body) > 1024 || len(ch.IDs) == 0 {
 			return zero, c.ErrRejected
 		}
 		v.Body = *ch.Body
@@ -172,3 +173,6 @@ func parseChanges(body string, in c.ReasonerInput) (c.Proposal, error) {
 	}
 	return p, nil
 }
+
+// 与反思协议正文正则使用相同的 Unicode 白空格和 BOM 集合。
+func reflectionSpace(r rune) bool { return unicode.IsSpace(r) || r == '\ufeff' }

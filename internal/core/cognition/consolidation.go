@@ -424,7 +424,7 @@ func (s PartitionSnapshot) allowedL2(ch Change) bool {
 	}
 	if u.Kind == OpenIntent {
 		ttl := u.ValidUntil.Sub(u.ValidFrom)
-		if u.ValidFrom.IsZero() || ttl < time.Second || ttl > 24*time.Hour || !s.intentSupport(u) {
+		if u.ValidFrom.IsZero() || u.ValidUntil.IsZero() || ttl < time.Second || ttl > 24*time.Hour || !s.intentSupport(u) {
 			return false
 		}
 	}
