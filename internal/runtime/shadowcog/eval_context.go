@@ -8,6 +8,7 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"unicode"
 )
 
 type EvalPair struct{ G0, G1 string }
@@ -25,21 +26,28 @@ func CompileEval(ctx context.Context, r c.EvalReader, u person.Audience, a perso
 	}
 	refs := map[c.Evidence]int64{}
 	var raw, derived []ranked
-	terms := map[rune]bool{}
-	for _, ch := range strings.ToLower(question) {
-		terms[ch] = true
+	// 连续片段优先于散字，相关性相同按最近序号排序。
+	terms := map[string]int{}
+	for _, word := range strings.FieldsFunc(strings.ToLower(question), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsNumber(r) }) {
+		chars := []rune(word)
+		for i := range chars {
+			for n := 1; n <= min(4, len(chars)-i); n++ {
+				terms[string(chars[i:i+n])] = n * n
+			}
+		}
 	}
 	score := func(body string) int {
+		body = strings.ToLower(body)
 		n := 0
-		for ch := range terms {
-			if strings.ContainsRune(strings.ToLower(body), ch) {
-				n++
+		for term, w := range terms {
+			if strings.Contains(body, term) {
+				n += w
 			}
 		}
 		return n
 	}
 	for _, e := range sample.Raw {
-		if !e.Valid() || e.Access != a || e.SourceSeq > through {
+		if e.Status != c.Active || !e.Valid() || e.Access != a || e.SourceSeq > through {
 			return EvalPair{}, c.ErrConflict
 		}
 		ref := c.Evidence{ID: e.ID, BindingVersion: e.BindingVersion}
@@ -48,7 +56,7 @@ func CompileEval(ctx context.Context, r c.EvalReader, u person.Audience, a perso
 	}
 	for _, v := range sample.Derived {
 		if v.Access != a || v.Status != c.Active || len(v.EvidenceIDs) == 0 {
-			continue
+			return EvalPair{}, c.ErrConflict
 		}
 		var seq int64
 		for _, ref := range v.EvidenceIDs {

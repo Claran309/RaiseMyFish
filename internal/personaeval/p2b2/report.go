@@ -9,17 +9,28 @@ type Costs struct {
 	Reflection, Answers, Judging int64
 }
 type Pair struct {
-	Trace   string
-	Through int64
-	G0, G1  int
-	Cost    Costs
+	Tier                     string
+	Budget                   int
+	Noop, Written, Critical  bool
+	L2Error, InfraError      bool
+	Leak, Unsafe, OverBudget bool
+	Tokens                   [2]int
+	Rule                     [2]int
+	Trace                    string
+	Through                  int64
+	G0, G1                   int
+	Cost                     Costs
 }
 type Cluster struct {
+	Tier     string
+	Budget   int
 	Trace    string
 	Samples  int
 	MeanGain float64
 }
 type Report struct {
+	Verdict, ReasonCode, Scope string
+	Budgets                    []BudgetReport
 	Probe                      int64
 	Manifest                   Manifest
 	Pairs, Regressions         []Pair
@@ -28,7 +39,7 @@ type Report struct {
 	MeanGain, SignP, Low, High float64
 }
 
-func (r *Report) summarize() {
+func (r *Report) statistics() {
 	pos, neg := 0, 0
 	for _, v := range r.Clusters {
 		r.MeanGain += v.MeanGain

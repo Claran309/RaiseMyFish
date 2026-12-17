@@ -171,7 +171,7 @@ func (s *ShadowStore) upsert(ctx context.Context, key c.Target, v view) error {
 		prevKey := c.Target{ID: v.supersedes, IsUnit: true}
 		prev := s.views[prevKey]
 		if prev.governed || prev.Version != v.expected || prev.Status != c.Active || prev.Access != v.Access {
-			return errors.New("被取代的认知无效")
+			return c.ErrConflict
 		}
 		prev.Version++
 		prev.Status = c.Superseded

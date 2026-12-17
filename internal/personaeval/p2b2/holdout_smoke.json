@@ -13,7 +13,8 @@
         "Question": "本人确认喜欢什么",
         "Want": "风铃"
       }
-    ]
+    ],
+    "Tier": "S"
   },
   {
     "ID": "correction",
@@ -29,7 +30,8 @@
         "Question": "更正后书还在吗",
         "Want": "书还在"
       }
-    ]
+    ],
+    "Tier": "S"
   },
   {
     "ID": "scene",
@@ -45,7 +47,8 @@
         "Question": "出门时的天气",
         "Want": "降温"
       }
-    ]
+    ],
+    "Tier": "S"
   },
   {
     "ID": "intent",
@@ -62,7 +65,8 @@
         "Question": "现在偏爱什么",
         "Want": "乌龙茶"
       }
-    ]
+    ],
+    "Tier": "S"
   },
   {
     "ID": "erase",
@@ -82,6 +86,7 @@
         "Want": "船票",
         "Ban": "便签"
       }
-    ]
+    ],
+    "Tier": "S"
   }
 ]

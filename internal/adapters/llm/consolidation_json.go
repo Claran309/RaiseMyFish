@@ -76,7 +76,11 @@ func strictJSON(buf []byte, v any, proposal bool) bool {
 func parseChanges(body string, in c.ReasonerInput) (c.Proposal, error) {
 	var out struct {
 		Changes []struct {
-			Op, Body string
+			Op       string
+			Body     *string
+			Target   *string  `json:"target_id"`
+			Expected *uint64  `json:"expected_version"`
+			TTL      *int     `json:"ttl_seconds"`
 			IDs      []string `json:"evidence_ids"`
 		}
 	}
@@ -85,12 +89,14 @@ func parseChanges(body string, in c.ReasonerInput) (c.Proposal, error) {
 		return zero, c.ErrRejected
 	}
 	refs := map[string]c.Evidence{}
-	if in.Trigger == c.IntentTrigger {
-		for _, h := range in.History {
-			if h.Kind == c.OpenIntent {
-				for _, e := range h.EvidenceIDs {
-					refs[e.ID] = e
-				}
+	targets := map[string]c.CognitionUnit{}
+	for _, h := range in.History {
+		if h.Status == c.Active && h.Access == in.Access {
+			if h.Kind == c.OpenIntent || h.Kind == c.EpisodicNote || h.Kind == c.TentativeInterest {
+				targets[h.ID] = h
+			}
+			for _, e := range h.EvidenceIDs {
+				refs[e.ID] = e
 			}
 		}
 	}
@@ -99,17 +105,55 @@ func parseChanges(body string, in c.ReasonerInput) (c.Proposal, error) {
 	}
 	p := c.Proposal{Noop: len(out.Changes) == 0, ToSeq: in.CoveredToSeq}
 	for _, ch := range out.Changes {
-		if strings.TrimSpace(ch.Body) == "" || strings.ContainsRune(ch.Body, 0) || utf8.RuneCountInString(ch.Body) > 1024 || len(ch.IDs) == 0 {
+		if len(in.Events) == 0 && (!in.CanReflect() || ch.Op != "open_intent") {
 			return zero, c.ErrRejected
 		}
-		v := c.CognitionUnit{Projection: c.Projection{ID: id.New("l2"), Access: in.Access, Body: ch.Body, Status: c.Active}}
+		op := "upsert"
+		v := c.CognitionUnit{Projection: c.Projection{ID: id.New("l2"), Access: in.Access, Status: c.Active}}
 		switch ch.Op {
-		case "episode":
-		case "open_intent":
-			v.Kind = c.OpenIntent
-			v.ValidFrom = time.Now().UTC()
-			v.ValidUntil = v.ValidFrom.Add(24 * time.Hour)
+		case "expire", "supersede":
+			if ch.Target == nil || ch.Expected == nil || *ch.Expected == 0 {
+				return zero, c.ErrRejected
+			}
+			old, ok := targets[*ch.Target]
+			if !ok || old.Version != *ch.Expected {
+				return zero, c.ErrRejected
+			}
+			delete(targets, *ch.Target)
+			if ch.Op == "expire" {
+				if ch.Body != nil || ch.IDs != nil || ch.TTL != nil {
+					return zero, c.ErrRejected
+				}
+				p.Changes = append(p.Changes, c.Change{Op: "expire", Value: old})
+				continue
+			}
+			op = "supersede"
+			v.Kind = old.Kind
+			v.SupersedesID = old.ID
+			v.SupersedesVersion = old.Version
+		case "episode", "episodic_note", "tentative_interest", "open_intent":
+			if ch.Target != nil || ch.Expected != nil {
+				return zero, c.ErrRejected
+			}
+			if ch.Op != "episode" {
+				v.Kind = c.UnitKind(ch.Op)
+			}
 		default:
+			return zero, c.ErrRejected
+		}
+		if ch.Body == nil || strings.TrimSpace(*ch.Body) == "" || strings.ContainsRune(*ch.Body, 0) || utf8.RuneCountInString(*ch.Body) > 1024 || len(ch.IDs) == 0 {
+			return zero, c.ErrRejected
+		}
+		v.Body = *ch.Body
+		if v.Kind != "" {
+			v.ValidFrom = time.Now().UTC()
+		}
+		if v.Kind == c.OpenIntent {
+			if ch.TTL == nil || *ch.TTL < 1 || *ch.TTL > 86400 {
+				return zero, c.ErrRejected
+			}
+			v.ValidUntil = v.ValidFrom.Add(time.Duration(*ch.TTL) * time.Second)
+		} else if ch.TTL != nil {
 			return zero, c.ErrRejected
 		}
 		seen := map[string]bool{}
@@ -121,7 +165,10 @@ func parseChanges(body string, in c.ReasonerInput) (c.Proposal, error) {
 			seen[key] = true
 			v.EvidenceIDs = append(v.EvidenceIDs, ref)
 		}
-		p.Changes = append(p.Changes, c.Change{Op: "upsert", Value: v})
+		if v.Kind == c.OpenIntent && !in.SupportsIntent(v.EvidenceIDs) {
+			return zero, c.ErrRejected
+		}
+		p.Changes = append(p.Changes, c.Change{Op: op, Value: v})
 	}
 	return p, nil
 }

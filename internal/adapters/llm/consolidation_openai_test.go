@@ -14,7 +14,7 @@ import (
 )
 
 func TestReflectionProtocol(t *testing.T) {
-	const change = `{"op":"open_intent","body":"思考","evidence_ids":["a"]}`
+	const change = `{"op":"open_intent","ttl_seconds":3600,"body":"思考","evidence_ids":["a"]}`
 	const good = `{"changes":[` + change + `]}`
 	for _, mode := range []string{"", "omit", "enabled"} {
 		t.Run(mode, func(t *testing.T) {
@@ -74,13 +74,13 @@ func TestReflectionProtocol(t *testing.T) {
 			b := a
 			b.ID = "b"
 			b.SourceSeq = 2
-			b.Body = strings.Repeat("大", 2000)
-			snap, err := c.BuildSnapshot(req, c.Limits{Count: 5, Page: 5, Tokens: client.InputLimit(1000)}, c.Cursor{}, []c.Observation{a, b}, nil)
+			b.Body = strings.Repeat("大", 6000)
+			snap, err := c.BuildSnapshot(req, c.Limits{Count: 5, Page: 5, Tokens: client.InputLimit(1800)}, c.Cursor{}, []c.Observation{a, b}, nil)
 			if err != nil || !snap.Truncated {
 				t.Fatal(err)
 			}
 			p, u, err := client.Propose(t.Context(), snap.Input())
-			if err != nil || len(p.Changes) != 1 || p.ToSeq != 1 || u.Cost != 14 || record.Version != version || record.Requested != alias || record.Provider != "deepseek" || record.Date == "" {
+			if err != nil || len(p.Changes) != 1 || p.ToSeq != 1 || u.Cost != 14 || record.Prompt != PromptVersion || record.Version != version || record.Requested != alias || record.Provider != "deepseek" || record.Date == "" {
 				t.Fatal("模型观测或解析错误", err)
 			}
 			if _, _, err := client.Answer(t.Context(), "问题"); err != nil {
@@ -116,4 +116,39 @@ func TestReflectionRejection(t *testing.T) {
 			t.Fatal("异常响应处理错误", i)
 		}
 	}
+}
+
+func TestSnapshotProtocol(t *testing.T) {
+	h := c.CognitionUnit{Kind: c.EpisodicNote, Projection: c.Projection{ID: "note", Status: c.Active, Version: 3, EvidenceIDs: []c.Evidence{{ID: "past", BindingVersion: 2}}}}
+	in := c.ReasonerInput{Partition: c.Partition{Level: "l2"}, History: []c.CognitionUnit{h}, Events: []c.InputEvent{{Evidence: c.Evidence{ID: "now"}}}}
+	const good = `{"op":"supersede","target_id":"note","expected_version":3,"body":"更正","evidence_ids":["past"]}`
+	parse := func(ch string, ok bool) {
+		t.Helper()
+		_, err := parseChanges(`{"changes":[`+ch+`]}`, in)
+		if (err == nil) != ok {
+			t.Fatal("协议校验错误", ch)
+		}
+	}
+	parse(good, true)
+	for _, bad := range []string{strings.Replace(good, "past", "other", 1), strings.Replace(good, "note", "other", 1), strings.Replace(good, "3", "4", 1), strings.Replace(good, "body", "Body", 1), strings.Replace(good, "target_id", "target_ID", 1), good + "," + good} {
+		parse(bad, false)
+	}
+	in.History[0].Status = c.Expired
+	parse(good, false)
+	in.History[0] = h
+	in.History[0].ThreadID = "another"
+	parse(good, false)
+	in.History[0] = h
+	const intent = `{"op":"open_intent","body":"思考","ttl_seconds":3600,"evidence_ids":["past"]}`
+	parse(intent, false)
+	in.Events = nil
+	in.Trigger = c.IntentTrigger
+	in.History[0].Kind = c.OpenIntent
+	parse(intent, true)
+	for _, ttl := range []string{"0", "86401", "-1", "1.5"} {
+		parse(strings.Replace(intent, "3600", ttl, 1), false)
+	}
+	parse(good, false)
+	in.Trigger = c.StateTrigger
+	parse(intent, false)
 }

@@ -268,7 +268,7 @@ func (x ConsolidationCommit) Validate(s PartitionSnapshot) ([]AppliedOp, error) 
 		if s.Level == "l2" && len(s.Dependencies.Events) == 0 && u.Kind != OpenIntent {
 			return nil, ErrRejected
 		}
-		if seen[key] || !opaqueID(u.ID) || u.Access != s.Access || key.IsUnit && s.Level != "l3" && (u.Kind != OpenIntent || u.Version != 0 || ch.Op != "upsert" || u.ValidUntil.IsZero() || !s.intentSupport(u)) {
+		if seen[key] || !opaqueID(u.ID) || u.Access != s.Access || s.Level == "l2" && !s.allowedL2(ch) {
 			return nil, ErrRejected
 		}
 		seen[key] = true
@@ -306,7 +306,7 @@ func (s PartitionSnapshot) supports(u CognitionUnit) bool {
 	// 历史引用可保留，新的事实支撑必须来自本批直接输入。
 	allowed := map[Evidence]bool{}
 	for _, h := range s.Dependencies.History {
-		if h.ID == u.ID && h.Kind == u.Kind || s.Trigger == IntentTrigger && s.Level == "l2" && u.Kind == OpenIntent && h.Kind == OpenIntent {
+		if h.Status == Active && h.Access == s.Access && (s.Level == "l2" || h.ID == u.ID && h.Kind == u.Kind) {
 			for _, r := range h.EvidenceIDs {
 				allowed[r] = true
 			}
@@ -354,13 +354,50 @@ func (s PartitionSnapshot) direct(u CognitionUnit) []ExperienceEvent {
 
 // 无新增经历时只允许沿用一条活跃意图的完整证据，不能拼接或洗掉原有支撑。
 func (s PartitionSnapshot) intentSupport(u CognitionUnit) bool {
-	if len(s.direct(u)) > 0 {
-		return true
+	return s.Input().SupportsIntent(u.EvidenceIDs)
+}
+
+func (in ReasonerInput) SupportsIntent(refs []Evidence) bool {
+	if len(in.Events) > 0 {
+		return slices.ContainsFunc(in.Events, func(e InputEvent) bool { return slices.Contains(refs, e.Evidence) })
 	}
-	if s.Trigger != IntentTrigger || len(u.EvidenceIDs) == 0 {
+	if in.Level != "l2" || in.Trigger != IntentTrigger || len(refs) == 0 {
 		return false
 	}
-	return slices.ContainsFunc(s.Dependencies.History, func(h CognitionUnit) bool {
-		return h.Kind == OpenIntent && h.Status == Active && slices.Equal(h.EvidenceIDs, u.EvidenceIDs)
+	return slices.ContainsFunc(in.History, func(h CognitionUnit) bool {
+		return h.Access == in.Access && h.Kind == OpenIntent && h.Status == Active && slices.Equal(h.EvidenceIDs, refs)
 	})
+}
+
+func (in ReasonerInput) CanReflect() bool {
+	return len(in.Events) > 0 || in.Level == "l2" && in.Trigger == IntentTrigger && slices.ContainsFunc(in.History, func(h CognitionUnit) bool { return h.Status == Active && h.Access == in.Access && h.Kind == OpenIntent })
+}
+
+// 版本与治理标记仍由存储在写锁内做 CAS，禁止指定快照外目标。
+func (s PartitionSnapshot) allowedL2(ch Change) bool {
+	u := ch.Value
+	if u.Kind == "" {
+		return ch.Op == "upsert" && u.Version == 0
+	}
+	if u.Kind != EpisodicNote && u.Kind != TentativeInterest && u.Kind != OpenIntent {
+		return false
+	}
+	if ch.Op != "upsert" {
+		if len(s.Dependencies.Events) == 0 {
+			return false
+		}
+		target := u.SupersedesID
+		if ch.Op == "expire" {
+			target = u.ID
+		}
+		if !slices.ContainsFunc(s.Dependencies.History, func(h CognitionUnit) bool {
+			return h.ID == target && h.Kind == u.Kind && h.Status == Active && h.Access == s.Access
+		}) {
+			return false
+		}
+		if ch.Op == "expire" {
+			return true
+		}
+	}
+	return u.Version == 0 && (u.Kind != OpenIntent || !u.ValidUntil.IsZero() && s.intentSupport(u))
 }
