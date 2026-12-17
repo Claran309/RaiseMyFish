@@ -62,7 +62,7 @@ func TestClusterStatistics(t *testing.T) {
 		}
 		r.Clusters = append(r.Clusters, Cluster{Tier: "M", Budget: 192, MeanGain: gain})
 	}
-	r.Pairs = []Pair{{Tier: "M", Budget: 192, Noop: true, Critical: true}, {Tier: "M", Budget: 192, Written: true}}
+	r.Pairs = []Pair{{Tier: "M", Budget: 192, Triggered: 1, Batches: []Batch{{Noop: true}}, MissedCritical: true}, {Tier: "M", Budget: 192, Triggered: 1, Batches: []Batch{{Written: true}}}}
 	r.summarize()
 	m := r.Budgets[0].ML
 	if m.SignP != .125 || m.Positive != 6 || m.Negative != 1 || m.Low > m.High || m.NoopRate != .5 || m.EffectiveWriteRate != .5 || r.ReasonCode != "NOOP_DEGRADATION" {

@@ -131,10 +131,14 @@ func TestReplayClockBoundary(t *testing.T) {
 		req.Trigger = c.IntentTrigger
 		snap, err := s.Snapshot(ctx, req, c.Limits{Count: 10, Page: 10, Tokens: 8192})
 		check(t, err)
-		pair, err := sc.CompileEval(ctx, s, person.Audience{}, f.a.Access, 1, "意图", 100)
+		pair, err := sc.CompileEval(ctx, s, person.Audience{}, f.a.Access, 1, ch.Value.Body, 100)
 		check(t, err)
 		active := elapsed < 24*time.Hour
-		if snap.Input().CanReflect() != active || (pair.G1 == ch.Value.Body) != active || pair.G0 != f.a.Body || !active && pair.G1 != pair.G0 {
+		wantG1 := f.a.Body
+		if active {
+			wantG1 = ch.Value.Body + "\n" + f.a.Body
+		}
+		if snap.Input().CanReflect() != active || pair.G1 != wantG1 || pair.G0 != f.a.Body {
 			t.Fatal("快照或上下文与轨迹时间不符", elapsed)
 		}
 	}

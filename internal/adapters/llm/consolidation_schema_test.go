@@ -10,6 +10,11 @@ import (
 
 // 静态结构与快照无关。取代目标的类型只有拿到历史后才能确定。
 func TestReflectionSchema(t *testing.T) {
+	for _, part := range []string{"单条日常闲聊", "重复写入", "信息压缩", "public 分区禁止写入 tentative_interest", "24h", "持久计划", "No-op"} {
+		if !strings.Contains(ReflectionPrompt, part) {
+			t.Error(part)
+		}
+	}
 	_, raw, ok := strings.Cut(ReflectionPrompt, "JSON Schema: ")
 	if !ok {
 		t.Fatal("缺少协议")

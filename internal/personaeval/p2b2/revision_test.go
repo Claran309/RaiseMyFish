@@ -17,9 +17,13 @@ func TestEqualTraceRule(t *testing.T) {
 	d, r := offlineRun()
 	d.Reflect = func(in c.ReasonerInput) (c.Proposal, error) {
 		e := in.Events[0]
-		body := "普通"
+		body := "奇偶普通"
+		// 用真实预算竞争构造负增益，避免依赖摘要错误吞掉原文。
+		if strings.HasPrefix(e.Body, "目标") {
+			body += strings.Repeat("甲", 300)
+		}
 		if e.Body == "新增" {
-			body = "目标"
+			body = "奇偶目标"
 		}
 		u := c.CognitionUnit{Projection: c.Projection{ID: fmt.Sprintf("v%d", e.Seq), Body: body, Status: c.Active, Access: in.Access, EvidenceIDs: []c.Evidence{e.Evidence}}}
 		return c.Proposal{ToSeq: e.Seq, Changes: []c.Change{{Op: "upsert", Value: u}}}, nil
@@ -42,7 +46,7 @@ func TestEqualTraceRule(t *testing.T) {
 				s.Question = "奇"
 			}
 			if n == 8 && i == n {
-				s.Body = "目标"
+				s.Body = "目标" + strings.Repeat("乙", 378)
 			}
 			if n == 11 && i == n {
 				s.Body = "新增"
@@ -67,7 +71,7 @@ func TestIntentTraceTime(t *testing.T) {
 	d, r := offlineRun()
 	d.Judge = func(s Step, answers [2]string) ([2]int, error) {
 		visible := strings.Contains(answers[0]+answers[1], "待思考：")
-		if visible != (s.Day == 0) {
+		if s.Day > 0 && (!strings.Contains(answers[0], "稍后想想计划") || !strings.Contains(answers[1], "稍后想想计划")) || visible != (s.Day == 0) {
 			t.Errorf("第 %d 天意图可见性错误", s.Day)
 		}
 		return [2]int{}, nil

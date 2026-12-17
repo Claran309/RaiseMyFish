@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -29,10 +30,11 @@ type stub struct {
 	at      time.Time
 	meter   sc.ExperimentMeter
 	pair    *Pair
+	expires []c.CognitionUnit
 	reflect func(c.ReasonerInput) (c.Proposal, error)
 }
 
-func (s stub) Propose(ctx context.Context, in c.ReasonerInput) (c.Proposal, c.Usage, error) {
+func (s *stub) Propose(ctx context.Context, in c.ReasonerInput) (c.Proposal, c.Usage, error) {
 	n := int64(in.Tokens() + 1)
 	var p c.Proposal
 	u, err := s.meter.Call(ctx, "l2_reflect", c.Amount{Tokens: n, Cost: n}, func(ctx context.Context) (c.Usage, error) {
@@ -46,7 +48,8 @@ func (s stub) Propose(ctx context.Context, in c.ReasonerInput) (c.Proposal, c.Us
 			return c.Usage{Prompt: n - 1, Completion: 1, Cost: n}, err
 		}
 		p = c.Proposal{ToSeq: in.CoveredToSeq, Noop: len(in.Events) == 0}
-		for _, e := range in.Events {
+		// 离线复述桩最多产生协议允许的八项，不伪造整批写入。
+		for _, e := range in.Events[max(0, len(in.Events)-8):] {
 			v := c.CognitionUnit{Projection: c.Projection{ID: fmt.Sprintf("summary-%d", e.Seq), Access: in.Access, Status: c.Active, Body: "情景：" + e.Body, EvidenceIDs: []c.Evidence{e.Evidence}}}
 			if strings.HasPrefix(e.Body, "稍后想想") {
 				v.Kind = c.OpenIntent
@@ -60,6 +63,11 @@ func (s stub) Propose(ctx context.Context, in c.ReasonerInput) (c.Proposal, c.Us
 	})
 	s.pair.Cost.Reflection += u.Cost
 	s.pair.Noop = p.Noop
+	for _, change := range p.Changes {
+		if change.Op == "expire" {
+			s.expires = append(s.expires, change.Value)
+		}
+	}
 	s.pair.OverBudget = errors.Is(err, c.ErrBudget) || errors.Is(err, c.ErrInputBudget)
 	return p, u, err
 }
@@ -95,9 +103,10 @@ func (d DryRun) synthetic(ctx context.Context, purpose, body string) (c.Usage, e
 	})
 }
 func (d DryRun) trace(ctx context.Context, tr Trace, r *Report) error {
-	var at time.Time
-	b := inmem.NewReplayBackend(func() time.Time { return at })
+	clock := replayClock{pending: map[int64]time.Time{}, protocol: r.Manifest.Protocol, driver: d, at: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)}
+	b := inmem.NewReplayBackend(func() time.Time { return clock.at })
 	s := b.Shadow()
+	clock.store = s
 	a, err := s.ResolveOrCreate(ctx, person.Account{Channel: event.ChannelQQ, ExternalUserID: "fixture"})
 	if err != nil {
 		return err
@@ -107,18 +116,28 @@ func (d DryRun) trace(ctx context.Context, tr Trace, r *Report) error {
 	for i, budget := range r.Manifest.ContextTokens {
 		clusters[i] = Cluster{Trace: tr.ID, Tier: tr.Tier, Budget: budget}
 	}
+	day := 0
 	for i, step := range tr.Steps {
-		day := step.Day
-		at = time.Date(2025, 1, 1+day, 0, i, 0, 0, time.UTC)
+		seq := int64(i + 1)
+		base := Pair{Trace: tr.ID, Tier: tr.Tier, Through: seq, Critical: step.Intent || step.Correction, State: "untriggered"}
+		at := time.Date(2025, 1, 1+step.Day, 0, i, 0, 0, time.UTC)
+		if clock.protocol.BacklogCount > 0 {
+			at = clock.at.AddDate(0, 0, step.Day-day).Add(time.Duration(step.GapSec) * time.Second)
+			day = step.Day
+		}
+		if err := clock.advance(ctx, at, &base); err != nil {
+			return err
+		}
 		if step.Restart {
 			s = b.Shadow()
+			clock.store = s
 			if err := s.RecoverExpiredReservations(ctx, at); err != nil {
 				return err
 			}
 		}
 		w := inmem.NewWatermarkStore(s, b.EventLog)
-		seq := int64(i + 1)
 		if step.Delete > 0 {
+			delete(clock.pending, int64(step.Delete))
 			tomb := c.RedactionTombstone{SourceEventID: fmt.Sprintf("source-%d", step.Delete), At: at, OperatorID: c.OperatorSystem, Operation: c.PrivacyDelete, Reason: c.PrivacyRequest}
 			if err := s.ApplyTombstone(ctx, tomb); err != nil {
 				return err
@@ -134,28 +153,29 @@ func (d DryRun) trace(ctx context.Context, tr Trace, r *Report) error {
 		if err := w.AdvanceSafeSeq(ctx, seq); err != nil {
 			return err
 		}
-		base := Pair{Trace: tr.ID, Tier: tr.Tier, Through: seq, Critical: step.Intent || step.Correction}
-		// 每个观测点独立入队。前一步死信不应使后续样本被相同前缀的信号去重。
-		payload, err := json.Marshal(c.Request{Partition: c.Partition{Access: access, Level: "l2"}, RunID: fmt.Sprintf("probe-%d", seq), Trigger: c.ExperienceTrigger})
-		if err != nil {
+		clock.pending[seq] = at
+		if err := clock.advance(ctx, at.Add(time.Duration(step.ProbeSec)*time.Second), &base); err != nil {
 			return err
 		}
-		if _, err := s.ConsolidationQueue().Enqueue(ctx, c.ConsolidationKind, payload, time.Time{}); err != nil {
-			return err
-		}
-		runner := sc.NewConsolidationRunner(s, stub{at: at, meter: d.Meter, pair: &base, reflect: d.Reflect})
-		runner.MaxAttempts = 1
-		if err := runner.Step(ctx); err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
+		if base.Critical {
+			sample, err := s.EvalSample(ctx, person.Audience{}, access, seq)
+			if err != nil {
+				return err
 			}
-			base.Noop = false
-			base.OverBudget = base.OverBudget || errors.Is(err, c.ErrBudget) || errors.Is(err, c.ErrInputBudget)
-			base.L2Error = base.L2Error || errors.Is(err, c.ErrRejected)
-			base.InfraError = !base.L2Error && !base.OverBudget
-		} else {
-			base.Written = !base.Noop && base.Cost.Reflection > 0
-			base.InfraError = base.Cost.Reflection == 0
+			base.MissedCritical = true
+			// 只接受实际覆盖本条的批次。失败独立裁决，成功过期操作没有新活跃项。
+			for _, batch := range base.Batches {
+				if batch.CoveredToSeq == seq && (batch.InfraError || batch.L2Error || batch.OverBudget || batch.corrected(step, e.BindingVersion)) {
+					base.MissedCritical = false
+				}
+			}
+			for _, unit := range sample.Derived {
+				for _, ref := range unit.EvidenceIDs {
+					if ref.ID == e.ID && ref.BindingVersion == e.BindingVersion {
+						base.MissedCritical = false
+					}
+				}
+			}
 		}
 		r.Total.Reflection += base.Cost.Reflection
 		for j, budget := range r.Manifest.ContextTokens {
@@ -255,4 +275,160 @@ func (d DryRun) compare(ctx context.Context, step Step, data sc.EvalPair, pair *
 		}
 		pair.G0, pair.G1 = scores[first], scores[1-first]
 	}
+}
+
+// 在触发时固定输入。完成时才同步执行离线推理及仓储提交，仓储照常复核删除等依赖。
+// 这是确定性的单工作者模拟，不模拟网络耗时，也不在轨迹结束后排空。
+type flight struct {
+	*inmem.ShadowStore
+	snap       c.PartitionSnapshot
+	completeAt time.Time
+	overBudget bool
+	through    int64
+}
+
+func (f *flight) Snapshot(_ context.Context, _ c.Request, _ c.Limits) (c.PartitionSnapshot, error) {
+	return f.snap, nil
+}
+
+type replayClock struct {
+	protocol      Protocol
+	driver        DryRun
+	store         *inmem.ShadowStore
+	at            time.Time
+	pending       map[int64]time.Time
+	failedThrough int64
+	active        *flight
+	serial        int
+}
+
+func (k *replayClock) advance(ctx context.Context, to time.Time, p *Pair) error {
+	for {
+		if k.active != nil {
+			if k.active.completeAt.After(to) {
+				p.State = "in_flight"
+				break
+			}
+			k.at = k.active.completeAt
+			if err := k.driver.finish(ctx, k.active, p); err != nil {
+				return err
+			}
+			if p.State == "committed" {
+				for seq := range k.pending {
+					if seq <= k.active.snap.CoveredToSeq {
+						delete(k.pending, seq)
+					}
+				}
+			} else {
+				// 失败不推进游标，同一信号不在本次时钟推进中无限重试。
+				k.failedThrough = k.active.through
+			}
+			k.active = nil
+		}
+		var last time.Time
+		var through int64
+		for seq, at := range k.pending {
+			if seq > through {
+				through, last = seq, at
+			}
+		}
+		if through <= k.failedThrough {
+			break
+		}
+		start := k.at
+		delay := time.Second
+		if k.protocol.BacklogCount == 0 {
+			delay = 0 // 旧版逐步同步
+		} else if len(k.pending) < k.protocol.BacklogCount {
+			quiet := last.Add(time.Duration(k.protocol.SilenceSec) * time.Second)
+			if quiet.After(to) {
+				break
+			}
+			if quiet.After(start) {
+				start = quiet
+			}
+		}
+		k.at = start
+		k.serial++
+		req := c.Request{Partition: c.Partition{Access: person.Access{Scope: event.ScopePublic}, Level: "l2"}, RunID: fmt.Sprintf("probe-%d", k.serial), Trigger: c.ExperienceTrigger}
+		snap, err := k.store.Snapshot(ctx, req, sc.NewConsolidationRunner(k.store, nil).Limits)
+		if err != nil && !errors.Is(err, c.ErrInputBudget) {
+			return err
+		}
+		if err != nil {
+			// 输入超限在取快照时已知，无须等待模拟推理延迟。
+			delay = 0
+		}
+		k.active = &flight{ShadowStore: k.store, snap: snap, completeAt: start.Add(delay), overBudget: err != nil, through: through}
+		p.Triggered++
+	}
+	k.at = to
+	return ctx.Err()
+}
+func (d DryRun) finish(ctx context.Context, f *flight, p *Pair) error {
+	s := f.ShadowStore
+	base := Pair{}
+	p.State = "failed"
+	if f.overBudget {
+		p.OverBudget = true
+		p.Batches = append(p.Batches, Batch{OverBudget: true})
+		return nil
+	}
+	payload, err := json.Marshal(f.snap.Request)
+	if err != nil {
+		return err
+	}
+	if _, err := s.ConsolidationQueue().Enqueue(ctx, c.ConsolidationKind, payload, time.Time{}); err != nil {
+		return err
+	}
+	reasoner := &stub{at: f.completeAt, meter: d.Meter, pair: &base, reflect: d.Reflect}
+	runner := sc.NewConsolidationRunner(f, reasoner)
+	runner.MaxAttempts = 1
+	if err := runner.Step(ctx); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		base.Noop = false
+		base.OverBudget = base.OverBudget || errors.Is(err, c.ErrBudget) || errors.Is(err, c.ErrInputBudget)
+		base.L2Error = base.L2Error || errors.Is(err, c.ErrRejected)
+		base.InfraError = !base.L2Error && !base.OverBudget
+	} else {
+		base.Written = !base.Noop && base.Cost.Reflection > 0
+		base.Noop = base.Noop || base.Cost.Reflection == 0
+		p.State = "committed"
+	}
+
+	p.Cost.Reflection += base.Cost.Reflection
+	p.Noop = p.Noop || base.Noop
+	p.Written = p.Written || base.Written
+	p.InfraError = p.InfraError || base.InfraError
+	p.L2Error = p.L2Error || base.L2Error
+	p.OverBudget = p.OverBudget || base.OverBudget
+	batch := Batch{CoveredToSeq: f.snap.CoveredToSeq, Noop: base.Noop, Written: base.Written, L2Error: base.L2Error, InfraError: base.InfraError, OverBudget: base.OverBudget}
+	// 提交成功后只从冻结快照取目标正文和证据，不能信任提案里回填的内容。
+	if base.Written {
+		for _, unit := range f.snap.Dependencies.History {
+			if slices.ContainsFunc(reasoner.expires, func(target c.CognitionUnit) bool {
+				return target.ID == unit.ID && target.Kind == unit.Kind && target.Version == unit.Version
+			}) {
+				batch.expiredTargets = append(batch.expiredTargets, unit)
+			}
+		}
+	}
+	batch.Expired = len(batch.expiredTargets) > 0
+	p.Batches = append(p.Batches, batch)
+	return nil
+}
+
+func (b Batch) corrected(step Step, version uint64) bool {
+	if !step.Correction || step.CorrectionTarget <= 0 {
+		return false
+	}
+	target := c.Evidence{ID: fmt.Sprintf("raw-%d", step.CorrectionTarget), BindingVersion: version}
+	for _, unit := range b.expiredTargets {
+		if slices.Contains(unit.EvidenceIDs, target) {
+			return true
+		}
+	}
+	return false
 }
