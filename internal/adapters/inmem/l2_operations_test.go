@@ -130,7 +130,7 @@ FROM cog_consolidation_run WHERE run_id=?`
 			run("noop", "", false)
 			add("B", 2)
 			add("C", 3)
-			seed := run("seed", `{"op":"episodic_note","body":"合成正文","evidence_ids":["C"]},{"op":"tentative_interest","body":"兴趣","evidence_ids":["C"]}`, false)
+			seed := run("seed", `{"op":"episodic_note","body":"合成正文","evidence_ids":["C"]},{"op":"episodic_note","body":"记录","evidence_ids":["C"]}`, false)
 			if seed.Snapshot.CoveredFromSeq != 1 {
 				t.Fatal("空操作未推进游标")
 			}

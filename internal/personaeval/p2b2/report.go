@@ -22,11 +22,11 @@ type Pair struct {
 	Cost                     Costs
 }
 type Cluster struct {
-	Tier     string
-	Budget   int
-	Trace    string
-	Samples  int
-	MeanGain float64
+	Tier               string
+	Budget             int
+	Trace              string
+	Samples            int
+	MeanGain, RuleGain float64
 }
 type Report struct {
 	Verdict, ReasonCode, Scope string

@@ -284,7 +284,7 @@ func (s *ShadowStore) Unit(ctx context.Context, id string, u person.Audience) (c
 		return c.CognitionUnit{}, err
 	}
 	unit := c.CognitionUnit{Projection: v.Projection, Kind: v.kind, SourceTypes: slices.Clone(v.sources), IndependentSourceCount: len(v.people), SupersedesID: v.supersedes, ValidFrom: v.from, ValidUntil: v.until}
-	if !unit.Current(time.Now()) {
+	if !unit.Current(s.cognitionNow()) {
 		return c.CognitionUnit{}, errors.New("条目不存在或不可见")
 	}
 	return unit, nil

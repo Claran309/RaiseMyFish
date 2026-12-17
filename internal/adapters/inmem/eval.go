@@ -8,6 +8,13 @@ import (
 	"time"
 )
 
+// NewReplayBackend 在发布仓储前绑定轨迹时钟。任务租约与预算仍按宿主机时间结算。
+func NewReplayBackend(now func() time.Time) *Backend {
+	b := New()
+	b.Shadow().cognitionNow = now
+	return b
+}
+
 func (s *ShadowStore) EvalSample(ctx context.Context, u person.Audience, a person.Access, through int64) (c.EvalSample, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -26,7 +33,7 @@ func (s *ShadowStore) EvalSample(ctx context.Context, u person.Audience, a perso
 			out.Raw = append(out.Raw, e)
 		}
 	}
-	now := time.Now()
+	now := s.cognitionNow()
 	for _, v := range s.views {
 		if v.Access != a || v.Status != c.Active {
 			continue

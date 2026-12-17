@@ -96,7 +96,7 @@ func TestReflectionRejection(t *testing.T) {
 		return fmt.Sprintf(`{"model":%q,"choices":[{"finish_reason":%q,"message":{"content":%q}}]}`, model, finish, content)
 	}
 	valid := envelope(alias, "stop", good)
-	inputs := []string{valid + "{}", strings.Repeat(" ", 256<<10) + valid, strings.Replace(valid, `"model"`, `"model":"bad","model"`, 1), strings.Replace(valid, "{", `{"provider":"bad",`, 1), envelope("other", "stop", good), envelope("DeepSeek-V4.1-Flash-1215", "stop", good)}
+	inputs := []string{strings.Replace(valid, "model", "MODEL", 1), strings.Replace(valid, "choices", "CHOICES", 1), strings.Replace(valid, "content", "Content", 1), valid + "{}", strings.Repeat(" ", 256<<10) + valid, strings.Replace(valid, `"model"`, `"model":"bad","model"`, 1), strings.Replace(valid, "{", `{"provider":"bad",`, 1), envelope("other", "stop", good), envelope("DeepSeek-V4.1-Flash-1215", "stop", good)}
 	for _, reason := range []string{"length", "content_filter", ""} {
 		inputs = append(inputs, envelope(alias, reason, good))
 	}

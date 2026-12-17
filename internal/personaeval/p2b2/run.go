@@ -26,6 +26,7 @@ type DryRun struct {
 	Meter    sc.ExperimentMeter
 }
 type stub struct {
+	at      time.Time
 	meter   sc.ExperimentMeter
 	pair    *Pair
 	reflect func(c.ReasonerInput) (c.Proposal, error)
@@ -50,7 +51,7 @@ func (s stub) Propose(ctx context.Context, in c.ReasonerInput) (c.Proposal, c.Us
 			if strings.HasPrefix(e.Body, "稍后想想") {
 				v.Kind = c.OpenIntent
 				v.Body = "待思考：" + e.Body
-				v.ValidFrom = time.Now().UTC()
+				v.ValidFrom = s.at
 				v.ValidUntil = v.ValidFrom.Add(24 * time.Hour)
 			}
 			p.Changes = append(p.Changes, c.Change{Op: "upsert", Value: v})
@@ -94,7 +95,8 @@ func (d DryRun) synthetic(ctx context.Context, purpose, body string) (c.Usage, e
 	})
 }
 func (d DryRun) trace(ctx context.Context, tr Trace, r *Report) error {
-	b := inmem.New()
+	var at time.Time
+	b := inmem.NewReplayBackend(func() time.Time { return at })
 	s := b.Shadow()
 	a, err := s.ResolveOrCreate(ctx, person.Account{Channel: event.ChannelQQ, ExternalUserID: "fixture"})
 	if err != nil {
@@ -107,7 +109,7 @@ func (d DryRun) trace(ctx context.Context, tr Trace, r *Report) error {
 	}
 	for i, step := range tr.Steps {
 		day := step.Day
-		at := time.Date(2025, 1, 1+day, 0, i, 0, 0, time.UTC)
+		at = time.Date(2025, 1, 1+day, 0, i, 0, 0, time.UTC)
 		if step.Restart {
 			s = b.Shadow()
 			if err := s.RecoverExpiredReservations(ctx, at); err != nil {
@@ -141,7 +143,7 @@ func (d DryRun) trace(ctx context.Context, tr Trace, r *Report) error {
 		if _, err := s.ConsolidationQueue().Enqueue(ctx, c.ConsolidationKind, payload, time.Time{}); err != nil {
 			return err
 		}
-		runner := sc.NewConsolidationRunner(s, stub{d.Meter, &base, d.Reflect})
+		runner := sc.NewConsolidationRunner(s, stub{at: at, meter: d.Meter, pair: &base, reflect: d.Reflect})
 		runner.MaxAttempts = 1
 		if err := runner.Step(ctx); err != nil {
 			if ctx.Err() != nil {
@@ -184,11 +186,13 @@ func (d DryRun) trace(ctx context.Context, tr Trace, r *Report) error {
 			r.Total.Answers += pair.Cost.Answers
 			r.Total.Judging += pair.Cost.Judging
 			clusters[j].MeanGain += float64(pair.G1 - pair.G0)
+			clusters[j].RuleGain += float64(pair.Rule[1] - pair.Rule[0])
 			clusters[j].Samples++
 		}
 	}
 	for _, v := range clusters {
 		v.MeanGain /= float64(v.Samples)
+		v.RuleGain /= float64(v.Samples)
 		r.Clusters = append(r.Clusters, v)
 	}
 	return nil

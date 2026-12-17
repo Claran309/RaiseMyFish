@@ -53,7 +53,7 @@ func uniqueValue(d *json.Decoder, depth int, proposal bool) bool {
 		if delim == '{' {
 			key, err := d.Token()
 			k, ok := key.(string)
-			if err != nil || !ok || len(k) != utf8.RuneCountInString(k) || seen[strings.ToLower(k)] || proposal && k != strings.ToLower(k) {
+			if err != nil || !ok || len(k) != utf8.RuneCountInString(k) || seen[strings.ToLower(k)] || k != strings.ToLower(k) {
 				return false
 			}
 			seen[strings.ToLower(k)] = true

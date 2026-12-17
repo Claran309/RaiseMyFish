@@ -253,12 +253,12 @@ func TestConsolidation(t *testing.T) {
 			run("T9证据分级", func(t *testing.T, f fixture) {
 				x := f.start("fact", "l3")
 				x.Proposal.Noop = false
-				for _, k := range []c.UnitKind{c.ExplicitFact, c.StableCognition, c.SelfNarrative} {
+				for _, k := range []c.UnitKind{c.ExplicitFact, c.StableCognition, c.SelfNarrative, c.TentativeInterest} {
 					x.Proposal.Changes = []c.Change{proposal("fact", f.a, k)}
 					_, err := f.CommitConsolidation(f.ctx, x)
 					rejected(t, err)
 				}
-				f.apply(x, proposal("candidate", f.a, c.TentativeInterest))
+				f.apply(x, proposal("candidate", f.a, c.EpisodicNote))
 			})
 			run("T10取代与过期", lifecycle)
 			run("T11_E2预算", budgetRace)

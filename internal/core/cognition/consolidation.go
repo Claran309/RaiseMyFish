@@ -92,6 +92,8 @@ type InputDependencySet struct {
 	History  []CognitionUnit
 	Bindings map[person.Account]person.ChannelIdentity
 	Privacy  []string
+	// 私域历史引用同样以仓储重读的原始经历为准，不采信模型或摘要声明。
+	Owners map[Evidence]string
 }
 type InputEvent struct {
 	Evidence
@@ -200,6 +202,12 @@ func (s *PartitionSnapshot) Bind(e ExperienceEvent, v person.ChannelIdentity) er
 		(s.Scope == event.ScopeUserPrivate || s.Scope == event.ScopeSystem) && !v.AllowPrivateChannel {
 		return ErrConflict
 	}
+	if s.Scope == event.ScopeUserPrivate {
+		if s.Dependencies.Owners == nil {
+			s.Dependencies.Owners = make(map[Evidence]string)
+		}
+		s.Dependencies.Owners[Evidence{e.ID, e.BindingVersion}] = e.PersonID
+	}
 	s.Dependencies.Bindings[v.Account] = v
 	return nil
 }
@@ -294,6 +302,9 @@ func (x ConsolidationCommit) Validate(s PartitionSnapshot) ([]AppliedOp, error) 
 				}
 				seen[old] = true
 			}
+			if u.Kind == TentativeInterest && !s.personalEvidence(u.EvidenceIDs) {
+				return nil, ErrRejected
+			}
 			if !s.supports(u) {
 				return nil, ErrRejected
 			}
@@ -302,6 +313,18 @@ func (x ConsolidationCommit) Validate(s PartitionSnapshot) ([]AppliedOp, error) 
 	}
 	return ops, nil
 }
+func (s PartitionSnapshot) personalEvidence(refs []Evidence) bool {
+	if s.Scope != event.ScopeUserPrivate || s.OwnerPersonID == "" || len(refs) == 0 {
+		return false
+	}
+	for _, ref := range refs {
+		if s.Dependencies.Owners[ref] != s.OwnerPersonID {
+			return false
+		}
+	}
+	return true
+}
+
 func (s PartitionSnapshot) supports(u CognitionUnit) bool {
 	// 历史引用可保留，新的事实支撑必须来自本批直接输入。
 	allowed := map[Evidence]bool{}
@@ -399,5 +422,11 @@ func (s PartitionSnapshot) allowedL2(ch Change) bool {
 			return true
 		}
 	}
-	return u.Version == 0 && (u.Kind != OpenIntent || !u.ValidUntil.IsZero() && s.intentSupport(u))
+	if u.Kind == OpenIntent {
+		ttl := u.ValidUntil.Sub(u.ValidFrom)
+		if u.ValidFrom.IsZero() || ttl < time.Second || ttl > 24*time.Hour || !s.intentSupport(u) {
+			return false
+		}
+	}
+	return u.Version == 0
 }

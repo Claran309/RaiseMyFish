@@ -38,13 +38,13 @@ func (r *Report) metrics(b int, tier string) Metrics {
 		for i, n := range p.Tokens {
 			m.AnswerTokens[i] += n
 		}
-		m.RuleGain += float64(p.Rule[1] - p.Rule[0])
 	}
 	for _, v := range r.Clusters {
 		if v.Budget != b || !match(v.Tier) {
 			continue
 		}
 		group.Clusters = append(group.Clusters, v)
+		m.RuleGain += v.RuleGain
 		if v.MeanGain > 0 {
 			m.Positive++
 		} else if v.MeanGain < 0 {
@@ -56,7 +56,7 @@ func (r *Report) metrics(b int, tier string) Metrics {
 	n := float64(max(1, m.Steps))
 	m.NoopRate = float64(m.NoopCount) / n
 	m.EffectiveWriteRate = float64(m.Writes) / n
-	m.RuleGain /= n
+	m.RuleGain /= float64(max(1, len(group.Clusters)))
 	m.TokenGrowth = float64(m.AnswerTokens[1]-m.AnswerTokens[0]) / float64(max(1, m.AnswerTokens[0]))
 	return m
 }
