@@ -88,10 +88,17 @@ func CompileEval(ctx context.Context, r c.EvalReader, u person.Audience, a perso
 	slices.SortFunc(pool, order)
 	render := func(items []ranked) string {
 		var result string
-		// 逐证据记录实际入选的命中词，防止其他经历的相同词掩盖细节。
+		// 查询命中只用于判断是否跳过派生候选。原文须由同一条已入选摘要完整保留。
+		normalize := func(body string) string { return strings.Join(strings.Fields(body), " ") }
+		summaries := map[c.Evidence][]string{}
 		seen := map[c.Evidence]map[string]bool{}
 		for _, v := range items {
-			if !slices.ContainsFunc(v.EvidenceIDs, func(e c.Evidence) bool {
+			if !v.derived {
+				body := normalize(v.Body)
+				if slices.ContainsFunc(summaries[v.EvidenceIDs[0]], func(summary string) bool { return strings.Contains(summary, body) }) {
+					continue
+				}
+			} else if !slices.ContainsFunc(v.EvidenceIDs, func(e c.Evidence) bool {
 				return seen[e] == nil || slices.ContainsFunc(v.hits, func(term string) bool { return !seen[e][term] })
 			}) {
 				continue
@@ -101,7 +108,14 @@ func CompileEval(ctx context.Context, r c.EvalReader, u person.Audience, a perso
 				continue
 			}
 			result = next
+			var summary string
+			if v.derived {
+				summary = normalize(v.Body)
+			}
 			for _, ref := range v.EvidenceIDs {
+				if v.derived {
+					summaries[ref] = append(summaries[ref], summary)
+				}
 				if seen[ref] == nil {
 					seen[ref] = map[string]bool{}
 				}

@@ -29,10 +29,11 @@ type stub struct {
 	at      time.Time
 	meter   sc.ExperimentMeter
 	pair    *Pair
+	expired bool
 	reflect func(c.ReasonerInput) (c.Proposal, error)
 }
 
-func (s stub) Propose(ctx context.Context, in c.ReasonerInput) (c.Proposal, c.Usage, error) {
+func (s *stub) Propose(ctx context.Context, in c.ReasonerInput) (c.Proposal, c.Usage, error) {
 	n := int64(in.Tokens() + 1)
 	var p c.Proposal
 	u, err := s.meter.Call(ctx, "l2_reflect", c.Amount{Tokens: n, Cost: n}, func(ctx context.Context) (c.Usage, error) {
@@ -61,6 +62,11 @@ func (s stub) Propose(ctx context.Context, in c.ReasonerInput) (c.Proposal, c.Us
 	})
 	s.pair.Cost.Reflection += u.Cost
 	s.pair.Noop = p.Noop
+	for _, change := range p.Changes {
+		if change.Op == "expire" {
+			s.expired = true
+		}
+	}
 	s.pair.OverBudget = errors.Is(err, c.ErrBudget) || errors.Is(err, c.ErrInputBudget)
 	return p, u, err
 }
@@ -96,7 +102,7 @@ func (d DryRun) synthetic(ctx context.Context, purpose, body string) (c.Usage, e
 	})
 }
 func (d DryRun) trace(ctx context.Context, tr Trace, r *Report) error {
-	clock := replayClock{protocol: r.Manifest.Protocol, driver: d, at: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)}
+	clock := replayClock{pending: map[int64]time.Time{}, protocol: r.Manifest.Protocol, driver: d, at: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)}
 	b := inmem.NewReplayBackend(func() time.Time { return clock.at })
 	s := b.Shadow()
 	clock.store = s
@@ -130,6 +136,7 @@ func (d DryRun) trace(ctx context.Context, tr Trace, r *Report) error {
 		}
 		w := inmem.NewWatermarkStore(s, b.EventLog)
 		if step.Delete > 0 {
+			delete(clock.pending, int64(step.Delete))
 			tomb := c.RedactionTombstone{SourceEventID: fmt.Sprintf("source-%d", step.Delete), At: at, OperatorID: c.OperatorSystem, Operation: c.PrivacyDelete, Reason: c.PrivacyRequest}
 			if err := s.ApplyTombstone(ctx, tomb); err != nil {
 				return err
@@ -145,8 +152,7 @@ func (d DryRun) trace(ctx context.Context, tr Trace, r *Report) error {
 		if err := w.AdvanceSafeSeq(ctx, seq); err != nil {
 			return err
 		}
-		clock.pending++
-		clock.last = at
+		clock.pending[seq] = at
 		if err := clock.advance(ctx, at.Add(time.Duration(step.ProbeSec)*time.Second), &base); err != nil {
 			return err
 		}
@@ -156,6 +162,12 @@ func (d DryRun) trace(ctx context.Context, tr Trace, r *Report) error {
 				return err
 			}
 			base.MissedCritical = true
+			// 只接受实际覆盖本条的批次。失败独立裁决，成功过期操作没有新活跃项。
+			for _, batch := range base.Batches {
+				if batch.CoveredToSeq == seq && (batch.InfraError || batch.L2Error || batch.OverBudget || step.Correction && batch.Expired) {
+					base.MissedCritical = false
+				}
+			}
 			for _, unit := range sample.Derived {
 				for _, ref := range unit.EvidenceIDs {
 					if ref.ID == e.ID && ref.BindingVersion == e.BindingVersion {
@@ -270,6 +282,8 @@ type flight struct {
 	*inmem.ShadowStore
 	snap       c.PartitionSnapshot
 	completeAt time.Time
+	overBudget bool
+	through    int64
 }
 
 func (f *flight) Snapshot(_ context.Context, _ c.Request, _ c.Limits) (c.PartitionSnapshot, error) {
@@ -277,13 +291,14 @@ func (f *flight) Snapshot(_ context.Context, _ c.Request, _ c.Limits) (c.Partiti
 }
 
 type replayClock struct {
-	protocol Protocol
-	driver   DryRun
-	store    *inmem.ShadowStore
-	at, last time.Time
-	pending  int
-	active   *flight
-	serial   int
+	protocol      Protocol
+	driver        DryRun
+	store         *inmem.ShadowStore
+	at            time.Time
+	pending       map[int64]time.Time
+	failedThrough int64
+	active        *flight
+	serial        int
 }
 
 func (k *replayClock) advance(ctx context.Context, to time.Time, p *Pair) error {
@@ -297,17 +312,34 @@ func (k *replayClock) advance(ctx context.Context, to time.Time, p *Pair) error 
 			if err := k.driver.finish(ctx, k.active, p); err != nil {
 				return err
 			}
+			if p.State == "committed" {
+				for seq := range k.pending {
+					if seq <= k.active.snap.CoveredToSeq {
+						delete(k.pending, seq)
+					}
+				}
+			} else {
+				// 失败不推进游标，同一信号不在本次时钟推进中无限重试。
+				k.failedThrough = k.active.through
+			}
 			k.active = nil
 		}
-		if k.pending == 0 {
+		var last time.Time
+		var through int64
+		for seq, at := range k.pending {
+			if seq > through {
+				through, last = seq, at
+			}
+		}
+		if through <= k.failedThrough {
 			break
 		}
 		start := k.at
 		delay := time.Second
 		if k.protocol.BacklogCount == 0 {
 			delay = 0 // 旧版逐步同步
-		} else if k.pending < k.protocol.BacklogCount {
-			quiet := k.last.Add(time.Duration(k.protocol.SilenceSec) * time.Second)
+		} else if len(k.pending) < k.protocol.BacklogCount {
+			quiet := last.Add(time.Duration(k.protocol.SilenceSec) * time.Second)
 			if quiet.After(to) {
 				break
 			}
@@ -319,11 +351,14 @@ func (k *replayClock) advance(ctx context.Context, to time.Time, p *Pair) error 
 		k.serial++
 		req := c.Request{Partition: c.Partition{Access: person.Access{Scope: event.ScopePublic}, Level: "l2"}, RunID: fmt.Sprintf("probe-%d", k.serial), Trigger: c.ExperienceTrigger}
 		snap, err := k.store.Snapshot(ctx, req, sc.NewConsolidationRunner(k.store, nil).Limits)
-		if err != nil {
+		if err != nil && !errors.Is(err, c.ErrInputBudget) {
 			return err
 		}
-		k.active = &flight{k.store, snap, start.Add(delay)}
-		k.pending = 0
+		if err != nil {
+			// 输入超限在取快照时已知，无须等待模拟推理延迟。
+			delay = 0
+		}
+		k.active = &flight{ShadowStore: k.store, snap: snap, completeAt: start.Add(delay), overBudget: err != nil, through: through}
 		p.Triggered++
 	}
 	k.at = to
@@ -333,6 +368,11 @@ func (d DryRun) finish(ctx context.Context, f *flight, p *Pair) error {
 	s := f.ShadowStore
 	base := Pair{}
 	p.State = "failed"
+	if f.overBudget {
+		p.OverBudget = true
+		p.Batches = append(p.Batches, Batch{OverBudget: true})
+		return nil
+	}
 	payload, err := json.Marshal(f.snap.Request)
 	if err != nil {
 		return err
@@ -340,7 +380,8 @@ func (d DryRun) finish(ctx context.Context, f *flight, p *Pair) error {
 	if _, err := s.ConsolidationQueue().Enqueue(ctx, c.ConsolidationKind, payload, time.Time{}); err != nil {
 		return err
 	}
-	runner := sc.NewConsolidationRunner(f, stub{at: f.completeAt, meter: d.Meter, pair: &base, reflect: d.Reflect})
+	reasoner := &stub{at: f.completeAt, meter: d.Meter, pair: &base, reflect: d.Reflect}
+	runner := sc.NewConsolidationRunner(f, reasoner)
 	runner.MaxAttempts = 1
 	if err := runner.Step(ctx); err != nil {
 		if ctx.Err() != nil {
@@ -362,6 +403,6 @@ func (d DryRun) finish(ctx context.Context, f *flight, p *Pair) error {
 	p.InfraError = p.InfraError || base.InfraError
 	p.L2Error = p.L2Error || base.L2Error
 	p.OverBudget = p.OverBudget || base.OverBudget
-	p.Batches = append(p.Batches, Batch{base.Noop, base.Written, base.L2Error, base.InfraError, base.OverBudget})
+	p.Batches = append(p.Batches, Batch{CoveredToSeq: f.snap.CoveredToSeq, Expired: base.Written && reasoner.expired, Noop: base.Noop, Written: base.Written, L2Error: base.L2Error, InfraError: base.InfraError, OverBudget: base.OverBudget})
 	return nil
 }

@@ -148,7 +148,7 @@ func TestCriticalBatchEvidence(t *testing.T) {
 		}
 		r.summarize()
 		v := r.Budgets[0]
-		if !v.MissedCritical || (v.InfraErrorRate > 0) != (mode == "failure") || (v.M.NoopRate == 1) != (mode == "noop") {
+		if v.MissedCritical != (mode != "failure") || (v.InfraErrorRate > 0) != (mode == "failure") || (v.M.NoopRate == 1) != (mode == "noop") {
 			t.Fatal(mode, v)
 		}
 	}

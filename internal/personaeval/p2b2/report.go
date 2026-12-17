@@ -11,6 +11,8 @@ type Costs struct {
 
 // 一次探针间隔内可有多个批次完成。触发数含尚未完成的请求。
 type Batch struct {
+	CoveredToSeq                                   int64
+	Expired                                        bool
 	Noop, Written, L2Error, InfraError, OverBudget bool
 }
 type Pair struct {

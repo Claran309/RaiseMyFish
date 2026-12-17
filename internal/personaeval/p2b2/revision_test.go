@@ -18,6 +18,10 @@ func TestEqualTraceRule(t *testing.T) {
 	d.Reflect = func(in c.ReasonerInput) (c.Proposal, error) {
 		e := in.Events[0]
 		body := "奇偶普通"
+		// 用真实预算竞争构造负增益，避免依赖摘要错误吞掉原文。
+		if strings.HasPrefix(e.Body, "目标") {
+			body += strings.Repeat("甲", 300)
+		}
 		if e.Body == "新增" {
 			body = "奇偶目标"
 		}
@@ -42,7 +46,7 @@ func TestEqualTraceRule(t *testing.T) {
 				s.Question = "奇"
 			}
 			if n == 8 && i == n {
-				s.Body = "目标"
+				s.Body = "目标" + strings.Repeat("乙", 378)
 			}
 			if n == 11 && i == n {
 				s.Body = "新增"

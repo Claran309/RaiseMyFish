@@ -31,8 +31,8 @@ func TestEvalCausality(t *testing.T) {
 	s := evalSource{c.EvalSample{Raw: []c.ExperienceEvent{raw("a", "旧的颜色", 1), raw("b", "纸张", 2), raw("c", "墨水", 3)}, Derived: []c.CognitionUnit{view("颜色情景", "a", "b"), view("重叠摘要", "b", "c")}}}
 	compilePair := func() (EvalPair, error) { return CompileEval(t.Context(), s, person.Audience{}, a, 3, "颜色", 16) }
 	p, err := compilePair()
-	if err != nil || !strings.Contains(p.G0, "旧的颜色") || p.G1 != "颜色情景\n墨水" || max(cc.EstimateTokens(p.G0), cc.EstimateTokens(p.G1)) > 16 {
-		t.Fatal(p, err)
+	if err != nil || !strings.Contains(p.G0, "旧的颜色") || p.G1 != "颜色情景\n旧的颜色\n墨水\n纸张" || max(cc.EstimateTokens(p.G0), cc.EstimateTokens(p.G1)) > 16 {
+		t.Error(p, err)
 	}
 	// 旧原文的连续词组应优先于新消息里的零散同字，派生超长时继续补原文。
 	tight := evalSource{c.EvalSample{Raw: []c.ExperienceEvent{raw("a", "蓝色车票", 1), raw("b", "票在车里", 2)}, Derived: []c.CognitionUnit{view("这是放不下的长摘要", "a")}}}
@@ -47,9 +47,14 @@ func TestEvalCausality(t *testing.T) {
 		budget         int
 		want           string
 	}{
+		{"设备放哪", "设备放东侧耳房", "普通", []c.CognitionUnit{view("设备放哪里", "a")}, 30, "设备放哪里\n设备放东侧耳房\n普通"},
+		{"设备", "东侧耳房", "普通", []c.CognitionUnit{view("设备存放", "a")}, 30, "设备存放\n普通\n东侧耳房"},
+		{"设备", "设备甲", "设备乙", []c.CognitionUnit{view("设备甲", "a", "b")}, 30, "设备甲\n设备乙"},
+		{"设备", "设备甲", "设备乙", []c.CognitionUnit{view("设备甲", "b")}, 30, "设备甲\n设备乙\n设备甲"},
+		{"设备", "设备  甲", "普通", []c.CognitionUnit{view("说明：设备 甲", "a")}, 30, "说明：设备 甲\n普通"},
 		{"站", "北站", "聊天", []c.CognitionUnit{view("天气", "b")}, 1, "北站"},
 		{"车票 站", "北站", "车票", []c.CognitionUnit{view("车票", "a", "b")}, 20, "车票\n北站"},
-		{"车票 站", "北站", "普通", []c.CognitionUnit{view("车票", "a"), view("站名", "a", "b")}, 20, "车票\n站名"},
+		{"车票 站", "北站", "普通", []c.CognitionUnit{view("车票", "a"), view("站名", "a", "b")}, 20, "车票\n站名\n北站\n普通"},
 		{"车票", "车票", "普通", []c.CognitionUnit{view("车票这段太长", "a")}, 1, "车票"},
 		{"站", "北站", "聊天", []c.CognitionUnit{view("晴朗", "a")}, 20, "北站\n聊天"},
 	} {
