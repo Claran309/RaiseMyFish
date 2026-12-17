@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -29,7 +30,7 @@ type stub struct {
 	at      time.Time
 	meter   sc.ExperimentMeter
 	pair    *Pair
-	expired bool
+	expires []c.CognitionUnit
 	reflect func(c.ReasonerInput) (c.Proposal, error)
 }
 
@@ -64,7 +65,7 @@ func (s *stub) Propose(ctx context.Context, in c.ReasonerInput) (c.Proposal, c.U
 	s.pair.Noop = p.Noop
 	for _, change := range p.Changes {
 		if change.Op == "expire" {
-			s.expired = true
+			s.expires = append(s.expires, change.Value)
 		}
 	}
 	s.pair.OverBudget = errors.Is(err, c.ErrBudget) || errors.Is(err, c.ErrInputBudget)
@@ -164,7 +165,7 @@ func (d DryRun) trace(ctx context.Context, tr Trace, r *Report) error {
 			base.MissedCritical = true
 			// 只接受实际覆盖本条的批次。失败独立裁决，成功过期操作没有新活跃项。
 			for _, batch := range base.Batches {
-				if batch.CoveredToSeq == seq && (batch.InfraError || batch.L2Error || batch.OverBudget || step.Correction && batch.Expired) {
+				if batch.CoveredToSeq == seq && (batch.InfraError || batch.L2Error || batch.OverBudget || batch.corrected(step, e.BindingVersion)) {
 					base.MissedCritical = false
 				}
 			}
@@ -403,6 +404,31 @@ func (d DryRun) finish(ctx context.Context, f *flight, p *Pair) error {
 	p.InfraError = p.InfraError || base.InfraError
 	p.L2Error = p.L2Error || base.L2Error
 	p.OverBudget = p.OverBudget || base.OverBudget
-	p.Batches = append(p.Batches, Batch{CoveredToSeq: f.snap.CoveredToSeq, Expired: base.Written && reasoner.expired, Noop: base.Noop, Written: base.Written, L2Error: base.L2Error, InfraError: base.InfraError, OverBudget: base.OverBudget})
+	batch := Batch{CoveredToSeq: f.snap.CoveredToSeq, Noop: base.Noop, Written: base.Written, L2Error: base.L2Error, InfraError: base.InfraError, OverBudget: base.OverBudget}
+	// 提交成功后只从冻结快照取目标正文和证据，不能信任提案里回填的内容。
+	if base.Written {
+		for _, unit := range f.snap.Dependencies.History {
+			if slices.ContainsFunc(reasoner.expires, func(target c.CognitionUnit) bool {
+				return target.ID == unit.ID && target.Kind == unit.Kind && target.Version == unit.Version
+			}) {
+				batch.expiredTargets = append(batch.expiredTargets, unit)
+			}
+		}
+	}
+	batch.Expired = len(batch.expiredTargets) > 0
+	p.Batches = append(p.Batches, batch)
 	return nil
+}
+
+func (b Batch) corrected(step Step, version uint64) bool {
+	if !step.Correction || step.CorrectionTarget <= 0 {
+		return false
+	}
+	target := c.Evidence{ID: fmt.Sprintf("raw-%d", step.CorrectionTarget), BindingVersion: version}
+	for _, unit := range b.expiredTargets {
+		if slices.Contains(unit.EvidenceIDs, target) {
+			return true
+		}
+	}
+	return false
 }

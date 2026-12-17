@@ -23,6 +23,8 @@ var dev []byte
 var devV2 []byte
 
 type Step struct {
+	// 更正对象所依据的历史经历序号（从 1 开始）。仅供评估，零值不推断对象。
+	CorrectionTarget int `json:",omitempty"`
 	// GapSec 从前一探针推进到本条经历，ProbeSec 从本条经历推进到本次提问。
 	GapSec, ProbeSec          int
 	WantAny                   []string
@@ -148,6 +150,9 @@ func (m Manifest) verify(p Protocol, prompts string, b []byte) ([]Trace, error) 
 		ids[tr.ID] = true
 		day := 0
 		for i, x := range tr.Steps {
+			if x.CorrectionTarget < 0 || x.CorrectionTarget > i || x.CorrectionTarget != 0 && !x.Correction {
+				return nil, c.ErrRejected
+			}
 			if x.GapSec < 0 || x.ProbeSec < 0 || x.GapSec > math.MaxInt32 || x.ProbeSec > math.MaxInt32 || x.Day > 100000 || x.Day < day || x.Delete < 0 || x.Delete > i || x.Body == "" || x.Question == "" || strings.TrimSpace(x.Want) == "" && len(x.WantAny) == 0 {
 				return nil, c.ErrRejected
 			}

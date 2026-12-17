@@ -27,7 +27,7 @@ func replayReview(t *testing.T, v2 bool, steps []Step, reflect func(c.ReasonerIn
 func TestReviewCorrection(t *testing.T) {
 	for _, v2 := range []bool{false, true} {
 		for _, mode := range []string{"all", "partial", "parser", "expire"} {
-			steps := []Step{{Body: "原计划", Question: "计划", Want: "计划"}, {Body: "撤销", Question: "撤销", Want: "撤销", Correction: true}}
+			steps := []Step{{Body: "原计划", Question: "计划", Want: "计划"}, {Body: "撤销", Question: "撤销", Want: "撤销", Correction: true, CorrectionTarget: 1}}
 			if v2 {
 				steps[0].ProbeSec = 91
 				steps[1].ProbeSec = 91
@@ -161,5 +161,67 @@ func TestReviewImmediateBudget(t *testing.T) {
 	r.summarize()
 	if !r.Budgets[0].OverBudget || r.ReasonCode != "OVER_BUDGET" || r.Pairs[0].G0 != 1 || r.Pairs[0].G1 != 1 {
 		t.Fatal(r.ReasonCode, r.Pairs)
+	}
+}
+
+// 两条旧笔记来自同一批，过期必须指向本次要撤销的设备判断。
+func TestReviewExpireTargets(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		ids    []string
+		target int
+		missed bool
+	}{
+		{"无关场地", []string{"venue"}, 2, true},
+		{"正确设备", []string{"device"}, 2, false},
+		{"同时过期", []string{"venue", "device"}, 2, false},
+		{"未指定对象", []string{"device"}, 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			steps := []Step{
+				{Body: "展厅设在西楼", Question: "展厅", Want: "西楼"},
+				{Body: "初判电源故障", Question: "设备", Want: "电源", ProbeSec: 91},
+				{Body: "撤销设备故障判断", Question: "撤销什么", Want: "设备", Correction: true, CorrectionTarget: tc.target, ProbeSec: 91},
+			}
+			r := replayReview(t, true, steps, func(in c.ReasonerInput) (c.Proposal, error) {
+				p := c.Proposal{ToSeq: in.CoveredToSeq}
+				if in.CoveredToSeq == 2 {
+					for i, id := range []string{"venue", "device"} {
+						e := in.Events[i]
+						note := c.CognitionUnit{Kind: c.EpisodicNote, Projection: c.Projection{ID: id, Body: e.Body, Access: in.Access, Status: c.Active, EvidenceIDs: []c.Evidence{e.Evidence}}}
+						p.Changes = append(p.Changes, c.Change{Op: "upsert", Value: note})
+					}
+				} else {
+					if len(in.History) != 2 {
+						t.Fatal("快照缺少活跃目标")
+					}
+					for _, id := range tc.ids {
+						for _, unit := range in.History {
+							if unit.ID == id {
+								// 协议只凭目标和版本过期，正文、证据应从提交前快照恢复。
+								unit.Body = ""
+								unit.EvidenceIDs = nil
+								p.Changes = append(p.Changes, c.Change{Op: "expire", Value: unit})
+							}
+						}
+					}
+				}
+				return p, nil
+			})
+			batch := r.Pairs[len(r.Pairs)-1].Batches[0]
+			if len(batch.expiredTargets) != len(tc.ids) {
+				t.Fatal("过期目标不完整")
+			}
+			for _, unit := range batch.expiredTargets {
+				if unit.Body == "" || len(unit.EvidenceIDs) != 1 {
+					t.Fatal("未保存历史正文及证据")
+				}
+			}
+			for _, v := range r.Budgets {
+				if v.M.Writes != 2 || v.MissedCritical != tc.missed || (r.ReasonCode == "NOOP_DEGRADATION") != tc.missed {
+					t.Errorf("writes=%d missed=%v verdict=%s/%s", v.M.Writes, v.MissedCritical, r.Verdict, r.ReasonCode)
+				}
+			}
+		})
 	}
 }

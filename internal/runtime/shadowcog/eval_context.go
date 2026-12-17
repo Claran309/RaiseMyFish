@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 type EvalPair struct{ G0, G1 string }
@@ -95,7 +96,7 @@ func CompileEval(ctx context.Context, r c.EvalReader, u person.Audience, a perso
 		for _, v := range items {
 			if !v.derived {
 				body := normalize(v.Body)
-				if slices.ContainsFunc(summaries[v.EvidenceIDs[0]], func(summary string) bool { return strings.Contains(summary, body) }) {
+				if slices.ContainsFunc(summaries[v.EvidenceIDs[0]], func(summary string) bool { return containsWholeBody(summary, body) }) {
 					continue
 				}
 			} else if !slices.ContainsFunc(v.EvidenceIDs, func(e c.Evidence) bool {
@@ -131,4 +132,23 @@ func CompileEval(ctx context.Context, r c.EvalReader, u person.Audience, a perso
 		return EvalPair{}, c.ErrInputBudget
 	}
 	return pair, nil
+}
+
+// 仅接受两侧都是正文边界的完整匹配。首处是编号片段时，后面仍可能独立出现。
+func containsWholeBody(summary, body string) bool {
+	if body == "" {
+		return false
+	}
+	word := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }
+	for start := range summary {
+		if !strings.HasPrefix(summary[start:], body) {
+			continue
+		}
+		before, _ := utf8.DecodeLastRuneInString(summary[:start])
+		after, _ := utf8.DecodeRuneInString(summary[start+len(body):])
+		if !word(before) && !word(after) {
+			return true
+		}
+	}
+	return false
 }

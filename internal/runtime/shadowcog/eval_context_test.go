@@ -47,6 +47,12 @@ func TestEvalCausality(t *testing.T) {
 		budget         int
 		want           string
 	}{
+		{"票价", "票价10", "票价100", []c.CognitionUnit{view("票价100", "a", "b")}, 30, "票价100\n票价10"},
+		{"A1", "A1", "A10", []c.CognitionUnit{view("A10", "a", "b")}, 30, "A10\nA1"},
+		{"A1", "A1", "BA1", []c.CognitionUnit{view("BA1", "a", "b")}, 30, "BA1\nA1"},
+		{"站", "站", "北站", []c.CognitionUnit{view("北站", "a", "b")}, 30, "北站\n站"},
+		{"站", "站", "站台", []c.CognitionUnit{view("站台", "a", "b")}, 30, "站台\n站"},
+		{"A1", "A1", "普通", []c.CognitionUnit{view("A10，BA1；（A1）", "a")}, 30, "A10，BA1；（A1）\n普通"},
 		{"设备放哪", "设备放东侧耳房", "普通", []c.CognitionUnit{view("设备放哪里", "a")}, 30, "设备放哪里\n设备放东侧耳房\n普通"},
 		{"设备", "东侧耳房", "普通", []c.CognitionUnit{view("设备存放", "a")}, 30, "设备存放\n普通\n东侧耳房"},
 		{"设备", "设备甲", "设备乙", []c.CognitionUnit{view("设备甲", "a", "b")}, 30, "设备甲\n设备乙"},
