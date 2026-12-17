@@ -13,6 +13,7 @@ import (
 )
 
 type consolidationState struct {
+	cognitionNow func() time.Time
 	experiments  map[string]experimentRow
 	phases       map[string]c.Ledger
 	triggers     map[c.SignalKey]c.TriggerState
@@ -27,6 +28,7 @@ type consolidationState struct {
 
 func newConsolidationState() consolidationState {
 	return consolidationState{
+		cognitionNow: time.Now,
 		experiments:  make(map[string]experimentRow),
 		phases:       make(map[string]c.Ledger),
 		triggers:     make(map[c.SignalKey]c.TriggerState),
@@ -70,7 +72,7 @@ func (s *ShadowStore) snapshot(r c.Request, l c.Limits, through int64) (c.Partit
 	}
 	slices.SortFunc(events, func(a, b c.Observation) int { return cmp.Compare(a.SourceSeq, b.SourceSeq) })
 	var history []c.CognitionUnit
-	now := time.Now().UTC()
+	now := s.cognitionNow().UTC()
 	for _, v := range s.views {
 		if v.Access != r.Access || v.Status != c.Active {
 			continue

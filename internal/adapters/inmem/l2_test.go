@@ -26,7 +26,7 @@ func TestStageA(t *testing.T) {
 	for _, backend := range []string{"memory", "postgres"} {
 		for name, test := range map[string]func(*testing.T, stageA, c.WatermarkStore, func() stageA){
 			"budget": phaseBudget, "trigger": triggers, "dead": dead, "privacy": privateGate, "fair": fair,
-			"emptyPrefix": emptyPrefix,
+			"emptyPrefix": emptyPrefix, "interest": interestScope, "ttl": intentTTL,
 		} {
 			t.Run(backend+"/"+name, func(t *testing.T) {
 				if backend == "postgres" {
@@ -65,7 +65,10 @@ func emptyPrefix(t *testing.T, s stageA, w c.WatermarkStore, _ func() stageA) {
 	f.add(f.b)
 	f.apply(f.start("seed", "l2"))
 	check(t, s.UpsertEpisode(ctx, c.ParentEpisode{Projection: projection(f.a)}))
-	check(t, s.UpsertUnit(ctx, proposal("intent", f.b, c.OpenIntent).Value))
+	intent := proposal("intent", f.b, c.OpenIntent).Value
+	intent.ValidFrom = time.Now().UTC()
+	intent.ValidUntil = intent.ValidFrom.Add(time.Hour)
+	check(t, s.UpsertUnit(ctx, intent))
 
 	for _, trigger := range []c.TriggerKind{c.StateTrigger, c.IntentTrigger} {
 		t.Run(string(trigger), func(t *testing.T) {
@@ -185,7 +188,8 @@ func triggers(t *testing.T, s stageA, w c.WatermarkStore, reopen func() stageA) 
 	schedule(t, s)
 	r := sc.NewConsolidationRunner(s, script(func(_ context.Context, in c.ReasonerInput) (c.Proposal, c.Usage, error) {
 		v := proposal("think", f.a, c.OpenIntent)
-		v.Value.ValidUntil = time.Now().Add(time.Hour)
+		v.Value.ValidFrom = time.Now().UTC()
+		v.Value.ValidUntil = v.Value.ValidFrom.Add(time.Hour)
 		return c.Proposal{ToSeq: in.CoveredToSeq, Changes: []c.Change{v}}, c.Usage{Prompt: 2}, nil
 	}))
 	check(t, r.Step(ctx))
@@ -203,7 +207,8 @@ func triggers(t *testing.T, s stageA, w c.WatermarkStore, reopen func() stageA) 
 				t.Fatal("意图输入错误")
 			}
 			v := proposal(fmt.Sprintf("intent-%d", i), f.a, c.OpenIntent)
-			v.Value.ValidUntil = time.Now().Add(time.Hour)
+			v.Value.ValidFrom = time.Now().UTC()
+			v.Value.ValidUntil = v.Value.ValidFrom.Add(time.Hour)
 			return c.Proposal{ToSeq: in.CoveredToSeq, Changes: []c.Change{v}}, c.Usage{Prompt: 2}, nil
 		})
 		check(t, sc.NewConsolidationRunner(s, next).Step(ctx))

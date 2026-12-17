@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"slices"
+
 	"time"
 
 	c "RaiseMyFish/internal/core/cognition"
@@ -114,10 +114,7 @@ func (r *ConsolidationRunner) execute(ctx context.Context, x *c.ConsolidationCom
 	}
 	input := snap.Input()
 	// 无新经历时，只有 L2 意图触发能沿用活跃意图的证据继续思考。
-	canContinueIntent := input.Level == "l2" && input.Trigger == c.IntentTrigger && slices.ContainsFunc(input.History, func(h c.CognitionUnit) bool {
-		return h.Kind == c.OpenIntent && h.Status == c.Active
-	})
-	if len(input.Events) == 0 && !canContinueIntent {
+	if !input.CanReflect() {
 		x.Proposal = c.Proposal{Noop: true, ToSeq: snap.CoveredFromSeq}
 		_, err = s.CommitConsolidation(ctx, *x)
 		return "commit_unknown", err

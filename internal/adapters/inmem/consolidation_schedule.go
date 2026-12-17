@@ -34,7 +34,7 @@ func (s *ShadowStore) ScheduleConsolidation(ctx context.Context, cfg c.Schedule)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	now := time.Now().UTC()
+	now := s.cognitionNow().UTC()
 	busy := map[c.Partition]bool{}
 	for _, j := range s.db.jobs {
 		if j.Kind == c.ConsolidationKind && (j.Status == jobs.StatusRunning || j.Status == jobs.StatusReady) {
@@ -127,7 +127,8 @@ func (s *ShadowStore) ScheduleConsolidation(ctx context.Context, cfg c.Schedule)
 			return err
 		}
 		s.db.jobSeq++
-		j := jobs.Job{ID: fmt.Sprintf("job-%d", s.db.jobSeq), Kind: c.ConsolidationKind, Payload: data, Status: jobs.StatusReady, RunAt: now, CreatedAt: now, UpdatedAt: now}
+		queuedAt := time.Now().UTC()
+		j := jobs.Job{ID: fmt.Sprintf("job-%d", s.db.jobSeq), Kind: c.ConsolidationKind, Payload: data, Status: jobs.StatusReady, RunAt: queuedAt, CreatedAt: queuedAt, UpdatedAt: queuedAt}
 		s.db.jobs[j.ID] = j
 		s.triggers[k] = next
 		busy[k.Partition] = true

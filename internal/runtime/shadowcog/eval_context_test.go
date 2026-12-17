@@ -34,6 +34,12 @@ func TestEvalCausality(t *testing.T) {
 	if err != nil || !strings.Contains(p.G0, "旧的颜色") || p.G1 != "颜色情景\n墨水" || max(cc.EstimateTokens(p.G0), cc.EstimateTokens(p.G1)) > 16 {
 		t.Fatal(p, err)
 	}
+	// 旧原文的连续词组应优先于新消息里的零散同字，派生超长时继续补原文。
+	tight := evalSource{c.EvalSample{Raw: []c.ExperienceEvent{raw("a", "蓝色车票", 1), raw("b", "票在车里", 2)}, Derived: []c.CognitionUnit{view("这是放不下的长摘要", "a")}}}
+	pair, err := CompileEval(t.Context(), tight, person.Audience{}, a, 2, "车票", cc.EstimateTokens("蓝色车票"))
+	if err != nil || pair.G0 != "蓝色车票" || pair.G1 != pair.G0 {
+		t.Fatal(pair, err)
+	}
 	for _, body := range []string{"未来更正", "未来偏好"} {
 		s.sample.Raw = append(s.sample.Raw, raw("future", body, 4))
 		if _, err = compilePair(); err == nil {
