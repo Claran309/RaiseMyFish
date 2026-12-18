@@ -71,31 +71,34 @@ func (s *ShadowStore) snapshot(r c.Request, l c.Limits, through int64) (c.Partit
 		}
 	}
 	slices.SortFunc(events, func(a, b c.Observation) int { return cmp.Compare(a.SourceSeq, b.SourceSeq) })
-	var history []c.CognitionUnit
+	snap, err := c.BuildSnapshot(r, l, cur, events, nil)
+	if err != nil {
+		return snap, err
+	}
+	recall := c.NewHistoryRecall(snap)
 	now := s.cognitionNow().UTC()
-	for _, v := range s.views {
+	for key, v := range s.views {
 		if v.Access != r.Access || v.Status != c.Active {
 			continue
 		}
-		u := c.CognitionUnit{Projection: v.Projection, Kind: v.kind, ValidFrom: v.from, ValidUntil: v.until, SupersedesID: v.supersedes}
-		u.EvidenceIDs = slices.Clone(v.EvidenceIDs)
-		if u.Current(now) {
-			history = append(history, u)
+		u := c.CognitionUnit{ValidFrom: v.from, ValidUntil: v.until}
+		if !u.Current(now) {
+			continue
 		}
+		var seq int64
+		for _, ref := range v.EvidenceIDs {
+			seq = max(seq, s.experiences[ref.ID].SourceSeq)
+		}
+		recall.Consider(key, v.Body, v.kind == c.OpenIntent, seq)
 	}
-	slices.SortFunc(history, func(a, b c.CognitionUnit) int {
-		if r.Trigger == c.IntentTrigger && (a.Kind == c.OpenIntent) != (b.Kind == c.OpenIntent) {
-			if a.Kind == c.OpenIntent {
-				return -1
-			}
-			return 1
-		}
-		if a.ID != b.ID {
-			return cmp.Compare(a.ID, b.ID)
-		}
-		return cmp.Compare(a.Kind, b.Kind)
-	})
-	snap, err := c.BuildSnapshot(r, l, cur, events, history[:min(16, len(history))])
+	var history []c.CognitionUnit
+	for _, key := range recall.Targets() {
+		v := s.views[key]
+		u := c.CognitionUnit{Projection: v.Projection, Kind: v.kind, ValidFrom: v.from, ValidUntil: v.until, SupersedesID: v.supersedes, SourceTypes: slices.Clone(v.sources), IndependentSourceCount: len(v.people)}
+		u.EvidenceIDs = slices.Clone(v.EvidenceIDs)
+		history = append(history, u)
+	}
+	snap, err = snap.WithHistory(history)
 	if err != nil {
 		return snap, err
 	}

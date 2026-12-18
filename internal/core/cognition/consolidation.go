@@ -182,12 +182,21 @@ func BuildSnapshot(r Request, l Limits, cur Cursor, events []Observation, histor
 		}
 		d.Privacy = append(d.Privacy, e.ID)
 	}
+	return s.WithHistory(history)
+}
+
+// WithHistory 将排序后的完整目标按剩余预算纳入快照，并同步登记直接证据。
+func (s PartitionSnapshot) WithHistory(history []CognitionUnit) (PartitionSnapshot, error) {
+	d := &s.Dependencies
 	for _, v := range history {
-		if v.Access != r.Access || v.Status != Active {
+		if len(d.History) >= historyLimit {
+			break
+		}
+		if v.Access != s.Access || v.Status != Active {
 			return s, ErrConflict
 		}
 		d.History = append(d.History, v)
-		if s.Input().Tokens() > l.Tokens {
+		if s.Input().Tokens() > s.Limits.Tokens {
 			d.History = d.History[:len(d.History)-1]
 			break
 		}

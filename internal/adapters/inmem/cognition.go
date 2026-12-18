@@ -130,6 +130,14 @@ func (s *ShadowStore) UpsertEpisode(ctx context.Context, p c.ParentEpisode) erro
 	return s.upsert(ctx, c.Target{ID: p.ID}, view{Projection: p.Projection})
 }
 func (s *ShadowStore) UpsertUnit(ctx context.Context, u c.CognitionUnit) error {
+	// 提案已按原始精度校验 TTL。存储对齐 PG 的微秒精度，让有效期判断与快照预算使用同一时间。
+	u.ValidFrom = u.ValidFrom.UTC().Truncate(time.Microsecond)
+	if !u.ValidUntil.IsZero() {
+		u.ValidUntil = u.ValidUntil.UTC().Truncate(time.Microsecond)
+		if u.ValidUntil.IsZero() {
+			return errors.New("有效期终点不能截断为无期限")
+		}
+	}
 	if !u.Valid() {
 		return errors.New("认知类型或有效期无效")
 	}

@@ -67,11 +67,12 @@ func readSnapshot(tx *gorm.DB, r c.Request, l c.Limits, coveredTo *int64) (c.Par
 		}
 		events = append(events, c.Observation{ExperienceEvent: e, Thread: row.Thread, Occurred: row.Occurred.UTC()})
 	}
-	const histories = `SELECT id,false AS is_unit,false AS priority FROM cog_episode WHERE status='active' AND ` + partitionFilter +
-		` UNION ALL SELECT id,true,(? AND kind='open_intent') FROM cog_unit d WHERE status='active' AND ` + partitionFilter + currentUnit + ` ORDER BY priority DESC,id,is_unit LIMIT 16`
-	var keys []c.Target
-	historyArgs := slices.Concat(args, []any{r.Trigger == c.IntentTrigger}, args)
-	if err := tx.Raw(histories, historyArgs...).Scan(&keys).Error; err != nil {
+	snap, err := c.BuildSnapshot(r, l, cur, events, nil)
+	if err != nil {
+		return zero, err
+	}
+	keys, err := recallHistory(tx, snap, args)
+	if err != nil {
 		return zero, err
 	}
 	var history []c.CognitionUnit
@@ -82,7 +83,7 @@ func readSnapshot(tx *gorm.DB, r c.Request, l c.Limits, coveredTo *int64) (c.Par
 		}
 		history = append(history, v.CognitionUnit)
 	}
-	snap, err := c.BuildSnapshot(r, l, cur, events, history)
+	snap, err = snap.WithHistory(history)
 	if err != nil {
 		return zero, err
 	}
@@ -111,4 +112,31 @@ func readSnapshot(tx *gorm.DB, r c.Request, l c.Limits, coveredTo *int64) (c.Par
 		}
 	}
 	return snap, nil
+}
+
+// 只流式读取同分区的有效候选，完整证据与隐私依赖仍按入选键加载。
+func recallHistory(tx *gorm.DB, snap c.PartitionSnapshot, args []any) ([]c.Target, error) {
+	const query = `WITH candidates AS (
+ SELECT id,false AS is_unit,false AS intent,body FROM cog_episode WHERE status='active' AND ` + partitionFilter +
+		` UNION ALL SELECT id,true,kind='open_intent',body FROM cog_unit d WHERE status='active' AND ` + partitionFilter + currentUnit +
+		`) SELECT k.id,k.is_unit,k.intent,k.body,coalesce((
+ SELECT max(e.source_seq) FROM cog_evidence_link l JOIN cog_experience e ON e.id=l.experience_id
+ WHERE l.is_unit=k.is_unit AND l.target_id=k.id),0) FROM candidates k`
+	rows, err := tx.Raw(query, slices.Concat(args, args)...).Rows()
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	recall := c.NewHistoryRecall(snap)
+	for rows.Next() {
+		var key c.Target
+		var intent bool
+		var body string
+		var seq int64
+		if err := rows.Scan(&key.ID, &key.IsUnit, &intent, &body, &seq); err != nil {
+			return nil, err
+		}
+		recall.Consider(key, body, intent, seq)
+	}
+	return recall.Targets(), rows.Err()
 }
