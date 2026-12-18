@@ -103,6 +103,11 @@ func (d DryRun) synthetic(ctx context.Context, purpose, body string) (c.Usage, e
 	})
 }
 func (d DryRun) trace(ctx context.Context, tr Trace, r *Report) error {
+	return d.traceWithProbe(ctx, tr, r, nil)
+}
+
+// 离线诊断复用原回放时钟和删除路径，在同一安全水位上只读探测。
+func (d DryRun) traceWithProbe(ctx context.Context, tr Trace, r *Report, probe func(c.EvalReader, int64)) error {
 	clock := replayClock{pending: map[int64]time.Time{}, protocol: r.Manifest.Protocol, driver: d, at: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)}
 	b := inmem.NewReplayBackend(func() time.Time { return clock.at })
 	s := b.Shadow()
@@ -156,6 +161,9 @@ func (d DryRun) trace(ctx context.Context, tr Trace, r *Report) error {
 		clock.pending[seq] = at
 		if err := clock.advance(ctx, at.Add(time.Duration(step.ProbeSec)*time.Second), &base); err != nil {
 			return err
+		}
+		if probe != nil {
+			probe(s, seq)
 		}
 		if base.Critical {
 			sample, err := s.EvalSample(ctx, person.Audience{}, access, seq)
