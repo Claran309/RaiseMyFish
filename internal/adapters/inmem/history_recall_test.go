@@ -3,6 +3,7 @@ package inmem_test
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -12,6 +13,65 @@ import (
 	"RaiseMyFish/internal/core/event"
 	p "RaiseMyFish/internal/core/person"
 )
+
+func TestHistoryIntentPrecision(t *testing.T) {
+	// 固定输入在微秒精度恰好占 133，保留纳秒时为 135。
+	const budget = 133
+	start := time.Now().UTC().Truncate(time.Second).Add(-time.Hour + 120000100*time.Nanosecond)
+	read := func(s combined, w c.WatermarkStore) c.ReasonerInput {
+		a, _ := pair(t, s)
+		ctx := t.Context()
+		f := fixture{combined: s, w: w, t: t, ctx: ctx, a: experience(a, "A", 1)}
+		f.add(f.a)
+		ch := proposal("intent", f.a, c.OpenIntent)
+		ch.Value.Body = "x"
+		ch.Value.ValidFrom = start
+		ch.Value.ValidUntil = start.Add(24 * time.Hour)
+		f.apply(f.start("seed", "l2"), ch)
+		r := f.request("continue", "l2")
+		r.Trigger = c.IntentTrigger
+		snap, err := s.Snapshot(ctx, r, c.Limits{Count: 10, Page: 10, Tokens: budget})
+		check(t, err)
+		return snap.Input()
+	}
+	b := inmem.New()
+	m := b.Shadow()
+	mem := read(m, inmem.NewWatermarkStore(m, b.EventLog))
+	s, _ := isolated(t, false)
+	pg := read(s, s)
+	if len(pg.Events) != 0 || len(mem.Events) != 0 || len(pg.History) != 1 || pg.Tokens() != budget || !pg.CanReflect() ||
+		!reflect.DeepEqual(mem.History, pg.History) || mem.Tokens() != pg.Tokens() || mem.CanReflect() != pg.CanReflect() {
+		t.Fatalf("历史条数/预算/可反思：内存 %d/%d/%t，PG %d/%d/%t", len(mem.History), mem.Tokens(), mem.CanReflect(), len(pg.History), pg.Tokens(), pg.CanReflect())
+	}
+	want := start.Truncate(time.Microsecond)
+	if pg.History[0].ValidFrom != want || pg.History[0].ValidUntil != want.Add(24*time.Hour) {
+		t.Fatal("历史意图未按 UTC 微秒精度保留有效区间")
+	}
+}
+
+func TestHistoryReplayMicrosecondBoundary(t *testing.T) {
+	start := time.Date(2025, 1, 1, 0, 0, 0, 120000000, time.UTC)
+	at := start
+	b := inmem.NewReplayBackend(func() time.Time { return at })
+	s := b.Shadow()
+	a, _ := pair(t, s)
+	f := fixture{combined: s, w: inmem.NewWatermarkStore(s, b.EventLog), t: t, ctx: t.Context(), a: experience(a, "A", 1)}
+	f.add(f.a)
+	ch := proposal("intent", f.a, c.OpenIntent)
+	ch.Value.ValidFrom = start.Add(100 * time.Nanosecond).In(time.FixedZone("east", 8*3600))
+	ch.Value.ValidUntil = ch.Value.ValidFrom.Add(24 * time.Hour)
+	f.apply(f.start("seed", "l2"), ch)
+	r := f.request("continue", "l2")
+	r.Trigger = c.IntentTrigger
+	for _, elapsed := range []time.Duration{-1, 0, 24*time.Hour - time.Nanosecond, 24 * time.Hour} {
+		at = start.Add(elapsed)
+		snap, err := s.Snapshot(f.ctx, r, c.Limits{Count: 10, Page: 10, Tokens: 8192})
+		check(t, err)
+		if snap.Input().CanReflect() != (elapsed >= 0 && elapsed < 24*time.Hour) {
+			t.Errorf("微秒半开区间判定错误，偏移 %v", elapsed)
+		}
+	}
+}
 
 func TestHistoryRecall(t *testing.T) {
 	for _, backend := range []string{"memory", "postgres"} {
