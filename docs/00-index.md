@@ -1,7 +1,7 @@
 # 文档权威总索引（v2+）
 
-> **状态**：`Active Ledger` · 本页为 RaiseMyFish 仓库的单一文档导航入口，严格按五层权威分级组织。
-> **阅读原则**：仅 `L0 / L1 / L2` 可作为现役开发约束与实施依据；`L3` 属于未批准研究提案，不得未经裁决直接开工；`L4` 为历史只读证据，不得直接外推至当前版本。
+> **状态**：`Active Ledger` · 最后更新：2026-12-19（Roadmap V4.0 Rebaseline）
+> **阅读原则**：仅 `L0 / L1 / L2` 可作为现役开发约束与实施依据；`L3` 属于未批准研究提案或历史研究档案，不得未经裁决直接开工；`L4` 为历史只读证据，不得直接外推至当前版本。
 
 ---
 
@@ -21,18 +21,18 @@
 | 文档 | 内容 | 状态 |
 |---|---|---|
 | [product/vision-and-principles.md](product/vision-and-principles.md) | **产品知识层**：最终产品形态、六大支柱、环境/心智职责边界、Web 双视角与 8 条已确认产品原则 | `L1 Product Truth` |
-| [product/decisions-and-open-questions.md](product/decisions-and-open-questions.md) | **产品知识层**：已确认历史/本轮产品决策账本、理由、重讨论触发条件、L0 修订记录与开放问题 | `L1 Product Truth` |
+| [product/decisions-and-open-questions.md](product/decisions-and-open-questions.md) | **产品知识层**：已确认产品决策账本（`PD-01`～`PD-23`，含 2026-12-19 Roadmap V4.0 Rebaseline 决策）、重讨论触发条件与开放问题 | `L1 Product Truth` |
 | [02-architecture.md](02-architecture.md) | 认知核心 V2 架构、模块分层、一致性与七维内在状态 | `Approved / Active` |
 | [design/refactor-adr.md](design/refactor-adr.md) | V2 认知核心正式重构决策（D1–D12 及 2026-11-26 增补） | `Approved / Active` |
-| [05-context.md](05-context.md) | `ContextSnapshot` 固定段、预算与 manifest | `Approved / Active` |
-| [06-memory.md](06-memory.md) | 记忆权威层级、混合检索、摘要与遗忘 | `Approved / Active` |
+| [05-context.md](05-context.md) | `ContextSnapshot` 固定段、预算、manifest 与 V4.0 Prompt Cache / 裁剪演进目标 | `Approved / Active` |
+| [06-memory.md](06-memory.md) | 记忆权威层级、混合检索、遗忘与 V4.0 `l2-v3` 冻结 / PG17 主动检索演进口径 | `Approved / Active` |
 | [presence.md](presence.md) | 在场区间、自我状态、关系、承诺与事实检测 | `Approved / Active` |
 | [operator.md](operator.md) | 主人控制面 API/CLI、审批与审计 | `Approved / Active` |
 | [config.md](config.md) | 配置 v2 与环境变量说明 | `Approved / Active` |
 | [runbook.md](runbook.md) | 启动、监控、故障与恢复手册 | `Approved / Active` |
 | [testing.md](testing.md) | V2 验收场景清单与测试门禁 | `Approved / Active` |
 | [01-vision.md](01-vision.md) | 产品愿景、范围与单机约束 | `Long-term Active` |
-| [08-persona.md](08-persona.md) | 人格包规范与离线回归要求 | `Long-term Active` |
+| [08-persona.md](08-persona.md) | 人格包规范、离线回归要求与 V4.0 六层解耦人格/受控演化规范 | `Long-term Active` |
 | [12-security-compliance.md](12-security-compliance.md) | 安全、隐私与合规底线 | `Long-term Active` |
 | [glossary.md](glossary.md) / [reference-projects.md](reference-projects.md) | 术语表与工程码风参考 | `Reference` |
 | [contracts/README.md](../contracts/README.md) | 8 份模块接口契约（改接口前先改契约） | `Approved / Active` |
@@ -43,18 +43,18 @@
 
 | 文档 | 内容 | 状态 |
 |---|---|---|
-| [status.md](status.md) | 单一实时真相页：当前版本、验证基线、不可达包定位、已/未验证边界 | `Active Ledger` |
-| [plans/README.md](../plans/README.md) | 全局计划总控入口、阶段边界与远期愿景线索 | `Active Ledger` |
-| [plans/roadmap.md](../plans/roadmap.md) | Stage 3 全局 Roadmap V3.1（已获主人批准：留骨换脑切分、三时间尺度方向、`QQ-Lite` 并行、Web 三阶段与主台账） | `Active Roadmap` |
-| [plans/global-planner-handoff.md](../plans/global-planner-handoff.md) | Global Planner 双模式宪章（Collaborative/Autonomous）、五层产品意图恢复协议与 DSH 能力边界 | `Active Ledger` |
+| [status.md](status.md) | 单一实时真相页：当前版本、Stage 4 收官与 V4.0 切换状态、已/未验证边界 | `Active Ledger` |
+| [plans/README.md](../plans/README.md) | 全局计划总控入口、Roadmap V4.0 阶段顺序与远期愿景线索 | `Active Ledger` |
+| [plans/roadmap.md](../plans/roadmap.md) | **Roadmap V4.0（2026-12-19 主人批准）**：Stage 4 收官、`l2-v3` 冻结、模块清单、`M0`–`M5` DAG 与主任务台账 | `Active Roadmap` |
+| [plans/global-planner-handoff.md](../plans/global-planner-handoff.md) | Global Planner 双模式宪章、云端 Gemini+GitHub MCP 分工、五层恢复协议与模型/额度守卫 | `Active Ledger` |
 | [plans/bug-tracker.md](../plans/bug-tracker.md) | 日常零碎与生产 Bug 清单（与 `EF-*` 分离，已登记 `BUG-001`） | `Active Inbox` |
 | [plans/companion-experience-refactor.md](../plans/companion-experience-refactor.md) | V2 现役陪伴体验交付、验收记录与剩余待办 | `Active Ledger` |
-| [plans/engineering-foundation-backlog.md](../plans/engineering-foundation-backlog.md) | 系统工程缺陷台账（`EF-01`–`EF-18` 与 `R2-F1`–`R2-F4`，区分已关闭 / 留骨层优先修 / `deferred_to_replacement`） | `Active Backlog` |
+| [plans/engineering-foundation-backlog.md](../plans/engineering-foundation-backlog.md) | 系统工程缺陷台账（`EF-01`–`EF-18` 与 `R2-F1`–`R2-F4`，区分已关闭 / `deferred_to_replacement`） | `Active Backlog` |
 | [plans/stage-2.5-stable-release.md](../plans/stage-2.5-stable-release.md) | Stage 2.5 稳定版交付 Task Contract / Ledger（`SR-01`，PR #8 已合入 `master@b89c4cf` / Tag `v2.0.3`） | `Active Ledger` |
 
 ---
 
-## L3 · 研究提案与蓝图（未批准，仅供评审）
+## L3 · 研究提案与蓝图（未批准或历史研究档案）
 
 | 文档 | 内容 | 状态 |
 |---|---|---|
@@ -65,8 +65,8 @@
 | [research/arc-01-memory-first-spec.md](research/arc-01-memory-first-spec.md) | Stage 4 Phase 1 `ARC-01` 研究规格书（Memory-first × 三时间尺度、E1/E2 对照消融与存储选型） | `Research Spec` |
 | [research/arc-01-s1-s2-report.md](research/arc-01-s1-s2-report.md) | `ARC-01` Round 1（S1 源码审计 + S2 候选模型 + S3-E1 方案） | `Research Report` |
 | [research/arc-01-stage0-review-notes.md](research/arc-01-stage0-review-notes.md) | `ARC-01` Stage 0 复审笔记（含 PG17 `COALESCE` 全零向量 `NaN` 排序实证） | `Research Evidence` |
-| [research/arc-01-s4-adr-and-closure.md](research/arc-01-s4-adr-and-closure.md) | `ARC-01` S4 最终研究收口与 Memory-first 架构/存储 ADR（2026-12-10 主人批准定稿，含 24 条 Holdout 实证与 `PD-17` 可错性边界） | `Approved ADR` |
-| [plans/cognitive-evolution.md](../plans/cognitive-evolution.md) | R1 候选认知演进任务卡（`CE-01`–`CE-07`）与双轨里程碑（待与 R2 整合裁决） | `Proposal` |
+| [research/arc-01-s4-adr-and-closure.md](research/arc-01-s4-adr-and-closure.md) | `ARC-01` S4 最终研究收口与 Memory-first 架构/存储 ADR（历史阶段性 ADR，部分结论已随 2026-12-19 `PD-18` V4.0 Rebaseline 演进） | `Historical ADR` |
+| [plans/cognitive-evolution.md](../plans/cognitive-evolution.md) | R1 候选认知演进任务卡（`CE-01`–`CE-07`）与双轨里程碑 | `Proposal` |
 | [research/companion-agent-blueprint.md](research/companion-agent-blueprint.md) | 2026-11-25 顶层陪伴体蓝图构想（Neuro-sama + JARVIS） | `Blueprint` |
 
 ---

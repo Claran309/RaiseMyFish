@@ -105,3 +105,14 @@ strength、validity、status、source_event_ids、访问强化。
   DM/QQ 私聊上下文出现。
 - Episode 受线程/主题预算与去重约束，低价值统计句不写入。
 - 记忆写入预算、隔离与质量门指标进入 `/api/status`、`/metrics` 与面板概览。
+
+## 7. Roadmap V4.0 认知记忆演进与冻结边界（`PD-18` / `PD-20`，2026-12-19）
+
+> 以下为 Roadmap V4.0 Rebaseline 确立的演进与冻结口径，详见 [plans/roadmap.md](../plans/roadmap.md)：
+
+1. **正式冻结 `l2-v3` 自由文本摘要巩固（`PD-18`）**：Stage 4 Phase 2B R4 收益审计证实 `l2-v3` 分段净收益为 `-0.08063`（p=0.03125）且引入语义篡改；不再继续优化自由文本摘要，也不再在 `MemoryBrief` 中无条件盲注最近 3 条 `LatestSummaries`。
+2. **M0 现役检索止血（`V4-M0-1`，待实施）**：修复 `internal/adapters/postgres/memory.go` 中 `COALESCE` 全零向量触发 `NaN`、无空格中文 `simple` 分词失效及 `ILIKE` 压制向量分的问题（改用安全空值处理与 RRF 融合排序）；修复 `internal/core/memory/brief.go` 丢失时间戳/说话人及仅按 `Authority.Rank()` 截断的问题。
+3. **M1–M2 换脑方向（PG17 主动检索 + 双时态状态/承诺）**：
+   - **M1**：激活 `0012_cognition_shadow.sql` 中的 `cog_experience` 底座，提供 4 个原生 PG17 Agentic 检索工具（`recall_experiences` / `get_person_context` / `search_commitments` / `get_recent_timeline`），坚持单机 PG17，不引入 Neo4j / Redis；
+   - **M2**：新增双时态状态边（`cog_state_edge`，落实 `PD-04` 区分“事实删除”与“偏好变化”）与承诺账本（`cog_commitment`）；
+   - **精修版反回声室（`PD-20`）**：允许经回执验证的自主选择与真实行动结果作为经历证据，严禁未验证的自我叙述、反思文本与自由文本摘要回流为权威记忆事实。
