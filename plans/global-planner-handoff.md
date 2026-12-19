@@ -1,7 +1,7 @@
 # RaiseMyFish · Global Planner 双模式运行宪章与跨会话交接手册（Roadmap V4.0）
 
 > **权威层级**：`L2 Active Ledger`（控制面运行与交接真相）
-> **更新日期**：2026-12-19 · **当前开发基线**：`stage4/phase2b-integration @ 67d05175ae61736bbe1d0338a90593893536c2ab`（生产运行 `v2.0.3 LIVE`，按 `PD-22` 暂缓变更）
+> **更新日期**：2026-12-19 · **当前开发基线**：`stage4/phase2b-integration @ 63c45b232998a7eb2e813ec247c27aec7639f2d1`（已合并 `V4-M0-0` PR #14；生产运行 `v2.0.3 LIVE`，按 `PD-22` 暂缓变更）
 > **政策继承声明**：本手册严格继承既有 L0 工程宪法（[AGENTS.md](../AGENTS.md)、[harness-playbook.md](../docs/governance/harness-playbook.md)、`.agents/skills/rmf-*/SKILL.md`），不擅自修改既定模型白名单、个人算力预留、R0–R3 审查收敛或生产/开发隔离红线（如涉及 L0 修订，必须先形成草案获主人明确批准）。
 
 ---
@@ -47,8 +47,8 @@ Global Planner 不只是工程任务调度器，而是**与主人共同探索项
 
 | 层次 | 承担主体 | 核心职责 | 严格边界 |
 |---|---|---|---|
-| **云端人机交互与编排层** | Gemini（通过远程 GitHub MCP 连接 `Claran309/RaiseMyFish`） | 与主人开展战略规划、实时读取远端分支/代码/PR diff、在独立 `docs/*` 或 `plan/*` 分支撰写/更新 Roadmap、ADR 与任务规格并提 PR、协助审阅代码 PR | 不直接推受保护主干；不执行本地 `go test`/PG17 迁移；不触碰凭据或生产库 |
-| **本地执行与控制面** | 本地 Global Planner + Codex / Antigravity Worker | 拉取已合并的 Roadmap/规格、创建本地 Worktree、管理 `paseo usage` 额度与并行度、派发编码与独立审查、执行原生 PG17 回归、推分支供 PR 审阅 | 不擅自推翻已合并的 V4.0 产品决策；不擅自部署生产或解冻 Holdout；**同时在途执行 Worker ≤ 2** |
+| **云端人机交互与编排层** | Gemini（通过远程 GitHub MCP 连接 `Claran309/RaiseMyFish` 及私有文档仓） | 与主人开展战略规划、实时读取远端分支/代码与历史文档、在独立 `docs/*` 或 `plan/*` 分支撰写/更新 Roadmap、ADR 与详版规格、协助审阅里程碑变更 | 不直接推受保护主干；**常规变更走分支供本地合并，仅里程碑交付开 PR**；不执行本地 `go test`/PG17 迁移；不触碰凭据或生产库 |
+| **本地执行与控制面** | 本地 Global Planner + Codex / Antigravity Worker | 拉取/合并云端分支文档、创建本地 Worktree、管理 `paseo usage` 额度与并行度、派发编码与独立审查、执行原生 PG17 回归 | 不擅自推翻已合并的 V4.0 产品决策；不擅自部署生产或解冻 Holdout；**同时在途执行 Worker ≤ 2** |
 
 - **额度硬性余量补充守卫**：除既有 Codex / Gemini 各自 15% 个人预留与 10% 最低保护红线外，**Codex 的 5h 与 1wk 额度窗口必须始终保留至少 `1%` 的硬性余量**（触及前立即停止新派单并进入硬阻塞汇报）。
 
@@ -90,7 +90,7 @@ stateDiagram-v2
 | 层级 | 权威载体 | 恢复内容 |
 |---|---|---|
 | **Layer 0 · 产品意图与决策真源（必先读）** | [docs/product/vision-and-principles.md](../docs/product/vision-and-principles.md)<br>[docs/product/decisions-and-open-questions.md](../docs/product/decisions-and-open-questions.md) | 终态愿景、环境/心智边界、全部已定产品决策（`PD-01`～`PD-23`）与重讨论触发条件 |
-| **Layer 1 · 全局路线与主任务台账** | [plans/roadmap.md](roadmap.md) | Roadmap V4.0（`M0`–`M5`）、模块保留/冻结清单、DAG、Master Task Ledger |
+| **Layer 1 · 全局路线、规格与主任务台账** | [plans/roadmap.md](roadmap.md)<br>[docs/research/2026-12-19-v4-cognitive-rebaseline-spec.md](../docs/research/2026-12-19-v4-cognitive-rebaseline-spec.md) | Roadmap V4.0（`M0`–`M5`）、模块保留/冻结清单、M0–M4 详版工具/Schema/成长验收规格、Master Task Ledger |
 | **Layer 2 · 实时运行与验证状态** | [docs/status.md](../docs/status.md) | 主干/开发基线 SHA、PASS / `SKIP-TOOL` / 夹具 `SKIP` / 未验证边界 |
 | **Layer 3 · 双轨缺陷账本** | [plans/engineering-foundation-backlog.md](engineering-foundation-backlog.md)<br>[plans/bug-tracker.md](bug-tracker.md) | 系统级架构缺陷与日常零碎 Bug（`BUG-001`） |
 | **Layer 4 · 会话交接检查点** | 本文件 §五 | 当前工作模式、最新基线 SHA、在途子 Agent/Worktree 与下一步首要动作 |
@@ -100,9 +100,9 @@ stateDiagram-v2
 GP 会话固定驻留于本项目的 Paseo 本地主工作区（`isolation=local`，本机 `D:/CodeStudy/RaiseMyFish`）。任何接任会话在发言决策或派单前必须按序执行：
 1. 先读 Layer 0 产品意图与决策（`PD-01`～`PD-23`），绝不重问已决事项；
 2. 核对 `AGENTS.md` 与 `.agents/skills/rmf-{planner,integrator,knowledge}/SKILL.md`；
-3. 核对 Git 真相（`git status -sb`、`git log --oneline -n 15`、`git worktree list`、`git branch -a`）并同步远端已合并的 `docs/v4-rebaseline` 文档变更；
+3. 核对 Git 真相（`git status -sb`、`git log --oneline -n 15`、`git worktree list`、`git branch -a`）并同步远端已合并的 V4.0 文档分支；
 4. 核对 Paseo 运行态（`list_workspaces`、`list_agents`、`list_pending_permissions`、`list_providers`）；
-5. 对账 Layer 1–4 台账，有漂移先修台账再行动；
+5. 对账 Layer 1–4 台账（含 `2026-12-19-v4-cognitive-rebaseline-spec.md`），有漂移先修台账再行动；
 6. 执行 `paseo usage` 核对 Codex / Gemini 独立额度（15%/10% 预留 + Codex 5h/1wk `≥ 1%` 硬性余量）；
 7. 确认唯一控制权与当前模式后再行动（若为交接继任者，步 1–6 全程严格只读，未收到旧 Planner `Handover Commit` 前严禁写操作）。
 
@@ -135,13 +135,13 @@ GP 会话固定驻留于本项目的 Paseo 本地主工作区（`isolation=local
 
 - **当前控制面状态**：
   - **本地控制者**：`Global Planner 2`（`3115d430-5e9c-4db6-b4ad-b9cf87bf6d6b`，硬阻塞静止待命）；
-  - **云端人机交互层**：Gemini + 远程 GitHub MCP（已连通 `Claran309/RaiseMyFish`，正在通过 `docs/v4-rebaseline` 分支向 `stage4/phase2b-integration` 提 `V4-M0-0` PR）。
+  - **云端人机交互层**：Gemini + 远程 GitHub MCP（已合并 `V4-M0-0` PR #14 至 `stage4/phase2b-integration @ 63c45b23`，另已推送 `docs/v4-detailed-spec` 分支补齐 `2026-12-19-v4-cognitive-rebaseline-spec.md`，无额外 PR，待本地合并）。
 - **最新代码基线与历史收官锚点**：
-  - 远端开发集成基线：`stage4/phase2b-integration @ 67d05175ae61736bbe1d0338a90593893536c2ab`（已完成 Stage 4 Phase 1 留骨层 5 组、Phase 2A `P2A-1/2/3` `0012` 影子地基与 Phase 2B R4 收益审计）；
-  - Stage 4 正式收官：`l2-v3` 自由文本摘要巩固已冻结（R4 分段净差 `-0.08063`，p=0.03125），现有 Holdout 保持冻结；
+  - 远端开发集成基线：`stage4/phase2b-integration @ 63c45b232998a7eb2e813ec247c27aec7639f2d1`；
+  - Stage 4 正式收官：`l2-v3` 自由文本摘要巩固已冻结，现有 Holdout 保持冻结；
   - 生产运行态：`v2.0.3 LIVE` 正常运行中，按 `PD-22` 当前暂缓一切生产部署与旧库迁移（`V4-M0-3` deferred）。
-- **下一步首要动作（待主人审阅合并 `V4-M0-0` PR 并确认额度后）**：
-  1. 主人在 GitHub 审阅并合并 `docs/v4-rebaseline` → `stage4/phase2b-integration`（本地执行 `git pull` 同步文档基线）；
+- **下一步首要动作（待本地合并 `docs/v4-detailed-spec` 并确认额度后）**：
+  1. 本地执行 `git fetch origin && git merge --no-ff origin/docs/v4-detailed-spec`（完成后可删该分支），全仓文档即 100% 自包含；
   2. 额度充足且主人明确授权 **V4.0 M0 Batch 1** 后，启动最多 2 路并行：
-     - **`V4-M0-1`**（R2 / `GPT-6.3 Astra Medium`）：修复 `memory.go` 零向量 `NaN` + 中文检索/RRF、`brief.go` 时间戳/说话人/去盲注摘要、`context.go`/`renderer.go` Prompt Cache 静态前缀与裁剪优先级；
+     - **`V4-M0-1`**（R2 / `GPT-6.3 Astra Medium`）：按详版规格修复 `memory.go` 零向量 `NaN` + 中文检索/RRF、`brief.go` 时间戳/说话人/去盲注摘要、`context.go`/`renderer.go` Prompt Cache 静态前缀与裁剪优先级；
      - **`V4-M0-2`**（R1–R2 / 轻量+主人把关）：拆分 `personas/dafeiyu/` L0 宪法与 L1 初始人格，扩展 `personaeval` 反谄媚与跨通道用例，将通过率从 `42.9%` 抬升至 `≥ 90%`。

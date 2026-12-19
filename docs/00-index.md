@@ -1,7 +1,7 @@
 # 文档权威总索引（v2+）
 
-> **状态**：`Active Ledger` · 最后更新：2026-12-19（Roadmap V4.0 Rebaseline）
-> **阅读原则**：仅 `L0 / L1 / L2` 可作为现役开发约束与实施依据；`L3` 属于未批准研究提案或历史研究档案，不得未经裁决直接开工；`L4` 为历史只读证据，不得直接外推至当前版本。
+> **状态**：`Active Ledger` · 最后更新：2026-12-19（Roadmap V4.0 Rebaseline + 详版工程规格补齐）
+> **阅读原则**：仅 `L0 / L1 / L2`（以及显式标注为 `Approved` 的 V4.0 架构规格）可作为现役开发约束与实施依据；未批准的 `L3` 研究提案不得直接开工；`L4` 为历史只读证据，不得直接外推至当前版本。
 
 ---
 
@@ -54,10 +54,11 @@
 
 ---
 
-## L3 · 研究提案与蓝图（未批准或历史研究档案）
+## L3 · 研究规格、提案与蓝图
 
 | 文档 | 内容 | 状态 |
 |---|---|---|
+| [research/2026-12-19-v4-cognitive-rebaseline-spec.md](research/2026-12-19-v4-cognitive-rebaseline-spec.md) | **Roadmap V4.0 认知架构深度研究与 M0–M4 工程规格书**：R4/Holdout/源码实证、M1 4 工具契约、M2 双时态/承诺 Schema、M3–M4 三速成长与反操纵验收标准 | `Approved V4.0 Spec` |
 | [research/cognitive-evolution-review.md](research/cognitive-evolution-review.md) | R1（2026-12-05）：当前代码能力、调用链与六维工程审查 | `Proposal` |
 | [research/cognitive-architecture-options.md](research/cognitive-architecture-options.md) | R1（2026-12-05）：四路线技术研究（Route A–D）与模型层取舍 | `Proposal` |
 | [research/2026-12-05-cognitive-evidence.md](research/2026-12-05-cognitive-evidence.md) | R1（2026-12-05）：实测记录、反事实/消融实验协议与 3 项可重跑 overlay 探针 | `Evidence + Proposal` |
