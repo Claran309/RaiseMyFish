@@ -121,6 +121,8 @@ stateDiagram-v2
 
 ### 3.3 新 Global Planner 会话 7 步冷启动恢复协议
 
+**先核对驻留位置和集成基线。** GP 会话固定驻留于本项目的 Paseo 本地主工作区（`isolation=local`，本机为 `D:/CodeStudy/RaiseMyFish`）。从 `list_workspaces` 和 `git worktree list --porcelain` 分别确认主目录与当前集成树，按 §3.4 核对会话绑定。主目录可能处于旧的 detached HEAD。以下产品文档、工程规范、Skills、台账与 Git 基线均以交接快照指定并经现场核实的集成树为准，使用其绝对路径和 `git -C <集成树路径>` 读取。分别记录两处 HEAD，不为对齐版本切换主目录分支。
+
 任何接任的 Global Planner 会话，在发言决策或派单前**必须**按序执行：
 
 1. **先读产品意图（Layer 0）**：通读 `docs/product/vision-and-principles.md` 与 `docs/product/decisions-and-open-questions.md`，掌握终态目标、已定产品决策与重讨论触发条件，绝不重问已决事项。
@@ -134,6 +136,12 @@ stateDiagram-v2
    - **获得唯一控制权（或独立冷启动接管）后**：处于战略探讨或待确认节点则以 **Collaborative Planning Mode** 对齐；已获明确授权的常规任务则以 **Autonomous Execution Mode** 收口在途审查/集成再推新任务。
 
 ### 3.4 主动上下文换代与控制权交接机制（Global Planner 生命周期约定）
+
+**以下检查适用于自动换代和主人手动派发，贯穿步骤 3–6。**
+
+- **冻结与创建**。快照分列本地主工作区的 workspaceId、cwd 和集成树的路径、分支、完整 HEAD。启动继任 GP 时显式指定已核实的本地主工作区 workspaceId，在交接指令中写明集成树的规范入口及基线。禁止按工作区标题、当前分支或最新 HEAD 选择驻留位置。主人已派发继任者时直接核验该会话，禁止重复创建。
+- **READY 与移交**。继任者按自身 Agent ID 从 `list_agents` 核对 workspaceId 和 cwd，与 `list_workspaces` 中的本地主工作区及实际启动目录交叉验证。READY 须回报 Agent ID、本地 workspaceId、cwd 及独立核实的集成分支和完整 HEAD。旧 GP 在发出 Handover Commit 前按同一 ID 复核。绑定不符或无法确认时只报阻塞，禁止报 READY、移交或归档，按步骤 7 处理。临时切换命令目录不能改变会话绑定。
+- **归档**。确认新 GP 已收到移交并回执、驻留核验通过后，按授权仅归档旧 GP 的 Agent ID。保留本地主工作区、集成树及其他会话，禁止以归档 workspace 代替归档 Agent。
 
 Global Planner 是长期逻辑角色，而非永久运行的单个会话。旧 Planner 须在上下文饱和前主动交棒，采用**两阶段控制权握手**杜绝脑裂：
 

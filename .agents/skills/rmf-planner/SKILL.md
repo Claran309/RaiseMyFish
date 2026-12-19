@@ -15,6 +15,8 @@ description: >-
 
 ## 1. 控制面对账（开局 / 换代必做）
 
+- **GP 驻留与集成基线分开核验**。继任 GP 必须显式绑定项目本地主工作区（`isolation=local`）。主人已手动派发时直接核对既有会话。按 Agent ID 核实 workspaceId、cwd 和实际启动目录，另从指定集成树读取规范、台账、分支及完整 HEAD。READY 分列两处信息，旧 GP 移交前复核。错绑或不明时暂停交接，禁止以切换命令目录代替会话绑定。回执确认后按授权仅归档旧 Agent。详见集成树 `plans/global-planner-handoff.md` §3.3–3.4。
+
 1. 先核实真实状态再派单：检查 `git status`、`git log --oneline -n 15`、`git worktree list`、Paseo `list_workspaces`、[docs/status.md](../../../docs/status.md) 与 `plans/roadmap.md`（Stage 3 建立前核对 [plans/README.md](../../../plans/README.md) 与当前治理台账）。
 2. 维护单一真相 **Task Ledger**：记录 `task_id`、分支、Worktree、独占文件、前置依赖、风险级别（`R0–R3`）、**动态 `Review Focus`**、状态、**40 位完整 `reviewed_commit_sha`**、审查主体、集成 Commit，以及重要任务的**模型、推理等级、选择理由与实际交付表现**。
 3. 严防重复派单与冲突：派单前确认同 `task_id` 或同文件所有权无在途 Worker；SQL 迁移序号（如 `0011_*.sql`）与热点文件（`app/prod.go`、`config.go`、`00-index.md`）由规划者集中预分配。
