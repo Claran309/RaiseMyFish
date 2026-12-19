@@ -72,3 +72,11 @@ Conversation、Knowledge、RecentSelf 等 prompt 片段。
 - DM/QQ 私聊上下文只读取当前 peer 的私有记忆。
 - `recent` 段还会用 `event.Visible` 做二次纯函数检查。
 - 隐私不依赖 prompt 自觉。
+
+## 7. Roadmap V4.0 上下文编译演进目标（`V4-M0-1` / `M1` 待实施）
+
+> 以下为 2026-12-19 Roadmap V4.0 Rebaseline 确立的目标规范，对应 [plans/roadmap.md](../plans/roadmap.md) `V4-M0-1` 与 `M1`，**尚未在代码中实施**（实施完成后将同步更新第 2–4 节现役口径）：
+
+1. **Prompt Cache 静态前缀重排（`V4-M0-1`）**：将跨轮稳定的 `safety`、`constitution (L0)`、`persona (L1)` 与工具定义固定在渲染前缀最前，将高频变化的 `self`、`scene`、`trigger`、`participants`、`memory`、`recent`、`tools` 后置，修复当前 `Self(20)`/`Scene(30)` 紧跟 `Persona(10)` 导致 KV/Prompt Cache 失效的问题。
+2. **裁剪优先级纠偏（`V4-M0-1`）**：修正 `Policy(100)` 与本轮已检索 `Tools(90)` 证据优先级过低导致最先被裁的缺陷——预算紧张时优先裁剪冗余 `knowledge` / 陈旧 `recent` / 低分被动 `memory`，保全 `policy` 与本轮显式召回的 `tools` 证据。
+3. **显式来源标签与时间/说话人保留（`V4-M0-1` + `M1`）**：禁止未标注地将原文事件与派生摘要混排；所有召回条目必须携带时间戳、说话人与明确来源标签，并停止无条件盲注 `LatestSummaries`。
