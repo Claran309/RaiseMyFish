@@ -1,9 +1,9 @@
 package memory
 
 import (
+	"cmp"
 	"context"
 	"sort"
-	"strings"
 	"time"
 
 	"RaiseMyFish/internal/core/event"
@@ -22,6 +22,9 @@ type PinnedFact struct {
 
 // BriefItem 是 MemoryBrief 中的一条可解释条目。
 type BriefItem struct {
+	At         time.Time   `json:"at"`
+	Subject    string      `json:"subject"`
+	Score      float64     `json:"score"`
 	Text       string      `json:"text"`
 	Authority  Authority   `json:"authority"`
 	Scope      event.Scope `json:"scope"`
@@ -48,11 +51,6 @@ type BriefSummary struct {
 	To         time.Time   `json:"to"`
 }
 
-// SummaryReader 是仓储的可选摘要读取能力。
-type SummaryReader interface {
-	LatestSummaries(context.Context, string, string, int) ([]Summary, error)
-}
-
 // BuildBrief 合并结构化 pins 与检索结果；检索失败时降级但保留结构化事实。
 func BuildBrief(ctx context.Context, repo Repository, pins []PinnedFact, q Query, limit int) (Brief, error) {
 	if limit <= 0 {
@@ -69,9 +67,10 @@ func BuildBrief(ctx context.Context, repo Repository, pins []PinnedFact, q Query
 		}
 		out.Items = append(out.Items, BriefItem{
 			Text: p.Text, Authority: auth, Scope: p.Scope, SourceID: p.SourceID,
-			Kind: p.Kind, Confidence: 1,
+			Kind: p.Kind, Confidence: 1, Subject: p.OwnerID, At: q.Now,
 		})
 	}
+	pinned := len(out.Items)
 	if repo != nil {
 		scored, err := repo.Search(ctx, q)
 		if err != nil {
@@ -87,36 +86,17 @@ func BuildBrief(ctx context.Context, repo Repository, pins []PinnedFact, q Query
 					text = "（未核实，可能只是听说）" + text
 				}
 				out.Items = append(out.Items, BriefItem{
+					Subject: s.Item.OwnerID, At: cmp.Or(s.Item.ValidFrom, s.Item.CreatedAt), Score: s.Score,
 					Text: text, Authority: s.Item.Authority, Scope: s.Item.Scope,
 					SourceID: s.Item.ID, Kind: string(s.Item.Kind), Confidence: s.Item.Confidence,
 				})
 			}
 		}
-		if summaries, ok := repo.(SummaryReader); ok {
-			recent, err := summaries.LatestSummaries(ctx, q.ThreadID, "", 3)
-			if err != nil {
-				out.Degraded = true
-				out.DegradedReason = "摘要读取不可用；保留结构化事实"
-			} else {
-				for _, summary := range recent {
-					if !event.Visible(summary.Scope, summary.OwnerID, q.Audience) || strings.TrimSpace(summary.Text) == "" {
-						continue
-					}
-					out.Summaries = append(out.Summaries, BriefSummary{
-						ID: summary.ID, Resolution: summary.Resolution, Text: summary.Text,
-						Scope: summary.Scope, From: summary.From, To: summary.To,
-					})
-					out.Items = append(out.Items, BriefItem{
-						Text: summary.Text, Authority: AuthorityEpisode, Scope: summary.Scope,
-						SourceID: summary.ID, Kind: "summary", Confidence: 0.8,
-					})
-				}
-			}
-		}
 	}
-	sort.SliceStable(out.Items, func(i, j int) bool {
-		return out.Items[i].Authority.Rank() < out.Items[j].Authority.Rank()
-	})
+	// 结构化事实独立保留。权威每级加 0.02 分，仅调整接近的检索结果。
+	hits := out.Items[pinned:]
+	rank := func(item BriefItem) float64 { return item.Score - 0.02*float64(item.Authority.Rank()) }
+	sort.SliceStable(hits, func(i, j int) bool { return rank(hits[i]) > rank(hits[j]) })
 	if len(out.Items) > limit {
 		out.Items = out.Items[:limit]
 	}

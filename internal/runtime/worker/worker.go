@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -368,6 +369,10 @@ func (p *Pool) process(ctx context.Context, j job) {
 		},
 		Now: start,
 	}
+	useTools := p.useTools(j.opportunity)
+	if useTools {
+		req.ToolSchemas = p.deps.ToolLoop.SchemaText()
+	}
 	req.MessageImages = p.describeBoundImages(ctx, boundSource, audience, j.opportunity.ID)
 	compileCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	if j.opportunity.Kind == attention.KindLiveRoom {
@@ -405,7 +410,13 @@ func (p *Pool) process(ctx context.Context, j job) {
 	}
 	var evidence []corecontext.ToolEvidence
 	text := ""
-	if p.useTools(j.opportunity) && p.deps.ToolLoop != nil {
+	if useTools {
+		// 若预算不足，JSON 回退仍需原有的简版工具清单。
+		if !slices.ContainsFunc(snapshot.Budget.Sections, func(s corecontext.BudgetSection) bool {
+			return s.Section == corecontext.SectionToolSchemas && s.Included
+		}) {
+			req.ToolSchemas = ""
+		}
 		toolStart := p.deps.Now().UTC()
 		toolResult := p.deps.ToolLoop.Run(ctx, toolruntime.Request{
 			System: p.deps.Persona.SystemPrompt(), Context: snapshot.Rendered,

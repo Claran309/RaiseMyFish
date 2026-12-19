@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"RaiseMyFish/internal/core/event"
+	"RaiseMyFish/internal/core/memory"
 	"RaiseMyFish/internal/core/scene"
 	"RaiseMyFish/internal/core/self"
 )
@@ -159,5 +160,66 @@ func TestCompilerSanitizesSelfCardInternalPresenceForUnauthorizedAudience(t *tes
 	}
 	if sourceGap.InternalText != "SYNTH_SECRET" {
 		t.Fatalf("脱敏不应就地修改原 Gap 指针")
+	}
+}
+
+func TestRenderedStaticPrefixAndBudget(t *testing.T) {
+	var providers []Provider
+	for _, name := range []Section{SectionMemory, SectionRecent, SectionKnowledge, SectionPolicy, SectionTools, SectionScene, "tool_schemas", SectionPersona, "constitution", SectionSafety} {
+		providers = append(providers, ProviderFunc{Name: name, Provider: func(_ context.Context, r Request) (SectionData, error) {
+			text := string(name)
+			if name == SectionScene {
+				text = r.ThreadID
+			}
+			return SectionData{Text: text, Tokens: 5}, nil
+		}})
+	}
+	for _, limit := range []int{35, 90} {
+		c, err := NewCompiler(providers, nil, limit, time.Now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range []string{"first", "second"} {
+			s, err := c.Compile(t.Context(), Request{ThreadID: id})
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := "## 硬约束\nsafety\n\n## 宪法\nconstitution\n\n## 人格核心\npersona\n\n## 工具定义\ntool_schemas\n\n## 当前场景\n" + id
+			if !strings.HasPrefix(s.Rendered, want) || !strings.HasSuffix(s.Rendered, "## 工具证据\ntools\n\n## 策略提示\npolicy") || s.Budget.UsedTokens > limit {
+				t.Errorf("limit=%d %q", limit, s.Rendered)
+			}
+		}
+	}
+}
+
+func TestBudgetKeepsRecentTailAndMemoryHead(t *testing.T) {
+	for _, section := range []Section{SectionMemory, SectionRecent} {
+		p := ProviderFunc{Name: section, Provider: func(context.Context, Request) (SectionData, error) {
+			d := SectionData{Text: "第一条目\n第二条目", Lines: []string{"第一条目", "第二条目"}, Items: []ItemRef{{ID: "first"}, {ID: "second"}}}
+			if section == SectionMemory {
+				d.Payload = memory.Brief{Items: []memory.BriefItem{{SourceID: "first"}, {SourceID: "second"}}}
+			} else {
+				d.Payload = []RecentTurn{{EventID: "first"}, {EventID: "second"}}
+			}
+			return d, nil
+		}}
+		c, err := NewCompiler([]Provider{p}, nil, 2, time.Now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := c.Compile(t.Context(), Request{ThreadID: "room"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !s.Budget.Sections[0].Truncated || len(s.Manifest.Items) != 1 {
+			t.Fatalf("裁剪记录不符 %+v", s.Manifest)
+		}
+		if section == SectionMemory {
+			if len(s.MemoryBrief.Items) != 1 || s.MemoryBrief.Items[0].SourceID != "first" || s.Manifest.Items[0].ID != "first" || !strings.HasSuffix(s.Rendered, "第一条目") {
+				t.Fatalf("记忆裁剪不符 %+v", s)
+			}
+		} else if len(s.RecentTurns) != 1 || s.RecentTurns[0].EventID != "second" || s.Manifest.Items[0].ID != "second" || !strings.HasSuffix(s.Rendered, "第二条目") {
+			t.Fatalf("原文裁剪不符 %+v", s)
+		}
 	}
 }
