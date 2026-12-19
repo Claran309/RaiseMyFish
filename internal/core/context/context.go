@@ -386,16 +386,12 @@ func (c *Compiler) Compile(ctx context.Context, req Request) (Snapshot, error) {
 		}
 		datas = append(datas, data)
 	}
-	// 静态段先独立分配，避免动态长度改变缓存前缀。随后保障动态必需段。
+	// 先保障所有必需段，再分配可选段。静态前缀的展示顺序由渲染器决定。
 	sort.SliceStable(datas, func(i, j int) bool {
-		a, b := Priority(datas[i].Section), Priority(datas[j].Section)
-		if a <= Priority(SectionToolSchemas) || b <= Priority(SectionToolSchemas) {
-			return a < b
-		}
 		if datas[i].Mandatory != datas[j].Mandatory {
 			return datas[i].Mandatory
 		}
-		return a < b
+		return Priority(datas[i].Section) < Priority(datas[j].Section)
 	})
 	included := make([]SectionData, 0, len(datas))
 	used := 0

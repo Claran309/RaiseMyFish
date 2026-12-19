@@ -192,6 +192,30 @@ func TestRenderedStaticPrefixAndBudget(t *testing.T) {
 	}
 }
 
+func TestToolSchemasCannotDisplacePinnedOrTrigger(t *testing.T) {
+	const pinned, trigger, schemas = "必须保留称呼", "本轮完整提问", "查询工具参数定义"
+	fixed := func(section Section, text string) Provider {
+		return ProviderFunc{Name: section, Provider: func(context.Context, Request) (SectionData, error) {
+			return SectionData{Text: text}, nil
+		}}
+	}
+	limit := EstimateTokens(pinned) + EstimateTokens(trigger)
+	c, err := NewCompiler([]Provider{
+		fixed(SectionToolSchemas, schemas), fixed(SectionTrigger, trigger), fixed(SectionPinned, pinned),
+	}, nil, limit, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := c.Compile(t.Context(), Request{ThreadID: "room"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "## 必须遵守的结构化事实\n" + pinned + "\n\n## 本轮触发\n" + trigger
+	if s.Rendered != want || len(s.Budget.Dropped) != 1 || s.Budget.Dropped[0] != SectionToolSchemas {
+		t.Fatalf("应完整保留事实和触发，整段舍弃工具定义：%q dropped=%v", s.Rendered, s.Budget.Dropped)
+	}
+}
+
 func TestBudgetKeepsRecentTailAndMemoryHead(t *testing.T) {
 	for _, section := range []Section{SectionMemory, SectionRecent} {
 		p := ProviderFunc{Name: section, Provider: func(context.Context, Request) (SectionData, error) {
