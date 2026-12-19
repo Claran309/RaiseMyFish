@@ -307,7 +307,7 @@ func TestDMViewerProfileDoesNotLeakToLive(t *testing.T) {
 	}
 }
 
-func TestSummaryInjectedIntoNextContext(t *testing.T) {
+func TestSummaryNotInjectedIntoNextContext(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 11, 26, 15, 30, 0, 0, time.UTC)
 	backend := newTestBackend(now)
@@ -341,8 +341,8 @@ func TestSummaryInjectedIntoNextContext(t *testing.T) {
 	if err != nil || len(snaps) != 1 {
 		t.Fatalf("缺少上下文：%v", err)
 	}
-	if len(snaps[0].MemoryBrief.Summaries) != 1 || !strings.Contains(snaps[0].Rendered, "聊过猫") {
-		t.Fatalf("摘要未回注：%+v\n%s", snaps[0].MemoryBrief, snaps[0].Rendered)
+	if len(snaps[0].MemoryBrief.Summaries) != 0 || strings.Contains(snaps[0].Rendered, "聊过猫") {
+		t.Fatalf("摘要被盲注：%+v\n%s", snaps[0].MemoryBrief, snaps[0].Rendered)
 	}
 }
 

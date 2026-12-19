@@ -106,6 +106,15 @@ func (r *Registry) MaxTimeout() time.Duration {
 	return maxTimeout
 }
 
+// SchemaText 使用与原生调用相同的注册顺序与参数定义。
+func (l *Loop) SchemaText() string {
+	var b strings.Builder
+	for _, d := range l.tools.Definitions() {
+		fmt.Fprintf(&b, "- %s：%s 参数 %s\n", d.Name, d.Description, d.Parameters)
+	}
+	return strings.TrimSpace(b.String())
+}
+
 // Definitions 生成 native tool schema。
 func (r *Registry) Definitions() []reasoner.ToolDefinition {
 	if r == nil {
@@ -474,8 +483,10 @@ func (l *Loop) jsonPrompt(req Request, evidence []Evidence) string {
 		b.WriteString(strings.TrimSpace(req.Context))
 		b.WriteString("\n\n")
 	}
-	b.WriteString("## 可用工具\n")
-	b.WriteString(l.tools.Descriptions())
+	if req.Scope.ContextRequest.ToolSchemas == "" {
+		b.WriteString("## 可用工具\n")
+		b.WriteString(l.tools.Descriptions())
+	}
 	b.WriteString("\n## 问题\n")
 	b.WriteString(strings.TrimSpace(req.Question))
 	if len(evidence) > 0 {

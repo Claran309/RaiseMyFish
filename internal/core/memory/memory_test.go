@@ -89,3 +89,18 @@ func (failingRepo) LatestSummaries(context.Context, string, string, int) ([]Summ
 func (failingRepo) SaveLink(context.Context, Link) error               { return nil }
 func (failingRepo) Links(context.Context, string, int) ([]Link, error) { return nil, nil }
 func (failingRepo) Sweep(context.Context, time.Time, int) (int, error) { return 0, nil }
+
+type rankedRepo struct{ failingRepo }
+
+func (rankedRepo) Search(context.Context, Query) ([]Scored, error) {
+	return []Scored{
+		{Item: Item{ID: "weak", Content: "弱", Authority: AuthorityFact, Scope: event.ScopeRoom}, Score: .1},
+		{Item: Item{ID: "strong", Content: "强", Authority: AuthorityEpisode, Scope: event.ScopeRoom}, Score: .9},
+	}, nil
+}
+func TestBriefRanksBeforeLimit(t *testing.T) {
+	b, err := BuildBrief(t.Context(), rankedRepo{}, nil, Query{Audience: event.Audience{Channel: event.ChannelLive, ThreadID: "room"}}, 1)
+	if err != nil || len(b.Items) != 1 || b.Items[0].SourceID != "strong" {
+		t.Fatalf("%+v %v", b, err)
+	}
+}

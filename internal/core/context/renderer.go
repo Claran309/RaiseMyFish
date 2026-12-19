@@ -17,7 +17,7 @@ type DefaultRenderer struct{}
 func (DefaultRenderer) Render(s Snapshot, sections []SectionData) string {
 	ordered := append([]SectionData(nil), sections...)
 	sort.SliceStable(ordered, func(i, j int) bool {
-		return Priority(ordered[i].Section) < Priority(ordered[j].Section)
+		return renderOrder(ordered[i].Section) < renderOrder(ordered[j].Section)
 	})
 	var b strings.Builder
 	for _, section := range ordered {
@@ -39,6 +39,10 @@ func sectionTitle(s Section) string {
 	switch s {
 	case SectionSafety:
 		return "硬约束"
+	case SectionConstitution:
+		return "宪法"
+	case SectionToolSchemas:
+		return "工具定义"
 	case SectionPersona:
 		return "人格核心"
 	case SectionSelf:
