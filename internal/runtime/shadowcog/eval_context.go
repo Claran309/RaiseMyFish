@@ -143,6 +143,9 @@ func CompileEvalWithGranularity(ctx context.Context, r c.EvalReader, u person.Au
 		normalize := func(body string) string { return strings.Join(strings.Fields(body), " ") }
 		summaries := map[c.Evidence][]string{}
 		seen := map[c.Evidence]map[string]bool{}
+		var skipped []ranked
+		skippedCount := map[c.Evidence]int{}
+		selected := map[c.Evidence][]ranked{}
 		for _, v := range items {
 			if !v.derived {
 				body := normalize(v.Body)
@@ -155,6 +158,10 @@ func CompileEvalWithGranularity(ctx context.Context, r c.EvalReader, u person.Au
 			} else if !slices.ContainsFunc(v.EvidenceIDs, func(e c.Evidence) bool {
 				return seen[e] == nil || slices.ContainsFunc(v.hits, func(term string) bool { return !seen[e][term] })
 			}) {
+				if mode == EvalSegment && len(v.EvidenceIDs) == 1 && v.score == 1 {
+					skipped = append(skipped, v)
+					skippedCount[v.EvidenceIDs[0]]++
+				}
 				continue
 			}
 			next := strings.TrimSpace(result + "\n" + v.Body)
@@ -176,6 +183,7 @@ func CompileEvalWithGranularity(ctx context.Context, r c.EvalReader, u person.Au
 			for _, ref := range v.EvidenceIDs {
 				if v.derived {
 					summaries[ref] = append(summaries[ref], summary)
+					selected[ref] = append(selected[ref], v)
 				}
 				if seen[ref] == nil {
 					seen[ref] = map[string]bool{}
@@ -183,6 +191,22 @@ func CompileEvalWithGranularity(ctx context.Context, r c.EvalReader, u person.Au
 				for _, term := range v.hits {
 					seen[ref][term] = true
 				}
+			}
+		}
+		// 原筛选全部完成后才尝试追加，不改变原文覆盖、审计或任何已入选项。
+		for _, v := range skipped {
+			ref := v.EvidenceIDs[0]
+			prior := selected[ref]
+			// 多条候选竞争同一引用时，不用 ID 决定豁免哪一条。
+			if len(prior) != 1 || skippedCount[ref] != 1 || !distinctParagraphs(raw, prior[0], v) {
+				continue
+			}
+			if containsWholeBody(normalize(result), normalize(v.Body)) {
+				continue
+			}
+			next := strings.TrimSpace(result + "\n" + v.Body)
+			if cc.EstimateTokens(next) <= budget {
+				result = next
 			}
 		}
 		return result
@@ -201,6 +225,91 @@ func CompileEvalWithGranularity(ctx context.Context, r c.EvalReader, u person.Au
 		*audit = records
 	}
 	return pair, nil
+}
+
+// 只处理同版本单证据、仅共享一个查询字的摘要。至少一方有连续
+// 三字原文依据，另一方允许紧跟查询字的短对象。多段命中一律回退。
+func distinctParagraphs(raw []ranked, a, b ranked) bool {
+	if len(a.EvidenceIDs) != 1 || a.score != 1 || a.hits[0] != b.hits[0] || a.ID == b.ID {
+		return false
+	}
+	hit, _ := utf8.DecodeRuneInString(a.hits[0])
+	if !unicode.Is(unicode.Han, hit) {
+		return false
+	}
+	var paragraphs []string
+	for _, r := range raw {
+		if r.EvidenceIDs[0] == b.EvidenceIDs[0] {
+			paragraphs = append(paragraphs, r.Body)
+		}
+	}
+	if len(paragraphs) < 2 {
+		return false
+	}
+	// 先检查共享词，再排除查询字。否则“换票”和“不换票”会丢掉共同对象。
+	var prev rune
+	for _, ch := range a.Body {
+		if unicode.Is(unicode.Han, prev) && unicode.Is(unicode.Han, ch) && strings.Contains(b.Body, string([]rune{prev, ch})) {
+			return false
+		}
+		prev = ch
+	}
+	i, strongA := summaryParagraph(a.Body, b.Body, paragraphs, hit)
+	j, strongB := summaryParagraph(b.Body, a.Body, paragraphs, hit)
+	return i >= 0 && j >= 0 && i != j && (strongA || strongB)
+}
+
+func summaryParagraph(body, other string, paragraphs []string, hit rune) (int, bool) {
+	index := -1
+	// 单个常用字跨段不构成冲突。
+	for _, word := range strings.FieldsFunc(body, func(r rune) bool {
+		return r == hit || !unicode.Is(unicode.Han, r)
+	}) {
+		chars := []rune(word)
+		for k := 2; k < len(chars); k++ {
+			anchor := string(chars[k-2 : k+1])
+			for i, p := range paragraphs {
+				if strings.Contains(p, anchor) {
+					if index >= 0 && index != i {
+						return -1, false
+					}
+					index = i
+				}
+			}
+		}
+	}
+	if index >= 0 {
+		if !strings.ContainsRune(paragraphs[index], hit) {
+			return -1, false
+		}
+		return index, true
+	}
+
+	// 短对象只认一次查询字后紧接的汉字，原文同序且至多隔一个汉字。
+	// 对象字在另一摘要或多个原段出现时，不能靠查询字消歧。
+	_, tail, ok := strings.Cut(body, string(hit))
+	obj, _ := utf8.DecodeRuneInString(tail)
+	if !ok || strings.ContainsRune(tail, hit) || !unicode.Is(unicode.Han, obj) || strings.ContainsRune(other, obj) {
+		return -1, false
+	}
+	for i, p := range paragraphs {
+		if strings.ContainsRune(p, obj) {
+			if index >= 0 {
+				return -1, false
+			}
+			index = i
+		}
+	}
+	if index >= 0 {
+		chars := []rune(paragraphs[index])
+		for i, r := range chars {
+			if r == hit && i+1 < len(chars) && (chars[i+1] == obj ||
+				i+2 < len(chars) && unicode.Is(unicode.Han, chars[i+1]) && chars[i+2] == obj) {
+				return index, false
+			}
+		}
+	}
+	return -1, false
 }
 
 // 仅接受两侧都是正文边界的完整匹配。首处是编号片段时，后面仍可能独立出现。
