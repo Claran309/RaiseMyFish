@@ -3,9 +3,9 @@
 > **状态**：`Active Ledger` · 最后更新：2026-12-19
 > **当前分支与基线**：
 > - 远端主干：`origin/master`（含 Stage 4 Phase 2A PR #13 影子地基；生产独立运行 **`v2.0.3 LIVE`**，按 `PD-22` 当前暂缓生产部署与迁移）
-> - 开发集成基线：`stage4/phase2b-integration @ 67d05175ae61736bbe1d0338a90593893536c2ab`（14 份 SQL 迁移 `0001..0014`）
-> - 文档重构分支：`docs/v4-rebaseline`（`V4-M0-0` PR 待主人审阅合并）
-> **当前工程阶段**：**Stage 4 正式收官（`l2-v3` 冻结、Holdout 保持冻结），已切换至 [Roadmap V4.0](../plans/roadmap.md)（`M0` 准备就绪）**；云端人机交互与路线编排层（Gemini + 远程 GitHub MCP）已连通，本地 Global Planner 保持硬阻塞待主人合并 `V4-M0-0` 并授权 Batch 1（`V4-M0-1` / `V4-M0-2`）。
+> - 开发集成基线：`stage4/phase2b-integration @ f1be346dd77a6ccf2ac91dac95fdd4d8164cf5b6`（14 份 SQL 迁移 `0001..0014`）
+> - `V4-M0-0` 已通过 PR #14 合入开发分支。
+> **当前工程阶段**：Roadmap V4.0 M0。Batch 1A 只含 `V4-M0-1`，`V4-M0-2` 等待 Owner 下发。
 
 ---
 
@@ -23,9 +23,9 @@
   - **源码审计暴露现役高影响缺陷（`@ 67d05175`）**：`memory.go` `COALESCE` 零向量 `NaN` 与排序缺陷、`brief.go` 盲注 3 条摘要且丢时间戳/说话人、`context.go`/`renderer.go` Prompt Cache 前缀破坏与 `Tools`/`Policy` 优先被裁、`tools.go` 80 条子串玩具检索，以及 `dafeiyu@v1` 历史 `personaeval` 仅 `15/35 = 42.9%`。
   - **主人正式裁决（`PD-18`～`PD-23`）**：结束 Stage 4，冻结 `l2-v3` 自由文本摘要，保持 Holdout 冻结，暂缓生产部署与迁移（`V4-M0-3` deferred），切换主线至 [Roadmap V4.0](../plans/roadmap.md)（`M0`–`M5`）。
 - **当前严格停止边界**：
-  1. 仅执行 `V4-M0-0` 文档落盘 PR（`docs/v4-rebaseline` → `stage4/phase2b-integration`），不改动业务代码或 SQL 迁移；
+  1. `V4-M0-1` 独立复审 APPROVE `63818c2d306d80a9a8eea10eedea48688c3f135c`，合入上述开发基线，未新增迁移。合并后 `verify.ps1 -WithPG -PgBackend local` 通过，全仓单测、core/runtime/trace race、构建、Node、隐私检查通过，原生 PG17 178 PASS / 0 SKIP（26 + 121 + 5 + 26）。本机 golangci-lint 为 SKIP-TOOL。静态前缀已测，线上缓存命中率未测。`l2-v3` 继续冻结。
   2. 不解冻 Holdout，不启动付费模型实验，不触碰生产库或 `v2.0.3 LIVE`；
-  3. `V4-M0-1` 与 `V4-M0-2` 保持 `queued`，待 `V4-M0-0` PR 合并并获主人明确 Batch 1 授权后再由本地 Global Planner 派发（并严守 Codex 5h/1wk `≥ 1%` 硬性余量）。
+  3. 等待 Owner 下发 `V4-M0-2` 的 L0 宪法和 9 条人格修订细则。
 
 ---
 
@@ -61,7 +61,7 @@
   - DSH 自主创建子 Agent 闭环、项目 Skills 自动发现、完整 Harness 沙箱与复杂 Go/PG 并发开发能力；
   - B 站真实新私信长窗无人值守接续、QQ OneBot 真实协议端连接与 B 站↔QQ 跨通道身份绑定（排入 V4.0 M2）；
   - 真实多模型分级路由长窗成本账单与快照容量增长（排入 V4.0 M1）；
-  - Roadmap V4.0 新增设计（`V4-M0-1` 止血修复、`V4-M0-2` 人格立根、M1 主动检索、M2 双时态状态/承诺、M3–M4 三速成长闭环）均**尚未编码实现**，不得提前宣称已具备。
+  - Roadmap V4.0 新增设计（`V4-M0-2` 人格立根、M1 主动检索、M2 双时态状态/承诺、M3–M4 三速成长闭环）均**尚未编码实现**，不得提前宣称已具备。
 - **历史隐私残余（未改写 Git 历史）**：现役跟踪文件已完成脱敏；历史 Git 对象中曾留存的 `shots/弹幕归档-2026-11-05.md` 与 `plans/failure-cases.md` 按安全红线不擅自重写历史。
 
 ---
@@ -82,7 +82,7 @@
 
 ## 四、已裁决关键方向（汇总锚点）
 
-1. **混合 Git 工作流与模型无关审查收敛**：Local-first / PR-optional / Milestone-based Delivery，按 `R0–R3` 风险分级与结构化 Findings 收敛；云端文档/规格变更经远程 GitHub MCP 走独立分支 + PR。
+1. **混合 Git 工作流与模型无关审查收敛**：Local-first / PR-optional / Milestone-based Delivery，按 `R0–R3` 风险分级与结构化 Findings 收敛；日常变更推送开发集成分支，里程碑交付再开 PR。
 2. **个人算力预留与硬性余量**：Codex 与 Gemini 独立核算，默认预留 15% 周额度 / 10% 最低红线，**并为 Codex 5h 与 1wk 窗口保留 `≥ 1%` 硬性余量**，同时在途执行 Worker ≤ 2。
 3. **生产/开发环境隔离（`PD-22`）**：Production 与 Dev/Test 严格隔离，模拟数据不回流生产；当前暂缓生产部署与迁移。
 4. **本地数据库验证策略**：本地优先使用原生 PG17 + `pgvector` 独立临时集群，坚持单机轻运维（不引入 Neo4j / Redis）。

@@ -145,13 +145,13 @@ GP 会话固定驻留于本项目的 Paseo 本地主工作区（`isolation=local
 ## 五、当前交接检查点（Checkpoint · 2026-12-19 Roadmap V4.0 Rebaseline 完成）
 
 - **当前控制面状态**：
-  - **本地控制者**：`Global Planner 2`（`3115d430-5e9c-4db6-b4ad-b9cf87bf6d6b`，硬阻塞静止待命）；
+  - **本地控制者**：`Global Planner 3`（Owner 指定接任，GP2 已归档，Batch 1A 已完成）
   - **云端人机交互层**：Gemini + 远程 GitHub MCP（已连通主仓 `Claran309/RaiseMyFish` 与私有归档仓 `Claran309/RaiseMyFish-private-archive`；`V4-M0-0` 全部 10 份文档及 §1.5 开发习惯已直接落齐于 `stage4/phase2b-integration`）。
 - **最新代码基线与历史收官锚点**：
   - Stage 4 正式收官：`l2-v3` 自由文本摘要巩固已冻结，现有 Holdout 保持冻结；
   - 生产运行态：`v2.0.3 LIVE` 正常运行中，按 `PD-22` 当前暂缓一切生产部署与旧库迁移（`V4-M0-3` deferred）。
-- **下一步首要动作（待主人确认额度并整批授权 M0 Batch 1）**：
-  1. 本地 Global Planner 启动时 `git pull` 同步 `stage4/phase2b-integration`（可选顺手切出 `v4/integration` 作为 V4.0 集成分支）；
-  2. 整批推进 **M0 Batch 1**（最多 2 路并行，完成后由 GP 主动收口并汇报）：
-     - **`V4-M0-1`**（R2 / `GPT-6.3 Astra Medium`）：按 `2026-12-19-v4-cognitive-rebaseline-spec.md` 修复 `memory.go` 零向量 `NaN` + 中文检索/RRF、`brief.go` 时间戳/说话人/去盲注摘要、`context.go`/`renderer.go` Prompt Cache 静态前缀与裁剪优先级；
+- **Batch 1A 授权边界**
+  1. `stage4/phase2b-integration` 已同步至 `929102f2fdd13b02df82fa5042ec2ec7951b4c50`，本批只执行 `V4-M0-1`。
+  2. `V4-M0-1` 收口后停在此处，`V4-M0-2` 等待 Owner 下发 L0 定稿和 9 条人格修订细则。
+     - **`V4-M0-1`**（R2 / `GPT-6.3 Astra Medium`）：按 `2026-12-19-v4-cognitive-rebaseline-spec.md` 修复 `memory.go` 零向量 `NaN` + 中文检索/归一化加权融合、`brief.go` 时间戳/说话人/去盲注摘要、`context.go`/`renderer.go` Prompt Cache 静态前缀与裁剪优先级；
      - **`V4-M0-2`**（R1–R2 / 主人主导底色 + Agent 辅助拆分与评测）：拆分 `personas/dafeiyu/` L0 宪法与 L1 初始人格，扩展 `personaeval` 反谄媚与跨通道用例，在**绝不篡改魔鱼人格底色**前提下将通过率从 `42.9%` 抬升至 `≥ 90%`。

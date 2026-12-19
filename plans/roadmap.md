@@ -141,8 +141,8 @@ flowchart TD
 
 | Task ID | 阶段 | 任务目标与核心文件范围 | Dependencies | Risk | Status | 建议执行 / 审查模型档位 |
 |---|---|---|---|---|---|---|
-| `V4-M0-0` | M0 · 文档重构 | Roadmap V4.0 Rebaseline 与 9 份关联文档同步（`plans/{roadmap,global-planner-handoff,README}.md`、`docs/product/decisions-and-open-questions.md`、`docs/{status,08-persona,05-context,06-memory,00-index}.md`），消除文档漂移 | 2026-12-19 主人确认 | R2 | `in_review`（`docs/v4-rebaseline` PR 待主人审阅合并） | Gemini（云端 GitHub MCP 分支/PR）→ 主人审阅 |
-| `V4-M0-1` | M0 · 止血修复 | 修复 `adapters/postgres/memory.go`（NULL 向量 `NaN`、中文检索、RRF 融合）、`core/memory/brief.go`（保留时间/说话人、停用盲注 3 条摘要、按相关性排序）、`core/context/{context,renderer}.go`（Prompt Cache 静态前缀 + `Tools`/`Policy` 裁剪优先级） | `V4-M0-0` + 主人 Batch 1 授权 | R2 | `queued` | `GPT-6.3 Astra Medium` 实现 → 独立 `GPT-6.3 Astra Medium` 审查 |
+| `V4-M0-0` | M0 · 文档重构 | Roadmap V4.0 Rebaseline 与 9 份关联文档同步（`plans/{roadmap,global-planner-handoff,README}.md`、`docs/product/decisions-and-open-questions.md`、`docs/{status,08-persona,05-context,06-memory,00-index}.md`），消除文档漂移 | 2026-12-19 主人确认 | R2 | `integrated`（PR #14） | Gemini（云端 GitHub MCP 分支/PR）→ 主人审阅 |
+| `V4-M0-1` | M0 · 止血修复 | 修复 `adapters/postgres/memory.go`（NULL 向量 `NaN`、中文检索、归一化加权融合）、`core/memory/brief.go`（保留时间/说话人、停用盲注 3 条摘要、按相关性排序）、`core/context/{context,renderer}.go`（Prompt Cache 静态前缀 + `Tools`/`Policy` 裁剪优先级） | `V4-M0-0` + 主人 Batch 1A 授权 | R2 | `archived`（`v4/m0-1-retrieval-fix`，`rmf-v4-m0-1`） | `GPT-6.3 Astra Medium` 实现及独立复审，修复必需段被工具定义挤占后 APPROVE `63818c2d306d80a9a8eea10eedea48688c3f135c` → `f1be346dd77a6ccf2ac91dac95fdd4d8164cf5b6`，合并后全仓单测、指定包 race、原生 PG17 178/0 通过 |
 | `V4-M0-2` | M0 · 人格立根 | 拆分 `personas/dafeiyu/` 的 L0 不可变 `constitution.md` 与 L1 初始人格（`soul`/`rules`/`samples`/`context`），补齐 `internal/personaeval` 反谄媚与跨通道用例，将通过率从 `42.9%` 抬升至 `≥ 90%` | `V4-M0-0` + 主人 Batch 1 授权（可与 `V4-M0-1` 并行） | R1/R2 | `queued` | 轻量/主力协作 + 主人亲自把关语气与边界 |
 | `V4-M0-3` | M0 · 生产发布 | 生产环境（`v2.0.3 LIVE`）部署、旧库迁移或影子开关 | 主人另行授权 | R3 | `deferred`（`PD-22` 明确暂缓） | 暂不排期 |
 | `V4-M1-1` | M1 · 经历激活 | 激活 `0012` `cog_experience` 读写服务，打通已验证事件/回执到 `cog_experience` 的开发/影子写入与隐私查询（不启 `l2-v3`） | `V4-M0-1` | R3 | `proposed` | `GPT-6.3 Astra Medium` → 独立 `R3 High` 审查 |
