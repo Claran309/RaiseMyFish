@@ -51,6 +51,23 @@ func TestProbeP1(t *testing.T) {
 			}
 		}
 	})
+	t.Run("强锚仅定位场所而对象移位", func(t *testing.T) {
+		const second = "值班室确认这张票不换"
+		for _, first := range []string{"服务台今天换票", "服务台今天换新票"} {
+			for _, pair := range [][2]string{{first, second}, {second, first}} {
+				t.Run(pair[0], func(t *testing.T) {
+					s := sample(pair[0], pair[1])
+					s.Raw[0].Body = strings.Replace(first, "今天", "今天可以", 1) + "。\n值班室确认，这张票不换。"
+					got, err := compile(s, 320, nil)
+					s.Derived = s.Derived[:1]
+					want, baseErr := compile(s, 320, nil)
+					if err != nil || baseErr != nil || got != want || !strings.HasPrefix(want.G1, pair[0]+"\n") {
+						t.Fatal(got, want, err, baseErr)
+					}
+				})
+			}
+		}
+	})
 	for _, tc := range []struct{ name, raw, first, second string }{
 		{"同义", e.Body, cover, "暂不更换防露罩"},
 		{"否定限定", e.Body, ticket, "今天不换票"},

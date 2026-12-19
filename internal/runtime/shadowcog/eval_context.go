@@ -246,7 +246,20 @@ func distinctParagraphs(raw []ranked, a, b ranked) bool {
 	if len(paragraphs) < 2 {
 		return false
 	}
-	// 先检查共享词，再排除查询字。否则“换票”和“不换票”会丢掉共同对象。
+	// 强锚可能只定位时间、地点。查询字任一侧的邻字在另一摘要中
+	// 出现，或双方各隔一个限定字仍命中同字，都不能证明对象不同。
+	left, right := hitNeighbors(a.Body, hit), hitNeighbors(b.Body, hit)
+	for ch, distance := range left {
+		if right[ch] != 0 || distance == 1 && strings.ContainsRune(b.Body, ch) {
+			return false
+		}
+	}
+	for ch, distance := range right {
+		if distance == 1 && strings.ContainsRune(a.Body, ch) {
+			return false
+		}
+	}
+	// 其他共享连续词也可能指向同一对象。
 	var prev rune
 	for _, ch := range a.Body {
 		if unicode.Is(unicode.Han, prev) && unicode.Is(unicode.Han, ch) && strings.Contains(b.Body, string([]rune{prev, ch})) {
@@ -257,6 +270,30 @@ func distinctParagraphs(raw []ranked, a, b ranked) bool {
 	i, strongA := summaryParagraph(a.Body, b.Body, paragraphs, hit)
 	j, strongB := summaryParagraph(b.Body, a.Body, paragraphs, hit)
 	return i >= 0 && j >= 0 && i != j && (strongA || strongB)
+}
+
+// 记录各汉字离查询字的最短距离，不跨标点或断句。
+func hitNeighbors(body string, hit rune) map[rune]int {
+	chars := []rune(body)
+	near := make(map[rune]int)
+	for i, r := range chars {
+		if r != hit {
+			continue
+		}
+		for _, step := range []int{-1, 1} {
+			for distance := 1; distance <= 2; distance++ {
+				j := i + step*distance
+				if j < 0 || j >= len(chars) || !unicode.Is(unicode.Han, chars[j]) {
+					break
+				}
+				ch := chars[j]
+				if ch != hit && (near[ch] == 0 || distance < near[ch]) {
+					near[ch] = distance
+				}
+			}
+		}
+	}
+	return near
 }
 
 func summaryParagraph(body, other string, paragraphs []string, hit rune) (int, bool) {
