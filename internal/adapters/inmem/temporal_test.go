@@ -99,7 +99,7 @@ func runTemporal(t *testing.T, s temporalContract) {
 	}
 	for at, want := range map[time.Time]string{e.OccurredAt: "茶", now: "茶", start: "咖啡", end: "茶"} {
 		got := query(u, at)
-		if len(got.Edges) == 0 || got.Edges[0].SummaryText != want || got.Edges[0].Status != "active" {
+		if len(got.Edges) != 1 || got.Edges[0].SummaryText != want || got.Edges[0].Status != "active" {
 			t.Fatalf("区间错误 %v %+v", at, got)
 		}
 	}
@@ -223,4 +223,207 @@ func runTemporal(t *testing.T, s temporalContract) {
 	}
 	_, err = s.PutState(ctx, in)
 	rejected(t, err)
+	runDisputedLifecycle(t, s)
+}
+
+func runDisputedLifecycle(t *testing.T, s temporalContract) {
+	t.Helper()
+	ctx := t.Context()
+	actor, err := s.ResolveOrCreate(ctx, p.Account{Channel: event.ChannelQQ, ExternalUserID: "disputed-user"})
+	check(t, err)
+	actor, err = s.Bind(ctx, change(actor), actor.PersonID, true)
+	check(t, err)
+	other, err := s.ResolveOrCreate(ctx, p.Account{Channel: event.ChannelDM, ExternalUserID: "disputed-other"})
+	check(t, err)
+	u := p.Audience{Account: actor.Account, PersonID: actor.PersonID, IsPrivate: true, AllowPrivateChannel: true}
+	unauth := p.Audience{Account: other.Account, PersonID: actor.PersonID, IsPrivate: true, AllowPrivateChannel: true}
+
+	priv := p.Access{Scope: event.ScopeUserPrivate, OwnerPersonID: actor.PersonID}
+	mkExp := func(id string, seq int64) c.ExperienceEvent {
+		ev := experience(actor, id, seq)
+		ev.Access = priv
+		check(t, s.RecordExperience(ctx, ev))
+		return ev
+	}
+	eBase := mkExp("disp-base", 101)
+	eConf := mkExp("disp-conf", 102)
+	eCorr := mkExp("disp-corr", 103)
+	eCorr2 := mkExp("disp-corr2", 104)
+	eTombOrig := mkExp("disp-tomb-orig", 105)
+	eTombConf := mkExp("disp-tomb-conf", 106)
+
+	edgesForSlot := func(aud p.Audience, at time.Time, slot string) []c.StateEdge {
+		t.Helper()
+		tr, err := s.TruthAt(ctx, aud, at)
+		check(t, err)
+		var out []c.StateEdge
+		for _, edge := range tr.Edges {
+			if edge.SlotKey == slot {
+				out = append(out, edge)
+			}
+		}
+		return out
+	}
+	assertActiveOnly := func(at time.Time, slot, wantSummary string) {
+		t.Helper()
+		got := edgesForSlot(u, at, slot)
+		if len(got) != 1 || got[0].Status != "active" || got[0].SummaryText != wantSummary {
+			t.Fatalf("slot=%s at=%v 期望仅保留单条活跃边(%s)，实际=%+v", slot, at, wantSummary, got)
+		}
+	}
+	assertActiveAndDisputed := func(at time.Time, slot, wantActive, wantDisputed string) {
+		t.Helper()
+		got := edgesForSlot(u, at, slot)
+		if len(got) != 2 || got[0].Status != "active" || got[0].SummaryText != wantActive || got[1].Status != "disputed" || got[1].SummaryText != wantDisputed {
+			t.Fatalf("slot=%s at=%v 期望活跃(%s)+冲突(%s)，实际=%+v", slot, at, wantActive, wantDisputed, got)
+		}
+	}
+	assertEmpty := func(aud p.Audience, at time.Time, slot string) {
+		t.Helper()
+		if got := edgesForSlot(aud, at, slot); len(got) != 0 {
+			t.Fatalf("slot=%s at=%v 期望空结果，实际=%+v", slot, at, got)
+		}
+	}
+
+	base := time.Now().UTC().Truncate(time.Microsecond)
+	t0 := base
+	t1 := base.Add(1 * time.Hour)
+	t2 := base.Add(2 * time.Hour)
+	t3 := base.Add(3 * time.Hour)
+	t3b := base.Add(3*time.Hour + 30*time.Minute)
+	t4 := base.Add(4 * time.Hour)
+	t5 := base.Add(5 * time.Hour)
+
+	// 1. 明确全量纠正原硬约束后，disputed 不得滞留 TruthAt。
+	fullSlot := "diet.full_corr"
+	h1, err := s.PutState(ctx, c.StateInput{
+		Origin: c.OriginOf(eBase), SlotKey: fullSlot, Tier: "hard_constraint", CardinalityMode: "exclusive",
+		ValueJSON: `"no_peanut"`, SummaryText: "禁花生", Confidence: 1, StatedEffectiveTime: t0,
+	})
+	check(t, err)
+	d1, err := s.PutState(ctx, c.StateInput{
+		Origin: c.OriginOf(eConf), SlotKey: fullSlot, Tier: "hard_constraint", CardinalityMode: "exclusive",
+		ValueJSON: `"allow_peanut"`, SummaryText: "可吃花生", Confidence: 0.8, StatedEffectiveTime: t1,
+	})
+	check(t, err)
+	if d1.Status != "disputed" || d1.DisputedWith != h1.ID {
+		t.Fatalf("全量纠正前未生成冲突边: %+v", d1)
+	}
+	assertActiveAndDisputed(t1, fullSlot, "禁花生", "可吃花生")
+	_, err = s.PutState(ctx, c.StateInput{
+		Origin: c.OriginOf(eCorr), SlotKey: fullSlot, Tier: "hard_constraint", CardinalityMode: "exclusive",
+		ValueJSON: `"desensitized"`, SummaryText: "已脱敏", Confidence: 1, StatedEffectiveTime: t0, ExplicitCorrection: true,
+	})
+	check(t, err)
+	assertActiveOnly(t0, fullSlot, "已脱敏")
+	assertActiveOnly(t1, fullSlot, "已脱敏")
+	assertActiveOnly(t4, fullSlot, "已脱敏")
+
+	// 2. 未来生效的明确纠正仅覆盖 [t2, ∞)，Overlay 生成左残段 [t0, t2)：
+	//    t2 之前原硬约束残段仍生效，冲突不得提前消除；到达 t2 及之后冲突必须消失。
+	futureSlot := "diet.future_corr"
+	h2, err := s.PutState(ctx, c.StateInput{
+		Origin: c.OriginOf(eBase), SlotKey: futureSlot, Tier: "hard_constraint", CardinalityMode: "exclusive",
+		ValueJSON: `"no_caffeine"`, SummaryText: "禁咖啡因", Confidence: 1, StatedEffectiveTime: t0,
+	})
+	check(t, err)
+	d2, err := s.PutState(ctx, c.StateInput{
+		Origin: c.OriginOf(eConf), SlotKey: futureSlot, Tier: "hard_constraint", CardinalityMode: "exclusive",
+		ValueJSON: `"espresso"`, SummaryText: "喝浓缩", Confidence: 0.7, StatedEffectiveTime: t1, ValidUntil: t4,
+	})
+	check(t, err)
+	if d2.Status != "disputed" || d2.DisputedWith != h2.ID {
+		t.Fatalf("未来纠正前未生成冲突边: %+v", d2)
+	}
+	assertActiveAndDisputed(t1, futureSlot, "禁咖啡因", "喝浓缩")
+	assertActiveAndDisputed(t2, futureSlot, "禁咖啡因", "喝浓缩")
+	_, err = s.PutState(ctx, c.StateInput{
+		Origin: c.OriginOf(eCorr), SlotKey: futureSlot, Tier: "hard_constraint", CardinalityMode: "exclusive",
+		ValueJSON: `"decaf"`, SummaryText: "可低因", Confidence: 1, StatedEffectiveTime: t2, ExplicitCorrection: true,
+	})
+	check(t, err)
+	assertActiveAndDisputed(t1, futureSlot, "禁咖啡因", "喝浓缩")
+	assertActiveAndDisputed(t2.Add(-time.Microsecond), futureSlot, "禁咖啡因", "喝浓缩")
+	assertActiveOnly(t2, futureSlot, "可低因")
+	assertActiveOnly(t3, futureSlot, "可低因")
+
+	// 3. 中段部分明确纠正与二次链式拆分：左/右有效残段仍保留冲突，被覆盖区间消除冲突。
+	partialSlot := "diet.partial_corr"
+	h3, err := s.PutState(ctx, c.StateInput{
+		Origin: c.OriginOf(eBase), SlotKey: partialSlot, Tier: "hard_constraint", CardinalityMode: "exclusive",
+		ValueJSON: `"no_lactose"`, SummaryText: "禁乳糖", Confidence: 1, StatedEffectiveTime: t0,
+	})
+	check(t, err)
+	d3, err := s.PutState(ctx, c.StateInput{
+		Origin: c.OriginOf(eConf), SlotKey: partialSlot, Tier: "hard_constraint", CardinalityMode: "exclusive",
+		ValueJSON: `"milk"`, SummaryText: "喝纯奶", Confidence: 0.75, StatedEffectiveTime: t1, ValidUntil: t5,
+	})
+	check(t, err)
+	if d3.Status != "disputed" || d3.DisputedWith != h3.ID {
+		t.Fatalf("部分纠正前未生成冲突边: %+v", d3)
+	}
+	_, err = s.PutState(ctx, c.StateInput{
+		Origin: c.OriginOf(eCorr), SlotKey: partialSlot, Tier: "hard_constraint", CardinalityMode: "exclusive",
+		ValueJSON: `"yogurt"`, SummaryText: "时段可酸奶", Confidence: 1, StatedEffectiveTime: t2, ValidUntil: t3, ExplicitCorrection: true,
+	})
+	check(t, err)
+	assertActiveAndDisputed(t1, partialSlot, "禁乳糖", "喝纯奶")
+	assertActiveOnly(t2, partialSlot, "时段可酸奶")
+	assertActiveAndDisputed(t3, partialSlot, "禁乳糖", "喝纯奶")
+	// 对右残段 [t3, ∞) 再次部分明确纠正 [t3, t3b)，验证链式残段 [t3b, ∞)。
+	_, err = s.PutState(ctx, c.StateInput{
+		Origin: c.OriginOf(eCorr2), SlotKey: partialSlot, Tier: "hard_constraint", CardinalityMode: "exclusive",
+		ValueJSON: `"latte"`, SummaryText: "时段可拿铁", Confidence: 1, StatedEffectiveTime: t3, ValidUntil: t3b, ExplicitCorrection: true,
+	})
+	check(t, err)
+	assertActiveAndDisputed(t1, partialSlot, "禁乳糖", "喝纯奶")
+	assertActiveOnly(t2, partialSlot, "时段可酸奶")
+	assertActiveOnly(t3, partialSlot, "时段可拿铁")
+	assertActiveAndDisputed(t3b, partialSlot, "禁乳糖", "喝纯奶")
+	assertActiveOnly(t5, partialSlot, "禁乳糖")
+
+	// 4. 原硬约束自然生效/到期边界（半开区间 [t1, t3)）：生效前与到期后 disputed 均不得出现。
+	expSlot := "diet.expiring"
+	h4, err := s.PutState(ctx, c.StateInput{
+		Origin: c.OriginOf(eBase), SlotKey: expSlot, Tier: "hard_constraint", CardinalityMode: "exclusive",
+		ValueJSON: `"no_spicy"`, SummaryText: "恢复期禁辣", Confidence: 1, StatedEffectiveTime: t1, ValidUntil: t3,
+	})
+	check(t, err)
+	d4, err := s.PutState(ctx, c.StateInput{
+		Origin: c.OriginOf(eConf), SlotKey: expSlot, Tier: "hard_constraint", CardinalityMode: "exclusive",
+		ValueJSON: `"spicy"`, SummaryText: "想吃辣锅", Confidence: 0.9, StatedEffectiveTime: t0, ValidUntil: t4,
+	})
+	check(t, err)
+	if d4.Status != "disputed" || d4.DisputedWith != h4.ID {
+		t.Fatalf("自然到期场景未生成冲突边: %+v", d4)
+	}
+	assertEmpty(u, t0, expSlot)
+	assertEmpty(u, t1.Add(-time.Microsecond), expSlot)
+	assertActiveAndDisputed(t1, expSlot, "恢复期禁辣", "想吃辣锅")
+	assertActiveAndDisputed(t3.Add(-time.Microsecond), expSlot, "恢复期禁辣", "想吃辣锅")
+	assertEmpty(u, t3, expSlot)
+	assertEmpty(u, t3.Add(10*time.Minute), expSlot)
+
+	// 5. 原硬约束目标不可见（越权受众或被墓碑撤回）时，即使冲突边本身仍活跃可见也不得滞留。
+	tombSlot := "diet.tombstone"
+	h5, err := s.PutState(ctx, c.StateInput{
+		Origin: c.OriginOf(eTombOrig), SlotKey: tombSlot, Tier: "hard_constraint", CardinalityMode: "exclusive",
+		ValueJSON: `"no_shellfish"`, SummaryText: "禁贝类", Confidence: 1, StatedEffectiveTime: t0,
+	})
+	check(t, err)
+	d5, err := s.PutState(ctx, c.StateInput{
+		Origin: c.OriginOf(eTombConf), SlotKey: tombSlot, Tier: "hard_constraint", CardinalityMode: "exclusive",
+		ValueJSON: `"shellfish"`, SummaryText: "想吃扇贝", Confidence: 0.8, StatedEffectiveTime: t1,
+	})
+	check(t, err)
+	if d5.Status != "disputed" || d5.DisputedWith != h5.ID {
+		t.Fatalf("墓碑场景未生成冲突边: %+v", d5)
+	}
+	assertActiveAndDisputed(t1, tombSlot, "禁贝类", "想吃扇贝")
+	assertEmpty(unauth, t1, tombSlot)
+	check(t, s.ApplyTombstone(ctx, c.RedactionTombstone{
+		SourceEventID: eTombOrig.SourceEventID, OperatorID: p.OwnerID,
+		Operation: c.PrivacyDelete, Reason: c.PrivacyRequest, At: base,
+	}))
+	assertEmpty(u, t1, tombSlot)
 }

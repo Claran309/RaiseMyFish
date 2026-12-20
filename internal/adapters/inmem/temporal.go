@@ -44,6 +44,25 @@ func (s *ShadowStore) PutState(ctx context.Context, in c.StateInput) (c.StateEdg
 	s.edges[n.ID] = n
 	return n, nil
 }
+func isResidualSegment(parent, child, sup c.StateEdge) bool {
+	if parent.Status != "superseded" || parent.SupersededAt.IsZero() || parent.SupersededBy == "" || parent.SupersededBy != sup.ID {
+		return false
+	}
+	if child.ID == parent.ID || child.ID == sup.ID || (child.Status != "active" && child.Status != "superseded") {
+		return false
+	}
+	if child.Origin != parent.Origin || child.SlotKey != parent.SlotKey || child.Tier != parent.Tier ||
+		child.CardinalityMode != parent.CardinalityMode || child.ValueJSON != parent.ValueJSON ||
+		child.SummaryText != parent.SummaryText || child.Confidence != parent.Confidence ||
+		!child.RecordedAt.Equal(parent.SupersededAt) {
+		return false
+	}
+	left := parent.ValidFrom.Before(sup.ValidFrom) && child.ValidFrom.Equal(parent.ValidFrom) && child.ValidUntil.Equal(sup.ValidFrom) &&
+		(parent.ValidUntil.IsZero() || sup.ValidFrom.Before(parent.ValidUntil))
+	right := !sup.ValidUntil.IsZero() && parent.ValidFrom.Before(sup.ValidUntil) && child.ValidFrom.Equal(sup.ValidUntil) && child.ValidUntil.Equal(parent.ValidUntil) &&
+		(parent.ValidUntil.IsZero() || sup.ValidUntil.Before(parent.ValidUntil))
+	return left || right
+}
 func (s *ShadowStore) TruthAt(ctx context.Context, u person.Audience, at time.Time) (c.Truth, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -55,11 +74,47 @@ func (s *ShadowStore) TruthAt(ctx context.Context, u person.Audience, at time.Ti
 		return t, nil
 	}
 	visible := func(o c.Origin) bool { return o.PersonID == u.PersonID && s.validOrigin(o) && s.visible(o.Access, u) }
+	supersededBy := make(map[string]bool)
 	for _, e := range s.edges {
-		if !visible(e.Origin) || !e.Contains(at) || e.Status != "active" && e.Status != "disputed" {
+		if e.SupersededBy != "" {
+			supersededBy[e.SupersededBy] = true
+		}
+	}
+	// disputed 仅在目标仍活跃、未 superseded、覆盖 at 且可见时保留；支持沿 Overlay 有效残段向下追溯。
+	liveTarget := func(targetID string) bool {
+		cur, ok := s.edges[targetID]
+		for ok {
+			if !visible(cur.Origin) || !cur.Contains(at) {
+				return false
+			}
+			if cur.Status == "active" && cur.SupersededAt.IsZero() {
+				return true
+			}
+			if cur.Status != "superseded" || cur.SupersededAt.IsZero() || cur.SupersededBy == "" {
+				return false
+			}
+			sup, hasSup := s.edges[cur.SupersededBy]
+			if !hasSup {
+				return false
+			}
+			var next c.StateEdge
+			found := false
+			for _, cand := range s.edges {
+				if !supersededBy[cand.ID] && cand.Contains(at) && isResidualSegment(cur, cand, sup) {
+					next = cand
+					found = true
+					break
+				}
+			}
+			cur, ok = next, found
+		}
+		return false
+	}
+	for _, e := range s.edges {
+		if !visible(e.Origin) || !e.SupersededAt.IsZero() || !e.Contains(at) || e.Status != "active" && e.Status != "disputed" {
 			continue
 		}
-		if e.Status == "disputed" && !visible(s.edges[e.DisputedWith].Origin) {
+		if e.Status == "disputed" && !liveTarget(e.DisputedWith) {
 			continue
 		}
 		t.Edges = append(t.Edges, e)

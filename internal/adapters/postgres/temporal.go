@@ -128,7 +128,7 @@ func (s *ShadowStore) PutState(ctx context.Context, in c.StateInput) (c.StateEdg
 				return err
 			}
 			for _, o := range closed {
-				if err = shadowCAS(tx.Exec("UPDATE cog_state_edge SET status='superseded',superseded_at=?,superseded_reason='user_update' WHERE id=? AND status='active'", now, o.ID)); err != nil {
+				if err = shadowCAS(tx.Exec("UPDATE cog_state_edge SET status='superseded',superseded_at=?,superseded_reason='user_update' WHERE id=? AND status='active'", n.RecordedAt, o.ID)); err != nil {
 					return err
 				}
 			}
@@ -161,10 +161,41 @@ func (s *ShadowStore) PutState(ctx context.Context, in c.StateInput) (c.StateEdg
 func (s *ShadowStore) TruthAt(ctx context.Context, u p.Audience, at time.Time) (c.Truth, error) {
 	t := c.Truth{Covered: map[string]time.Time{}}
 	args := temporalArgs(u)
+	// 从当前活跃、未 superseded、覆盖 at 且可见的边向上回溯 Overlay 残段，仅当冲突目标仍在有效谱系内时保留 disputed。
+	liveTargetSQL := `WITH RECURSIVE live_target AS (
+ SELECT x.id,x.person_id,x.source_experience_id,x.original_channel,x.external_user_id,x.binding_version,
+ x.scope,x.owner_person_id,x.channel,x.thread_id,x.slot_key,x.tier,x.cardinality_mode,x.value_json,
+ x.summary_text,x.confidence,x.valid_from,x.valid_until,x.valid_range,x.recorded_at
+ FROM cog_state_edge x ` + audienceJoin + ` AND x.status='active' AND x.superseded_at IS NULL AND x.valid_range @> ?::timestamptz
+ UNION
+ SELECT p.id,p.person_id,p.source_experience_id,p.original_channel,p.external_user_id,p.binding_version,
+ p.scope,p.owner_person_id,p.channel,p.thread_id,p.slot_key,p.tier,p.cardinality_mode,p.value_json,
+ p.summary_text,p.confidence,p.valid_from,p.valid_until,p.valid_range,p.recorded_at
+ FROM live_target c
+ JOIN cog_state_edge p ON p.person_id=c.person_id AND p.slot_key=c.slot_key
+  AND p.status='superseded' AND p.superseded_at=c.recorded_at
+  AND p.superseded_by IS NOT NULL AND p.id<>c.id AND p.superseded_by<>c.id
+  AND (p.source_experience_id,p.original_channel,p.external_user_id,p.binding_version,
+       p.scope,p.owner_person_id,p.channel,p.thread_id,
+       p.tier,p.cardinality_mode,p.value_json,p.summary_text,p.confidence)=
+      (c.source_experience_id,c.original_channel,c.external_user_id,c.binding_version,
+       c.scope,c.owner_person_id,c.channel,c.thread_id,
+       c.tier,c.cardinality_mode,c.value_json,c.summary_text,c.confidence)
+  AND p.valid_range @> c.valid_range AND p.valid_range<>c.valid_range
+ JOIN cog_state_edge s ON s.id=p.superseded_by
+ WHERE NOT EXISTS(SELECT 1 FROM cog_state_edge o WHERE o.superseded_by=c.id)
+  AND ((p.valid_from<s.valid_from AND c.valid_from=p.valid_from AND c.valid_until=s.valid_from)
+    OR (s.valid_until IS NOT NULL AND p.valid_from<s.valid_until AND c.valid_from=s.valid_until AND c.valid_until IS NOT DISTINCT FROM p.valid_until))
+) SELECT id FROM live_target`
+	queryArgs := make([]any, 0, len(args)*2+2)
+	queryArgs = append(queryArgs, args...)
+	queryArgs = append(queryArgs, at)
+	queryArgs = append(queryArgs, args...)
+	queryArgs = append(queryArgs, at)
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var err error
 		t.Edges, err = readEdges(tx, audienceJoin+` AND x.superseded_at IS NULL AND x.valid_range @> ?::timestamptz AND
- (x.status='active' OR (x.status='disputed' AND x.disputed_with IN (SELECT x.id FROM cog_state_edge x `+audienceJoin+`)))`, append(append(args, at), args...)...)
+ (x.status='active' OR (x.status='disputed' AND x.disputed_with IN (`+liveTargetSQL+`)))`, queryArgs...)
 		if err != nil {
 			return err
 		}
