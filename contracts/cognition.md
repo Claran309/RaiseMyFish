@@ -25,6 +25,14 @@
   - **原子事务与身份保护**：在单写事务内先核查 `cog_redaction_tombstone` 防复活；按 `(source_event_id, source_seq)` 幂等重放且必须校验内容完全一致（冲突返回 `ErrConflict`）；仅当账号尚未存在且未指定 `PersonID` 时自动分配全新陌生人主体（`version=1, allow_private_channel=false`），未绑定账号指定非空 `PersonID` 直接返回 `ErrConflict`，既有账号严禁放大 `allow_private_channel`；写入仅单调推进 `fast_seq`，`safe_seq` 仍严格留给具备完整扫描证明的 `WatermarkStore.AdvanceSafeSeq`。
   - **查询隐私下推**：`QueryExperiences` 将 `status = 'active'` 与数据库强制受众门（`public` / `room` / `user_private` / `system`）下推至 SQL `WHERE` 子句内部，按 `occurred_at DESC, source_seq DESC` 排序，抹除条目绝不返回。
 
+## V4-M1-2 Agentic 只读检索端口（ExperienceRetriever）
+
+- `ExperienceRetriever` 提供 3 个隐私下推的只读检索方法（PG17 `ShadowStore` 与 `inmem.ShadowStore` 等价实现），供 Agentic 工具循环调用：
+  - **`RecallExperiences(ctx, audience, RecallQuery)`**：默认 `limit=5`（上限 `8`）。隐私边界（`status='active'` + `visibleShadow`）必须下推至向量分支与文本分支两个 CTE 内部，严禁全库取 Top-K 后外层过滤。向量分支（仅当查询提供合法非零 1024 维向量且行 `embedding IS NOT NULL AND vector_norm(embedding) > 0`）与文本分支（`pg_trgm` `similarity` + 转义 `ILIKE` 兜底中文 1–2 字短词）各取 Top-20，执行归一化加权融合（默认向量 `0.55` + 文本 `0.45`）与平滑时间衰减排序；无查询向量或行向量为空时优雅退化为纯文本 + 时间衰减排序，绝不产生 `NaN`。
+  - **`PersonContext(ctx, audience, PersonContextQuery)`**：默认 `recent_limit=5`（上限 `8`）。读取当前 `Audience` 可见的 `person_relationship` 快照与该人最近可见 `cog_experience`（按 `occurred_at DESC, source_seq DESC`）。公开场合解析 `NameOrHandle` 与读取关系时严格裁剪私域字段（不暴露 `TrustBoundary`、`InteractionStyle`、`SharedTopics` 与私聊通道记录），且无可见经历时不暴露仅存在于私聊的主体。
+  - **`RecentTimeline(ctx, audience, TimelineQuery)`**：默认 `hours=24`、`limit=8`（上限 `12`）。隐私边界下推至 SQL `WHERE`，按 `occurred_at DESC, source_seq DESC` 返回可见的最近真实经历。
+- `IdentityReader` 提供只读 `LookupIdentity(ctx, account)`，用于在构造私聊 `person.Audience` 时安全复核已绑定主体与 `allow_private_channel` 授权，不产生任何写入副作用；公开通道永远强制 `IsPrivate=false, AllowPrivateChannel=false`。
+
 ## P2A-3 消费与控制面
 
 - A1/B1。只允许 EventStore.Append 在同一事务先写 thread 取得 XID 再取号。event_log_seq_seq 须 CACHE 1、正增量、NO CYCLE。禁止 setval 回拨、RESTART、显式历史 seq、绕过入口及运行期改变缓存或生成规则。现值无法证明历史连接未留预分配号。配置变更须停用、清退旧会话并由运维重新裁决水位，告警期间禁止推进安全线。

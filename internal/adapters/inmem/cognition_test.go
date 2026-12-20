@@ -666,3 +666,104 @@ func TestExperienceServiceInmem(t *testing.T) {
 		t.Fatalf("抹除后 exp-priv 仍被返回: %+v", gotOwnerAfter)
 	}
 }
+
+func TestExperienceRetrieverInmem(t *testing.T) {
+	ctx := t.Context()
+	s := inmem.NewShadowStore()
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+
+	pubAcc := p.Account{Channel: event.ChannelLive, ExternalUserID: "u_live_ret"}
+	dmAcc := p.Account{Channel: event.ChannelDM, ExternalUserID: "u_dm_ret"}
+	pubIdent, err := s.ResolveOrCreate(ctx, pubAcc)
+	check(t, err)
+	dmIdent, err := s.ResolveOrCreate(ctx, dmAcc)
+	check(t, err)
+	dmIdent, err = s.Bind(ctx, p.Change{
+		Account: dmAcc, Version: dmIdent.Version, Operator: p.OwnerID, Reason: "allow_dm", At: now,
+	}, dmIdent.PersonID, true)
+	check(t, err)
+
+	rel, err := s.Relationship(ctx, dmIdent.PersonID)
+	check(t, err)
+	rel.TrustBoundary = "私聊核心边界"
+	rel.SharedTopics = []string{"秘密话题"}
+	check(t, s.SaveRelationship(ctx, rel))
+
+	_, err = s.IngestExperience(ctx, c.ExperienceIngestInput{
+		ID: "exp-ret-old", SourceEventID: "ev-ret-1", SourceSeq: 1,
+		OccurredAt: now.Add(-10 * 24 * time.Hour), Original: pubAcc,
+		Access:       p.Access{Scope: event.ScopeRoom, Channel: event.ChannelLive, ThreadID: "live:r1"},
+		IngestSource: c.IngestInboundEvent, Body: "十天前聊过猫",
+	})
+	check(t, err)
+	_, err = s.IngestExperience(ctx, c.ExperienceIngestInput{
+		ID: "exp-ret-new", SourceEventID: "ev-ret-2", SourceSeq: 2,
+		OccurredAt: now.Add(-1 * time.Hour), Original: pubAcc,
+		Access:       p.Access{Scope: event.ScopeRoom, Channel: event.ChannelLive, ThreadID: "live:r1"},
+		IngestSource: c.IngestInboundEvent, Body: "刚才聊到猫",
+	})
+	check(t, err)
+	_, err = s.IngestExperience(ctx, c.ExperienceIngestInput{
+		ID: "exp-ret-dm", SourceEventID: "ev-ret-3", SourceSeq: 3,
+		OccurredAt: now.Add(-10 * time.Minute), Original: dmAcc,
+		Access:       p.Access{Scope: event.ScopeUserPrivate, OwnerPersonID: dmIdent.PersonID},
+		IngestSource: c.IngestInboundEvent, Body: "私聊里的秘密猫",
+	})
+	check(t, err)
+
+	pubAud := p.Audience{Account: pubAcc, PersonID: pubIdent.PersonID, ThreadID: "live:r1"}
+	hits, err := s.RecallExperiences(ctx, pubAud, c.RecallQuery{Query: "猫", Limit: 5, Now: now})
+	check(t, err)
+	if len(hits) != 2 || hits[0].Experience.ID != "exp-ret-new" || hits[1].Experience.ID != "exp-ret-old" {
+		t.Fatalf("inmem 召回隐私或时间衰减排序异常: %+v", hits)
+	}
+
+	// 非法零范数向量应被拒绝
+	_, err = s.RecallExperiences(ctx, pubAud, c.RecallQuery{
+		Query: "猫", Embedding: make([]float32, c.ExperienceEmbeddingDim), Now: now,
+	})
+	rejected(t, err)
+
+	// 公开场合查纯私聊人物应返回 Found=false
+	dmCtxPub, err := s.PersonContext(ctx, pubAud, c.PersonContextQuery{NameOrHandle: "u_dm_ret"})
+	check(t, err)
+	if dmCtxPub.Found {
+		t.Fatalf("inmem 公开场合不得暴露纯私聊主体: %+v", dmCtxPub)
+	}
+
+	// [F1 反例] 公开场合查询已合并到同一公开主体的私聊账号 "alice_dm" 必须返回 Found=false
+	mergedDMAcc := p.Account{Channel: event.ChannelDM, ExternalUserID: "alice_dm"}
+	mergedDMIdent, err := s.ResolveOrCreate(ctx, mergedDMAcc)
+	check(t, err)
+	_, err = s.Bind(ctx, p.Change{
+		Account: mergedDMAcc, Version: mergedDMIdent.Version, Operator: p.OwnerID, Reason: "merge_pub", At: now,
+	}, pubIdent.PersonID, true)
+	check(t, err)
+	_, err = s.IngestExperience(ctx, c.ExperienceIngestInput{
+		ID: "exp-ret-merged-dm", SourceEventID: "ev-ret-merged-dm", SourceSeq: 4,
+		OccurredAt: now.Add(-5 * time.Minute), Original: mergedDMAcc,
+		Access:       p.Access{Scope: event.ScopeUserPrivate, OwnerPersonID: pubIdent.PersonID},
+		IngestSource: c.IngestInboundEvent, Body: "已合并主体的私聊机密",
+	})
+	check(t, err)
+	mergedPubLookup, err := s.PersonContext(ctx, pubAud, c.PersonContextQuery{NameOrHandle: "alice_dm"})
+	check(t, err)
+	if mergedPubLookup.Found {
+		t.Fatalf("inmem 公开场合不得通过已合并私聊账号 alice_dm 暴露跨通道关联: %+v", mergedPubLookup)
+	}
+
+	// 授权私聊本人查询可见完整关系与私聊经历
+	dmAud := p.Audience{Account: dmAcc, PersonID: dmIdent.PersonID, IsPrivate: true, AllowPrivateChannel: true}
+	dmCtxSelf, err := s.PersonContext(ctx, dmAud, c.PersonContextQuery{PersonID: dmIdent.PersonID})
+	check(t, err)
+	if !dmCtxSelf.Found || dmCtxSelf.Relationship.TrustBoundary != "私聊核心边界" || len(dmCtxSelf.RecentExperiences) != 1 {
+		t.Fatalf("inmem 授权私聊应可见完整关系与私聊经历: %+v", dmCtxSelf)
+	}
+
+	// RecentTimeline 只返回时间窗内且未抹除的可见经历
+	tl, err := s.RecentTimeline(ctx, pubAud, c.TimelineQuery{ThreadID: "live:r1", Hours: 24, Limit: 8, Now: now})
+	check(t, err)
+	if len(tl) != 1 || tl[0].ID != "exp-ret-new" {
+		t.Fatalf("inmem RecentTimeline 结果异常: %+v", tl)
+	}
+}
