@@ -49,6 +49,7 @@ const (
 type ExperienceEvent struct {
 	ID, SourceEventID string
 	SourceSeq         int64
+	OccurredAt        time.Time
 	Original          person.Account
 	PersonID          string
 	BindingVersion    uint64

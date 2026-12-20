@@ -53,7 +53,7 @@ func pair(t *testing.T, s ShadowContract) (p.ChannelIdentity, p.ChannelIdentity)
 	return a, b
 }
 func experience(v p.ChannelIdentity, id string, seq int64) c.ExperienceEvent {
-	return c.ExperienceEvent{ID: id, SourceEventID: "src-" + id, SourceSeq: seq, Original: v.Account, PersonID: v.PersonID, BindingVersion: v.Version, EventAuthenticity: c.RecordedInbound, ClaimVeracity: c.UnverifiedClaim, SourceType: c.UserClaim, Access: p.Access{Scope: event.ScopePublic}, Status: c.Active, Body: "合成-" + id}
+	return c.ExperienceEvent{ID: id, SourceEventID: "src-" + id, SourceSeq: seq, OccurredAt: time.Unix(1700000000+seq, 0).UTC(), Original: v.Account, PersonID: v.PersonID, BindingVersion: v.Version, EventAuthenticity: c.RecordedInbound, ClaimVeracity: c.UnverifiedClaim, SourceType: c.UserClaim, Access: p.Access{Scope: event.ScopePublic}, Status: c.Active, Body: "合成-" + id}
 }
 func projection(events ...c.ExperienceEvent) c.Projection {
 	v := c.Projection{ID: "item", Access: events[0].Access, Body: "旧摘要", Status: c.Active}
