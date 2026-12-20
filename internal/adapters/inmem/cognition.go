@@ -3,13 +3,19 @@ package inmem
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	c "RaiseMyFish/internal/core/cognition"
+	"RaiseMyFish/internal/core/event"
+	"RaiseMyFish/internal/core/id"
 	"RaiseMyFish/internal/core/person"
 )
+
+var _ c.ExperienceService = (*ShadowStore)(nil)
 
 func (s *ShadowStore) RecordExperience(ctx context.Context, e c.ExperienceEvent) error {
 	s.mu.Lock()
@@ -24,7 +30,7 @@ func (s *ShadowStore) RecordExperience(ctx context.Context, e c.ExperienceEvent)
 	if !ok || owner.Version != e.BindingVersion || owner.PersonID != e.PersonID || !e.Valid() {
 		return errors.New("经历或身份版本无效")
 	}
-	if old, exists := s.experiences[e.ID]; exists && old == e {
+	if old, exists := s.experiences[e.ID]; exists && old.SameContent(e) {
 		return nil
 	}
 	if s.bySource[e.SourceEventID] != "" || s.bySeq[e.SourceSeq] != "" || s.experiences[e.ID].ID != "" {
@@ -36,10 +42,181 @@ func (s *ShadowStore) RecordExperience(ctx context.Context, e c.ExperienceEvent)
 			return errors.New("更正链无效")
 		}
 	}
+	if e.OccurredAt.IsZero() {
+		e.OccurredAt = s.cognitionNow().UTC().Truncate(time.Microsecond)
+	} else {
+		e.OccurredAt = e.OccurredAt.UTC().Truncate(time.Microsecond)
+	}
 	s.experiences[e.ID] = e
 	s.bySource[e.SourceEventID] = e.ID
 	s.bySeq[e.SourceSeq] = e.ID
 	return nil
+}
+
+// IngestExperience 提供与 PG17 语义对齐的内存影子经历写入服务。
+func (s *ShadowStore) IngestExperience(ctx context.Context, in c.ExperienceIngestInput) (c.ExperienceIngestResult, error) {
+	norm, err := in.Validate()
+	if err != nil {
+		return c.ExperienceIngestResult{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return c.ExperienceIngestResult{}, err
+	}
+	if _, blocked := s.tombstones[norm.SourceEventID]; blocked {
+		return c.ExperienceIngestResult{}, fmt.Errorf("%w: %s", c.ErrTombstoneBlocked, norm.SourceEventID)
+	}
+	bySrcID := s.bySource[norm.SourceEventID]
+	bySeqID := s.bySeq[norm.SourceSeq]
+	if bySrcID != "" || bySeqID != "" {
+		if bySrcID != "" && bySrcID == bySeqID {
+			existing := s.experiences[bySrcID]
+			if existing.Status != c.Active {
+				return c.ExperienceIngestResult{}, fmt.Errorf("%w: 经历 %s 已非活跃状态", c.ErrTombstoneBlocked, existing.ID)
+			}
+			if err := norm.MatchExistingExperience(existing); err != nil {
+				return c.ExperienceIngestResult{}, err
+			}
+			wm := s.advanceFastWatermarkLocked(existing.SourceSeq)
+			return c.ExperienceIngestResult{Experience: existing, Inserted: false, Watermark: wm}, nil
+		}
+		return c.ExperienceIngestResult{}, fmt.Errorf("经历 source_event_id 或 source_seq 冲突: %w", c.ErrConflict)
+	}
+	if _, exists := s.experiences[norm.ID]; exists {
+		return c.ExperienceIngestResult{}, fmt.Errorf("经历 ID 冲突: %w", c.ErrConflict)
+	}
+
+	ident, ok := s.accounts[norm.Original]
+	needCreateIdentity := !ok
+	var newPersonID string
+	if ok {
+		if norm.PersonID != "" && ident.PersonID != norm.PersonID {
+			return c.ExperienceIngestResult{}, fmt.Errorf("经历归属主体与现有账号绑定不一致: %w", c.ErrConflict)
+		}
+		if norm.BindingVersion != 0 && ident.Version != norm.BindingVersion {
+			return c.ExperienceIngestResult{}, fmt.Errorf("经历绑定版本与现有账号不一致: %w", c.ErrConflict)
+		}
+	} else {
+		if norm.PersonID != "" {
+			return c.ExperienceIngestResult{}, fmt.Errorf("未绑定账号禁止直接指定主体 %s，请先经身份治理绑定: %w", norm.PersonID, c.ErrConflict)
+		}
+		if norm.BindingVersion != 0 && norm.BindingVersion != 1 {
+			return c.ExperienceIngestResult{}, fmt.Errorf("新建账号初始绑定版本必须为 1: %w", c.ErrConflict)
+		}
+		newPersonID = "person:" + id.New("p")
+		ident = person.ChannelIdentity{Account: norm.Original, PersonID: newPersonID, Version: 1, AllowPrivateChannel: false}
+	}
+
+	access := norm.Access
+	if access.Scope == event.ScopeUserPrivate && access.OwnerPersonID == "" {
+		access.OwnerPersonID = ident.PersonID
+	}
+	if access.Scope == event.ScopeRoom && access.Channel == "" {
+		access.Channel = norm.Original.Channel
+	}
+	occurredAt := norm.OccurredAt
+	if occurredAt.IsZero() {
+		occurredAt = s.cognitionNow().UTC().Truncate(time.Microsecond)
+	}
+	ev := c.ExperienceEvent{
+		ID:                norm.ID,
+		SourceEventID:     norm.SourceEventID,
+		SourceSeq:         norm.SourceSeq,
+		OccurredAt:        occurredAt,
+		Original:          norm.Original,
+		PersonID:          ident.PersonID,
+		BindingVersion:    ident.Version,
+		Access:            access,
+		EventAuthenticity: norm.EventAuthenticity,
+		ClaimVeracity:     norm.ClaimVeracity,
+		SourceType:        norm.SourceType,
+		Status:            c.Active,
+		ReceiptID:         norm.ReceiptID,
+		SupersedesID:      norm.SupersedesID,
+		Body:              norm.Body,
+	}
+	if !ev.Valid() {
+		return c.ExperienceIngestResult{}, errors.New("经历字段组合无效")
+	}
+	if ev.SupersedesID != "" {
+		prev, exists := s.experiences[ev.SupersedesID]
+		if !exists || prev.Access != ev.Access || prev.SourceSeq >= ev.SourceSeq {
+			return c.ExperienceIngestResult{}, errors.New("更正链无效")
+		}
+	}
+
+	// 全部校验通过后再一次性提交内存状态，保证失败零残留。
+	if needCreateIdentity {
+		s.relations[newPersonID] = person.Relationship{PersonID: newPersonID, Role: "stranger"}
+		s.accounts[norm.Original] = ident
+	}
+	s.experiences[ev.ID] = ev
+	s.bySource[ev.SourceEventID] = ev.ID
+	s.bySeq[ev.SourceSeq] = ev.ID
+	wm := s.advanceFastWatermarkLocked(ev.SourceSeq)
+	return c.ExperienceIngestResult{Experience: ev, Inserted: true, Watermark: wm}, nil
+}
+
+func (s *ShadowStore) advanceFastWatermarkLocked(seq int64) c.WatermarkState {
+	if seq > s.watermark.FastSeq {
+		s.watermark.FastSeq = seq
+	}
+	return s.watermark
+}
+
+// QueryExperiences 按受众隐私边界与条件过滤经历，并按 occurred_at DESC, source_seq DESC 排序。
+func (s *ShadowStore) QueryExperiences(ctx context.Context, q c.ExperienceQuery) ([]c.ExperienceEvent, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	personID := strings.TrimSpace(q.PersonID)
+	threadID := strings.TrimSpace(q.ThreadID)
+	text := strings.ToLower(strings.TrimSpace(q.Text))
+	out := make([]c.ExperienceEvent, 0)
+	for _, ev := range s.experiences {
+		if ev.Status != c.Active || !s.visible(ev.Access, q.Audience) {
+			continue
+		}
+		if personID != "" && ev.PersonID != personID {
+			continue
+		}
+		if threadID != "" && ev.ThreadID != threadID {
+			continue
+		}
+		if !q.Since.IsZero() && ev.OccurredAt.Before(q.Since.UTC()) {
+			continue
+		}
+		if !q.Until.IsZero() && ev.OccurredAt.After(q.Until.UTC()) {
+			continue
+		}
+		if text != "" && !strings.Contains(strings.ToLower(ev.Body), text) {
+			continue
+		}
+		out = append(out, ev)
+	}
+	slices.SortFunc(out, func(a, b c.ExperienceEvent) int {
+		if !a.OccurredAt.Equal(b.OccurredAt) {
+			if a.OccurredAt.After(b.OccurredAt) {
+				return -1
+			}
+			return 1
+		}
+		if a.SourceSeq > b.SourceSeq {
+			return -1
+		}
+		if a.SourceSeq < b.SourceSeq {
+			return 1
+		}
+		return 0
+	})
+	limit := q.NormalizedLimit()
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
 }
 
 func (s *ShadowStore) Experience(ctx context.Context, id string, u person.Audience) (c.ExperienceEvent, error) {

@@ -1,6 +1,7 @@
 package inmem_test
 
 import (
+	"errors"
 	"slices"
 	"sync"
 	"testing"
@@ -53,7 +54,7 @@ func pair(t *testing.T, s ShadowContract) (p.ChannelIdentity, p.ChannelIdentity)
 	return a, b
 }
 func experience(v p.ChannelIdentity, id string, seq int64) c.ExperienceEvent {
-	return c.ExperienceEvent{ID: id, SourceEventID: "src-" + id, SourceSeq: seq, Original: v.Account, PersonID: v.PersonID, BindingVersion: v.Version, EventAuthenticity: c.RecordedInbound, ClaimVeracity: c.UnverifiedClaim, SourceType: c.UserClaim, Access: p.Access{Scope: event.ScopePublic}, Status: c.Active, Body: "合成-" + id}
+	return c.ExperienceEvent{ID: id, SourceEventID: "src-" + id, SourceSeq: seq, OccurredAt: time.Unix(1700000000+seq, 0).UTC(), Original: v.Account, PersonID: v.PersonID, BindingVersion: v.Version, EventAuthenticity: c.RecordedInbound, ClaimVeracity: c.UnverifiedClaim, SourceType: c.UserClaim, Access: p.Access{Scope: event.ScopePublic}, Status: c.Active, Body: "合成-" + id}
 }
 func projection(events ...c.ExperienceEvent) c.Projection {
 	v := c.Projection{ID: "item", Access: events[0].Access, Body: "旧摘要", Status: c.Active}
@@ -497,4 +498,171 @@ func RunCognitionContract(t *testing.T, newStore Factory) {
 			rejected(t, err)
 		}
 	})
+}
+
+func TestExperienceServiceInmem(t *testing.T) {
+	ctx := t.Context()
+	b := inmem.New()
+	s := b.Shadow()
+	wmStore := inmem.NewWatermarkStore(s, b.EventLog)
+	t0 := time.Date(2026, 12, 20, 15, 0, 0, 0, time.UTC)
+
+	accA := p.Account{Channel: event.ChannelQQ, ExternalUserID: "inmem-u-1"}
+
+	// 1. 反回声室拒写
+	for _, badSrc := range []c.ExperienceIngestSource{"", "draft", "self_narrative", "reflection", "summary", "l2_v3"} {
+		_, err := s.IngestExperience(ctx, c.ExperienceIngestInput{
+			ID: "bad-" + string(badSrc), SourceEventID: "bad-evt-" + string(badSrc), SourceSeq: 1,
+			Original: accA, Access: p.Access{Scope: event.ScopePublic}, IngestSource: badSrc, Body: "非法来源",
+		})
+		if !errors.Is(err, c.ErrRejectedIngestSource) {
+			t.Fatalf("来源 %q 期望返回 ErrRejectedIngestSource，实际: %v", badSrc, err)
+		}
+	}
+	if _, err := s.IngestExperience(ctx, c.ExperienceIngestInput{
+		ID: "bad-rcpt", SourceEventID: "bad-evt-rcpt", SourceSeq: 1,
+		Original: accA, Access: p.Access{Scope: event.ScopePublic}, IngestSource: c.IngestConfirmedAction, Body: "缺回执",
+	}); !errors.Is(err, c.ErrMissingReceipt) {
+		t.Fatalf("缺回执期望返回 ErrMissingReceipt，实际: %v", err)
+	}
+
+	// 2. 正常写入 + 同内容幂等 + 冲突内容返回 ErrConflict
+	res1, err := s.IngestExperience(ctx, c.ExperienceIngestInput{
+		ID: "inmem-exp-1", SourceEventID: "inmem-evt-1", SourceSeq: 10, OccurredAt: t0,
+		Original: accA, Access: p.Access{Scope: event.ScopePublic}, IngestSource: c.IngestInboundEvent, Body: "初始入站",
+	})
+	check(t, err)
+	if !res1.Inserted || res1.Watermark.FastSeq != 10 || res1.Watermark.SafeSeq != 0 {
+		t.Fatalf("首次写入结果或水位异常: %+v", res1)
+	}
+
+	dup, err := s.IngestExperience(ctx, c.ExperienceIngestInput{
+		ID: "inmem-exp-1", SourceEventID: "inmem-evt-1", SourceSeq: 10, OccurredAt: t0,
+		Original: accA, Access: p.Access{Scope: event.ScopePublic}, IngestSource: c.IngestInboundEvent, Body: "初始入站",
+	})
+	check(t, err)
+	if dup.Inserted || dup.Experience.ID != "inmem-exp-1" {
+		t.Fatalf("同内容重放应幂等: %+v", dup)
+	}
+
+	for i, badReplay := range []c.ExperienceIngestInput{
+		{ID: "diff-id", SourceEventID: "inmem-evt-1", SourceSeq: 10, OccurredAt: t0, Original: accA, Access: p.Access{Scope: event.ScopePublic}, IngestSource: c.IngestInboundEvent, Body: "初始入站"},
+		{ID: "inmem-exp-1", SourceEventID: "inmem-evt-1", SourceSeq: 10, OccurredAt: t0, Original: accA, Access: p.Access{Scope: event.ScopePublic}, IngestSource: c.IngestInboundEvent, Body: "正文冲突"},
+		{ID: "inmem-exp-1", SourceEventID: "inmem-evt-1", SourceSeq: 10, OccurredAt: t0, Original: accA, Access: p.Access{Scope: event.ScopeRoom, ThreadID: "r1", Channel: event.ChannelQQ}, IngestSource: c.IngestInboundEvent, Body: "初始入站"},
+		{ID: "inmem-exp-1", SourceEventID: "inmem-evt-1", SourceSeq: 10, OccurredAt: t0, Original: p.Account{Channel: event.ChannelQQ, ExternalUserID: "other"}, Access: p.Access{Scope: event.ScopePublic}, IngestSource: c.IngestInboundEvent, Body: "初始入站"},
+		{ID: "inmem-exp-1", SourceEventID: "inmem-evt-1", SourceSeq: 10, OccurredAt: t0, Original: accA, Access: p.Access{Scope: event.ScopePublic}, IngestSource: c.IngestConfirmedAction, ReceiptID: "rcpt-1", Body: "初始入站"},
+	} {
+		if _, err := s.IngestExperience(ctx, badReplay); !errors.Is(err, c.ErrConflict) {
+			t.Fatalf("冲突重放 #%d 期望 ErrConflict，实际: %v", i, err)
+		}
+	}
+
+	// 3. 越权绑定拒写（传入 OwnerID / 他人 PersonID）且无身份残留
+	for _, targetPID := range []string{p.OwnerID, res1.Experience.PersonID} {
+		unbound := p.Account{Channel: event.ChannelDM, ExternalUserID: "unbound-" + targetPID}
+		_, err := s.IngestExperience(ctx, c.ExperienceIngestInput{
+			ID: "hijack-" + targetPID, SourceEventID: "evt-hijack-" + targetPID, SourceSeq: 11, OccurredAt: t0,
+			Original: unbound, PersonID: targetPID, Access: p.Access{Scope: event.ScopePublic}, IngestSource: c.IngestInboundEvent, Body: "越权绑定",
+		})
+		if !errors.Is(err, c.ErrConflict) {
+			t.Fatalf("未绑定账号指定 %s 期望 ErrConflict，实际: %v", targetPID, err)
+		}
+		// 后续正常创建应拿到全新独立陌生人主体，证明之前未静默绑定或残留
+		created, err := s.ResolveOrCreate(ctx, unbound)
+		check(t, err)
+		if created.PersonID == targetPID || created.AllowPrivateChannel {
+			t.Fatalf("拒绝后发生身份残留或提权: %+v", created)
+		}
+	}
+
+	// 4. 非法输入（如坏 SupersedesID）原子回滚零残留：新账号不得被提前落盘
+	rollbackAcc := p.Account{Channel: event.ChannelLive, ExternalUserID: "rollback-u"}
+	_, err = s.IngestExperience(ctx, c.ExperienceIngestInput{
+		ID: "exp-rollback", SourceEventID: "evt-rollback", SourceSeq: 12, OccurredAt: t0,
+		Original: rollbackAcc, Access: p.Access{Scope: event.ScopePublic}, IngestSource: c.IngestInboundEvent,
+		SupersedesID: "non-existent", Body: "应整体回滚",
+	})
+	rejected(t, err)
+	// 若之前提前写了 s.accounts，这里 ResolveOrCreate 会复用残留 ID；先验证其尚未在关系中存在（通过新写入成功后为全新绑定版本 1）
+	rbRes, err := s.IngestExperience(ctx, c.ExperienceIngestInput{
+		ID: "exp-rollback-ok", SourceEventID: "evt-rollback-ok", SourceSeq: 13, OccurredAt: t0,
+		Original: rollbackAcc, Access: p.Access{Scope: event.ScopePublic}, IngestSource: c.IngestInboundEvent, Body: "正常写入",
+	})
+	check(t, err)
+	if rbRes.Experience.BindingVersion != 1 {
+		t.Fatalf("回滚账号期望初始版本 1，实际 %d", rbRes.Experience.BindingVersion)
+	}
+
+	// 5. 水位仅单调推进 fast_seq，不越权拉高 safe_seq
+	check(t, wmStore.AdvanceSafeSeq(ctx, 5))
+	jumpRes, err := s.IngestExperience(ctx, c.ExperienceIngestInput{
+		ID: "exp-jump-30", SourceEventID: "evt-jump-30", SourceSeq: 30, OccurredAt: t0.Add(time.Minute),
+		Original: accA, Access: p.Access{Scope: event.ScopePublic}, IngestSource: c.IngestConfirmedAction, ReceiptID: "rcpt-30", Body: "跳跃回执",
+	})
+	check(t, err)
+	if jumpRes.Watermark.FastSeq != 30 || jumpRes.Watermark.SafeSeq != 5 {
+		t.Fatalf("跳跃写入水位异常: %+v", jumpRes.Watermark)
+	}
+	ooRes, err := s.IngestExperience(ctx, c.ExperienceIngestInput{
+		ID: "exp-oo-20", SourceEventID: "evt-oo-20", SourceSeq: 20, OccurredAt: t0.Add(30 * time.Second),
+		Original: accA, Access: p.Access{Scope: event.ScopePublic}, IngestSource: c.IngestInboundEvent, Body: "乱序事件",
+	})
+	check(t, err)
+	if ooRes.Watermark.FastSeq != 30 || ooRes.Watermark.SafeSeq != 5 {
+		t.Fatalf("乱序写入水位异常: %+v", ooRes.Watermark)
+	}
+
+	// 6. 隐私隔离（public / room / user_private / system + 伪造受众）与墓碑抹除不可见
+	ownerAcc := p.Account{Channel: event.ChannelDM, ExternalUserID: "inmem-owner"}
+	ownerInit, err := s.ResolveOrCreate(ctx, ownerAcc)
+	check(t, err)
+	ownerBound, err := s.Bind(ctx, change(ownerInit), p.OwnerID, true)
+	check(t, err)
+
+	_, err = s.IngestExperience(ctx, c.ExperienceIngestInput{
+		ID: "exp-room", SourceEventID: "evt-room", SourceSeq: 41, OccurredAt: t0.Add(2 * time.Minute),
+		Original: accA, Access: p.Access{Scope: event.ScopeRoom, Channel: event.ChannelQQ, ThreadID: "room-1"},
+		IngestSource: c.IngestInboundEvent, Body: "房间密语",
+	})
+	check(t, err)
+	_, err = s.IngestExperience(ctx, c.ExperienceIngestInput{
+		ID: "exp-priv", SourceEventID: "evt-priv", SourceSeq: 42, OccurredAt: t0.Add(3 * time.Minute),
+		Original: ownerAcc, Access: p.Access{Scope: event.ScopeUserPrivate, OwnerPersonID: p.OwnerID},
+		IngestSource: c.IngestInboundEvent, SourceType: c.OwnerDirect, Body: "主人私聊",
+	})
+	check(t, err)
+	_, err = s.IngestExperience(ctx, c.ExperienceIngestInput{
+		ID: "exp-sys", SourceEventID: "evt-sys", SourceSeq: 43, OccurredAt: t0.Add(4 * time.Minute),
+		Original: ownerAcc, Access: p.Access{Scope: event.ScopeSystem, OwnerPersonID: p.OwnerID},
+		IngestSource: c.IngestInboundEvent, SourceType: c.OwnerDirect, Body: "系统观察",
+	})
+	check(t, err)
+
+	// 伪造受众（用 accA 冒充 OwnerID + IsPrivate + AllowPrivateChannel）看不到 priv 与 sys
+	forged := p.Audience{Account: accA, PersonID: p.OwnerID, IsPrivate: true, AllowPrivateChannel: true}
+	gotForged, err := s.QueryExperiences(ctx, c.ExperienceQuery{Audience: forged, PersonID: p.OwnerID})
+	check(t, err)
+	if len(gotForged) != 0 {
+		t.Fatalf("伪造受众不应看到私聊或系统记录: %+v", gotForged)
+	}
+
+	// 主人授权私聊受众可见 priv 与 sys
+	ownerAud := p.Audience{Account: ownerBound.Account, PersonID: p.OwnerID, IsPrivate: true, AllowPrivateChannel: true}
+	gotOwner, err := s.QueryExperiences(ctx, c.ExperienceQuery{Audience: ownerAud, PersonID: p.OwnerID})
+	check(t, err)
+	if len(gotOwner) != 2 || gotOwner[0].ID != "exp-sys" || gotOwner[1].ID != "exp-priv" {
+		t.Fatalf("主人私聊查询结果异常: %+v", gotOwner)
+	}
+
+	// 抹除 exp-priv 后，Experience() 与 QueryExperiences() 均不可见
+	check(t, s.ApplyTombstone(ctx, c.RedactionTombstone{
+		SourceEventID: "evt-priv", OperatorID: p.OwnerID, Operation: c.PrivacyDelete, Reason: c.PrivacyRequest, At: t0.Add(5 * time.Minute),
+	}))
+	_, err = s.Experience(ctx, "exp-priv", ownerAud)
+	rejected(t, err)
+	gotOwnerAfter, err := s.QueryExperiences(ctx, c.ExperienceQuery{Audience: ownerAud, PersonID: p.OwnerID})
+	check(t, err)
+	if len(gotOwnerAfter) != 1 || gotOwnerAfter[0].ID != "exp-sys" {
+		t.Fatalf("抹除后 exp-priv 仍被返回: %+v", gotOwnerAfter)
+	}
 }

@@ -17,6 +17,14 @@
 - Gaps 按序返回 (safe_seq, fast_seq] 内已提交可见、缺少匹配来源 ID 和序号的经历且无来源墓碑的事件标识与序号。空结果不能证明安全，未提交事务可能稍后可见，永久序号空洞也不会返回。内存版用 NewWatermarkStore 关联同一影子仓储和事件日志。
 - 经历与认知可选 vector(1024)，默认 NULL。写入和检索拒绝错误维度、非有限值和零范数。pgvector 检查维度与有限性，CHECK 阻断零范数，检索在 SQL 排除 NULL、零范数及非有限距离。无在线调用或向量索引。
 
+## 0015 经历检索索引与 ExperienceService
+
+- 0015 幂等为 `cog_experience` 新增 `occurred_at timestamptz NOT NULL DEFAULT now()`，并建立 4 个 `WHERE status = 'active'` 局部索引：`cog_exp_privacy_timeline`（`(scope, owner_person_id, occurred_at DESC, source_seq DESC)`）、`cog_exp_person_recent`（`(person_id, occurred_at DESC, source_seq DESC)`）、`cog_exp_body_trgm`（`gin (body gin_trgm_ops)`）与 `cog_exp_embedding_hnsw`（`hnsw (embedding vector_cosine_ops) WHERE status = 'active' AND embedding IS NOT NULL`）。
+- `ExperienceService` 提供 `IngestExperience`、`QueryExperiences` 与 `ApplyTombstone` 端口：
+  - **PD-20 反回声室写入门禁**：仅接受 `inbound_event`（已验证入站事件）与 `confirmed_action`（已确认出站动作，必须携带非空 `ReceiptID`）；草稿、自述、反思、摘要、`l2_v3` 或未知来源显式拒绝。
+  - **原子事务与身份保护**：在单写事务内先核查 `cog_redaction_tombstone` 防复活；按 `(source_event_id, source_seq)` 幂等重放且必须校验内容完全一致（冲突返回 `ErrConflict`）；仅当账号尚未存在且未指定 `PersonID` 时自动分配全新陌生人主体（`version=1, allow_private_channel=false`），未绑定账号指定非空 `PersonID` 直接返回 `ErrConflict`，既有账号严禁放大 `allow_private_channel`；写入仅单调推进 `fast_seq`，`safe_seq` 仍严格留给具备完整扫描证明的 `WatermarkStore.AdvanceSafeSeq`。
+  - **查询隐私下推**：`QueryExperiences` 将 `status = 'active'` 与数据库强制受众门（`public` / `room` / `user_private` / `system`）下推至 SQL `WHERE` 子句内部，按 `occurred_at DESC, source_seq DESC` 排序，抹除条目绝不返回。
+
 ## P2A-3 消费与控制面
 
 - A1/B1。只允许 EventStore.Append 在同一事务先写 thread 取得 XID 再取号。event_log_seq_seq 须 CACHE 1、正增量、NO CYCLE。禁止 setval 回拨、RESTART、显式历史 seq、绕过入口及运行期改变缓存或生成规则。现值无法证明历史连接未留预分配号。配置变更须停用、清退旧会话并由运维重新裁决水位，告警期间禁止推进安全线。

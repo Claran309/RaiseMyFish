@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"gorm.io/gorm"
 
@@ -29,18 +30,19 @@ func audienceArgs(u p.Audience) []any {
 }
 
 const experienceFields = `id,source_event_id,source_seq,original_channel,external_user_id,person_id,binding_version,
- scope,owner_person_id,thread_id,channel,authenticity,veracity,source_type,status,receipt_id,supersedes_id,body`
+ scope,owner_person_id,thread_id,channel,authenticity,veracity,source_type,status,receipt_id,supersedes_id,body,occurred_at`
 
 const experienceByID = "SELECT " + experienceFields + " FROM cog_experience d WHERE id=?"
 
-func scanExperience(row *sql.Row) (c.ExperienceEvent, error) {
+func scanExperience(row interface{ Scan(...any) error }) (c.ExperienceEvent, error) {
 	var e c.ExperienceEvent
 	err := row.Scan(
 		&e.ID, &e.SourceEventID, &e.SourceSeq, &e.Original.Channel, &e.Original.ExternalUserID, &e.PersonID, &e.BindingVersion,
-		&e.Scope, &e.OwnerPersonID, &e.ThreadID, &e.Channel, &e.EventAuthenticity, &e.ClaimVeracity, &e.SourceType, &e.Status, &e.ReceiptID, &e.SupersedesID, &e.Body)
+		&e.Scope, &e.OwnerPersonID, &e.ThreadID, &e.Channel, &e.EventAuthenticity, &e.ClaimVeracity, &e.SourceType, &e.Status, &e.ReceiptID, &e.SupersedesID, &e.Body, &e.OccurredAt)
 	if err != nil {
 		return c.ExperienceEvent{}, err
 	}
+	e.OccurredAt = e.OccurredAt.UTC()
 	return e, nil
 }
 
@@ -70,7 +72,7 @@ func (s *ShadowStore) RecordExperience(ctx context.Context, e c.ExperienceEvent)
 		}
 		old, err := scanExperience(tx.Raw(experienceByID, e.ID).Row())
 		if err == nil {
-			if old == e {
+			if old.SameContent(e) {
 				return nil
 			}
 			return errors.New("经历 ID 冲突")
@@ -88,9 +90,13 @@ func (s *ShadowStore) RecordExperience(ctx context.Context, e c.ExperienceEvent)
 				return errors.New("更正链无效")
 			}
 		}
-		return tx.Exec("INSERT INTO cog_experience ("+experienceFields+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+		var occurredAt any
+		if !e.OccurredAt.IsZero() {
+			occurredAt = e.OccurredAt.UTC().Truncate(time.Microsecond)
+		}
+		return tx.Exec("INSERT INTO cog_experience ("+experienceFields+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,COALESCE(?,now()))",
 			e.ID, e.SourceEventID, e.SourceSeq, e.Original.Channel, e.Original.ExternalUserID, e.PersonID, e.BindingVersion, e.Scope, e.OwnerPersonID, e.ThreadID, e.Channel,
-			e.EventAuthenticity, e.ClaimVeracity, e.SourceType, e.Status, e.ReceiptID, e.SupersedesID, e.Body).Error
+			e.EventAuthenticity, e.ClaimVeracity, e.SourceType, e.Status, e.ReceiptID, e.SupersedesID, e.Body, occurredAt).Error
 	})
 }
 
