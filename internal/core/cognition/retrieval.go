@@ -21,6 +21,8 @@ const (
 
 	// DefaultTimelineHours 为最近时间线默认回溯小时数。
 	DefaultTimelineHours = 24
+	// MaxRetrievalWindowHours 为时间窗查询上限（10 年），防止 time.Duration 溢出。
+	MaxRetrievalWindowHours = 24 * 365 * 10
 	// DefaultTimelineLimit 为最近时间线默认返回条数。
 	DefaultTimelineLimit = 8
 	// MaxTimelineLimit 为最近时间线硬上限。
@@ -56,6 +58,17 @@ func (q RecallQuery) NormalizedLimit() int {
 		return MaxRecallLimit
 	}
 	return q.Limit
+}
+
+// NormalizedTimeWindowHours 返回钳位后的回溯小时数（0 表示不限，上限 10 年防溢出）。
+func (q RecallQuery) NormalizedTimeWindowHours() int {
+	if q.TimeWindowHours <= 0 {
+		return 0
+	}
+	if q.TimeWindowHours > MaxRetrievalWindowHours {
+		return MaxRetrievalWindowHours
+	}
+	return q.TimeWindowHours
 }
 
 // RecalledExperience 表示一条带融合得分的召回经历。
@@ -102,10 +115,13 @@ type TimelineQuery struct {
 	Now      time.Time
 }
 
-// NormalizedHours 返回规范化后的时间线回溯小时数（默认 24）。
+// NormalizedHours 返回规范化后的时间线回溯小时数（默认 24，上限 10 年防溢出）。
 func (q TimelineQuery) NormalizedHours() int {
 	if q.Hours <= 0 {
 		return DefaultTimelineHours
+	}
+	if q.Hours > MaxRetrievalWindowHours {
+		return MaxRetrievalWindowHours
 	}
 	return q.Hours
 }

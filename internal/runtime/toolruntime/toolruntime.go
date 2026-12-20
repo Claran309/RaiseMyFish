@@ -71,13 +71,14 @@ type Output struct {
 
 // Tool 是一个只读工具。
 type Tool struct {
-	Name        string
-	Description string
-	Parameters  json.RawMessage
-	Risk        policy.Risk
-	MaxRunes    int
-	Timeout     time.Duration
-	Run         func(context.Context, string, Scope) (Output, error)
+	Name             string
+	Description      string
+	Parameters       json.RawMessage
+	Risk             policy.Risk
+	MaxRunes         int
+	Timeout          time.Duration
+	ExemptWallBudget bool
+	Run              func(context.Context, string, Scope) (Output, error)
 }
 
 // Registry 是稳定顺序的工具集合。
@@ -193,7 +194,7 @@ func (r *Registry) execute(ctx context.Context, name, args string, scope Scope, 
 	}
 	callTimeout := tool.Timeout
 	trackWall := false
-	if tracker != nil && tracker.shouldEnforce(tool.Timeout) {
+	if tracker != nil && tracker.shouldEnforce(tool.ExemptWallBudget) {
 		rem := tracker.remaining()
 		if rem <= 0 {
 			return Evidence{}, errToolWallBudgetExceeded
@@ -280,13 +281,12 @@ type Result struct {
 
 // Loop 执行 native tool calling，失败则使用 JSON ReAct fallback。
 type Loop struct {
-	reasoner               reasoner.Reasoner
-	tools                  *Registry
-	maxSteps               int
-	timeout                time.Duration
-	toolWallBudget         time.Duration
-	toolWallBudgetExplicit bool
-	onStep                 func(context.Context, StepUsage)
+	reasoner       reasoner.Reasoner
+	tools          *Registry
+	maxSteps       int
+	timeout        time.Duration
+	toolWallBudget time.Duration
+	onStep         func(context.Context, StepUsage)
 }
 
 // SetToolWallBudget 设置单轮常规只读工具总墙钟预算。
@@ -296,7 +296,6 @@ func (l *Loop) SetToolWallBudget(d time.Duration) {
 	}
 	if d > 0 {
 		l.toolWallBudget = d
-		l.toolWallBudgetExplicit = true
 	}
 }
 
@@ -368,32 +367,25 @@ func (l *Loop) effectiveMaxSteps(req Request) int {
 
 func (l *Loop) newBudgetTracker(req Request) *toolBudgetTracker {
 	budget := l.toolWallBudget
-	explicit := l.toolWallBudgetExplicit
 	if req.ToolWallBudget > 0 {
 		budget = req.ToolWallBudget
-		explicit = true
 	}
 	if budget <= 0 {
 		budget = DefaultToolWallBudget
 	}
-	return &toolBudgetTracker{budget: budget, explicit: explicit}
+	return &toolBudgetTracker{budget: budget}
 }
 
 type toolBudgetTracker struct {
-	budget   time.Duration
-	elapsed  time.Duration
-	explicit bool
+	budget  time.Duration
+	elapsed time.Duration
 }
 
-func (t *toolBudgetTracker) shouldEnforce(toolTimeout time.Duration) bool {
-	if t == nil || t.budget <= 0 {
+func (t *toolBudgetTracker) shouldEnforce(exempt bool) bool {
+	if t == nil || t.budget <= 0 || exempt {
 		return false
 	}
-	if t.explicit {
-		return true
-	}
-	// 对显式配置为长超时的感知类工具（如 90s 看播）不误伤，常规只读工具（<= 预算）严格受控。
-	return toolTimeout <= t.budget
+	return true
 }
 
 func (t *toolBudgetTracker) remaining() time.Duration {
@@ -536,17 +528,23 @@ func (l *Loop) runNative(ctx context.Context, req Request, native reasoner.ToolR
 			ErrorCode: reasonerErrorCode(err),
 		})
 		if err != nil {
-			result.Degraded = true
-			result.Reason = "native_fallback"
-			return result, false
+			if step == 0 && len(result.Tools) == 0 {
+				result.Degraded = true
+				result.Reason = "native_fallback"
+				return result, false
+			}
+			return l.fallback(ctx, req, result, "native_error"), true
 		}
 		if len(response.Calls) == 0 {
 			result.Text = strings.TrimSpace(response.Text)
 			result.TextTruncated = reasoner.OutputTruncated(response.FinishReason, response.EffectiveUsage(), maxTokens)
 			if result.Text == "" {
-				result.Degraded = true
-				result.Reason = "empty_final"
-				return result, false
+				if step == 0 && len(result.Tools) == 0 {
+					result.Degraded = true
+					result.Reason = "empty_final"
+					return result, false
+				}
+				return l.fallback(ctx, req, result, "empty_final"), true
 			}
 			return result, true
 		}

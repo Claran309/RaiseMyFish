@@ -15,6 +15,7 @@ import (
 	"RaiseMyFish/internal/core/person"
 	"RaiseMyFish/internal/core/policy"
 	"RaiseMyFish/internal/core/reasoner"
+	"RaiseMyFish/internal/core/scene"
 	"RaiseMyFish/internal/core/self"
 	"RaiseMyFish/internal/core/viewer"
 	"RaiseMyFish/internal/obs"
@@ -207,7 +208,10 @@ func buildToolLoop(deps toolDeps) (*toolruntime.Loop, error) {
 					}
 					var queryVec []float32
 					if deps.Embedder != nil {
-						if vecs, embErr := deps.Embedder.Embed(ctx, []string{req.Query}); embErr == nil && len(vecs) == 1 && cognition.ValidateEmbedding(vecs[0]) == nil {
+						embCtx, cancelEmb := context.WithTimeout(ctx, 800*time.Millisecond)
+						vecs, embErr := deps.Embedder.Embed(embCtx, []string{req.Query})
+						cancelEmb()
+						if embErr == nil && len(vecs) == 1 && cognition.ValidateEmbedding(vecs[0]) == nil {
 							queryVec = vecs[0]
 						}
 					}
@@ -423,7 +427,7 @@ func buildToolLoop(deps toolDeps) (*toolruntime.Loop, error) {
 				timeout = 90 * time.Second
 			}
 			tools = append(tools, toolruntime.Tool{
-				Name: spec.Name, Description: spec.Description, Risk: "read", Timeout: timeout,
+				Name: spec.Name, Description: spec.Description, Risk: "read", Timeout: timeout, ExemptWallBudget: true,
 				Run: func(ctx context.Context, args string, scope toolruntime.Scope) (toolruntime.Output, error) {
 					streamID := watchToolStreamID(deps.WatchStreamID, args, scope.ThreadID)
 					var (
@@ -530,7 +534,8 @@ func scopeNow(scope toolruntime.Scope, nowFn func() time.Time) time.Time {
 }
 
 // scopeToPersonAudience 将工具查询的 Scope 严格映射为 person.Audience。
-// 公开场合强制 IsPrivate=false、AllowPrivateChannel=false；仅私聊场合通过只读身份查表复核授权。
+// 非私聊通道（含 live/comment 及 QQ 群聊）永远强制 IsPrivate=false、AllowPrivateChannel=false；
+// 仅明确私聊上下文（dm 或私聊 QQ）通过只读身份查表复核授权。
 func scopeToPersonAudience(ctx context.Context, retriever cognition.ExperienceRetriever, scope toolruntime.Scope) (person.Audience, error) {
 	evAud := scope.ContextRequest.Audience
 	actorID := strings.TrimSpace(evAud.ActorID)
@@ -553,6 +558,9 @@ func scopeToPersonAudience(ctx context.Context, retriever cognition.ExperienceRe
 	if !evAud.Private {
 		return aud, nil
 	}
+	if evAud.Channel != event.ChannelDM && !isPrivateQQContext(evAud, scope.ContextRequest.Scene.Kind, threadID) {
+		return aud, nil
+	}
 	aud.IsPrivate = true
 	if reader, ok := retriever.(cognition.IdentityReader); ok && aud.Channel.Valid() && aud.ExternalUserID != "" {
 		ident, found, err := reader.LookupIdentity(ctx, aud.Account)
@@ -565,6 +573,20 @@ func scopeToPersonAudience(ctx context.Context, retriever cognition.ExperienceRe
 		}
 	}
 	return aud, nil
+}
+
+func isPrivateQQContext(evAud event.Audience, sceneKind scene.Kind, threadID string) bool {
+	if evAud.Channel != event.ChannelQQ || !evAud.Private {
+		return false
+	}
+	if sceneKind != "" && sceneKind != scene.KindDM {
+		return false
+	}
+	lowerThread := strings.ToLower(strings.TrimSpace(threadID))
+	if strings.Contains(lowerThread, ":group:") {
+		return false
+	}
+	return true
 }
 
 func formatExperienceLine(ev cognition.ExperienceEvent) string {

@@ -316,6 +316,15 @@ func TestPG17PersonContextAndRecentTimeline(t *testing.T) {
 		t.Fatalf("公开场合严禁暴露纯私聊人物: %+v", bobRes)
 	}
 
+	// 1b. [F1 反例] 公开场合用已合并到同一主体的私聊账号 "alice_dm" 查询：必须返回 Found=false，绝不泄露跨通道账号关联
+	aliceDMByHandle, err := shadow.PersonContext(ctx, pubAud, c.PersonContextQuery{NameOrHandle: "alice_dm"})
+	if err != nil {
+		t.Fatalf("公开查询 alice_dm 失败: %v", err)
+	}
+	if aliceDMByHandle.Found || len(aliceDMByHandle.RecentExperiences) != 0 {
+		t.Fatalf("公开场合严禁通过私聊账号 alice_dm 暴露跨通道主体关联: %+v", aliceDMByHandle)
+	}
+
 	// 2. 公开场合查 Alice：只返回公开经历，且裁剪敏感关系字段和 dm 通道
 	alicePub, err := shadow.PersonContext(ctx, pubAud, c.PersonContextQuery{NameOrHandle: "alice_handle"})
 	if err != nil {

@@ -549,3 +549,126 @@ func (s *scriptedNative) GenerateTools(_ context.Context, _ reasoner.ToolRequest
 	s.toolCalls++
 	return s.toolFn(s.toolCalls)
 }
+
+func TestNativeMidLoopFailureDoesNotRestartJSON(t *testing.T) {
+	var toolExecCount int
+	registry, err := toolruntime.NewRegistry(toolruntime.Tool{
+		Name: "recall_experiences", Risk: "read", Timeout: toolruntime.DefaultDBToolTimeout, MaxRunes: toolruntime.DefaultToolMaxRunes,
+		Run: func(context.Context, string, toolruntime.Scope) (toolruntime.Output, error) {
+			toolExecCount++
+			return toolruntime.Output{Summary: "已有证据：喜欢拉面", SourceID: "e1", Verified: true}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := &midFailNative{}
+	loop, err := toolruntime.New(model, registry, 3, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := loop.Run(context.Background(), toolruntime.Request{System: "s", Context: "c", Question: "拉面"})
+	if model.reactCalls != 0 {
+		t.Fatalf("native 中途失败绝不允许回落重跑 JSON ReAct，reactCalls=%d", model.reactCalls)
+	}
+	if toolExecCount != 1 || !res.Degraded || res.Reason != "native_error" || res.Text != "基于拉面证据降级回复。" || len(res.Evidence) != 1 {
+		t.Fatalf("native 中途失败应直接 fallback 并保留已有证据：exec=%d res=%+v", toolExecCount, res)
+	}
+}
+
+type midFailNative struct {
+	nativeCalls int
+	reactCalls  int
+}
+
+func (m *midFailNative) Generate(_ context.Context, req reasoner.Request) (reasoner.Response, error) {
+	if req.Purpose == "tool_react" {
+		m.reactCalls++
+		return reasoner.Response{Text: `{"action":"recall_experiences","args":"q"}`}, nil
+	}
+	if !strings.Contains(req.User, "喜欢拉面") {
+		return reasoner.Response{}, errors.New("fallback 缺少已有证据")
+	}
+	return reasoner.Response{Text: "基于拉面证据降级回复。"}, nil
+}
+
+func (m *midFailNative) GenerateTools(_ context.Context, _ reasoner.ToolRequest) (reasoner.ToolResponse, error) {
+	m.nativeCalls++
+	if m.nativeCalls == 1 {
+		return reasoner.ToolResponse{Calls: []reasoner.ToolCall{{Name: "recall_experiences", Arguments: `{"query":"拉面"}`}}}, nil
+	}
+	return reasoner.ToolResponse{}, errors.New("upstream 502 on step 2")
+}
+
+func TestExemptWallBudgetNotKilledByWallBudget(t *testing.T) {
+	registry, err := toolruntime.NewRegistry(
+		toolruntime.Tool{
+			Name: "watch_stream", Risk: "read", Timeout: 2 * time.Second, ExemptWallBudget: true,
+			Run: func(ctx context.Context, _ string, _ toolruntime.Scope) (toolruntime.Output, error) {
+				select {
+				case <-time.After(150 * time.Millisecond):
+					return toolruntime.Output{Summary: "画面清晰", SourceID: "w1", Verified: true}, nil
+				case <-ctx.Done():
+					return toolruntime.Output{}, ctx.Err()
+				}
+			},
+		},
+		toolruntime.Tool{
+			Name: "recall_experiences", Risk: "read", Timeout: 2 * time.Second,
+			Run: func(ctx context.Context, _ string, _ toolruntime.Scope) (toolruntime.Output, error) {
+				select {
+				case <-time.After(150 * time.Millisecond):
+					return toolruntime.Output{Summary: "慢检索", SourceID: "e1", Verified: true}, nil
+				case <-ctx.Done():
+					return toolruntime.Output{}, ctx.Err()
+				}
+			},
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. ExemptWallBudget=true 的工具即使显式设置 req.ToolWallBudget=80ms 也不被误杀
+	watchStep := 0
+	watchModel := llm.NewFake(func(req reasoner.Request) (reasoner.Response, error) {
+		if req.Purpose == "tool_react" {
+			watchStep++
+			if watchStep == 1 {
+				return reasoner.Response{Text: `{"action":"watch_stream","args":"live:1"}`}, nil
+			}
+			return reasoner.Response{Text: `{"action":"final","final":"看播成功。"}`}, nil
+		}
+		return reasoner.Response{Text: "fallback"}, nil
+	})
+	loop, err := toolruntime.New(watchModel, registry, 3, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resWatch := loop.Run(context.Background(), toolruntime.Request{
+		System: "s", Context: "c", Question: "看播",
+		ToolWallBudget: 80 * time.Millisecond,
+	})
+	if resWatch.Degraded || resWatch.Text != "看播成功。" || len(resWatch.Evidence) != 1 {
+		t.Fatalf("ExemptWallBudget=true 工具不应被墙钟预算误杀：%+v", resWatch)
+	}
+
+	// 2. 未豁免常规工具在 req.ToolWallBudget=80ms 下严格触发 tool_wall_budget 熔断
+	dbModel := llm.NewFake(func(req reasoner.Request) (reasoner.Response, error) {
+		if req.Purpose == "tool_react" {
+			return reasoner.Response{Text: `{"action":"recall_experiences","args":"q1"}`}, nil
+		}
+		return reasoner.Response{Text: "检索超时降级。"}, nil
+	})
+	dbLoop, err := toolruntime.New(dbModel, registry, 3, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resDB := dbLoop.Run(context.Background(), toolruntime.Request{
+		System: "s", Context: "c", Question: "查经历",
+		ToolWallBudget: 80 * time.Millisecond,
+	})
+	if !resDB.Degraded || resDB.Reason != "tool_wall_budget" || resDB.Text != "检索超时降级。" {
+		t.Fatalf("常规只读工具应严格受墙钟预算约束：%+v", resDB)
+	}
+}

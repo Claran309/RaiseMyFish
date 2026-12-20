@@ -61,8 +61,8 @@ func (s *ShadowStore) RecallExperiences(ctx context.Context, audience p.Audience
 	}
 
 	var since time.Time
-	if q.TimeWindowHours > 0 {
-		since = now.Add(-time.Duration(q.TimeWindowHours) * time.Hour)
+	if hours := q.NormalizedTimeWindowHours(); hours > 0 {
+		since = now.Add(-time.Duration(hours) * time.Hour)
 	}
 
 	likePattern := "%" + escapeLikePattern(queryText) + "%"
@@ -110,8 +110,8 @@ SELECT `)
 		sb.WriteString(`,
  0.0::double precision AS vec_score,
  t.text_score,
- (0.5 + 0.5 * EXP(-LN(2.0) * GREATEST(EXTRACT(EPOCH FROM (?::timestamptz - d.occurred_at)) / 3600.0, 0.0) / ?))::double precision AS decay_factor,
- (t.text_score * (0.5 + 0.5 * EXP(-LN(2.0) * GREATEST(EXTRACT(EPOCH FROM (?::timestamptz - d.occurred_at)) / 3600.0, 0.0) / ?)))::double precision AS final_score
+ (0.5 + 0.5 * EXP(-LN(2.0) * LEAST(GREATEST(EXTRACT(EPOCH FROM (?::timestamptz - d.occurred_at)) / 3600.0, 0.0), 100000.0) / ?))::double precision AS decay_factor,
+ (t.text_score * (0.5 + 0.5 * EXP(-LN(2.0) * LEAST(GREATEST(EXTRACT(EPOCH FROM (?::timestamptz - d.occurred_at)) / 3600.0, 0.0), 100000.0) / ?)))::double precision AS final_score
 FROM text_norm t
 JOIN cog_experience d ON d.id = t.id
 ORDER BY final_score DESC, d.occurred_at DESC, d.source_seq DESC
@@ -194,8 +194,8 @@ SELECT `)
 		sb.WriteString(`,
  f.vec_score,
  f.text_score,
- (0.5 + 0.5 * EXP(-LN(2.0) * GREATEST(EXTRACT(EPOCH FROM (?::timestamptz - d.occurred_at)) / 3600.0, 0.0) / ?))::double precision AS decay_factor,
- (f.base_score * (0.5 + 0.5 * EXP(-LN(2.0) * GREATEST(EXTRACT(EPOCH FROM (?::timestamptz - d.occurred_at)) / 3600.0, 0.0) / ?)))::double precision AS final_score
+ (0.5 + 0.5 * EXP(-LN(2.0) * LEAST(GREATEST(EXTRACT(EPOCH FROM (?::timestamptz - d.occurred_at)) / 3600.0, 0.0), 100000.0) / ?))::double precision AS decay_factor,
+ (f.base_score * (0.5 + 0.5 * EXP(-LN(2.0) * LEAST(GREATEST(EXTRACT(EPOCH FROM (?::timestamptz - d.occurred_at)) / 3600.0, 0.0), 100000.0) / ?)))::double precision AS final_score
 FROM fused f
 JOIN cog_experience d ON d.id = f.id
 ORDER BY final_score DESC, d.occurred_at DESC, d.source_seq DESC
@@ -381,7 +381,9 @@ func (s *ShadowStore) resolveVisiblePersonByHandle(ctx context.Context, audience
    (? AND (a.person_id = ? OR ? = ?))
    OR EXISTS (
     SELECT 1 FROM cog_experience d
-    WHERE d.person_id = a.person_id` + visibleShadow + `
+    WHERE d.person_id = a.person_id
+     AND d.original_channel = a.channel
+     AND d.external_user_id = a.external_user_id` + visibleShadow + `
    )
   )
  ORDER BY CASE WHEN a.channel = ? THEN 0 ELSE 1 END, a.person_id

@@ -258,8 +258,8 @@ func (s *ShadowStore) RecallExperiences(ctx context.Context, audience person.Aud
 		now = s.cognitionNow().UTC()
 	}
 	var since time.Time
-	if q.TimeWindowHours > 0 {
-		since = now.Add(-time.Duration(q.TimeWindowHours) * time.Hour)
+	if hours := q.NormalizedTimeWindowHours(); hours > 0 {
+		since = now.Add(-time.Duration(hours) * time.Hour)
 	}
 
 	type candidate struct {
@@ -358,7 +358,7 @@ func (s *ShadowStore) PersonContext(ctx context.Context, audience person.Audienc
 					continue
 				}
 				visible := (verifiedPrivate && (ident.PersonID == audience.PersonID || audience.PersonID == person.OwnerID)) ||
-					s.hasVisibleExperienceLocked(ident.PersonID, audience)
+					s.hasVisibleAccountExperienceLocked(acc, ident.PersonID, audience)
 				if !visible {
 					continue
 				}
@@ -481,9 +481,9 @@ func (s *ShadowStore) isVerifiedPrivateAudienceLocked(u person.Audience) bool {
 	return ok && v.PersonID == u.PersonID && v.AllowPrivateChannel
 }
 
-func (s *ShadowStore) hasVisibleExperienceLocked(personID string, audience person.Audience) bool {
+func (s *ShadowStore) hasVisibleAccountExperienceLocked(acc person.Account, personID string, audience person.Audience) bool {
 	for _, ev := range s.experiences {
-		if ev.Status == c.Active && ev.PersonID == personID && s.visible(ev.Access, audience) {
+		if ev.Status == c.Active && ev.PersonID == personID && ev.Original == acc && s.visible(ev.Access, audience) {
 			return true
 		}
 	}

@@ -15,6 +15,7 @@ import (
 	"RaiseMyFish/internal/core/event"
 	"RaiseMyFish/internal/core/person"
 	"RaiseMyFish/internal/core/reasoner"
+	"RaiseMyFish/internal/core/scene"
 	"RaiseMyFish/internal/runtime/toolruntime"
 )
 
@@ -266,5 +267,131 @@ func TestRetrievalToolsFormatPrivacyAndGracefulDegradation(t *testing.T) {
 		!strings.Contains(dmRes.Evidence[0].Summary, "私聊撒娇风格") ||
 		!strings.Contains(dmRes.Evidence[0].Summary, "[12-20 17:30 | dm | u_secret/"+dmIdent.PersonID+"]") {
 		t.Fatalf("授权私聊本人应可见私聊关系与经历: %+v", dmRes.Evidence)
+	}
+}
+
+func TestScopeToPersonAudienceBlocksPublicPrivilegeEscalation(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	backend := inmem.New()
+	shadow := backend.Shadow()
+
+	// 为 live、comment、qq 三个账号都绑定 AllowPrivateChannel=true，并写入私域机密经历
+	accounts := []person.Account{
+		{Channel: event.ChannelLive, ExternalUserID: "u_esc_live"},
+		{Channel: event.ChannelComment, ExternalUserID: "u_esc_comment"},
+		{Channel: event.ChannelQQ, ExternalUserID: "u_esc_qq"},
+	}
+	var seq int64 = 1
+	for _, acc := range accounts {
+		ident, err := shadow.ResolveOrCreate(ctx, acc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ident, err = shadow.Bind(ctx, person.Change{
+			Account: acc, Version: ident.Version, Operator: person.OwnerID, Reason: "allow_priv", At: now,
+		}, ident.PersonID, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := shadow.IngestExperience(ctx, cognition.ExperienceIngestInput{
+			ID: "exp-priv-" + acc.ExternalUserID, SourceEventID: "ev-priv-" + acc.ExternalUserID, SourceSeq: seq,
+			OccurredAt: now.Add(-10 * time.Minute), Original: acc,
+			Access:       person.Access{Scope: event.ScopeUserPrivate, OwnerPersonID: ident.PersonID},
+			IngestSource: cognition.IngestInboundEvent, Body: "绝密提权测试内容",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		seq++
+	}
+
+	// 即使误传 Private=true，live / comment / QQ 群聊（Scene.Kind=KindQQ 或 threadID 含 :group:）也必须强制非私聊
+	blockedCases := []struct {
+		name  string
+		scope toolruntime.Scope
+	}{
+		{
+			name: "live_with_private_true",
+			scope: toolruntime.Scope{
+				ThreadID: "live:room-1", ActorID: "u_esc_live",
+				ContextRequest: corecontext.Request{
+					ThreadID: "live:room-1", Now: now,
+					Scene:    scene.Scene{Kind: scene.KindRoom, Channel: event.ChannelLive},
+					Audience: event.Audience{Channel: event.ChannelLive, ThreadID: "live:room-1", ActorID: "u_esc_live", Private: true},
+				},
+			},
+		},
+		{
+			name: "comment_with_private_true",
+			scope: toolruntime.Scope{
+				ThreadID: "comment:bv1", ActorID: "u_esc_comment",
+				ContextRequest: corecontext.Request{
+					ThreadID: "comment:bv1", Now: now,
+					Scene:    scene.Scene{Kind: scene.KindThread, Channel: event.ChannelComment},
+					Audience: event.Audience{Channel: event.ChannelComment, ThreadID: "comment:bv1", ActorID: "u_esc_comment", Private: true},
+				},
+			},
+		},
+		{
+			name: "qq_group_by_scene_kind",
+			scope: toolruntime.Scope{
+				ThreadID: "qq:1001", ActorID: "u_esc_qq",
+				ContextRequest: corecontext.Request{
+					ThreadID: "qq:1001", Now: now,
+					Scene:    scene.Scene{Kind: scene.KindQQ, Channel: event.ChannelQQ},
+					Audience: event.Audience{Channel: event.ChannelQQ, ThreadID: "qq:1001", ActorID: "u_esc_qq", Private: true},
+				},
+			},
+		},
+		{
+			name: "qq_group_by_thread_id",
+			scope: toolruntime.Scope{
+				ThreadID: "qq:group:2002", ActorID: "u_esc_qq",
+				ContextRequest: corecontext.Request{
+					ThreadID: "qq:group:2002", Now: now,
+					Audience: event.Audience{Channel: event.ChannelQQ, ThreadID: "qq:group:2002", ActorID: "u_esc_qq", Private: true},
+				},
+			},
+		},
+	}
+
+	for _, tc := range blockedCases {
+		t.Run(tc.name, func(t *testing.T) {
+			aud, err := scopeToPersonAudience(ctx, shadow, tc.scope)
+			if err != nil {
+				t.Fatalf("scopeToPersonAudience 报错: %v", err)
+			}
+			if aud.IsPrivate || aud.AllowPrivateChannel {
+				t.Fatalf("非私聊通道误传 Private=true 不得提权: %+v", aud)
+			}
+			hits, err := shadow.RecallExperiences(ctx, aud, cognition.RecallQuery{Query: "绝密提权", Now: now})
+			if err != nil {
+				t.Fatalf("RecallExperiences 报错: %v", err)
+			}
+			if len(hits) != 0 {
+				t.Fatalf("非私聊通道严禁泄露私域经历: %+v", hits)
+			}
+		})
+	}
+
+	// 真正的 QQ 私聊（Scene.Kind=KindDM 且非 :group: 线程）允许合法读取本人私域
+	qqPrivateScope := toolruntime.Scope{
+		ThreadID: "qq:dm:u_esc_qq", ActorID: "u_esc_qq",
+		ContextRequest: corecontext.Request{
+			ThreadID: "qq:dm:u_esc_qq", Now: now,
+			Scene:    scene.Scene{Kind: scene.KindDM, Channel: event.ChannelQQ},
+			Audience: event.Audience{Channel: event.ChannelQQ, ThreadID: "qq:dm:u_esc_qq", ActorID: "u_esc_qq", Private: true},
+		},
+	}
+	qqAud, err := scopeToPersonAudience(ctx, shadow, qqPrivateScope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !qqAud.IsPrivate || !qqAud.AllowPrivateChannel {
+		t.Fatalf("合法 QQ 私聊受众应正常放行: %+v", qqAud)
+	}
+	qqHits, err := shadow.RecallExperiences(ctx, qqAud, cognition.RecallQuery{Query: "绝密提权", Now: now})
+	if err != nil || len(qqHits) != 1 {
+		t.Fatalf("合法 QQ 私聊应可见本人私域经历: hits=%+v err=%v", qqHits, err)
 	}
 }

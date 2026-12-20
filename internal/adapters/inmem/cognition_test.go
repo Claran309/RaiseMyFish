@@ -731,6 +731,27 @@ func TestExperienceRetrieverInmem(t *testing.T) {
 		t.Fatalf("inmem 公开场合不得暴露纯私聊主体: %+v", dmCtxPub)
 	}
 
+	// [F1 反例] 公开场合查询已合并到同一公开主体的私聊账号 "alice_dm" 必须返回 Found=false
+	mergedDMAcc := p.Account{Channel: event.ChannelDM, ExternalUserID: "alice_dm"}
+	mergedDMIdent, err := s.ResolveOrCreate(ctx, mergedDMAcc)
+	check(t, err)
+	_, err = s.Bind(ctx, p.Change{
+		Account: mergedDMAcc, Version: mergedDMIdent.Version, Operator: p.OwnerID, Reason: "merge_pub", At: now,
+	}, pubIdent.PersonID, true)
+	check(t, err)
+	_, err = s.IngestExperience(ctx, c.ExperienceIngestInput{
+		ID: "exp-ret-merged-dm", SourceEventID: "ev-ret-merged-dm", SourceSeq: 4,
+		OccurredAt: now.Add(-5 * time.Minute), Original: mergedDMAcc,
+		Access:       p.Access{Scope: event.ScopeUserPrivate, OwnerPersonID: pubIdent.PersonID},
+		IngestSource: c.IngestInboundEvent, Body: "已合并主体的私聊机密",
+	})
+	check(t, err)
+	mergedPubLookup, err := s.PersonContext(ctx, pubAud, c.PersonContextQuery{NameOrHandle: "alice_dm"})
+	check(t, err)
+	if mergedPubLookup.Found {
+		t.Fatalf("inmem 公开场合不得通过已合并私聊账号 alice_dm 暴露跨通道关联: %+v", mergedPubLookup)
+	}
+
 	// 授权私聊本人查询可见完整关系与私聊经历
 	dmAud := p.Audience{Account: dmAcc, PersonID: dmIdent.PersonID, IsPrivate: true, AllowPrivateChannel: true}
 	dmCtxSelf, err := s.PersonContext(ctx, dmAud, c.PersonContextQuery{PersonID: dmIdent.PersonID})
