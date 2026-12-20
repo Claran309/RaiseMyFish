@@ -16,6 +16,7 @@ import (
 	"RaiseMyFish/internal/core/action"
 	"RaiseMyFish/internal/core/attention"
 	"RaiseMyFish/internal/core/channel"
+	"RaiseMyFish/internal/core/cognition"
 	corecontext "RaiseMyFish/internal/core/context"
 	"RaiseMyFish/internal/core/event"
 	"RaiseMyFish/internal/core/memory"
@@ -55,6 +56,7 @@ type Stores struct {
 	Jobs         jobs.Store
 	ChannelModes channel.ModeStore
 	Continuity   channel.ContinuityStore
+	Experiences  cognition.ExperienceRetriever
 }
 
 // App 是模块化单体的运行装配。

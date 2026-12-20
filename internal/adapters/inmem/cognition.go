@@ -15,7 +15,11 @@ import (
 	"RaiseMyFish/internal/core/person"
 )
 
-var _ c.ExperienceService = (*ShadowStore)(nil)
+var (
+	_ c.ExperienceService   = (*ShadowStore)(nil)
+	_ c.ExperienceRetriever = (*ShadowStore)(nil)
+	_ c.IdentityReader      = (*ShadowStore)(nil)
+)
 
 func (s *ShadowStore) RecordExperience(ctx context.Context, e c.ExperienceEvent) error {
 	s.mu.Lock()
@@ -217,6 +221,345 @@ func (s *ShadowStore) QueryExperiences(ctx context.Context, q c.ExperienceQuery)
 		out = out[:limit]
 	}
 	return out, nil
+}
+
+// LookupIdentity 只读查询账号身份，不创建新记录。
+func (s *ShadowStore) LookupIdentity(ctx context.Context, account person.Account) (person.ChannelIdentity, bool, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if err := ctx.Err(); err != nil {
+		return person.ChannelIdentity{}, false, err
+	}
+	if !account.Channel.Valid() || strings.TrimSpace(account.ExternalUserID) == "" {
+		return person.ChannelIdentity{}, false, nil
+	}
+	ident, ok := s.accounts[account]
+	return ident, ok, nil
+}
+
+// RecallExperiences 提供与 PG17 语义对齐的隐私下推检索（文本短词匹配 + 字符相似度归一化 + 时间衰减）。
+func (s *ShadowStore) RecallExperiences(ctx context.Context, audience person.Audience, q c.RecallQuery) ([]c.RecalledExperience, error) {
+	if err := c.ValidateEmbedding(q.Embedding); err != nil {
+		return nil, err
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	queryText := strings.TrimSpace(q.Query)
+	if queryText == "" && len(q.Embedding) == 0 {
+		return []c.RecalledExperience{}, nil
+	}
+	personID := strings.TrimSpace(q.PersonID)
+	now := q.Now.UTC()
+	if now.IsZero() {
+		now = s.cognitionNow().UTC()
+	}
+	var since time.Time
+	if q.TimeWindowHours > 0 {
+		since = now.Add(-time.Duration(q.TimeWindowHours) * time.Hour)
+	}
+
+	type candidate struct {
+		ev       c.ExperienceEvent
+		rawScore float64
+	}
+	candidates := make([]candidate, 0)
+	queryLower := strings.ToLower(queryText)
+	for _, ev := range s.experiences {
+		if ev.Status != c.Active || !s.visible(ev.Access, audience) {
+			continue
+		}
+		if personID != "" && ev.PersonID != personID {
+			continue
+		}
+		if !since.IsZero() && ev.OccurredAt.Before(since) {
+			continue
+		}
+		if queryLower == "" {
+			continue
+		}
+		score := inmemTextScore(ev.Body, queryLower)
+		if score <= 0 {
+			continue
+		}
+		candidates = append(candidates, candidate{ev: ev, rawScore: score})
+	}
+	slices.SortFunc(candidates, func(a, b candidate) int {
+		if a.rawScore != b.rawScore {
+			if a.rawScore > b.rawScore {
+				return -1
+			}
+			return 1
+		}
+		return compareExperienceDesc(a.ev, b.ev)
+	})
+	if len(candidates) > c.RecallBranchTopK {
+		candidates = candidates[:c.RecallBranchTopK]
+	}
+	var maxRaw float64
+	for _, item := range candidates {
+		if item.rawScore > maxRaw {
+			maxRaw = item.rawScore
+		}
+	}
+
+	out := make([]c.RecalledExperience, 0, len(candidates))
+	for _, item := range candidates {
+		textNorm := 0.0
+		if maxRaw > 0 {
+			textNorm = item.rawScore / maxRaw
+		}
+		decay := c.RecallDecayFactor(item.ev.OccurredAt, now)
+		out = append(out, c.RecalledExperience{
+			Experience:  item.ev,
+			Score:       textNorm * decay,
+			VectorScore: 0,
+			TextScore:   textNorm,
+			DecayFactor: decay,
+		})
+	}
+	slices.SortFunc(out, func(a, b c.RecalledExperience) int {
+		if a.Score != b.Score {
+			if a.Score > b.Score {
+				return -1
+			}
+			return 1
+		}
+		return compareExperienceDesc(a.Experience, b.Experience)
+	})
+	limit := q.NormalizedLimit()
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+// PersonContext 提供与 PG17 语义对齐的人物上下文查询与公开场合隐私裁剪。
+func (s *ShadowStore) PersonContext(ctx context.Context, audience person.Audience, q c.PersonContextQuery) (c.PersonContextResult, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if err := ctx.Err(); err != nil {
+		return c.PersonContextResult{}, err
+	}
+
+	verifiedPrivate := s.isVerifiedPrivateAudienceLocked(audience)
+	targetPersonID := strings.TrimSpace(q.PersonID)
+	handle := strings.TrimSpace(q.NameOrHandle)
+	if targetPersonID == "" && handle != "" {
+		if strings.HasPrefix(handle, "person:") {
+			targetPersonID = handle
+		} else {
+			bestChMatch := false
+			for acc, ident := range s.accounts {
+				if !strings.EqualFold(acc.ExternalUserID, handle) {
+					continue
+				}
+				visible := (verifiedPrivate && (ident.PersonID == audience.PersonID || audience.PersonID == person.OwnerID)) ||
+					s.hasVisibleExperienceLocked(ident.PersonID, audience)
+				if !visible {
+					continue
+				}
+				chMatch := acc.Channel == audience.Channel
+				if targetPersonID == "" || (chMatch && !bestChMatch) || (chMatch == bestChMatch && ident.PersonID < targetPersonID) {
+					targetPersonID = ident.PersonID
+					bestChMatch = chMatch
+				}
+			}
+		}
+	}
+	if targetPersonID == "" {
+		return c.PersonContextResult{Found: false}, nil
+	}
+
+	allowPrivateRel := verifiedPrivate && (audience.PersonID == targetPersonID || audience.PersonID == person.OwnerID)
+
+	recent := make([]c.ExperienceEvent, 0)
+	for _, ev := range s.experiences {
+		if ev.Status != c.Active || ev.PersonID != targetPersonID || !s.visible(ev.Access, audience) {
+			continue
+		}
+		recent = append(recent, ev)
+	}
+	slices.SortFunc(recent, compareExperienceDesc)
+	limit := q.NormalizedLimit()
+	if len(recent) > limit {
+		recent = recent[:limit]
+	}
+
+	if !allowPrivateRel && len(recent) == 0 {
+		return c.PersonContextResult{Found: false}, nil
+	}
+
+	rel, exists := s.relations[targetPersonID]
+	if !exists {
+		if len(recent) == 0 {
+			return c.PersonContextResult{Found: false}, nil
+		}
+		rel = person.Relationship{PersonID: targetPersonID}
+	} else {
+		rel = cloneRelation(rel)
+	}
+	if !allowPrivateRel {
+		rel = redactPublicRelationshipInmem(rel)
+	}
+
+	var channels []person.Account
+	if allowPrivateRel {
+		for acc, ident := range s.accounts {
+			if ident.PersonID == targetPersonID {
+				channels = append(channels, acc)
+			}
+		}
+		slices.SortFunc(channels, func(a, b person.Account) int {
+			if a.Channel != b.Channel {
+				return strings.Compare(string(a.Channel), string(b.Channel))
+			}
+			return strings.Compare(a.ExternalUserID, b.ExternalUserID)
+		})
+	} else {
+		seen := make(map[person.Account]struct{}, len(recent))
+		for _, ev := range recent {
+			if _, ok := seen[ev.Original]; !ok {
+				seen[ev.Original] = struct{}{}
+				channels = append(channels, ev.Original)
+			}
+		}
+	}
+
+	return c.PersonContextResult{
+		Found:             true,
+		PersonID:          targetPersonID,
+		Relationship:      rel,
+		Channels:          channels,
+		RecentExperiences: recent,
+	}, nil
+}
+
+// RecentTimeline 按受众隐私过滤返回时间窗内最近的真实经历。
+func (s *ShadowStore) RecentTimeline(ctx context.Context, audience person.Audience, q c.TimelineQuery) ([]c.ExperienceEvent, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	now := q.Now.UTC()
+	if now.IsZero() {
+		now = s.cognitionNow().UTC()
+	}
+	since := now.Add(-time.Duration(q.NormalizedHours()) * time.Hour)
+	threadID := strings.TrimSpace(q.ThreadID)
+
+	out := make([]c.ExperienceEvent, 0)
+	for _, ev := range s.experiences {
+		if ev.Status != c.Active || !s.visible(ev.Access, audience) {
+			continue
+		}
+		if ev.OccurredAt.Before(since) {
+			continue
+		}
+		if threadID != "" && ev.ThreadID != threadID {
+			continue
+		}
+		out = append(out, ev)
+	}
+	slices.SortFunc(out, compareExperienceDesc)
+	limit := q.NormalizedLimit()
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+func (s *ShadowStore) isVerifiedPrivateAudienceLocked(u person.Audience) bool {
+	if !u.IsPrivate || !u.AllowPrivateChannel || strings.TrimSpace(u.PersonID) == "" {
+		return false
+	}
+	v, ok := s.accounts[u.Account]
+	return ok && v.PersonID == u.PersonID && v.AllowPrivateChannel
+}
+
+func (s *ShadowStore) hasVisibleExperienceLocked(personID string, audience person.Audience) bool {
+	for _, ev := range s.experiences {
+		if ev.Status == c.Active && ev.PersonID == personID && s.visible(ev.Access, audience) {
+			return true
+		}
+	}
+	return false
+}
+
+func redactPublicRelationshipInmem(rel person.Relationship) person.Relationship {
+	out := person.Relationship{
+		PersonID: rel.PersonID,
+		Role:     rel.Role,
+		Version:  rel.Version,
+		Disputed: rel.Disputed,
+	}
+	if len(rel.LastSeenByChannel) > 0 {
+		filtered := make(map[event.Channel]time.Time)
+		for ch, ts := range rel.LastSeenByChannel {
+			if ch != event.ChannelLive && ch != event.ChannelComment {
+				continue
+			}
+			filtered[ch] = ts
+		}
+		if len(filtered) > 0 {
+			out.LastSeenByChannel = filtered
+		}
+	}
+	return out
+}
+
+func compareExperienceDesc(a, b c.ExperienceEvent) int {
+	if !a.OccurredAt.Equal(b.OccurredAt) {
+		if a.OccurredAt.After(b.OccurredAt) {
+			return -1
+		}
+		return 1
+	}
+	if a.SourceSeq > b.SourceSeq {
+		return -1
+	}
+	if a.SourceSeq < b.SourceSeq {
+		return 1
+	}
+	return 0
+}
+
+func inmemTextScore(body, queryLower string) float64 {
+	bodyLower := strings.ToLower(body)
+	var score float64
+	if strings.Contains(bodyLower, queryLower) {
+		score = 0.65
+	}
+	qRunes := []rune(queryLower)
+	bRunes := []rune(bodyLower)
+	if len(qRunes) >= 2 && len(bRunes) >= 2 {
+		qGrams := make(map[string]struct{}, len(qRunes))
+		for i := 0; i < len(qRunes)-1; i++ {
+			qGrams[string(qRunes[i:i+2])] = struct{}{}
+		}
+		bGrams := make(map[string]struct{}, len(bRunes))
+		for i := 0; i < len(bRunes)-1; i++ {
+			bGrams[string(bRunes[i:i+2])] = struct{}{}
+		}
+		inter := 0
+		for g := range qGrams {
+			if _, ok := bGrams[g]; ok {
+				inter++
+			}
+		}
+		union := len(qGrams) + len(bGrams) - inter
+		if union > 0 {
+			jaccard := float64(inter) / float64(union)
+			if jaccard > score {
+				score = jaccard
+			}
+		}
+	}
+	return score
 }
 
 func (s *ShadowStore) Experience(ctx context.Context, id string, u person.Audience) (c.ExperienceEvent, error) {

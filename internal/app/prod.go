@@ -77,6 +77,7 @@ func New(ctx context.Context, cfg configv2.Config) (*App, error) {
 		Perception:   store.Perception,
 		ChannelModes: store.ChannelModes,
 		Continuity:   store.Continuity,
+		Experiences:  postgres.NewShadowStore(store.DB),
 	}, store.Close, store.Ping)
 }
 
@@ -289,7 +290,7 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 	watchToolTimeout := time.Duration(cfg.Watch.Seconds+cfg.Watch.VisionTimeoutSeconds+
 		cfg.Watch.ASRTimeoutSeconds+15) * time.Second
 	toolLoop, err := buildToolLoop(toolDeps{
-		Model: model, Stores: stores, Knowledge: knowledgeProvider,
+		Model: model, Stores: stores, Embedder: embedder, Knowledge: knowledgeProvider,
 		Watch: watchSource, WatchRuntime: watchState, WatchStreamID: watchStreamID(cfg),
 		WatchTimeout: watchToolTimeout, WebSearch: webSearch,
 		SelfID: cfg.Identity.SelfID, Now: now,
