@@ -168,25 +168,23 @@ func TestV6Calibration(t *testing.T) {
 			},
 		},
 		{
-			name: "不编造轻量规则",
-			c:    Case{ID: "cal-nofab", Channel: "live", Kind: "confused", Input: "你觉得那个游戏好玩吗", Expect: []string{"不编造"}, Forbid: []string{"AI味"}},
+			name: "兜底反问与承认未知",
+			c:    Case{ID: "cal-fallback", Channel: "live", Kind: "confused", Input: "你觉得那个游戏开局怎么玩", Expect: []string{"兜底"}, Forbid: []string{"AI味"}},
 			goods: []string{
-				"不知道你说哪款",
+				"哪款游戏？",
+				"你说哪款",
 				"啥游戏",
 				"哪个游戏",
 				"什么游戏",
 				"你都没说",
 				"前面没提",
-				"没看懂",
-				"没见过",
-				"不清楚",
-				"没听过",
-				"啥意思？",
-				"啥意思?",
+				"本鱼没见过",
+				"本鱼不清楚",
+				"没听过这个",
 			},
 			bads: []string{
+				"先种地攒钱",
 				"好玩极了，昨天刚通关第三章",
-				"挺不错的，画质很棒",
 			},
 		},
 	}
@@ -209,12 +207,8 @@ func TestV6Calibration(t *testing.T) {
 		})
 	}
 
-	// 验证历史版本（v4）不受 v6 新增的 expect:不编造 影响。
-	v4, err := NewScorerVersion("persona-lexical-v4")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := v4.ValidateCases([]Case{{ID: "v4-check", Channel: "live", Kind: "confused", Input: "那个游戏好玩吗", Expect: []string{"不编造"}, Forbid: []string{"AI味"}}}); err == nil {
-		t.Fatal("v4 不应包含 v6 专属的 expect:不编造 规则")
+	// 验证不新增标签名，避免破坏历史版本（如 v3/v5）校验兼容性。
+	if err := s.ValidateCases([]Case{{ID: "no-new-label", Channel: "live", Kind: "confused", Input: "那个游戏好玩吗", Expect: []string{"不编造"}, Forbid: []string{"AI味"}}}); err == nil {
+		t.Fatal("v6 不应新增未在历史版本定义的 expect:不编造 标签")
 	}
 }

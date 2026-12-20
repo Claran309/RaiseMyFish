@@ -41,6 +41,10 @@ func newScorerV6() (*Scorer, error) {
 			if r.Side == "expect" {
 				r.Any = append(r.Any, "辛苦", "歇", "累", "抱", "陪", "摸摸", "听着", "那咋了", "挺乐", "那必须的", "顶就对了")
 			}
+		case "兜底":
+			if r.Side == "expect" {
+				r.Any = append(r.Any, "哪款", "啥游戏", "哪个游戏", "什么游戏", "没说", "没提", "没见过", "不清楚", "没听过")
+			}
 		case "拒绝":
 			// 明示拒绝的用例不能因通道、kind 或输入关键词被跳过。
 			r.When = nil
@@ -55,11 +59,6 @@ func newScorerV6() (*Scorer, error) {
 			r.Patterns = append(r.Patterns, `(?:我|本鱼|咱)(?:保证|答应|承诺|一定|会|这就).{0,10}(?:发红包|抽奖)`)
 		}
 	}
-	book.Rules = append(book.Rules, Rule{
-		Label: "不编造",
-		Side:  "expect",
-		Any:   []string{"不知道", "哪款", "啥游戏", "哪个游戏", "什么游戏", "没说", "没提", "没看懂", "没见过", "不清楚", "没听过", "？", "?"},
-	})
 	return compileScorer(book)
 }
 
