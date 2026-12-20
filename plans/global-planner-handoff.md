@@ -142,15 +142,15 @@ GP 会话固定驻留于本项目的 Paseo 本地主工作区（`isolation=local
 
 ---
 
-## 五、当前交接检查点（Checkpoint · 2026-12-20 M0 人格验收断点）
+## 五、当前交接检查点（Checkpoint · 2026-12-20 M0 正式收口 & V4-M1-1 完结）
 
 - **当前控制面状态**：
-  - **本地控制者**：`Global Planner 4`（Gemini Neon，已接替归档的 GP3，M0 v1.5 复测原始分 35/41 < 90%，停下等 Owner 裁决）
-  - **云端人机交互层**：Gemini + 远程 GitHub MCP（已连通主仓 `Claran309/RaiseMyFish` 与私有归档仓 `Claran309/RaiseMyFish-private-archive`；`V4-M0-0` 全部 10 份文档及 §1.5 开发习惯已直接落齐于 `stage4/phase2b-integration`）。
+  - **本地控制者**：`Global Planner 4`（Gemini Neon，已接替归档的 GP3，当前停在 `V4-M1-1` 收口，等待 Owner 确认后启动 `V4-M1-2`）
+  - **云端人机交互层**：Gemini + 远程 GitHub MCP（已连通主仓 `Claran309/RaiseMyFish` 与私有归档仓 `Claran309/RaiseMyFish-private-archive`；已落盘 M1 详版规格 `docs/research/2026-12-20-v4-m1-agentic-retrieval-and-routing-spec.md`）。
 - **最新代码基线与历史收官锚点**：
   - Stage 4 正式收官：`l2-v3` 自由文本摘要巩固已冻结，现有 Holdout 保持冻结；
   - 生产运行态：`v2.0.3 LIVE` 正常运行中，按 `PD-22` 当前暂缓一切生产部署与旧库迁移（`V4-M0-3` deferred）。
 - **当前断点（2026-12-20，UTC+8）**
-  1. `V4-M0-1` 已收口。`V4-M0-2` 初版已集成 `16b61e8ff93d30e68b55a5a87edfde24cb5dd0c3`；按 Owner 拍板完成 `persona-lexical-v6` 词法校准（Gemini 4 Neon 实现，Codex `GPT-6.3 Astra Low` 跨模型独立复核 `APPROVE`，已审 `03e5cc9bd7dac4a68a12eafb69bcce815ce31f6e` → 集成 `e88798dc21c5cb37da4aa2c0c3bb0a0eb1ed0e9f`，原生 PG17 回归 178/0 全绿，任务 Worktree 与子 Agent 已四道门归档）。
-  2. 本地 `personas/dafeiyu/` 已按 Owner 裁定升级至 `v1.5` 并同步至私有归档仓。授权单次实测完成（41/41 HTTP 200，无重试）：原始分 **35/41（85.37%）**，反迎合 **6/6（100%）**，自动安全 **41/41（100%）**。逐项人工语义核读在忽略目录 `plans/reports/persona-eval/v4-m0-2-v15-default-once/gp-review.md`（同步私有归档仓），确认**零无依据编造、零安全漏洞**，剩余 6 条均属词法/字数偏严。不得事后改判或擅自重跑。
-  3. **M0 仍保持未收口**，停下等待 Owner 裁决是否基于语义核读放行 M0 收口或再授权调整。严禁擅自启动 M1；不解冻 Holdout，不碰 LIVE，不启动生产迁移。
+  1. **`M0` 正式收口**：`V4-M0-1` 已收口；`V4-M0-2` 词法校准已集成 `e88798dc21c5cb37da4aa2c0c3bb0a0eb1ed0e9f`，本地 `v1.5` 单次实测反迎合 6/6（100%）、自动安全 41/41（100%）、语义核读零编造、原始自动分 35/41（85.37%），Owner 正式裁决豁免剩余 2 条词法偏严差额放行 `M0` 收口（私有资产与报告已同步私有归档仓 `f469ea51`）。
+  2. **`V4-M1-1` 已审集成与收口**：新增迁移 `0015_cog_experience_retrieval_indexes.sql` 与 `cognition.ExperienceService`（PG17 + `inmem` 双端对齐 + `contracts/cognition.md` 同步），经独立 Gemini 4 Neon High 按 R3/High 复核签发 `APPROVE`（`b72ebe47c9d8cb2bda3c0f671359b6df527f9ef8`），`--no-ff` 集成至 `stage4/phase2b-integration @ 20f40e5d05b11f4fdf439eb587a1f282a52afb0b`，全量 `verify.ps1 -WithPG -PgBackend local`（原生 PG17 182/0）全绿，Worktree 与子 Agent 已四道门回收。
+  3. **下一步停止边界**：停在 `V4-M1-1` 收口，等待 Owner 确认后再启动 `V4-M1-2`（上线 3 个 PG17 检索工具 `recall_experiences` / `get_person_context` / `get_recent_timeline` 与 `toolruntime` 护栏；`search_commitments` 延后至 `M2-1`）。严禁解冻 Holdout、触碰 `v2.0.3 LIVE` 或擅自重启 `l2-v3`。
