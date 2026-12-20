@@ -3,9 +3,9 @@
 > **状态**：`Active Ledger` · 最后更新：2026-12-20
 > **当前分支与基线**：
 > - 远端主干：`origin/master`（含 Stage 4 Phase 2A PR #13 影子地基；生产独立运行 **`v2.0.3 LIVE`**，按 `PD-22` 当前暂缓生产部署与迁移）
-> - 开发集成基线：`stage4/phase2b-integration @ 20f40e5d05b11f4fdf439eb587a1f282a52afb0b`（15 份 SQL 迁移 `0001..0015`）
+> - 开发集成基线：`stage4/phase2b-integration @ 0bc5c179fe1673b94176eec406f0860dc14fa45f`（15 份 SQL 迁移 `0001..0015`）
 > - `V4-M0-0` 已通过 PR #14 合入开发分支；**`M0` 已于 2026-12-20 经 Owner 裁决正式收口**。
-> **当前工程阶段**：**`M0` 已收口，`V4-M1-1` 已完成本地集成与全量原生 PG17 回归**；停在 `V4-M1-1` 收口，等待 Owner 确认后启动 `V4-M1-2`（注：`search_commitments` 延后至 `M2-1`，`M1-2` 先上线 3 个有真实 PG17 表支撑的检索工具）。
+> **当前工程阶段**：**`M0`、`V4-M1-1` 与 `V4-M1-2` 已全部完成本地集成与全量原生 PG17 回归**；停在 `V4-M1-2` 收口，等待 Owner 确认后启动 `V4-M1-3`（双档静态前缀路由与观测账本）。
 
 ---
 
@@ -25,7 +25,7 @@
 - **当前严格停止边界**：
   1. `V4-M0-1` 独立复审 APPROVE `63818c2d306d80a9a8eea10eedea48688c3f135c`，合入 `f1be346dd77a6ccf2ac91dac95fdd4d8164cf5b6`，未新增迁移。合并后 `verify.ps1 -WithPG -PgBackend local` 通过，全仓单测、core/runtime/trace race、构建、Node、隐私检查通过，原生 PG17 178 PASS / 0 SKIP（26 + 121 + 5 + 26）。本机 golangci-lint 为 SKIP-TOOL。静态前缀已测，线上缓存命中率未测。`l2-v3` 继续冻结。
   2. 不解冻 Holdout，不启动付费模型实验，不触碰生产库或 `v2.0.3 LIVE`；
-  3. **M0 正式收口裁决（2026-12-20，UTC+8）**：Owner 基于 `v1.5` 实测反迎合 6/6（100%）、自动安全 41/41（100%）、人工语义核读零无依据编造与零人格稀释，豁免剩余 2 条词法偏严差额，正式放行 `M0` 收口并授权启动 `V4-M1-1`。当前停在 `V4-M1-1` 收口，待 Owner 确认后启动 `V4-M1-2`。
+  3. **M0 正式收口与 M1 推进边界（2026-12-20，UTC+8）**：Owner 基于 `v1.5` 实测反迎合 6/6（100%）、自动安全 41/41（100%）、人工语义核读零无依据编造与零人格稀释，豁免剩余 2 条词法偏严差额放行 `M0` 收口；随后依次完成 `V4-M1-1` 与 `V4-M1-2` 集成回归。当前停在 `V4-M1-2` 收口，待 Owner 确认后启动 `V4-M1-3`。
 
 ---
 
@@ -43,6 +43,15 @@
   1. 新增迁移 `0015_cog_experience_retrieval_indexes.sql`（`occurred_at timestamptz NOT NULL DEFAULT now()` + 4 个 `WHERE status = 'active'` 局部索引：`cog_exp_privacy_timeline`、`cog_exp_person_recent`、`cog_exp_body_trgm`、`cog_exp_embedding_hnsw`）；
   2. 实现 `cognition.ExperienceService`（PG17 + `inmem` 双端对齐 + `contracts/cognition.md` 同步）：严格落实 `PD-20` 反回声室（仅允许 `inbound_event` 与带非空 `ReceiptID` 的 `confirmed_action`，拒绝草稿/自述/反思/摘要、全零/非法向量与墓碑来源），未绑定账号禁传非空 `PersonID` 防越权合户，事务内按 `(source_event_id, source_seq)` 全字段等价幂等去重与冲突返回 `ErrConflict`，仅单调推进 `fast_seq` 保留 `safe_seq` 协调者证明语义，`QueryExperiences` 将 `status='active'` 与 `visibleShadow` 隐私边界完整下推至 SQL，支持 `ApplyTombstone` 抹除后双端不可见。
 - **验证结果**：集成后执行 `scripts/harness/verify.ps1 -WithPG -PgBackend local` 全绿（全仓单测、core/runtime/trace race、构建、vet、Node 52/52、架构边界与 `0001..0015` 迁移序列、隐私门禁 0 命中、原生 PG17 **182 PASS / 0 SKIP**：`adapters/postgres 29/0`、`internal/app 121/0`、`adapters/bilibili 5/0`、`adapters/inmem 27/0`；`golangci-lint` 为 `SKIP-TOOL`）。`l2-v3` 继续冻结，Holdout 继续冻结，不触碰 `v2.0.3 LIVE`。
+
+### V4-M1-2（2026-12-20，UTC+8）
+
+- **实现与独立复核**：Gemini 4 Neon Medium 在独立 Worktree（`v4/m1-2-agentic-retrieval-tools`）实现，经独立 **Gemini 4 Neon High** 会话按 **R3 / High** 严格复核（首轮拦截 2 P0 + 2 P1：公开通道跨账号关联探测、公开通道/QQ 群防提权、native 中途失败不重置护栏、`Tool.ExemptWallBudget` 显式声明；修复并实跑原生 PG17 后签发 `APPROVE`），已审 `9a61917660eae73321e06bc23a169556303455c5` → `--no-ff` 集成 `0bc5c179fe1673b94176eec406f0860dc14fa45f`。
+- **核心交付**：
+  1. 领域只读检索端口（`internal/core/cognition/retrieval.go`）与 PG17 / `inmem` 双端实现：支持 `RecallExperiences`（隐私 `status='active'` + `visibleShadow` 完整下推至向量/文本双 CTE，`pg_trgm` + 转义 `ILIKE` 兜底中文短词、Top-20 归一化加权融合 + 时间衰减、无向量优雅降级零 `NaN`）、`PersonContext`（公开通道严格裁剪私域字段且防私聊账号跨通道探测）、`RecentTimeline`（`occurred_at DESC, source_seq DESC` 隐私下推）；
+  2. 彻底替换 `internal/app/tools.go` 旧 80 条内存 `history_search`，注册带规范 JSON `Parameters` Schema、`RiskRead`、`Timeout=2s`、`MaxRunes=500` 及 UTC+8 `[MM-DD HH:MM | 渠道 | 说话人/身份]` 格式的 3 个 PG17 检索工具（`recall_experiences` / `get_person_context` / `get_recent_timeline`；未注册空壳 `search_commitments`）；`scopeToPersonAudience` 强制拦截公开通道与 QQ 群误传 `Private=true`；
+  3. `internal/runtime/toolruntime` 新增 `TierFast=1` / `TierStrong=3` 硬步数上限、单轮总工具墙钟预算 `≤ 4s`（`Tool.ExemptWallBudget` 显式豁免看播工具）、`MaxRunes ≤ 500` 截断、覆盖 native 与 JSON fallback 双路径的无进展熔断（规范化参数重复调用拦截 + 连续 2 次空/错退出）及 native 中途失败不重置护栏。
+- **验证结果**：集成后执行 `scripts/harness/verify.ps1 -WithPG -PgBackend local` 全绿（全仓单测、core/runtime/trace race、构建、vet、Node 52/52、架构边界与 `0001..0015` 迁移序列、隐私门禁 0 命中、原生 PG17 **189 PASS / 0 SKIP**：`adapters/postgres 32/0`、`internal/app 124/0`、`adapters/bilibili 5/0`、`adapters/inmem 28/0`；`golangci-lint` 为 `SKIP-TOOL`）。`l2-v3` 继续冻结，Holdout 继续冻结，不触碰 `v2.0.3 LIVE`。
 
 ## 二、已验证 vs 未验证边界（严格区分口径，禁止跨版本外推）
 
