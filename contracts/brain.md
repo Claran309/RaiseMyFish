@@ -55,3 +55,7 @@ Provide(context.Context, Request) (SectionData, error)
 - 事实检测查 presence/action/event 账本。
 - 返回 supported/contradicted/unknown。
 - 不知道必须承认，不得编造离线经历。
+
+## V4-M0-2 宪法预算
+
+SectionConstitution 优先采用人格包宪法，缺省沿用静态输入。Safety 优先，完整宪法占总预算，不占 L1 局部预算。已截断或剩余预算不足时 Compile 返回错误。

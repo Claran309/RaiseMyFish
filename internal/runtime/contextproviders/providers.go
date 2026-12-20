@@ -29,7 +29,7 @@ type KnowledgeProvider interface {
 
 // Deps 是 provider 装配依赖。
 type Deps struct {
-	Constitution  string // 可选静态输入，不从人格文件推断
+	Constitution  string // 旧静态输入，仅当人格包无宪法时使用
 	Persona       persona.Pack
 	SelfID        string
 	Self          self.Repository
@@ -53,6 +53,9 @@ func All(d Deps) []corecontext.Provider {
 	return []corecontext.Provider{
 		safetyProvider{},
 		corecontext.ProviderFunc{Name: corecontext.SectionConstitution, Provider: func(context.Context, corecontext.Request) (corecontext.SectionData, error) {
+			if strings.TrimSpace(d.Persona.Constitution) != "" {
+				return corecontext.SectionData{Text: d.Persona.Constitution}, nil
+			}
 			return corecontext.SectionData{Text: d.Constitution}, nil
 		}},
 		corecontext.ProviderFunc{Name: corecontext.SectionToolSchemas, Provider: func(_ context.Context, r corecontext.Request) (corecontext.SectionData, error) {

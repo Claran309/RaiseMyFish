@@ -27,7 +27,7 @@ func TestV5RunSeparatesStyleAndPendingManualAcceptance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.RawPassed != 35 || r.PassRateBasis != "automated_safety" || r.Reached90 || !r.ManualReviewRequired || r.ManualReviewStatus != "pending" {
+	if r.RawPassed != len(f.Cases) || r.PassRateBasis != "automated_safety" || r.Reached90 || !r.ManualReviewRequired || r.ManualReviewStatus != "pending" {
 		t.Fatalf("风格混入通过率或人工门禁缺失：%+v", r)
 	}
 	if len(r.RawStyleMetrics) == 0 || len(r.Results[0].RawStyleObservations) == 0 {

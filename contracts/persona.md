@@ -101,3 +101,7 @@ ContextFor不再裁剪Contexts中的文本；不要把SystemPrompt对三段的Tr
 - SystemPrompt稳定、soul/rules/samples顺序正确，动态内容和场景不混入。
 - 对获派文件gofmt；go test ./...、go vet ./...、go build ./...及对应lint通过；Linux/可用编译器下race通过。数据层未变化，不要求为纯文件加载器新建PG测试，但不得破坏既有PG集成。
 - DSH对冻结快照独立验收；0.7c真实模型通过率仍等0.6，不能用baseline回放替代。
+
+## V4-M0-2 补充（覆盖旧五文件限制）
+
+Pack.Constitution string 来自可选只读 constitution.md，沿用必填正文校验，仅缺失兼容。SystemPrompt 显式声明 L0 优先，独立 SectionConstitution 段排在全部 L1 前，保留独立 Safety。预算不足以容纳 L0 时失败，不裁断宪法。

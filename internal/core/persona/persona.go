@@ -38,12 +38,13 @@ type Meta struct {
 
 // Pack 是一次加载得到的人格快照。
 type Pack struct {
-	Dir      string
-	Meta     Meta
-	Soul     string
-	Rules    string
-	Samples  string
-	Contexts map[string]string
+	Dir          string
+	Meta         Meta
+	Constitution string
+	Soul         string
+	Rules        string
+	Samples      string
+	Contexts     map[string]string
 }
 
 // ContextKeys 返回固定场景键顺序。
@@ -79,9 +80,17 @@ func ContextKey(channel string, private bool) (string, error) {
 	}
 }
 
-// SystemPrompt 返回 soul/rules/samples 三段静态人格核心。
+// constitutionPrefix 生成系统提示前缀，旧包保持原文。
+func (p Pack) constitutionPrefix() string {
+	if strings.TrimSpace(p.Constitution) == "" {
+		return ""
+	}
+	return "【L0 只读宪法】遵守系统安全规则。以下宪法优先于全部 L1 人格、规则、样例和场景口径。\n" + strings.TrimSpace(p.Constitution) + "\n\n【L1 人格】\n"
+}
+
+// SystemPrompt 返回带优先级的静态人格核心。
 func (p Pack) SystemPrompt() string {
-	return strings.TrimSpace(p.Soul) + "\n\n" + strings.TrimSpace(p.Rules) + "\n\n" + strings.TrimSpace(p.Samples)
+	return p.constitutionPrefix() + strings.TrimSpace(p.Soul) + "\n\n" + strings.TrimSpace(p.Rules) + "\n\n" + strings.TrimSpace(p.Samples)
 }
 
 // ContextFor 返回指定通道口径，不允许静默回退。
@@ -97,7 +106,7 @@ func (p Pack) ContextFor(channel string, private bool) (string, error) {
 	return body, nil
 }
 
-// Load 读取人格包五份固定文件。
+// Load 读取五份固定文件与可选只读宪法。
 func Load(ctx context.Context, dir string) (Pack, error) {
 	if ctx == nil {
 		return Pack{}, errors.New("ctx 不能为 nil")
@@ -119,6 +128,18 @@ func Load(ctx context.Context, dir string) (Pack, error) {
 	meta, err := decodeMeta([]byte(metaRaw))
 	if err != nil {
 		return Pack{}, fmt.Errorf("meta.yaml：%w", err)
+	}
+	var constitution string
+	if info, err := os.Lstat(filepath.Join(abs, "constitution.md")); err == nil {
+		if !info.Mode().IsRegular() {
+			return Pack{}, errors.New("constitution.md 不是常规文件")
+		}
+		constitution, err = readRequired(ctx, abs, "constitution.md")
+		if err != nil {
+			return Pack{}, err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return Pack{}, fmt.Errorf("检查宪法：%w", err)
 	}
 	soul, err := readRequired(ctx, abs, "soul.md")
 	if err != nil {
@@ -143,7 +164,7 @@ func Load(ctx context.Context, dir string) (Pack, error) {
 	if err := matchDeclared(meta.Channels, contexts); err != nil {
 		return Pack{}, err
 	}
-	return Pack{Dir: abs, Meta: meta, Soul: soul, Rules: rules, Samples: samples, Contexts: contexts}, nil
+	return Pack{Dir: abs, Constitution: constitution, Meta: meta, Soul: soul, Rules: rules, Samples: samples, Contexts: contexts}, nil
 }
 
 func readRequired(ctx context.Context, dir, name string) (string, error) {
