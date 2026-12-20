@@ -37,6 +37,7 @@ import (
 	"RaiseMyFish/internal/operator"
 	"RaiseMyFish/internal/runtime/contextproviders"
 	"RaiseMyFish/internal/runtime/room"
+	"RaiseMyFish/internal/runtime/toolruntime"
 	"RaiseMyFish/internal/runtime/worker"
 	webv2 "RaiseMyFish/internal/web"
 	"RaiseMyFish/internal/webtools"
@@ -153,6 +154,7 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 	if cfg.Action.DryRun {
 		guard := newDMSendGuard(dryrun.New(), stores.Events, stores.Actions, expectedDMSelfID, now)
 		guard.allowGlobal = allowGlobal
+		guard.experiences = stores.Experiences
 		guard.channelModes = channelModes
 		guard.continuity = stores.Continuity
 		guard.checkLiveProactive = checkLiveProactiveAct
@@ -166,6 +168,7 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 		}
 		router := newChannelRouterWithLedger(channels, stores.Events, stores.Actions, expectedDMSelfID, now)
 		router.guard.allowGlobal = allowGlobal
+		router.guard.experiences = stores.Experiences
 		router.guard.channelModes = channelModes
 		router.guard.continuity = stores.Continuity
 		router.guard.checkLiveProactive = checkLiveProactiveAct
@@ -247,7 +250,9 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 	if stores.Perception != nil {
 		stores.Perception = watchPerceptionReader{Store: stores.Perception, runtime: watchState}
 	}
-	providers := contextproviders.All(contextproviders.Deps{
+	source, _ := stores.Experiences.(contextproviders.TemporalSource)
+	temporal, _ := stores.Experiences.(toolruntime.TemporalRuntime)
+	providers := contextproviders.All(contextproviders.Deps{Temporal: source,
 		Persona: pack, SelfID: cfg.Identity.SelfID, Self: stores.Self, Memory: stores.Memory,
 		Embedder: embedder, Profiles: stores.Viewer, Perception: stores.Perception,
 		PerceptionTTL: time.Duration(cfg.Watch.ObservationTTLSeconds) * time.Second,
@@ -359,7 +364,7 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 		}
 	}
 	pool, err := worker.New(ctx, worker.Deps{
-		Persona: pack, Compiler: compiler, Contexts: stores.Contexts, Events: stores.Events,
+		Temporal: temporal, Persona: pack, Compiler: compiler, Contexts: stores.Contexts, Events: stores.Events,
 		Perception: stores.Perception, MessageImages: messageImages,
 		Attention: stores.Attention, Dispatcher: dispatcher, Ingest: ingestor, Reasoner: model, StrongReasoner: strongModel,
 		SelfID: cfg.Identity.SelfID, SelfName: cfg.Identity.SelfName, OwnerIDs: cfg.Identity.OwnerIDs, Workers: cfg.Worker.Count,

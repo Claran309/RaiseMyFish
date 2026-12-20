@@ -598,6 +598,26 @@ func (s *ShadowStore) ApplyTombstone(ctx context.Context, t c.RedactionTombstone
 			e.Status = c.Redacted
 		}
 		s.experiences[id] = e
+		for key, edge := range s.edges {
+			if edge.SourceExperienceID == id {
+				edge.SummaryText = ""
+				edge.ValueJSON = "null"
+				edge.DisputedWith = ""
+				if edge.Status != "superseded" {
+					edge.Status = "retracted"
+				}
+				s.edges[key] = edge
+			}
+		}
+		for key, v := range s.promises {
+			if v.SourceExperienceID == id {
+				v.ActionSummary = ""
+				if c.CanTransition(v.Status, "cancelled") {
+					v.Status = "cancelled"
+				}
+				s.promises[key] = v
+			}
+		}
 		s.invalidate(id)
 	}
 	return nil

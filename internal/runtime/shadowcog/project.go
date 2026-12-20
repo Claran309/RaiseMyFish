@@ -79,7 +79,7 @@ func (w *Consumer) project(ctx context.Context, r Row) error {
 	if err != nil {
 		return err
 	}
-	x := c.ExperienceEvent{ID: e.ID, SourceEventID: e.ID, SourceSeq: e.Seq, Original: account, BindingVersion: who.Version, PersonID: who.PersonID,
+	x := c.ExperienceEvent{ID: e.ID, SourceEventID: e.ID, SourceSeq: e.Seq, OccurredAt: e.OccurredAt, Original: account, BindingVersion: who.Version, PersonID: who.PersonID,
 		Access: p.Access{Scope: e.Scope}, Status: c.Active, Body: e.Text, ClaimVeracity: c.UnverifiedClaim, EventAuthenticity: c.SystemObserved, SourceType: c.SystemObs}
 	if x.Body == "" {
 		x.Body = "[" + string(e.Kind) + "]"

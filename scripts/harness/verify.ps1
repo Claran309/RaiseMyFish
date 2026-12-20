@@ -738,6 +738,7 @@ try {
             "-e", "POSTGRES_USER=fish",
             "-e", "POSTGRES_PASSWORD=fish",
             "-e", "POSTGRES_DB=postgres",
+            "-e", "POSTGRES_INITDB_ARGS=--locale=C.UTF-8 --locale-provider=builtin --builtin-locale=C.UTF-8",
             "-p", ("127.0.0.1:{0}:5432" -f $tryPort),
             "pgvector/pgvector:pg17"
           ) $repoRoot
@@ -791,7 +792,7 @@ try {
           $safeRunPgRoot = Assert-SafeContainedPath $tmpRoot $runPgRoot
           $safePgDataDir = Normalize-CanonicalPath (Join-Path $safeRunPgRoot "pgdata")
 
-          $initDbRes = Invoke-NativeRaw (Join-Path $localPgBin "initdb.exe") @("-D", $safePgDataDir, "-U", "postgres", "-A", "trust", "-E", "UTF8", "--no-locale") $repoRoot
+          $initDbRes = Invoke-NativeRaw (Join-Path $localPgBin "initdb.exe") @("-D", $safePgDataDir, "-U", "postgres", "-A", "trust", "-E", "UTF8", "--lc-ctype=zh_CN.UTF-8", "--locale-provider=builtin", "--builtin-locale=C.UTF-8") $repoRoot
           if ($initDbRes.ExitCode -ne 0) { throw ("initdb failed (exit={0}): {1}" -f $initDbRes.ExitCode, $initDbRes.Stderr.Trim()) }
 
           $pgStdOut = Join-Path $safeRunPgRoot "pg.out.log"

@@ -15,6 +15,7 @@ import (
 	"RaiseMyFish/internal/core/action"
 	"RaiseMyFish/internal/core/attention"
 	"RaiseMyFish/internal/core/channel"
+	"RaiseMyFish/internal/core/cognition"
 	"RaiseMyFish/internal/core/event"
 	"RaiseMyFish/internal/operator"
 	"RaiseMyFish/internal/runtime/room"
@@ -58,6 +59,7 @@ func (r *channelRouter) Send(ctx context.Context, act action.Action) (action.Rec
 }
 
 type dmSendGuard struct {
+	experiences         cognition.ExperienceRetriever
 	base                action.Sender
 	events              event.Log
 	actions             action.Ledger
@@ -184,6 +186,11 @@ func makeLiveProactiveOpportunityCheck(roomRef *atomic.Pointer[room.Manager]) fu
 // prepareAndAdmit 依次完成：快速无 I/O 前置校验 → 来源与防重查库 → 紧贴发送器入口的零 I/O 最终准入复核。
 // 确保在查库期间若触发通道关闭、切换仅采集、重开刷新水位或全局暂停，必在真正进入平台发送器前拦下。
 func (g *dmSendGuard) prepareAndAdmit(ctx context.Context, act action.Action) error {
+	if strings.HasPrefix(act.IdempotencyKey, reminderKey) {
+		if err := g.validateReminder(ctx, act); err != nil {
+			return err
+		}
+	}
 	if err := g.admitModeOnly(act); err != nil {
 		return err
 	}

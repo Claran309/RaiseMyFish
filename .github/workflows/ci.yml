@@ -410,6 +410,7 @@ jobs:
           POSTGRES_USER: fish
           POSTGRES_PASSWORD: fish
           POSTGRES_DB: postgres
+          POSTGRES_INITDB_ARGS: "--locale=C.UTF-8 --locale-provider=builtin --builtin-locale=C.UTF-8"
         ports: ["5432:5432"]
         options: >-
           --health-cmd "pg_isready -h 127.0.0.1 -U fish -d postgres"

@@ -23,6 +23,12 @@ func trimEntries(d SectionData, remaining int) SectionData {
 			continue
 		}
 		switch d.Section {
+		case SectionTemporal:
+			// 只按整条裁剪，至少保留两个区名，不能把历史正文移入权威区。
+			if d.Items[hi-1].ID == "historical_episodes" || d.Items[hi-1].Kind == "experience" {
+				break
+			}
+			return d
 		case SectionRecent:
 			turns, ok := d.Payload.([]RecentTurn)
 			if !ok || len(turns) != n {

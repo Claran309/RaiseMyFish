@@ -242,12 +242,13 @@ func (r *Registry) execute(ctx context.Context, name, args string, scope Scope, 
 
 // Evidence 是工具查证结果；失败工具不会进入 Evidence。
 type Evidence struct {
-	Tool     string
-	Args     string
-	Summary  string
-	SourceID string
-	Verified bool
-	Empty    bool
+	writeTurn string
+	Tool      string
+	Args      string
+	Summary   string
+	SourceID  string
+	Verified  bool
+	Empty     bool
 }
 
 // Request 是一次工具循环输入。

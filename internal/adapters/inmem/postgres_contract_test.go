@@ -156,7 +156,7 @@ func upgradeShadow(t *testing.T, ctx context.Context, db *gorm.DB) {
 	check(t, pg.LegacyImportReady(ctx, db))
 	snapshot := func() string {
 		var result string
-		check(t, db.Raw(`WITH old AS (SELECT oid FROM pg_class WHERE relnamespace=current_schema()::regnamespace AND relkind='r' AND relname !~ '^(person_|cog_)')
+		check(t, db.Raw(`WITH old AS (SELECT oid FROM pg_class WHERE relnamespace=current_schema()::regnamespace AND relkind='r' AND relname !~ '^(person_|cog_|commitment_state_transition$)')
  SELECT jsonb_build_array(
  (SELECT jsonb_agg(to_jsonb(a) ORDER BY attrelid,attnum) FROM pg_attribute a WHERE attrelid IN (SELECT oid FROM old)),
  (SELECT jsonb_agg(pg_get_constraintdef(oid) ORDER BY oid) FROM pg_constraint WHERE conrelid IN (SELECT oid FROM old)),

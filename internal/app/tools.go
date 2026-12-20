@@ -241,6 +241,9 @@ func buildTools(deps toolDeps) []toolruntime.Tool {
 			},
 		})
 	}
+	if store, ok := deps.Stores.Experiences.(cognition.TemporalStore); ok {
+		tools = append(tools, toolruntime.SearchCommitments(store))
+	}
 	if deps.Stores.Experiences != nil {
 		tools = append(tools,
 			toolruntime.Tool{

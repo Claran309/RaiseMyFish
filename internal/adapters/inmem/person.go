@@ -17,6 +17,9 @@ type ShadowStore struct {
 	mu *sync.RWMutex
 	db *database
 	consolidationState
+	edges       map[string]c.StateEdge
+	promises    map[string]c.Commitment
+	wake        chan struct{}
 	accounts    map[person.Account]person.ChannelIdentity
 	history     map[person.Account][]person.MergeLogEntry
 	relations   map[string]person.Relationship
@@ -41,6 +44,7 @@ func (b *Backend) Shadow() *ShadowStore {
 		return b.DB.shadow
 	}
 	b.DB.shadow = &ShadowStore{mu: &b.DB.mu, db: b.DB, consolidationState: newConsolidationState(),
+		edges: make(map[string]c.StateEdge), promises: make(map[string]c.Commitment), wake: make(chan struct{}, 1),
 		accounts:    make(map[person.Account]person.ChannelIdentity),
 		history:     make(map[person.Account][]person.MergeLogEntry),
 		relations:   map[string]person.Relationship{person.OwnerID: {PersonID: person.OwnerID, Role: "owner"}},

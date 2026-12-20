@@ -27,6 +27,7 @@ const (
 	SectionConstitution Section = "constitution"
 	SectionToolSchemas  Section = "tool_schemas"
 	SectionPersona      Section = "persona"
+	SectionTemporal     Section = "temporal"
 	SectionSelf         Section = "self"
 	SectionScene        Section = "scene"
 	SectionInjection    Section = "temporary_injection"
@@ -67,6 +68,8 @@ func renderOrder(s Section) int {
 		return 15
 	case SectionPersona:
 		return 10
+	case SectionTemporal:
+		return 17
 	case SectionSelf:
 		return 20
 	case SectionScene:
