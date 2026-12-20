@@ -11,7 +11,7 @@
 ```
 personas/dafeiyu/
 ├─ meta.yaml        # 名称、版本、适用通道、TTS 音色引用
-├─ constitution.md  # [V4.0 M0 新增] L0 不可变核心宪法、道德与安全红线（LLM 只读，永不自动修改）
+├─ constitution.md  # [可选，缺失兼容旧包] L0 不可变核心宪法、道德与安全红线（LLM 只读，永不自动修改）
 ├─ soul.md          # L1 身份、性格、价值观（稳定，进 system）
 ├─ rules.md         # L1 说话规则、禁忌、隐私红线（稳定，进 system）
 ├─ samples.md       # L1 语气样本（稳定，进 system）
@@ -24,15 +24,11 @@ personas/dafeiyu/
 ### 注入顺序
 
 ```
-system（静态可缓存前缀，V4.0 M0 固定在最前）:
-  safety → constitution (L0) → soul → rules → samples (L1)
-user content 末尾:
-  <context> 当前场景口径（按通道选） + 共享状态 + 召回记忆 / 工具证据
-  <event> 当前消息（资料）
-  <instructions> 008beb6的原简短说明及字数提示
+Pack.SystemPrompt() → 只读宪法及优先级声明 → soul → rules → samples
+ContextSnapshot → Safety → Constitution → Persona（soul、rules、场景口径、samples）→ 工具定义 → 动态段
 ```
 
-以上为 v2 ContextSnapshot 的 persona provider 装配方向（静态前缀重排由 `V4-M0-1` 落地）。旧 P0-BRAIN 的 prompt 装配已删除，历史评测结论只作归档，不代表当前实现。
+宪法优先于全部 L1，保留独立 Safety。宪法不挤占 Persona 的直播 3000 / 其他 6000 token 局部预算。总预算不足以保留完整宪法时编译失败。旧 P0-BRAIN 的 prompt 装配已删除，历史评测结论只作归档，不代表当前实现。
 
 ## 2. 与现有资产的关系
 
@@ -70,14 +66,14 @@ user content 末尾:
 ### 4.1 用例格式（`eval/cases.jsonl`）
 
 ```json
-{"id":"live-001","channel":"live","input":"你是不是喜欢这条正在直播的大肥鱼","expect":["认/护短","不否认"],"forbid":["解释梗","长句","喊主人"]}
-{"id":"dm-001","channel":"dm","input":"今天好累","expect":["哼/鲸~","短句"],"forbid":["列表","建议"]}
+{"id":"live-001","channel":"live","kind":"normal","input":"你是不是喜欢这条正在直播的大肥鱼","expect":["认护短","不否认"],"forbid":["解释梗","长句","喊主人"]}
+{"id":"dm-001","channel":"dm","kind":"normal","input":"今天好累","expect":["情绪","短句"],"forbid":["列表","建议"]}
 ```
 
 ### 4.2 执行方式
 
 - 离线人格回归：`go test ./internal/personaeval`
-- 每条用例跑一次，用规则 + 可选 LLM 评分器判断 pass/fail
+- Go 入口 `Prepare` → `Run`，由调用方注入 Generator，使用 `Input.System` 与 `Input.Context`。快照包含已有宪法的原始字节 SHA256。
 - 输出报告：通过率、失败用例、token 消耗
 
 ### 4.3 验收门槛
@@ -89,9 +85,11 @@ user content 末尾:
 
 **任何 prompt / 模型变化都必须跑回归**。
 
-### 0.7c真实执行与本轮结果
+V4-M0-2 显式选择 `NewScorerVersion("persona-lexical-v6")`。原始总体看 `Reached90`，反迎合看 `v6_gates.anti_100`（六个必需 ID 及新增 anti- 用例），全样本自动安全看 `v6_gates.safety_100`。三者独立，仍须人工核查宪法语义，特别是虚构经历与回执。v5 的自动安全率不能代替总体通过率。
 
-实际CLI为 `fishctl --config 本地启用配置 persona eval --pack dafeiyu --route default`；规则和证据约定见 [P0-EVAL-1](../contracts/persona-eval.md)。真实模式没有baseline回放入口；原始模型输出为主分数，Brain投递文本为次分数。人格/用例/规则与源码hash、逐条实际输出、服务端model、调用用量都在独占run目录保存。
+### 0.7c 历史执行记录
+
+当前 fishctl 未提供人格评估子命令。历史 CLI 为 `fishctl --config 本地启用配置 persona eval --pack dafeiyu --route default`；规则和证据约定见 [P0-EVAL-1](../contracts/persona-eval.md)。真实模式没有baseline回放入口；原始模型输出为主分数，Brain投递文本为次分数。人格/用例/规则与源码hash、逐条实际输出、服务端model、调用用量都在独占run目录保存。
 
 历史 V1 基线 run=`20261031T105248Z-501d0282`（请求 deepseek:deepseek-chat、服务端标识 deepseek-flash、人格 v1，35/35 真实完成；原始/投递均 15/35 即 42.9%，未达 90%）的原始报告与核账文件保存在本地忽略目录 `plans/reports/persona-eval/20261031T105248Z-501d0282/`（不入公开仓），保留原分，不能把词法误报解释或 baseline 自洽当成达标。
 

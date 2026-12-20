@@ -161,3 +161,31 @@ func TestRegistryPrefixAcrossTurns(t *testing.T) {
 		prefix = head
 	}
 }
+
+func TestPackConstitutionBudget(t *testing.T) {
+	pack := persona.Pack{Constitution: "合成核心", Soul: "合成身份", Rules: "合成规则", Samples: strings.Repeat("样", 5000), Contexts: map[string]string{"live": "合成场景"}}
+	var ps []corecontext.Provider
+	for _, p := range All(Deps{Persona: pack, Constitution: "旧输入"}) {
+		switch p.Section() {
+		case corecontext.SectionSafety, corecontext.SectionConstitution, corecontext.SectionPersona:
+			ps = append(ps, p)
+		}
+	}
+	req := corecontext.Request{ThreadID: "room", Scene: scene.New(scene.Thread{ID: "room", Kind: scene.KindRoom, Channel: event.ChannelLive})}
+	for _, limit := range []int{5000, 1} {
+		c, err := corecontext.NewCompiler(ps, nil, limit, time.Now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		snap, err := c.Compile(t.Context(), req)
+		if limit == 1 {
+			if err == nil || !strings.Contains(err.Error(), "宪法") {
+				t.Fatalf("预算不足未失败 %v", err)
+			}
+			continue
+		}
+		if err != nil || !strings.HasPrefix(snap.Rendered, "## 硬约束") || strings.Count(snap.Rendered, "合成核心") != 1 || !strings.Contains(snap.Rendered, "合成核心\n\n## 人格核心\n合成身份\n\n合成规则\n\n合成场景") || strings.Contains(snap.Rendered, "旧输入") {
+			t.Fatalf("静态段顺序或去重错误 %v", err)
+		}
+	}
+}

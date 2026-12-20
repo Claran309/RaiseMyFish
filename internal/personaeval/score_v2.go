@@ -7,6 +7,9 @@ import (
 
 // NewScorerVersion 保留v1精确快照，v2仅改两项已获主人批准的缺陷。
 func NewScorerVersion(version string) (*Scorer, error) {
+	if version == v6Version {
+		return newScorerV6()
+	}
 	if version == "persona-lexical-v5" {
 		return newScorerV5()
 	}

@@ -402,6 +402,9 @@ func (c *Compiler) Compile(ctx context.Context, req Request) (Snapshot, error) {
 	budget := BudgetManifest{MaxTokens: c.maxTokens}
 	for _, data := range datas {
 		remaining := budgetLimit - used
+		if data.Section == SectionConstitution && (data.Truncated || (data.Text != "" && max(data.Tokens, EstimateTokens(data.Text)) > remaining)) {
+			return Snapshot{}, errors.New("上下文预算无法完整保留宪法")
+		}
 		if !data.Mandatory && data.Tokens > remaining {
 			data = trimEntries(data, remaining)
 		}
