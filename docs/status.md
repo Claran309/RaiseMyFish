@@ -3,9 +3,9 @@
 > **状态**：`Active Ledger` · 最后更新：2026-12-20
 > **当前分支与基线**：
 > - 远端主干：`origin/master`（含 Stage 4 Phase 2A PR #13 影子地基；生产独立运行 **`v2.0.3 LIVE`**，按 `PD-22` 当前暂缓生产部署与迁移）
-> - 开发集成基线：`stage4/phase2b-integration @ 0bc5c179fe1673b94176eec406f0860dc14fa45f`（15 份 SQL 迁移 `0001..0015`）
-> - `V4-M0-0` 已通过 PR #14 合入开发分支；**`M0` 已于 2026-12-20 经 Owner 裁决正式收口**。
-> **当前工程阶段**：**`M0`、`V4-M1-1` 与 `V4-M1-2` 已全部完成本地集成与全量原生 PG17 回归**；停在 `V4-M1-2` 收口，等待 Owner 确认后启动 `V4-M1-3`（双档静态前缀路由与观测账本）。
+> - 开发集成基线：`stage4/phase2b-integration @ b5e6113fdf00ba211af3e0b0add91e00434d0631`（15 份 SQL 迁移 `0001..0015`）
+> - `V4-M0-0` 已通过 PR #14 合入开发分支；**`M0` 已于 2026-12-20 经 Owner 裁决正式收口**；**`M1`（`V4-M1-1`/`V4-M1-2`/`V4-M1-3`）已全部完成工程侧收口**。
+> **当前工程阶段**：**`M0` 与 `M1` 工程侧全部收口**（原生 PG17 回归 190 PASS / 0 SKIP）；停在 `M1` 收口（并已就绪 `GP4 → GP5` 换代检查点），等待 Owner 确认后再启动 `M2`。
 
 ---
 
@@ -25,7 +25,7 @@
 - **当前严格停止边界**：
   1. `V4-M0-1` 独立复审 APPROVE `63818c2d306d80a9a8eea10eedea48688c3f135c`，合入 `f1be346dd77a6ccf2ac91dac95fdd4d8164cf5b6`，未新增迁移。合并后 `verify.ps1 -WithPG -PgBackend local` 通过，全仓单测、core/runtime/trace race、构建、Node、隐私检查通过，原生 PG17 178 PASS / 0 SKIP（26 + 121 + 5 + 26）。本机 golangci-lint 为 SKIP-TOOL。静态前缀已测，线上缓存命中率未测。`l2-v3` 继续冻结。
   2. 不解冻 Holdout，不启动付费模型实验，不触碰生产库或 `v2.0.3 LIVE`；
-  3. **M0 正式收口与 M1 推进边界（2026-12-20，UTC+8）**：Owner 基于 `v1.5` 实测反迎合 6/6（100%）、自动安全 41/41（100%）、人工语义核读零无依据编造与零人格稀释，豁免剩余 2 条词法偏严差额放行 `M0` 收口；随后依次完成 `V4-M1-1` 与 `V4-M1-2` 集成回归。当前停在 `V4-M1-2` 收口，待 Owner 确认后启动 `V4-M1-3`。
+  3. **M0 正式收口与 M1 工程侧收口边界（2026-12-20，UTC+8）**：Owner 放行 `M0` 收口后，已依次完成 `V4-M1-1`、`V4-M1-2`、`V4-M1-3` 三批独立审查与全量原生 PG17 集成回归。当前停在 **`M1` 工程侧收口**，严禁擅自启动 `M2`；不解冻 Holdout，不触碰 `v2.0.3 LIVE`，继续冻结 `l2-v3`。
 
 ---
 
@@ -52,6 +52,15 @@
   2. 彻底替换 `internal/app/tools.go` 旧 80 条内存 `history_search`，注册带规范 JSON `Parameters` Schema、`RiskRead`、`Timeout=2s`、`MaxRunes=500` 及 UTC+8 `[MM-DD HH:MM | 渠道 | 说话人/身份]` 格式的 3 个 PG17 检索工具（`recall_experiences` / `get_person_context` / `get_recent_timeline`；未注册空壳 `search_commitments`）；`scopeToPersonAudience` 强制拦截公开通道与 QQ 群误传 `Private=true`；
   3. `internal/runtime/toolruntime` 新增 `TierFast=1` / `TierStrong=3` 硬步数上限、单轮总工具墙钟预算 `≤ 4s`（`Tool.ExemptWallBudget` 显式豁免看播工具）、`MaxRunes ≤ 500` 截断、覆盖 native 与 JSON fallback 双路径的无进展熔断（规范化参数重复调用拦截 + 连续 2 次空/错退出）及 native 中途失败不重置护栏。
 - **验证结果**：集成后执行 `scripts/harness/verify.ps1 -WithPG -PgBackend local` 全绿（全仓单测、core/runtime/trace race、构建、vet、Node 52/52、架构边界与 `0001..0015` 迁移序列、隐私门禁 0 命中、原生 PG17 **189 PASS / 0 SKIP**：`adapters/postgres 32/0`、`internal/app 124/0`、`adapters/bilibili 5/0`、`adapters/inmem 28/0`；`golangci-lint` 为 `SKIP-TOOL`）。`l2-v3` 继续冻结，Holdout 继续冻结，不触碰 `v2.0.3 LIVE`。
+
+### V4-M1-3（2026-12-20，UTC+8 · M1 工程侧收口）
+
+- **实现与跨模型独立复核**：前期由 Gemini 4 Neon Medium 完成主体实现（遇 5h 额度耗尽中断），随后由 **Codex `GPT-6.3 Astra Medium`** 在独立 Worktree（`v4/m1-3-dual-tier-routing-obs`）无缝接手收尾、补齐 11 个测试函数与增量 `golangci-lint`（0 issues）；经跨模型独立 Reviewer（**Gemini 4 Neon Medium**）按 R2/Medium 复核签发 `APPROVE WITH NOTES`（0 阻塞项），已审 `07c76f2209639eeb97662d6723b36d29d867c2eb` → `--no-ff` 集成 `b5e6113fdf00ba211af3e0b0add91e00434d0631`。
+- **核心交付**：
+  1. 双档确定性路由与固定静态前缀（`internal/runtime/worker/routing.go`、`internal/app/tools.go`、`internal/config/config.go`）：`live`/`qq_group`/普通 `comment` 走 Fast 档（经济高速模型 + 精简固定工具集，`max_steps = 0/1`），`dm`/`qq_private`/明确要求详细或回忆历史走 Strong 档（可选配置强模型 + 完整固定只读检索工具集，`max_steps ≤ 3`）；严禁按单条消息动态增删工具目录，双档各自保持跨轮字节级稳定前缀以保护 Prompt Cache；
+  2. 显式降级兜底：Strong 档遇到超时或上游 5xx 自动降级至 Fast 档兜底并标记 `degraded = true`（4xx 非瞬时错误不乱降级，无重复外发）；
+  3. 观测账本与 Web 面板同步（`internal/obs/routing.go`、`internal/web/{status,pages}.go`）：复用 `llm_usage_ledger`（零新 SQL 迁移）按 `tier`（`fast`/`strong`）聚合 P50/P95 延迟、工具触发率/有效命中率/熔断次数、Prompt Cache 命中率（未知不伪造 0）、单轮平均 Token 成本估算与 `degraded` 次数，并同步暴露至 `/api/status`、`/api/usage` 与概览页（配 `httptest` 与页面断言）。
+- **验证结果**：集成后执行 `scripts/harness/verify.ps1 -WithPG -PgBackend local` 全绿（全仓单测、core/runtime/trace race、构建、vet、Node 52/52、架构边界与 `0001..0015` 迁移序列、隐私门禁 0 命中、原生 PG17 **190 PASS / 0 SKIP**：`adapters/postgres 32/0`、`internal/app 125/0`、`adapters/bilibili 5/0`、`adapters/inmem 28/0`；`golangci-lint` 本机默认 PATH 为 `SKIP-TOOL`，Worker 另行实跑增量 `golangci-lint` 为 0 issues）。注：真实长窗多模型路由线上成本账单仍待实跑观测。`l2-v3` 与 Holdout 继续冻结，不触碰 `v2.0.3 LIVE`。
 
 ## 二、已验证 vs 未验证边界（严格区分口径，禁止跨版本外推）
 
