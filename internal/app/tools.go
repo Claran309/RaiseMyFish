@@ -50,6 +50,77 @@ type toolDeps struct {
 }
 
 func buildToolLoop(deps toolDeps) (*toolruntime.Loop, error) {
+	tools := buildTools(deps)
+	return newToolLoopFromTools(deps.Model, tools, toolruntime.StrongMaxSteps, deps.WatchTimeout, deps.Usage, deps.DefaultModel, deps.ProviderScope)
+}
+
+var fastTierAllowedTools = map[string]bool{
+	"live_status":         true,
+	"get_recent_timeline": true,
+}
+
+// buildTieredToolLoops 为 Fast 与 Strong 档分别构造固定静态工具目录的工具循环。
+// 两套目录在装配期固定，运行期绝不按单条消息增删工具定义，以保护 Prompt Cache 前缀。
+func buildTieredToolLoops(deps toolDeps, strongModel reasoner.Reasoner, strongModelName, strongProviderScope string) (fastLoop *toolruntime.Loop, strongLoop *toolruntime.Loop, err error) {
+	allTools := buildTools(deps)
+	if strongModel == nil {
+		strongModel = deps.Model
+	}
+	if strings.TrimSpace(strongModelName) == "" {
+		strongModelName = deps.DefaultModel
+	}
+	if strings.TrimSpace(strongProviderScope) == "" {
+		strongProviderScope = deps.ProviderScope
+	}
+	strongLoop, err = newToolLoopFromTools(strongModel, allTools, toolruntime.StrongMaxSteps, deps.WatchTimeout, deps.Usage, strongModelName, strongProviderScope)
+	if err != nil {
+		return nil, nil, err
+	}
+	fastTools := make([]toolruntime.Tool, 0, len(fastTierAllowedTools))
+	for _, tool := range allTools {
+		if fastTierAllowedTools[tool.Name] {
+			fastTools = append(fastTools, tool)
+		}
+	}
+	if len(fastTools) > 0 {
+		fastLoop, err = newToolLoopFromTools(deps.Model, fastTools, toolruntime.FastMaxSteps, 0, deps.Usage, deps.DefaultModel, deps.ProviderScope)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	return fastLoop, strongLoop, nil
+}
+
+func newToolLoopFromTools(
+	model reasoner.Reasoner,
+	tools []toolruntime.Tool,
+	maxSteps int,
+	watchTimeout time.Duration,
+	usage *obs.UsageRecorder,
+	defaultModel string,
+	providerScope string,
+) (*toolruntime.Loop, error) {
+	registry, err := toolruntime.NewRegistry(tools...)
+	if err != nil {
+		return nil, err
+	}
+	timeout := 120 * time.Second
+	if watchTimeout > 0 {
+		timeout = watchTimeout*2 + 30*time.Second
+	} else if maxSteps <= toolruntime.FastMaxSteps {
+		timeout = 30 * time.Second
+	}
+	loop, err := toolruntime.New(model, registry, maxSteps, timeout)
+	if err != nil {
+		return nil, err
+	}
+	if usage != nil {
+		loop.SetUsageCallback(toolStepUsageCallback(usage, defaultModel, providerScope))
+	}
+	return loop, nil
+}
+
+func buildTools(deps toolDeps) []toolruntime.Tool {
 	var tools []toolruntime.Tool
 	if deps.Stores.Memory != nil {
 		tools = append(tools, toolruntime.Tool{
@@ -505,22 +576,7 @@ func buildToolLoop(deps toolDeps) (*toolruntime.Loop, error) {
 			},
 		})
 	}
-	registry, err := toolruntime.NewRegistry(tools...)
-	if err != nil {
-		return nil, err
-	}
-	timeout := 120 * time.Second
-	if deps.WatchTimeout > 0 {
-		timeout = deps.WatchTimeout*2 + 30*time.Second
-	}
-	loop, err := toolruntime.New(deps.Model, registry, toolruntime.StrongMaxSteps, timeout)
-	if err != nil {
-		return nil, err
-	}
-	if deps.Usage != nil {
-		loop.SetUsageCallback(toolStepUsageCallback(deps.Usage, deps.DefaultModel, deps.ProviderScope))
-	}
-	return loop, nil
+	return tools
 }
 
 func scopeNow(scope toolruntime.Scope, nowFn func() time.Time) time.Time {

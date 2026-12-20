@@ -19,13 +19,14 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	report, _ := s.usageReport(r.Context(), obs.UsageQuery{})
+	routingTiers := s.routingTiers(r.Context(), obs.UsageQuery{Limit: 2000}, report.Recorded)
 	proactive := false
 	if s.deps.LiveRoomProactive != nil {
 		proactive = s.deps.LiveRoomProactive.LiveRoomProactive()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"mode": status.Mode, "paused": status.Paused, "presence": status.Presence,
-		"metrics": status.Metrics, "usage": report, "retry_dead": s.retryDead(r),
+		"metrics": status.Metrics, "usage": report, "routing_tiers": routingTiers, "retry_dead": s.retryDead(r),
 		"watch": s.watchStatus(), "watch_control_available": s.deps.WatchControl != nil,
 		"watch_modality_control_available": s.watchModalityControl() != nil,
 		"shutdown_available":               s.deps.Shutdown != nil, "pending_approvals": status.PendingApprovals, "dry_run": s.deps.DryRun,
@@ -67,14 +68,37 @@ func (s *Server) handleUsage(w http.ResponseWriter, r *http.Request) {
 	if s.deps.Metrics != nil {
 		processTokens = s.deps.Metrics.Snapshot().LLMTokens
 	}
+	tierQuery := q
+	if tierQuery.Limit < 2000 {
+		tierQuery.Limit = 2000
+	}
+	routingTiers := s.routingTiers(r.Context(), tierQuery, report.Recorded)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"persistent":       report.Persistent,
 		"recorded":         report.Recorded,
 		"estimate":         report.Estimate,
 		"provider_billing": report.ProviderBilling,
+		"routing_tiers":    routingTiers,
 		"recent":           recent,
 		"process_metrics":  processTokens,
 	})
+}
+
+func (s *Server) routingTiers(ctx context.Context, q obs.UsageQuery, summary obs.UsageSummary) map[string]obs.RoutingTierStats {
+	var records []obs.LLMUsageRecord
+	if s.deps.Usage != nil {
+		if q.Limit <= 0 {
+			q.Limit = 2000
+		}
+		if rows, err := s.deps.Usage.ListUsage(ctx, q); err == nil {
+			records = rows
+		}
+	}
+	var runtimeStats map[string]obs.RoutingRuntimeStats
+	if s.deps.Metrics != nil {
+		runtimeStats = s.deps.Metrics.RoutingSnapshot()
+	}
+	return obs.SummarizeTierRouting(records, summary, s.deps.Billing, runtimeStats)
 }
 
 func (s *Server) usageReport(ctx context.Context, q obs.UsageQuery) (obs.UsageReport, error) {

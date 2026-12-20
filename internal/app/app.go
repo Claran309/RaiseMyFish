@@ -70,11 +70,14 @@ type App struct {
 	Dispatcher         *action.Dispatcher
 	Sender             action.Sender
 	Reasoner           reasoner.Reasoner
+	StrongReasoner     reasoner.Reasoner
 	Operator           *operator.Service
 	Tools              *operator.ToolGateway
 	FactGuard          *operator.FactGuard
 	Jobs               *jobs.Runner
 	ToolLoop           *toolruntime.Loop
+	FastToolLoop       *toolruntime.Loop
+	StrongToolLoop     *toolruntime.Loop
 	WatchSource        perception.Source
 	watch              *watchRuntime
 	Embedder           memory.Embedder

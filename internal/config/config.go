@@ -102,13 +102,17 @@ type Policy struct {
 }
 
 type LLM struct {
-	Enabled        bool    `toml:"enabled"`
-	BaseURL        string  `toml:"base_url"`
-	Model          string  `toml:"model"`
-	APIKeyEnv      string  `toml:"api_key_env"`
-	TimeoutSeconds int     `toml:"timeout_seconds"`
-	MaxTokens      int     `toml:"max_tokens"`
-	Temperature    float64 `toml:"temperature"`
+	Enabled              bool    `toml:"enabled"`
+	BaseURL              string  `toml:"base_url"`
+	Model                string  `toml:"model"`
+	APIKeyEnv            string  `toml:"api_key_env"`
+	TimeoutSeconds       int     `toml:"timeout_seconds"`
+	MaxTokens            int     `toml:"max_tokens"`
+	Temperature          float64 `toml:"temperature"`
+	StrongModel          string  `toml:"strong_model"`
+	StrongBaseURL        string  `toml:"strong_base_url"`
+	StrongAPIKeyEnv      string  `toml:"strong_api_key_env"`
+	StrongTimeoutSeconds int     `toml:"strong_timeout_seconds"`
 }
 
 // Billing 配置本地估算金额所用的模型单价；不代表供应商实际账单。
@@ -321,6 +325,12 @@ func applyEnv(cfg *Config) {
 	if value, ok := os.LookupEnv("FISH_LLM_MODEL"); ok && value != "" {
 		cfg.LLM.Model = value
 	}
+	if value, ok := os.LookupEnv("FISH_LLM_STRONG_BASE_URL"); ok && value != "" {
+		cfg.LLM.StrongBaseURL = value
+	}
+	if value, ok := os.LookupEnv("FISH_LLM_STRONG_MODEL"); ok && value != "" {
+		cfg.LLM.StrongModel = value
+	}
 }
 
 // DSN 从配置指定环境变量解析；错误不包含 DSN。
@@ -339,6 +349,43 @@ func (c Config) DSN() (string, error) {
 // LLMKey 从配置指定环境变量解析。
 func (c Config) LLMKey() string {
 	return strings.TrimSpace(os.Getenv(c.LLM.APIKeyEnv))
+}
+
+// StrongLLMKey 从 Strong 档配置指定环境变量解析；未单独指定时优雅回退默认 LLMKey。
+func (c Config) StrongLLMKey() string {
+	if env := strings.TrimSpace(c.LLM.StrongAPIKeyEnv); env != "" {
+		return strings.TrimSpace(os.Getenv(env))
+	}
+	return c.LLMKey()
+}
+
+// HasStrongLLM 判断是否显式配置了独立的 Strong 档模型路由。
+func (c Config) HasStrongLLM() bool {
+	return strings.TrimSpace(c.LLM.StrongModel) != "" ||
+		strings.TrimSpace(c.LLM.StrongBaseURL) != "" ||
+		strings.TrimSpace(c.LLM.StrongAPIKeyEnv) != "" ||
+		c.LLM.StrongTimeoutSeconds > 0
+}
+
+// EffectiveStrongLLM 返回缺失字段向默认模型优雅回退后的 Strong 档连接配置。
+func (c Config) EffectiveStrongLLM() (baseURL, model, apiKey string, timeout time.Duration) {
+	baseURL = strings.TrimSpace(c.LLM.StrongBaseURL)
+	if baseURL == "" {
+		baseURL = strings.TrimSpace(c.LLM.BaseURL)
+	}
+	model = strings.TrimSpace(c.LLM.StrongModel)
+	if model == "" {
+		model = strings.TrimSpace(c.LLM.Model)
+	}
+	apiKey = c.StrongLLMKey()
+	timeoutSec := c.LLM.StrongTimeoutSeconds
+	if timeoutSec <= 0 {
+		timeoutSec = c.LLM.TimeoutSeconds
+	}
+	if timeoutSec <= 0 {
+		timeoutSec = 60
+	}
+	return baseURL, model, apiKey, time.Duration(timeoutSec) * time.Second
 }
 
 // EmbeddingKey 从配置指定环境变量解析；未设置时允许本地无鉴权端点。
@@ -402,6 +449,9 @@ func (c Config) Validate() error {
 		if c.LLM.TimeoutSeconds <= 0 {
 			return errors.New("llm.timeout_seconds 必须为正")
 		}
+	}
+	if c.LLM.StrongTimeoutSeconds < 0 {
+		return errors.New("llm.strong_timeout_seconds 不能为负")
 	}
 	seenModels := map[string]struct{}{}
 	for _, price := range c.Billing.Prices {
