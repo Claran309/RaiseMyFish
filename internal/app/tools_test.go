@@ -45,8 +45,8 @@ func TestRetrievalToolsRegistrationAndSchema(t *testing.T) {
 	if loop.HasTool("history_search") {
 		t.Fatal("旧玩具 history_search 必须已彻底移除")
 	}
-	if loop.HasTool("search_commitments") {
-		t.Fatal("M1-2 阶段严禁注册空壳 search_commitments")
+	if !loop.HasTool("search_commitments") {
+		t.Fatal("M2 必须注册有仓储支持的 search_commitments")
 	}
 	for _, name := range []string{"recall_experiences", "get_person_context", "get_recent_timeline"} {
 		if !loop.HasTool(name) {
@@ -56,6 +56,7 @@ func TestRetrievalToolsRegistrationAndSchema(t *testing.T) {
 
 	schemaText := loop.SchemaText()
 	for _, must := range []string{
+		"search_commitments",
 		"recall_experiences", `"required":["query"]`,
 		"get_person_context", `"name_or_handle"`,
 		"get_recent_timeline", `"thread_id"`,

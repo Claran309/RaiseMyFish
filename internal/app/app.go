@@ -293,6 +293,7 @@ func (a *App) Run(ctx context.Context, tick time.Duration) error {
 	if err := a.startShadow(runCtx); err != nil {
 		return err
 	}
+	a.startReminders(runCtx)
 	jobErr := make(chan error, 1)
 	if a.Jobs != nil {
 		a.background.Add(1)

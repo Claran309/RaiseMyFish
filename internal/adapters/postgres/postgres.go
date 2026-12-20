@@ -92,6 +92,15 @@ func Open(ctx context.Context, dsn string, timeout time.Duration, opts PoolOptio
 		_ = pool.Close()
 		return nil, fmt.Errorf("需要 PostgreSQL 17+，当前 %d", version)
 	}
+	var ctype string
+	if err := pool.QueryRowContext(check, "SELECT datctype FROM pg_database WHERE datname=current_database()").Scan(&ctype); err != nil {
+		_ = pool.Close()
+		return nil, fmt.Errorf("读取 LC_CTYPE 失败: %w", err)
+	}
+	if ctype != "C.UTF-8" && ctype != "zh_CN.UTF-8" {
+		_ = pool.Close()
+		return nil, fmt.Errorf("LC_CTYPE 必须为 C.UTF-8 或 zh_CN.UTF-8，当前 %q", ctype)
+	}
 	return NewStore(db), nil
 }
 

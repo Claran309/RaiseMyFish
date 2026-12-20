@@ -189,7 +189,7 @@ func (s *MemoryStore) Search(ctx context.Context, q memory.Query) ([]memory.Scor
 	// 与 HybridScore 的向量和文本权重保持 4:1，在截断之前融合两路 [0,1] 分数。
 	selectSQL = "SELECT * FROM (" + selectSQL + ") AS candidates ORDER BY (0.8*vector_score + 0.2*text_score) DESC, importance DESC, id LIMIT ?"
 	var rows []memoryScoredRow
-	if err := s.db.WithContext(ctx).Raw(selectSQL, queryArgs...).Scan(&rows).Error; err != nil {
+	if err := vectorRead(s.db.WithContext(ctx), vec != "", func(tx *gorm.DB) error { return tx.Raw(selectSQL, queryArgs...).Scan(&rows).Error }); err != nil {
 		return nil, err
 	}
 	out := make([]memory.Scored, 0, len(rows))

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"gorm.io/gorm"
 	"math"
 	"strings"
 	"time"
@@ -203,7 +204,17 @@ LIMIT ?`)
 		args = append(args, now, c.DefaultRecallDecayHalfLifeHours, now, c.DefaultRecallDecayHalfLifeHours, limit)
 	}
 
-	rows, err := s.db.WithContext(ctx).Raw(sb.String(), args...).Rows()
+	var out []c.RecalledExperience
+	err := vectorRead(s.db.WithContext(ctx), vectorLiteral != "", func(tx *gorm.DB) error {
+		var err error
+		out, err = scanRecallRows(tx, sb.String(), args, limit)
+		return err
+	})
+	return out, err
+}
+
+func scanRecallRows(tx *gorm.DB, query string, args []any, limit int) ([]c.RecalledExperience, error) {
+	rows, err := tx.Raw(query, args...).Rows()
 	if err != nil {
 		return nil, fmt.Errorf("混合检索影子经历失败: %w", err)
 	}

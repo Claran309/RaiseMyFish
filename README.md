@@ -54,7 +54,8 @@ internal/config/      新配置 v2（不兼容旧 key）
 
 ## 快速启动
 
-前置：Go 1.25+（当前工具链 1.27）、PostgreSQL 17 + `pgvector` + `pg_trgm`、Node 24（仅直播通道）。
+需要 Go 1.25+（当前工具链 1.27）、PostgreSQL 17、`pgvector`、`pg_trgm`、`btree_gist` 和 Node 24（仅直播通道）。
+数据库的 `LC_CTYPE` 必须为 `C.UTF-8` 或 `zh_CN.UTF-8`。已有库可用 `SELECT datctype FROM pg_database WHERE datname=current_database()` 检查。变更初始化参数只影响新库。旧库不兼容时请先在隔离副本演练迁移，保留原库。
 
 ```powershell
 Copy-Item config/fishd.example.toml config/fishd.toml
@@ -86,6 +87,20 @@ go run ./cmd/fishd -config config/fishd.toml import-legacy -dry-run -report stat
 | QQ | OneBot 11 webhook（待补齐离线/身份能力） | OneBot 11 HTTP API |
 
 真实外发不在自动化测试中调用；测试仅使用 fake、httptest、dry-run 与隔离 `_test`/`_refactor` PG17 库。
+
+## 记住偏好和设置提醒
+
+请单独发送一条完整指令，用空格分隔各项。普通聊天、引用和模型生成的文字不会自动写入状态或承诺。私聊需要账号已获私聊信任。群聊或直播间的提醒会在原会话出现，请勿填写私密信息。
+
+| 你可以发送 | 效果 |
+| --- | --- |
+| `长期偏好 drink 喜欢红茶` | 保存长期偏好，同一项用相同的名字更新 |
+| `硬约束 diet.allergy 花生过敏` | 记录硬边界。出现矛盾时保留原值，标记冲突 |
+| `更正硬约束 diet.allergy 对花生不过敏` | 明确纠正这一项 |
+| `提醒我 2030-01-02 08:30 喝水` | 按北京时间设置未来提醒，投递仍受通道模式和审批限制 |
+
+定时提醒可在 QQ 和直播间使用。B 站私信和评论沿用单次回复限制。提醒只接受一项本人活动，支持喝水、吃饭、吃药、起床、睡觉、休息、运动、散步、读书、阅读、复习、学习、上课、写作业、交作业、开会、交稿、取快递、出门、打卡、洗衣服、浇花、关灯、拉伸、看书、吃早餐、吃午饭、吃晚饭、跑步、写报告、提交报告。
+相对时间、玩笑、假设、未定协商、代别人承诺、转账和下单等请求不会创建提醒。没有本轮成功回执时，请勿将聊天回复视为设置成功。
 
 ## 主人控制面
 

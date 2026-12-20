@@ -28,6 +28,7 @@ import (
 
 // Deps 是 worker pool 依赖。
 type Deps struct {
+	Temporal            toolruntime.TemporalRuntime
 	Persona             persona.Pack
 	Compiler            *corecontext.Compiler
 	Contexts            corecontext.Store
@@ -399,6 +400,11 @@ func (p *Pool) process(ctx context.Context, j job) {
 		}
 		req.Perception = evidence
 	}
+	trace, writeErr := toolruntime.ExecuteExplicit(compileCtx, p.deps.Temporal, p.deps.Events, req)
+	req.ToolEvidence = toolEvidence(trace)
+	if writeErr != nil {
+		req.ToolEvidence = []corecontext.ToolEvidence{{Tool: "temporal", Summary: "写入未确认，不能宣称成功。"}}
+	}
 	snapshot, err := p.deps.Compiler.Compile(compileCtx, req)
 	cancel()
 	p.deps.Metrics.Observe("context_compile", p.deps.Now().UTC().Sub(start))
@@ -469,7 +475,8 @@ func (p *Pool) process(ctx context.Context, j job) {
 		if route.Tier == toolruntime.TierStrong && strings.TrimSpace(text) == "" && ShouldDegradeStrongToFast(toolResult.LastErr) {
 			degradedToFast = true
 		}
-		evidence = toolEvidence(toolResult.Evidence)
+		trace = append(trace, toolResult.Evidence...)
+		evidence = toolEvidence(trace)
 		if len(evidence) > 0 {
 			finalReq := req
 			finalReq.SnapshotID = snapshotID + "-final"
@@ -562,6 +569,7 @@ func (p *Pool) process(ctx context.Context, j job) {
 		}
 	}
 	text = p.reflectReply(ctx, snapshot, j.opportunity, text, len(evidence) > 0 || (!roomReply && len(j.opportunity.EventIDs) > 1))
+	text = toolruntime.VerifyCommitmentReply(text, req.SnapshotID, trace)
 	replyTo := ""
 	actionKey := "reply:" + j.opportunity.ThreadID + ":" + strings.Join(j.opportunity.EventIDs, ",")
 	var metadata json.RawMessage

@@ -29,6 +29,7 @@ type KnowledgeProvider interface {
 
 // Deps 是 provider 装配依赖。
 type Deps struct {
+	Temporal      TemporalSource
 	Constitution  string // 旧静态输入，仅当人格包无宪法时使用
 	Persona       persona.Pack
 	SelfID        string
@@ -62,6 +63,7 @@ func All(d Deps) []corecontext.Provider {
 			return corecontext.SectionData{Text: r.ToolSchemas}, nil
 		}},
 		personaProvider{pack: d.Persona},
+		temporalProvider{d.Temporal},
 		selfProvider{dep: d},
 		sceneProvider{},
 		injectionProvider{dep: d},

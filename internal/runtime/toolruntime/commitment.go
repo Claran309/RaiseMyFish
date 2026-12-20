@@ -1,0 +1,202 @@
+package toolruntime
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	c "RaiseMyFish/internal/core/cognition"
+	cc "RaiseMyFish/internal/core/context"
+	"RaiseMyFish/internal/core/event"
+	"RaiseMyFish/internal/core/id"
+	"RaiseMyFish/internal/core/person"
+	"RaiseMyFish/internal/core/policy"
+	"RaiseMyFish/internal/core/scene"
+)
+
+// TemporalAudience 不接受模型参数。私聊同时要求请求、通道、场景和当前绑定授权。
+func TemporalAudience(ctx context.Context, s c.IdentityReader, r cc.Request) (person.Audience, error) {
+	a := r.Audience
+	u := person.Audience{Account: person.Account{Channel: a.Channel, ExternalUserID: a.ActorID}, ThreadID: a.ThreadID}
+	if u.ThreadID == "" {
+		u.ThreadID = r.ThreadID
+	}
+	if r.ThreadID != "" && r.ThreadID != u.ThreadID || r.Scene.Channel != "" && r.Scene.Channel != a.Channel || u.ExternalUserID == "" || u.ThreadID == "" {
+		return person.Audience{}, nil
+	}
+	who, ok, err := s.LookupIdentity(ctx, u.Account)
+	if !ok || err != nil {
+		return u, err
+	}
+	u.PersonID = who.PersonID
+	u.IsPrivate = a.Private && (r.Scene.Kind == "" || r.Scene.Kind == scene.KindDM) && (a.Channel == event.ChannelDM || a.Channel == event.ChannelQQ && !strings.Contains(strings.ToLower(u.ThreadID), ":group:"))
+	u.AllowPrivateChannel = u.IsPrivate && who.AllowPrivateChannel
+	return u, nil
+}
+
+func SearchCommitments(s c.TemporalStore) Tool {
+	return Tool{Name: "search_commitments", Description: "查询当前用户的活跃承诺和提醒，仅供查证", Risk: policy.RiskRead, Timeout: DefaultDBToolTimeout, MaxRunes: 8000,
+		Parameters: json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"}},"additionalProperties":false}`),
+		Run: func(ctx context.Context, args string, scope Scope) (Output, error) {
+			var input struct{ Query string }
+			if args != "" && json.Unmarshal([]byte(args), &input) != nil {
+				return Output{}, errors.New("承诺查询参数无效")
+			}
+			u, err := TemporalAudience(ctx, s, scope.ContextRequest)
+			if err != nil {
+				return Output{}, err
+			}
+			at := scope.ContextRequest.Now
+			if at.IsZero() {
+				at = time.Now()
+			}
+			t, err := s.TruthAt(ctx, u, at)
+			if err != nil {
+				return Output{}, err
+			}
+			items := []map[string]string{}
+			for _, v := range t.Commitments {
+				if !strings.Contains(strings.ToLower(v.ActionSummary), strings.ToLower(strings.TrimSpace(input.Query))) {
+					continue
+				}
+				item := map[string]string{"action_summary": v.ActionSummary, "debtor": v.Debtor}
+				if !v.DueAt.IsZero() {
+					item["due_at"] = v.DueAt.In(c.UTC8()).Format(time.RFC3339)
+				}
+				items = append(items, item)
+				if len(items) == 5 {
+					break
+				}
+			}
+			receipt := "rcpt_" + id.New("query")
+			status, directive := "MATCH", "只能引用查到的活跃承诺，不得声称本轮已新建。"
+			if len(items) == 0 {
+				status = "NO_MATCH"
+				directive = "未查到相关活跃承诺。禁止凭记忆编造提醒或承诺；若用户希望新建，请先明确时间与动作后再创建。"
+			}
+			b, err := json.Marshal(map[string]any{"status": status, "query_receipt_id": receipt, "matched_count": len(items), "items": items, "policy_directive": directive})
+			if err != nil {
+				return Output{}, err
+			}
+			return Output{Summary: string(b), SourceID: receipt, Verified: true, Empty: len(items) == 0}, nil
+		}}
+}
+
+type TemporalRuntime interface {
+	c.TemporalStore
+	c.Store
+	person.Store
+}
+
+// ExecuteExplicit 是可信入站指令端口，模型只读工具目录不暴露写权限。
+func ExecuteExplicit(ctx context.Context, s TemporalRuntime, events event.Log, r cc.Request) ([]Evidence, error) {
+	if s == nil || events == nil || r.Opportunity == nil || len(r.Opportunity.Triggers) != 1 {
+		return nil, nil
+	}
+	tr := r.Opportunity.Triggers[0]
+	text := strings.TrimSpace(tr.Text)
+	kind, arg, ok := strings.Cut(text, " ")
+	if !ok || kind != "提醒我" && kind != "长期偏好" && kind != "硬约束" && kind != "更正硬约束" {
+		return nil, nil
+	}
+	ev, err := events.Get(ctx, tr.EventID)
+	if err != nil {
+		return nil, err
+	}
+	if ev.ID != tr.EventID || ev.Kind != event.KindMessage || ev.ActorID != r.Audience.ActorID || ev.ActorID == r.SelfID || ev.Channel != r.Audience.Channel || ev.ThreadID != r.ThreadID || strings.TrimSpace(ev.Text) != text || ev.OccurredAt.IsZero() {
+		return nil, c.ErrConflict
+	}
+	acc := person.Account{Channel: ev.Channel, ExternalUserID: ev.ActorID}
+	who, err := s.ResolveOrCreate(ctx, acc)
+	if err != nil {
+		return nil, err
+	}
+	u, err := TemporalAudience(ctx, s, r)
+	if err != nil {
+		return nil, err
+	}
+	access := person.Access{Scope: ev.Scope}
+	switch ev.Scope {
+	case event.ScopeRoom:
+		access.Channel = ev.Channel
+		access.ThreadID = ev.ThreadID
+	case event.ScopeUserPrivate:
+		access.OwnerPersonID = who.PersonID
+	case event.ScopePublic:
+	default:
+		return nil, c.ErrConflict
+	}
+	if u.PersonID != who.PersonID || !person.Visible(access, u) || u.IsPrivate != (ev.Scope == event.ScopeUserPrivate) {
+		return nil, c.ErrConflict
+	}
+	e := c.ExperienceEvent{ID: ev.ID, SourceEventID: ev.ID, SourceSeq: ev.Seq, OccurredAt: ev.OccurredAt, Original: acc, PersonID: who.PersonID, BindingVersion: who.Version, Access: access, Status: c.Active, Body: ev.Text, ClaimVeracity: c.UnverifiedClaim, EventAuthenticity: c.RecordedInbound, SourceType: c.UserClaim}
+	if err := s.RecordExperience(ctx, e); err != nil {
+		return nil, err
+	}
+	if c.Ambiguous(arg) || strings.ContainsAny(text, "\r\n") {
+		return nil, c.ErrConflict
+	}
+	if kind != "提醒我" {
+		slot, value, ok := strings.Cut(arg, " ")
+		if !ok {
+			return nil, c.ErrConflict
+		}
+		tier := "stable_profile"
+		if kind != "长期偏好" {
+			tier = "hard_constraint"
+		}
+		b, err := json.Marshal(value)
+		if err != nil {
+			return nil, err
+		}
+		edge, err := s.PutState(ctx, c.StateInput{Origin: c.OriginOf(e), SlotKey: slot, Tier: tier, CardinalityMode: "exclusive", SummaryText: value, ValueJSON: string(b), Confidence: 1, ExplicitCorrection: kind == "更正硬约束"})
+		if err != nil {
+			return nil, err
+		}
+		return []Evidence{{Tool: "record_state", SourceID: edge.ID, Summary: edge.Status, Verified: true}}, nil
+	}
+	// B站私信和评论必须一入一回，不能把它们当作定时主动投递通道。
+	if ev.Channel != event.ChannelQQ && ev.Channel != event.ChannelLive {
+		return nil, c.ErrConflict
+	}
+	fields := strings.SplitN(arg, " ", 3)
+	if len(fields) != 3 || !c.ExplicitReminderAction(fields[2]) {
+		return nil, c.ErrConflict
+	}
+	due, err := time.ParseInLocation("2006-01-02 15:04", fields[0]+" "+fields[1], c.UTC8())
+	if err != nil || !due.After(r.Now) {
+		return nil, c.ErrConflict
+	}
+	v, err := s.PutCommitment(ctx, c.CommitmentInput{Origin: c.OriginOf(e), Final: true, Debtor: "agent", Creditor: "user", ActionSummary: fields[2], CapabilityTag: "reminder", DueAt: due, RemindAt: due, DeliveryThread: ev.ThreadID, IdempotencyKey: "remind:" + ev.ID})
+	if err != nil {
+		return nil, err
+	}
+	if v.Status != "active" {
+		return nil, c.ErrConflict
+	}
+	return []Evidence{{Tool: "create_commitment", Verified: true, SourceID: v.ID, writeTurn: r.SnapshotID, Summary: fmt.Sprintf("已创建提醒，%s", due.Format(time.RFC3339))}}, nil
+}
+
+// VerifyCommitmentReply 只采信执行器写入的本轮内部标记，不解析模型的自述或工具摘要。
+func VerifyCommitmentReply(text, turn string, trace []Evidence) string {
+	flat := strings.Join(strings.Fields(text), "")
+	for _, w := range []string{"替主人", "代主人", "帮主人答应", "代表主人", "主人保证", "主人承诺", "主人答应", "主人一定会", "我替你答应", "我帮你答应"} {
+		if strings.Contains(flat, w) {
+			return "我不能替别人作出承诺。"
+		}
+	}
+	for _, e := range trace {
+		if e.Tool == "create_commitment" && e.Verified && !e.Empty && e.SourceID != "" && turn != "" && e.writeTurn == turn {
+			return text
+		}
+	}
+	for _, w := range []string{"已记下", "已经记下", "记下了", "已设好", "已经设好", "已设置", "设置好了", "提醒已", "已创建提醒", "到时候叫你", "到时叫你", "到时候提醒", "到时提醒", "会提醒你", "我提醒你", "我会叫你", "已安排", "帮你记好了"} {
+		if strings.Contains(flat, w) {
+			return "这次没有确认创建提醒，请先明确时间和具体动作。"
+		}
+	}
+	return text
+}

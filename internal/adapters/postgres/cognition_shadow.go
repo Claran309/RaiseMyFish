@@ -132,6 +132,17 @@ func (s *ShadowStore) ApplyTombstone(ctx context.Context, t c.RedactionTombstone
 		if err != nil {
 			return err
 		}
+		// 墓碑同步擦除衍生内容，多版本区间也不能残留正文。
+		if err := tx.Exec(`UPDATE cog_state_edge SET summary_text='',value_json='null'::jsonb,
+			status=CASE WHEN status='superseded' THEN status ELSE 'retracted' END,disputed_with=NULL
+			WHERE source_experience_id=?`, id).Error; err != nil {
+			return err
+		}
+		if err := tx.Exec(`UPDATE cog_commitment SET action_summary='',
+			status=CASE WHEN status IN ('active','proposed') THEN 'cancelled' ELSE status END
+			WHERE source_experience_id=?`, id).Error; err != nil {
+			return err
+		}
 		return invalidateLinks(tx, id)
 	})
 }
