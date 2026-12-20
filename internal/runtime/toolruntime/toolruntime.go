@@ -144,8 +144,19 @@ func (r *Registry) MaxTimeout() time.Duration {
 	return maxTimeout
 }
 
+// ToolDefinitions 返回与 native 调用一致的固定工具定义快照。
+func (l *Loop) ToolDefinitions() []reasoner.ToolDefinition {
+	if l == nil || l.tools == nil {
+		return nil
+	}
+	return l.tools.Definitions()
+}
+
 // SchemaText 使用与原生调用相同的注册顺序与参数定义。
 func (l *Loop) SchemaText() string {
+	if l == nil || l.tools == nil {
+		return ""
+	}
 	var b strings.Builder
 	for _, d := range l.tools.Definitions() {
 		fmt.Fprintf(&b, "- %s：%s 参数 %s\n", d.Name, d.Description, d.Parameters)
@@ -267,16 +278,20 @@ type StepUsage struct {
 
 // Result 是工具循环输出；即使降级也保留 Evidence。
 type Result struct {
-	Text             string
-	TextTruncated    bool
-	Evidence         []Evidence
-	Tools            []string
-	Steps            int
-	Degraded         bool
-	Reason           string
-	PromptTokens     int
-	CompletionTokens int
-	StepUsages       []StepUsage
+	Text               string
+	TextTruncated      bool
+	Evidence           []Evidence
+	Tools              []string
+	Steps              int
+	ToolCalls          int
+	EffectiveToolCalls int
+	NoProgressTripped  bool
+	Degraded           bool
+	Reason             string
+	LastErr            error
+	PromptTokens       int
+	CompletionTokens   int
+	StepUsages         []StepUsage
 }
 
 // Loop 执行 native tool calling，失败则使用 JSON ReAct fallback。
@@ -516,8 +531,12 @@ func (l *Loop) runNative(ctx context.Context, req Request, native reasoner.ToolR
 		result.Steps++
 		result.PromptTokens += response.PromptTokens
 		result.CompletionTokens += response.CompletionTokens
+		purpose := stepPurpose("tool_loop", req.Tier)
+		if req.Tier == TierFast && step == 0 && len(response.Calls) == 0 {
+			purpose = "reply_fast"
+		}
 		l.emitStep(ctx, &result, StepUsage{
-			Purpose:   "tool_loop",
+			Purpose:   purpose,
 			TraceID:   req.TraceID,
 			ContextID: req.ContextID,
 			Model:     response.Model,
@@ -528,6 +547,15 @@ func (l *Loop) runNative(ctx context.Context, req Request, native reasoner.ToolR
 			ErrorCode: reasonerErrorCode(err),
 		})
 		if err != nil {
+			result.LastErr = err
+			// 上游故障由 Worker 决定降档或重试，避免换协议重复请求故障模型。
+			var upstream *reasoner.Error
+			if (req.Tier == TierFast || req.Tier == TierStrong) &&
+				(errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &upstream) &&
+					(upstream.Code == "timeout" || strings.HasPrefix(upstream.Code, "http_5")))) {
+				result.Reason = "upstream_failure"
+				return result, true
+			}
 			if step == 0 && len(result.Tools) == 0 {
 				result.Degraded = true
 				result.Reason = "native_fallback"
@@ -546,6 +574,7 @@ func (l *Loop) runNative(ctx context.Context, req Request, native reasoner.ToolR
 				}
 				return l.fallback(ctx, req, result, "empty_final"), true
 			}
+			result.LastErr = nil
 			return result, true
 		}
 		messages = append(messages, reasoner.Message{
@@ -557,6 +586,7 @@ func (l *Loop) runNative(ctx context.Context, req Request, native reasoner.ToolR
 				return l.fallback(ctx, req, result, "tool_calls_budget"), true
 			}
 			if guard.checkDuplicate(call.Name, call.Arguments) {
+				result.NoProgressTripped = true
 				return l.fallback(ctx, req, result, "duplicate_tool_call"), true
 			}
 			calls++
@@ -564,6 +594,7 @@ func (l *Loop) runNative(ctx context.Context, req Request, native reasoner.ToolR
 				call.ID = fmt.Sprintf("call-%d-%d", step+1, calls)
 			}
 			result.Tools = append(result.Tools, call.Name)
+			result.ToolCalls++
 			output, toolErr := l.tools.execute(ctx, call.Name, call.Arguments, req.Scope, tracker)
 			if errors.Is(toolErr, errToolWallBudgetExceeded) {
 				return l.fallback(ctx, req, result, "tool_wall_budget"), true
@@ -575,10 +606,14 @@ func (l *Loop) runNative(ctx context.Context, req Request, native reasoner.ToolR
 				content = "工具执行失败：" + toolErr.Error()
 			} else {
 				emptyOrErr = output.Empty
+				if !output.Empty {
+					result.EffectiveToolCalls++
+				}
 				result.Evidence = append(result.Evidence, output)
 				content = fmt.Sprintf("工具 %s 结果：\n%s", call.Name, output.Summary)
 			}
 			if guard.recordOutcome(emptyOrErr) {
+				result.NoProgressTripped = true
 				return l.fallback(ctx, req, result, "no_progress_empty"), true
 			}
 			messages = append(messages, reasoner.Message{
@@ -601,6 +636,7 @@ func (l *Loop) runJSON(ctx context.Context, req Request, result Result) Result {
 		result.CompletionTokens += u.CompletionTokens
 		l.emitStep(ctx, &result, stepUsage)
 		if err != nil {
+			result.LastErr = err
 			return l.fallback(ctx, req, result, "model_error")
 		}
 		if decision.action == "final" {
@@ -611,6 +647,7 @@ func (l *Loop) runJSON(ctx context.Context, req Request, result Result) Result {
 			if text != "" {
 				result.Text = text
 				result.TextTruncated = decision.truncated
+				result.LastErr = nil
 				return result
 			}
 			return l.fallback(ctx, req, result, "empty_final")
@@ -619,13 +656,16 @@ func (l *Loop) runJSON(ctx context.Context, req Request, result Result) Result {
 			if text := strings.TrimSpace(decision.final); text != "" {
 				result.Text = text
 				result.TextTruncated = decision.truncated
+				result.LastErr = nil
 				return result
 			}
 			return l.fallback(ctx, req, result, "parse_error")
 		}
 		if guard.checkDuplicate(decision.action, decision.args) {
+			result.NoProgressTripped = true
 			return l.fallback(ctx, req, result, "duplicate_tool_call")
 		}
+		result.ToolCalls++
 		evidence, toolErr := l.tools.execute(ctx, decision.action, decision.args, req.Scope, tracker)
 		result.Tools = append(result.Tools, decision.action)
 		if errors.Is(toolErr, errToolWallBudgetExceeded) {
@@ -637,12 +677,17 @@ func (l *Loop) runJSON(ctx context.Context, req Request, result Result) Result {
 				Summary: "工具执行失败：" + toolErr.Error(), Verified: false, Empty: true,
 			})
 			if guard.recordOutcome(true) {
+				result.NoProgressTripped = true
 				return l.fallback(ctx, req, result, "no_progress_empty")
 			}
 			continue
 		}
+		if !evidence.Empty {
+			result.EffectiveToolCalls++
+		}
 		result.Evidence = append(result.Evidence, evidence)
 		if guard.recordOutcome(evidence.Empty) {
+			result.NoProgressTripped = true
 			return l.fallback(ctx, req, result, "no_progress_empty")
 		}
 	}
@@ -677,6 +722,7 @@ type decision struct {
 func (l *Loop) next(ctx context.Context, req Request, evidence []Evidence) (decision, usage, StepUsage, error) {
 	const maxTokens = 320
 	prompt := l.jsonPrompt(req, evidence)
+	purpose := stepPurpose("tool_react", req.Tier)
 	callStart := time.Now()
 	response, err := l.reasoner.Generate(ctx, reasoner.Request{
 		System: req.System, User: prompt, Purpose: "tool_react",
@@ -687,7 +733,7 @@ func (l *Loop) next(ctx context.Context, req Request, evidence []Evidence) (deci
 		latency = time.Since(callStart)
 	}
 	step := StepUsage{
-		Purpose:   "tool_react",
+		Purpose:   purpose,
 		TraceID:   req.TraceID,
 		ContextID: req.ContextID,
 		Model:     response.Model,
@@ -779,6 +825,7 @@ func (l *Loop) fallback(ctx context.Context, req Request, result Result, reason 
 		}
 	}
 	b.WriteString("\n只输出要发送的原话，不要解释工具过程，不要编造未查到的内容。")
+	purpose := stepPurpose("tool_fallback", req.Tier)
 	callStart := time.Now()
 	response, err := l.reasoner.Generate(ctx, reasoner.Request{
 		System: req.System, User: b.String(), Purpose: "tool_fallback",
@@ -792,7 +839,7 @@ func (l *Loop) fallback(ctx context.Context, req Request, result Result, reason 
 	result.PromptTokens += response.PromptTokens
 	result.CompletionTokens += response.CompletionTokens
 	l.emitStep(ctx, &result, StepUsage{
-		Purpose:   "tool_fallback",
+		Purpose:   purpose,
 		TraceID:   req.TraceID,
 		ContextID: req.ContextID,
 		Model:     response.Model,
@@ -803,11 +850,39 @@ func (l *Loop) fallback(ctx context.Context, req Request, result Result, reason 
 		ErrorCode: reasonerErrorCode(err),
 	})
 	if err != nil {
+		result.LastErr = err
 		return result
 	}
 	result.Text = strings.TrimSpace(response.Text)
 	result.TextTruncated = reasoner.OutputTruncated(response.FinishReason, response.EffectiveUsage(), maxTokens)
+	if result.Text != "" {
+		result.LastErr = nil
+	}
 	return result
+}
+
+func stepPurpose(base string, tier Tier) string {
+	switch tier {
+	case TierFast:
+		switch base {
+		case "tool_loop":
+			return "tool_fast"
+		case "tool_react":
+			return "tool_react_fast"
+		case "tool_fallback":
+			return "tool_fallback_fast"
+		}
+	case TierStrong:
+		switch base {
+		case "tool_loop":
+			return "tool_strong"
+		case "tool_react":
+			return "tool_react_strong"
+		case "tool_fallback":
+			return "tool_fallback_strong"
+		}
+	}
+	return base
 }
 
 func reasonerErrorCode(err error) string {

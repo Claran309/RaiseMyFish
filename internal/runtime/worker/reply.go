@@ -16,9 +16,13 @@ import (
 	"RaiseMyFish/internal/runtime/toolruntime"
 )
 
-func (p *Pool) useTools(op attention.Opportunity) bool {
-	if p.deps.ToolLoop == nil || op.Kind == attention.KindLiveRoom {
+func (p *Pool) useToolsForRoute(op attention.Opportunity, route RouteDecision, loop *toolruntime.Loop) bool {
+	if loop == nil || route.MaxSteps <= 0 || op.Kind == attention.KindLiveRoom {
 		return false
+	}
+	// 双档装配固定携带本档目录。仅旧版单循环装配保留短句直答行为。
+	if p.deps.FastToolLoop != nil || route.Tier == toolruntime.TierStrong {
+		return true
 	}
 	if op.Mode == action.ModeDeep || op.Channel == event.ChannelComment ||
 		op.Channel == event.ChannelDM || op.Channel == event.ChannelQQ {
@@ -105,9 +109,19 @@ func (p *Pool) reflectReply(ctx context.Context, snapshot corecontext.Snapshot, 
 }
 
 func (p *Pool) recordReasonerUsage(ctx context.Context, purpose, traceID, contextID string, resp reasoner.Response, err error, elapsed time.Duration) {
+	p.recordReasonerUsageWith(ctx, purpose, traceID, contextID, p.deps.DefaultModel, p.deps.ProviderScope, resp, err, elapsed)
+}
+
+func (p *Pool) recordReasonerUsageWith(ctx context.Context, purpose, traceID, contextID, fallbackModel, providerScope string, resp reasoner.Response, err error, elapsed time.Duration) {
 	model := strings.TrimSpace(resp.Model)
 	if model == "" {
+		model = strings.TrimSpace(fallbackModel)
+	}
+	if model == "" {
 		model = strings.TrimSpace(p.deps.DefaultModel)
+	}
+	if strings.TrimSpace(providerScope) == "" {
+		providerScope = p.deps.ProviderScope
 	}
 	latency := resp.Latency
 	if latency <= 0 {
@@ -119,7 +133,7 @@ func (p *Pool) recordReasonerUsage(ctx context.Context, purpose, traceID, contex
 		ContextID:          contextID,
 		Model:              model,
 		Purpose:            purpose,
-		ProviderScope:      p.deps.ProviderScope,
+		ProviderScope:      providerScope,
 		RequestID:          resp.RequestID,
 		PromptTokens:       usage.PromptTokens,
 		CompletionTokens:   usage.CompletionTokens,
@@ -149,18 +163,24 @@ func (p *Pool) recordReasonerUsage(ctx context.Context, purpose, traceID, contex
 	}
 }
 
-func (p *Pool) recordToolSteps(ctx context.Context, steps []toolruntime.StepUsage) {
+func (p *Pool) recordToolStepsWith(ctx context.Context, steps []toolruntime.StepUsage, fallbackModel, providerScope string) {
+	if strings.TrimSpace(fallbackModel) == "" {
+		fallbackModel = p.deps.DefaultModel
+	}
+	if strings.TrimSpace(providerScope) == "" {
+		providerScope = p.deps.ProviderScope
+	}
 	for _, step := range steps {
 		model := strings.TrimSpace(step.Model)
 		if model == "" {
-			model = strings.TrimSpace(p.deps.DefaultModel)
+			model = strings.TrimSpace(fallbackModel)
 		}
 		rec := obs.LLMUsageRecord{
 			TraceID:            step.TraceID,
 			ContextID:          step.ContextID,
 			Model:              model,
 			Purpose:            step.Purpose,
-			ProviderScope:      p.deps.ProviderScope,
+			ProviderScope:      providerScope,
 			RequestID:          step.RequestID,
 			PromptTokens:       step.Usage.PromptTokens,
 			CompletionTokens:   step.Usage.CompletionTokens,

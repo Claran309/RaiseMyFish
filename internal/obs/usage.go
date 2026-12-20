@@ -177,9 +177,12 @@ func ProviderScopeFromEndpoint(kind, rawEndpoint string) string {
 // UsageCategory 把细粒度 purpose 归类为面板展示的四大类别。
 func UsageCategory(purpose string) string {
 	switch strings.TrimSpace(purpose) {
-	case "reply", "reflection", "reply_reflection":
+	case "reply", "reply_fast", "reply_strong", "reply_degraded_fast", "reflection", "reply_reflection":
 		return "reply"
-	case "tool_loop", "tool_react", "tool_fallback":
+	case "tool_loop", "tool_react", "tool_fallback",
+		"tool_fast", "tool_strong",
+		"tool_react_fast", "tool_react_strong",
+		"tool_fallback_fast", "tool_fallback_strong":
 		return "tool_loop"
 	case "vision":
 		return "vision"
@@ -193,7 +196,12 @@ func UsageCategory(purpose string) string {
 // MetricsPurpose 把细粒度工具/反思用途映射到进程内指标既有键，保持向后兼容。
 func MetricsPurpose(purpose string) string {
 	switch strings.TrimSpace(purpose) {
-	case "tool_react", "tool_fallback":
+	case "reply_fast", "reply_strong", "reply_degraded_fast":
+		return "reply"
+	case "tool_react", "tool_fallback",
+		"tool_fast", "tool_strong",
+		"tool_react_fast", "tool_react_strong",
+		"tool_fallback_fast", "tool_fallback_strong":
 		return "tool_loop"
 	case "reply_reflection":
 		return "reflection"

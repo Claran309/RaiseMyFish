@@ -672,3 +672,70 @@ func TestExemptWallBudgetNotKilledByWallBudget(t *testing.T) {
 		t.Fatalf("常规只读工具应严格受墙钟预算约束：%+v", resDB)
 	}
 }
+
+func TestResultTracksToolCallsEffectiveHitsNoProgressAndTierPurpose(t *testing.T) {
+	registry, err := toolruntime.NewRegistry(
+		toolruntime.Tool{
+			Name: "hit_tool", Risk: "read",
+			Run: func(context.Context, string, toolruntime.Scope) (toolruntime.Output, error) {
+				return toolruntime.Output{Summary: "查到有效经历", SourceID: "e1", Verified: true}, nil
+			},
+		},
+		toolruntime.Tool{
+			Name: "empty_tool", Risk: "read",
+			Run: func(context.Context, string, toolruntime.Scope) (toolruntime.Output, error) {
+				return toolruntime.Output{Summary: "未查到", Empty: true, Verified: true}, nil
+			},
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	step := 0
+	model := llm.NewFake(func(req reasoner.Request) (reasoner.Response, error) {
+		if req.Purpose == "tool_react" {
+			step++
+			switch step {
+			case 1:
+				return reasoner.Response{Text: `{"action":"hit_tool","args":"q1"}`}, nil
+			case 2:
+				return reasoner.Response{Text: `{"action":"empty_tool","args":"q2"}`}, nil
+			default:
+				return reasoner.Response{Text: `{"action":"empty_tool","args":"q3"}`}, nil
+			}
+		}
+		return reasoner.Response{Text: "降级收尾。"}, nil
+	})
+	loop, err := toolruntime.New(model, registry, 3, 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := loop.Run(context.Background(), toolruntime.Request{
+		System: "s", Context: "c", Question: "q", Tier: toolruntime.TierStrong, MaxSteps: 3,
+	})
+	if res.ToolCalls != 3 || res.EffectiveToolCalls != 1 || !res.NoProgressTripped {
+		t.Fatalf("工具计数/有效命中/熔断标记错误：%+v", res)
+	}
+	if len(res.StepUsages) < 2 || res.StepUsages[0].Purpose != "tool_react_strong" || res.StepUsages[len(res.StepUsages)-1].Purpose != "tool_fallback_strong" {
+		t.Fatalf("Strong 档工具步用途未按 tier 标记：%+v", res.StepUsages)
+	}
+
+	// 验证 Fast 档用途与 LastErr 透传
+	errModel := llm.NewFake(func(req reasoner.Request) (reasoner.Response, error) {
+		return reasoner.Response{}, &reasoner.Error{Code: "http_503", Retryable: true}
+	})
+	fastLoop, err := toolruntime.New(errModel, registry, 1, 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fastRes := fastLoop.Run(context.Background(), toolruntime.Request{
+		System: "s", Context: "c", Question: "q", Tier: toolruntime.TierFast, MaxSteps: 1,
+	})
+	if fastRes.LastErr == nil {
+		t.Fatalf("上游 503 失败应保留 LastErr：%+v", fastRes)
+	}
+	if len(fastRes.StepUsages) == 0 || fastRes.StepUsages[0].Purpose != "tool_react_fast" {
+		t.Fatalf("Fast 档工具步用途未按 tier 标记：%+v", fastRes.StepUsages)
+	}
+}

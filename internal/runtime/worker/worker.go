@@ -38,6 +38,7 @@ type Deps struct {
 	Dispatcher          *action.Dispatcher
 	Ingest              event.Ingestor
 	Reasoner            reasoner.Reasoner
+	StrongReasoner      reasoner.Reasoner
 	SelfID              string
 	SelfName            string
 	OwnerIDs            []string
@@ -53,9 +54,13 @@ type Deps struct {
 	Usage               *obs.UsageRecorder
 	DefaultModel        string
 	ProviderScope       string
+	StrongModel         string
+	StrongProviderScope string
 	Logger              *zap.Logger
 	Now                 func() time.Time
 	ToolLoop            *toolruntime.Loop
+	FastToolLoop        *toolruntime.Loop
+	StrongToolLoop      *toolruntime.Loop
 	AllowReply          func() bool
 	CheckChannelReply   func(ctx context.Context, op attention.Opportunity, source *event.Event, now time.Time) (bool, string)
 	AllowSelectedDM     func(context.Context, event.Event) bool
@@ -354,8 +359,11 @@ func (p *Pool) process(ctx context.Context, j job) {
 	sc := j.scene
 	audience := event.Audience{
 		Channel: j.opportunity.Channel, ThreadID: j.opportunity.ThreadID,
-		ActorID: j.opportunity.AddresseeID, Private: j.opportunity.Channel == event.ChannelDM || sc.Kind == scene.KindDM,
+		ActorID: j.opportunity.AddresseeID,
+		Private: j.opportunity.Channel == event.ChannelDM || sc.Kind == scene.KindDM || isPrivateQQThread(j.opportunity.Channel, j.opportunity.ThreadID, sc.Kind),
 	}
+	route := SelectRouteTier(j.opportunity, sc.Kind, audience.Private)
+	activeRT := p.runtimeForTier(route.Tier)
 	req := corecontext.Request{
 		SnapshotID: snapshotID, ThreadID: j.opportunity.ThreadID, EventSeq: sc.LastSeq,
 		Scene: sc, Audience: audience, SelfID: p.deps.SelfID, SelfNames: []string{p.deps.SelfName},
@@ -369,9 +377,9 @@ func (p *Pool) process(ctx context.Context, j job) {
 		},
 		Now: start,
 	}
-	useTools := p.useTools(j.opportunity)
+	useTools := p.useToolsForRoute(j.opportunity, route, activeRT.toolLoop)
 	if useTools {
-		req.ToolSchemas = p.deps.ToolLoop.SchemaText()
+		req.ToolSchemas = activeRT.toolLoop.SchemaText()
 	}
 	req.MessageImages = p.describeBoundImages(ctx, boundSource, audience, j.opportunity.ID)
 	compileCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -410,6 +418,21 @@ func (p *Pool) process(ctx context.Context, j job) {
 	}
 	var evidence []corecontext.ToolEvidence
 	text := ""
+	degradedToFast := false
+	toolCalls := 0
+	effectiveToolCalls := 0
+	noProgressTripped := false
+	recordTurn := func() {
+		p.deps.Metrics.RecordRoutingTurn(obs.RoutingTurnOutcome{
+			Tier:           string(route.Tier),
+			Latency:        p.deps.Now().UTC().Sub(start),
+			ToolsTriggered: toolCalls > 0,
+			ToolCalls:      toolCalls,
+			ToolEffective:  effectiveToolCalls,
+			NoProgressTrip: noProgressTripped,
+			Degraded:       degradedToFast,
+		})
+	}
 	if useTools {
 		// 若预算不足，JSON 回退仍需原有的简版工具清单。
 		if !slices.ContainsFunc(snapshot.Budget.Sections, func(s corecontext.BudgetSection) bool {
@@ -418,20 +441,33 @@ func (p *Pool) process(ctx context.Context, j job) {
 			req.ToolSchemas = ""
 		}
 		toolStart := p.deps.Now().UTC()
-		toolResult := p.deps.ToolLoop.Run(ctx, toolruntime.Request{
+		toolResult := activeRT.toolLoop.Run(ctx, toolruntime.Request{
 			System: p.deps.Persona.SystemPrompt(), Context: snapshot.Rendered,
 			Question: triggerText(j.opportunity), TraceID: j.opportunity.ID, ContextID: snapshot.ID,
+			Tier: route.Tier, MaxSteps: route.MaxSteps,
 			Scope: toolruntime.Scope{
 				ContextRequest: req, ThreadID: j.opportunity.ThreadID,
 				ActorID: j.opportunity.AddresseeID, SelfID: p.deps.SelfID, Topic: j.opportunity.Topic,
 			},
 		})
 		p.deps.Metrics.Observe("tool_loop", p.deps.Now().UTC().Sub(toolStart))
-		if !p.deps.ToolLoop.HasUsageCallback() {
-			p.recordToolSteps(ctx, toolResult.StepUsages)
+		if !activeRT.toolLoop.HasUsageCallback() {
+			p.recordToolStepsWith(ctx, toolResult.StepUsages, activeRT.model, activeRT.providerScope)
+		}
+		toolCalls = toolResult.ToolCalls
+		effectiveToolCalls = toolResult.EffectiveToolCalls
+		noProgressTripped = toolResult.NoProgressTripped
+		if route.Tier == toolruntime.TierFast && toolResult.Reason == "upstream_failure" {
+			code, retryable := classifyReasonerFailure(toolResult.LastErr)
+			recordTurn()
+			p.fail(ctx, j, code, retryable, time.Time{})
+			return
 		}
 		if j.opportunity.Channel != event.ChannelLive || !toolResult.TextTruncated {
 			text = toolResult.Text
+		}
+		if route.Tier == toolruntime.TierStrong && strings.TrimSpace(text) == "" && ShouldDegradeStrongToFast(toolResult.LastErr) {
+			degradedToFast = true
 		}
 		evidence = toolEvidence(toolResult.Evidence)
 		if len(evidence) > 0 {
@@ -442,10 +478,12 @@ func (p *Pool) process(ctx context.Context, j job) {
 			finalSnapshot, compileErr := p.deps.Compiler.Compile(finalCtx, finalReq)
 			finalCancel()
 			if compileErr != nil {
+				recordTurn()
 				p.fail(ctx, j, "final_context_failed", true, time.Time{})
 				return
 			}
 			if err := p.saveSnapshot(ctx, finalSnapshot); err != nil {
+				recordTurn()
 				p.fail(ctx, j, "final_snapshot_save_failed", true, time.Time{})
 				return
 			}
@@ -455,28 +493,53 @@ func (p *Pool) process(ctx context.Context, j job) {
 	if strings.TrimSpace(text) == "" {
 		userPrompt := buildUserPrompt(snapshot.Rendered, j.opportunity)
 		maxTokens := p.deps.MaxReplyTokens
+		genRT := activeRT
+		if degradedToFast {
+			genRT = p.runtimeForTier(toolruntime.TierFast)
+		}
+		purpose := purposeForReply(route.Tier, degradedToFast)
 		generateStart := p.deps.Now().UTC()
 		generateCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
-		resp, err := p.deps.Reasoner.Generate(generateCtx, reasoner.Request{
+		resp, err := genRT.reasoner.Generate(generateCtx, reasoner.Request{
 			System: p.deps.Persona.SystemPrompt(), User: userPrompt, Purpose: "reply",
 			TraceID: j.opportunity.ID, ContextID: snapshot.ID, MaxTokens: maxTokens, Temperature: 0.8,
+			Metadata: map[string]string{"tier": string(route.Tier), "usage_purpose": purpose},
 		})
 		cancel()
 		nowAfter := p.deps.Now().UTC()
 		p.deps.Metrics.Observe("generate", nowAfter.Sub(start))
-		p.recordReasonerUsage(ctx, "reply", j.opportunity.ID, snapshot.ID, resp, err, nowAfter.Sub(generateStart))
+		p.recordReasonerUsageWith(ctx, purpose, j.opportunity.ID, snapshot.ID, genRT.model, genRT.providerScope, resp, err, nowAfter.Sub(generateStart))
+		if err != nil && route.Tier == toolruntime.TierStrong && !degradedToFast && ShouldDegradeStrongToFast(err) {
+			degradedToFast = true
+			fastRT := p.runtimeForTier(toolruntime.TierFast)
+			fallbackPurpose := purposeForReply(route.Tier, true)
+			fallbackStart := p.deps.Now().UTC()
+			fallbackCtx, fallbackCancel := context.WithTimeout(ctx, 45*time.Second)
+			resp, err = fastRT.reasoner.Generate(fallbackCtx, reasoner.Request{
+				System: p.deps.Persona.SystemPrompt(), User: userPrompt, Purpose: "reply",
+				TraceID: j.opportunity.ID, ContextID: snapshot.ID, MaxTokens: maxTokens, Temperature: 0.8,
+				Metadata: map[string]string{"tier": string(toolruntime.TierFast), "degraded_from": string(route.Tier), "usage_purpose": fallbackPurpose},
+			})
+			fallbackCancel()
+			nowFallback := p.deps.Now().UTC()
+			p.deps.Metrics.Observe("generate", nowFallback.Sub(start))
+			p.recordReasonerUsageWith(ctx, fallbackPurpose, j.opportunity.ID, snapshot.ID, fastRT.model, fastRT.providerScope, resp, err, nowFallback.Sub(fallbackStart))
+		}
 		if err != nil {
+			recordTurn()
 			code, retryable := classifyReasonerFailure(err)
 			p.fail(ctx, j, code, retryable, time.Time{})
 			p.deps.Logger.Error("模型生成失败", zap.String("action", "generate_failed"), zap.String("opportunity_id", j.opportunity.ID))
 			return
 		}
 		if j.opportunity.Channel == event.ChannelLive && reasoner.OutputTruncated(resp.FinishReason, resp.EffectiveUsage(), maxTokens) {
+			recordTurn()
 			p.fail(ctx, j, "live_reply_truncated", j.opportunity.Attempts == 0, time.Time{})
 			return
 		}
 		text = resp.Text
 	}
+	recordTurn()
 	if j.opportunity.Channel == event.ChannelLive {
 		text = fitLiveReply(text, p.deps.MaxLiveRunes)
 	} else {

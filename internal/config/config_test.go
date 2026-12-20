@@ -98,3 +98,37 @@ func TestBillingPricingValidation(t *testing.T) {
 		t.Fatal("重复模型报价应拒绝")
 	}
 }
+
+func TestStrongLLMConfigDefaultsAndValidation(t *testing.T) {
+	cfg := Default()
+	if cfg.HasStrongLLM() {
+		t.Fatal("默认配置不应标记 HasStrongLLM")
+	}
+	baseURL, model, _, timeout := cfg.EffectiveStrongLLM()
+	if baseURL != cfg.LLM.BaseURL || model != cfg.LLM.Model || timeout.Seconds() != float64(cfg.LLM.TimeoutSeconds) {
+		t.Fatalf("未配置 Strong 档时应优雅回退默认模型：%s %s %v", baseURL, model, timeout)
+	}
+
+	t.Setenv("FISH_LLM_KEY", "default-key")
+	t.Setenv("FISH_STRONG_KEY", "strong-key")
+	cfg.LLM.StrongModel = "deepseek-reasoner"
+	cfg.LLM.StrongBaseURL = "https://strong.example.invalid/v1"
+	cfg.LLM.StrongAPIKeyEnv = "FISH_STRONG_KEY"
+	cfg.LLM.StrongTimeoutSeconds = 90
+	if !cfg.HasStrongLLM() {
+		t.Fatal("显式配置 Strong 档后 HasStrongLLM 应为 true")
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("合法 Strong 档配置应通过校验：%v", err)
+	}
+	baseURL, model, apiKey, timeout := cfg.EffectiveStrongLLM()
+	if baseURL != "https://strong.example.invalid/v1" || model != "deepseek-reasoner" || apiKey != "strong-key" || timeout.Seconds() != 90 {
+		t.Fatalf("Strong 档有效配置错误：%s %s %s %v", baseURL, model, apiKey, timeout)
+	}
+
+	bad := cfg
+	bad.LLM.StrongTimeoutSeconds = -1
+	if err := bad.Validate(); err == nil {
+		t.Fatal("负数 strong_timeout_seconds 应被拒绝")
+	}
+}
