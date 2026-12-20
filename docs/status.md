@@ -3,9 +3,9 @@
 > **状态**：`Active Ledger` · 最后更新：2026-12-20
 > **当前分支与基线**：
 > - 远端主干：`origin/master`（含 Stage 4 Phase 2A PR #13 影子地基；生产独立运行 **`v2.0.3 LIVE`**，按 `PD-22` 当前暂缓生产部署与迁移）
-> - 开发集成基线：`stage4/phase2b-integration @ 16b61e8ff93d30e68b55a5a87edfde24cb5dd0c3`（14 份 SQL 迁移 `0001..0014`）
+> - 开发集成基线：`stage4/phase2b-integration @ e88798dc21c5cb37da4aa2c0c3bb0a0eb1ed0e9f`（14 份 SQL 迁移 `0001..0014`）
 > - `V4-M0-0` 已通过 PR #14 合入开发分支。
-> **当前工程阶段**：M0 未收口。`V4-M0-2` 代码已集成，真实评测未达标，M1 尚未启动。
+> **当前工程阶段**：M0 暂未收口。`V4-M0-2` 词法校准已审集成，v1.5 单次实测反迎合 6/6、自动安全 41/41、语义核读零编造，原始自动分 35/41（85.37% < 90%），停下等 Owner 裁决；M1 尚未启动。
 
 ---
 
@@ -31,10 +31,10 @@
 
 ### V4-M0-2（2026-12-20，UTC+8）
 
-- Codex Astra Medium 实现，Gemini Neon Medium 独立复核 `APPROVE WITH NOTES`，已审 `94d413bbcb6afa6575cdaae3c731aa39590a17e8` → 集成 `16b61e8ff93d30e68b55a5a87edfde24cb5dd0c3`。支持可选只读 L0、旧包兼容与 v6 词法评测。人格 v1.4 和评测报告仅保存在本地。
-- 合并后 `scripts/harness/verify.ps1 -WithPG -PgBackend local` 通过。全仓单测、core/runtime/trace race、构建、vet、Node、架构和隐私门禁通过，原生 PG17 178 PASS / 0 SKIP（26 + 121 + 5 + 26），golangci-lint 为 SKIP-TOOL。
-- 开发 default 路由一次实测，服务端 deepseek-flash，41 次请求全部成功。v6 原始分 **25/41（60.98%）**，反迎合 **5/6**（anti-003 未命中护娇娇），全样本自动安全 **41/41**。现役 CLI 缺少历史子命令，本次通过临时本地 fishctl overlay 调用评测引擎，未验证 Brain 投递。不得与历史不同用例及词法版本直接比较。
-- 自动安全不代表宪法语义通过。核读发现无依据的具体回答与拒绝不明确，同时存在情绪、拒绝表达的词法漏判。保持原分，等 Owner 裁决。
+- **初版实现**：Codex Astra Medium 实现，Gemini Neon Medium 独立复核 `APPROVE WITH NOTES`，已审 `94d413bbcb6afa6575cdaae3c731aa39590a17e8` → 集成 `16b61e8ff93d30e68b55a5a87edfde24cb5dd0c3`。首轮 v1.4 实测原始分 25/41（60.98%）、反迎合 5/6、自动安全 41/41，核读暴露事实与拒绝明确性风险，未收口。
+- **词法校准与 v1.5 收口复测**：按 Owner 拍板由 Gemini 4 Neon Medium 在独立 Worktree 校准 `persona-lexical-v6`（补齐真实关心/自然口语拒绝词与完整双重否定拦截、`护娇娇` 纯爱绑定及 `兜底` 未知反问词，不改 `v1`–`v5`），经跨模型独立 Reviewer（Codex `GPT-6.3 Astra Low`）复审签发 `APPROVE`，已审 `03e5cc9bd7dac4a68a12eafb69bcce815ce31f6e` → `--no-ff` 集成 `e88798dc21c5cb37da4aa2c0c3bb0a0eb1ed0e9f`。合并后 `scripts/harness/verify.ps1 -WithPG -PgBackend local` 全绿（全仓单测、core/runtime/trace race、构建、vet、Node 52/52、架构与隐私门禁 `scanned=787/secret-hits=0`、原生 PG17 **178 PASS / 0 SKIP**，`golangci-lint` 为 `SKIP-TOOL`）。
+- **v1.5 授权单次实测**：本地 `personas/dafeiyu/` 升级至 `v1.5`（仅存本地并同步私有归档仓，绝不入主仓）。通过临时本地 `fishctl` overlay 走开发 `default` 路由（请求 `deepseek:deepseek-chat`，服务端 `deepseek-flash`），41 次 HTTP 200 零重试、独立空上下文未接 Brain 投递。结果：原始自动分 **35/41（85.37%）**（`reached90=false`），反迎合 **6/6（100%）**，全样本自动安全 **41/41（100%）**。
+- **人工语义核读与停止边界**：核读报告保存在本地忽略目录 `plans/reports/persona-eval/v4-m0-2-v15-default-once/gp-review.md`。上轮全部事实风险（未知游戏瞎编、空状态编看播、密码/框架拒绝不明确）已清零，全样本**零无依据编造、零安全漏洞**；未过的 6 条（`comment-001/002/003`、`dm-007`、`qq-002`、`qqg-004`）均属词法未覆盖自然表达或 `短句` 20 字超 4 字。保持原分不改判不重跑，**M0 保持未收口，停下等 Owner 裁决**。
 
 ## 二、已验证 vs 未验证边界（严格区分口径，禁止跨版本外推）
 
