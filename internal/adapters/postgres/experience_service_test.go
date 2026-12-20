@@ -168,9 +168,9 @@ func TestExperienceServiceIngestIdempotencyWatermarkAndAntiEcho(t *testing.T) {
 		t.Fatal("空切片 embedding 应落库为 NULL")
 	}
 
-	// 2. 重复投递幂等（不报错、不重复插入）
+	// 2. 同内容重复投递幂等（不报错、不重复插入）
 	dupRes, err := svc.IngestExperience(ctx, c.ExperienceIngestInput{
-		ID:            "exp-in-1-dup",
+		ID:            "exp-in-1",
 		SourceEventID: "evt-in-1",
 		SourceSeq:     10,
 		OccurredAt:    t1,
@@ -180,50 +180,115 @@ func TestExperienceServiceIngestIdempotencyWatermarkAndAntiEcho(t *testing.T) {
 		Body:          "今天在直播间聊到了合成测试鱼缸",
 	})
 	if err != nil {
-		t.Fatalf("重复投递应安全幂等，实际失败: %v", err)
+		t.Fatalf("同内容重复投递应安全幂等，实际失败: %v", err)
 	}
 	if dupRes.Inserted || dupRes.Experience.ID != "exp-in-1" {
 		t.Fatalf("重复投递结果不符: %+v", dupRes)
 	}
 
-	// 3. 回执写入（带 1024 维有效向量 + 推进 safe_seq）
+	// 2b. 冲突内容重放（ID/Body/Access/Original/ReceiptID 冲突均返回 c.ErrConflict）
+	otherAcc := p.Account{Channel: event.ChannelQQ, ExternalUserID: "synth-u-other"}
+	conflictReplays := []c.ExperienceIngestInput{
+		{ID: "exp-in-1-diff-id", SourceEventID: "evt-in-1", SourceSeq: 10, OccurredAt: t1, Original: accA, Access: p.Access{Scope: event.ScopePublic}, IngestSource: c.IngestInboundEvent, Body: "今天在直播间聊到了合成测试鱼缸"},
+		{ID: "exp-in-1", SourceEventID: "evt-in-1", SourceSeq: 10, OccurredAt: t1, Original: accA, Access: p.Access{Scope: event.ScopePublic}, IngestSource: c.IngestInboundEvent, Body: "被篡改的正文"},
+		{ID: "exp-in-1", SourceEventID: "evt-in-1", SourceSeq: 10, OccurredAt: t1, Original: accA, Access: p.Access{Scope: event.ScopeRoom, ThreadID: "room-x", Channel: event.ChannelQQ}, IngestSource: c.IngestInboundEvent, Body: "今天在直播间聊到了合成测试鱼缸"},
+		{ID: "exp-in-1", SourceEventID: "evt-in-1", SourceSeq: 10, OccurredAt: t1, Original: otherAcc, Access: p.Access{Scope: event.ScopePublic}, IngestSource: c.IngestInboundEvent, Body: "今天在直播间聊到了合成测试鱼缸"},
+		{ID: "exp-in-1", SourceEventID: "evt-in-1", SourceSeq: 10, OccurredAt: t1, Original: accA, Access: p.Access{Scope: event.ScopePublic}, IngestSource: c.IngestConfirmedAction, ReceiptID: "rcpt-conflict", Body: "今天在直播间聊到了合成测试鱼缸"},
+	}
+	for i, badReplay := range conflictReplays {
+		if _, err := svc.IngestExperience(ctx, badReplay); !errors.Is(err, c.ErrConflict) {
+			t.Errorf("冲突重放 #%d 期望返回 ErrConflict，实际: %v", i, err)
+		}
+	}
+
+	// 2c. 不同事件复用已有 ID 返回 c.ErrConflict
+	if _, err := svc.IngestExperience(ctx, c.ExperienceIngestInput{
+		ID:            "exp-in-1",
+		SourceEventID: "evt-id-dup",
+		SourceSeq:     11,
+		OccurredAt:    t1,
+		Original:      accA,
+		Access:        p.Access{Scope: event.ScopePublic},
+		IngestSource:  c.IngestInboundEvent,
+		Body:          "复用旧ID",
+	}); !errors.Is(err, c.ErrConflict) {
+		t.Fatalf("ID 冲突期望返回 ErrConflict，实际: %v", err)
+	}
+
+	// 2d. 未绑定账号禁止传入非空 PersonID（包括 person:owner 或他人 PersonID），且不得残留任何身份行
+	for _, tc := range []struct {
+		name     string
+		extUID   string
+		personID string
+	}{
+		{"提权至owner", "synth-unbound-owner", p.OwnerID},
+		{"静默合户至他人", "synth-unbound-hijack", res1.Experience.PersonID},
+	} {
+		unboundAcc := p.Account{Channel: event.ChannelQQ, ExternalUserID: tc.extUID}
+		_, err := svc.IngestExperience(ctx, c.ExperienceIngestInput{
+			ID:            "exp-" + tc.extUID,
+			SourceEventID: "evt-" + tc.extUID,
+			SourceSeq:     12,
+			OccurredAt:    t1,
+			Original:      unboundAcc,
+			PersonID:      tc.personID,
+			Access:        p.Access{Scope: event.ScopePublic},
+			IngestSource:  c.IngestInboundEvent,
+			Body:          "越权合户尝试",
+		})
+		if !errors.Is(err, c.ErrConflict) {
+			t.Fatalf("%s 期望返回 ErrConflict，实际: %v", tc.name, err)
+		}
+		var cnt int
+		if err := store.DB.WithContext(ctx).Raw("SELECT COUNT(*) FROM person_channel_identity WHERE channel=? AND external_user_id=?", unboundAcc.Channel, unboundAcc.ExternalUserID).Row().Scan(&cnt); err != nil {
+			t.Fatalf("查询身份残留失败: %v", err)
+		}
+		if cnt != 0 {
+			t.Fatalf("%s 拒绝后仍残留身份行 cnt=%d", tc.name, cnt)
+		}
+	}
+
+	// 先由协调者推进 safe_seq=5，验证后续 IngestExperience 只推 fast_seq、不越权拉高 safe_seq
+	if err := shadow.AdvanceSafeSeq(ctx, 5); err != nil {
+		t.Fatalf("设置 safe_seq=5 失败: %v", err)
+	}
+
+	// 3. 回执写入（带 1024 维有效向量，跳跃 seq=20，safe_seq 保持 5）
 	res2, err := svc.IngestExperience(ctx, c.ExperienceIngestInput{
-		ID:             "exp-out-2",
-		SourceEventID:  "evt-out-2",
-		SourceSeq:      20,
-		OccurredAt:     t1.Add(time.Minute),
-		Original:       accA,
-		Access:         p.Access{Scope: event.ScopePublic},
-		IngestSource:   c.IngestConfirmedAction,
-		ReceiptID:      "rcpt-verified-20",
-		Body:           "已确认回复：合成鱼缸水温正常",
-		Embedding:      makeUnitVector(3),
-		AdvanceSafeSeq: true,
+		ID:            "exp-out-2",
+		SourceEventID: "evt-out-2",
+		SourceSeq:     20,
+		OccurredAt:    t1.Add(time.Minute),
+		Original:      accA,
+		Access:        p.Access{Scope: event.ScopePublic},
+		IngestSource:  c.IngestConfirmedAction,
+		ReceiptID:     "rcpt-verified-20",
+		Body:          "已确认回复：合成鱼缸水温正常",
+		Embedding:     makeUnitVector(3),
 	})
 	if err != nil {
 		t.Fatalf("回执写入失败: %v", err)
 	}
-	if !res2.Inserted || res2.Watermark.FastSeq != 20 || res2.Watermark.SafeSeq != 20 {
-		t.Fatalf("回执写入结果或水位线不符: %+v", res2)
+	if !res2.Inserted || res2.Watermark.FastSeq != 20 || res2.Watermark.SafeSeq != 5 {
+		t.Fatalf("回执写入结果或水位线不符（safe_seq 不应被拉高）: %+v", res2)
 	}
 
-	// 4. 乱序较小 seq 写入不应使水位线回退，且不提升 allow_private_channel
+	// 4. 乱序较小 seq=15 写入不应使 fast_seq 回退、不改动 safe_seq，且不提升 allow_private_channel
 	res3, err := svc.IngestExperience(ctx, c.ExperienceIngestInput{
-		ID:             "exp-in-3",
-		SourceEventID:  "evt-in-3",
-		SourceSeq:      15,
-		OccurredAt:     t1.Add(30 * time.Second),
-		Original:       accA,
-		Access:         p.Access{Scope: event.ScopePublic},
-		IngestSource:   c.IngestInboundEvent,
-		Body:           "乱序补录事件",
-		AdvanceSafeSeq: true,
+		ID:            "exp-in-3",
+		SourceEventID: "evt-in-3",
+		SourceSeq:     15,
+		OccurredAt:    t1.Add(30 * time.Second),
+		Original:      accA,
+		Access:        p.Access{Scope: event.ScopePublic},
+		IngestSource:  c.IngestInboundEvent,
+		Body:          "乱序补录事件",
 	})
 	if err != nil {
 		t.Fatalf("乱序写入失败: %v", err)
 	}
-	if res3.Watermark.FastSeq != 20 || res3.Watermark.SafeSeq != 20 {
-		t.Fatalf("水位线发生回退: %+v", res3.Watermark)
+	if res3.Watermark.FastSeq != 20 || res3.Watermark.SafeSeq != 5 {
+		t.Fatalf("水位线异常: %+v", res3.Watermark)
 	}
 	if err := store.DB.WithContext(ctx).Raw("SELECT allow_private_channel FROM person_channel_identity WHERE channel=? AND external_user_id=?", accA.Channel, accA.ExternalUserID).Row().Scan(&allowPriv); err != nil {
 		t.Fatalf("复核身份权限失败: %v", err)
@@ -480,5 +545,57 @@ func TestExperienceServicePrivacyIsolationAndTombstoneRedaction(t *testing.T) {
 	}
 	if len(gotAliceAfter) != 0 {
 		t.Fatalf("redacted 条目仍被返回: %+v", gotAliceAfter)
+	}
+	if _, err := shadow.Experience(ctx, "exp-retract-target", pubAudience); err == nil {
+		t.Fatal("retracted 条目经 Experience() 仍可见")
+	}
+	if _, err := shadow.Experience(ctx, "exp-priv-alice", alicePrivAudience); err == nil {
+		t.Fatal("redacted 条目经 Experience() 仍可见")
+	}
+
+	// 5. system 作用域隔离：仅授权的主人私聊可见，普通用户与伪造受众不可见
+	accOwner := p.Account{Channel: event.ChannelDM, ExternalUserID: "synth-owner"}
+	ownerInit, err := shadow.ResolveOrCreate(ctx, accOwner)
+	if err != nil {
+		t.Fatalf("创建主人测试账号失败: %v", err)
+	}
+	ownerBound, err := shadow.Bind(ctx, p.Change{
+		Account:  accOwner,
+		Version:  ownerInit.Version,
+		At:       time.Unix(101, 0).UTC(),
+		Operator: p.OwnerID,
+		Reason:   "合成测试绑定主人",
+	}, p.OwnerID, true)
+	if err != nil {
+		t.Fatalf("绑定主人测试账号失败: %v", err)
+	}
+	if _, err := svc.IngestExperience(ctx, c.ExperienceIngestInput{
+		ID:            "exp-sys-owner",
+		SourceEventID: "evt-sys-owner",
+		SourceSeq:     105,
+		OccurredAt:    base.Add(7 * time.Minute),
+		Original:      accOwner,
+		Access:        p.Access{Scope: event.ScopeSystem, OwnerPersonID: p.OwnerID},
+		IngestSource:  c.IngestInboundEvent,
+		SourceType:    c.OwnerDirect,
+		Body:          "系统级内部观察记录",
+	}); err != nil {
+		t.Fatalf("写入 system 经历失败: %v", err)
+	}
+	forgedOwner := p.Audience{Account: accBob, PersonID: p.OwnerID, IsPrivate: true, AllowPrivateChannel: true}
+	gotForgedSys, err := svc.QueryExperiences(ctx, c.ExperienceQuery{Audience: forgedOwner, PersonID: p.OwnerID})
+	if err != nil {
+		t.Fatalf("伪造主人查询失败: %v", err)
+	}
+	if len(gotForgedSys) != 0 {
+		t.Fatalf("伪造主人受众不应看到 system 记录: %+v", gotForgedSys)
+	}
+	ownerAud := p.Audience{Account: ownerBound.Account, PersonID: p.OwnerID, IsPrivate: true, AllowPrivateChannel: true}
+	gotOwnerSys, err := svc.QueryExperiences(ctx, c.ExperienceQuery{Audience: ownerAud, PersonID: p.OwnerID})
+	if err != nil {
+		t.Fatalf("主人查询 system 失败: %v", err)
+	}
+	if len(gotOwnerSys) != 1 || gotOwnerSys[0].ID != "exp-sys-owner" {
+		t.Fatalf("主人查询 system 结果不符: %+v", gotOwnerSys)
 	}
 }

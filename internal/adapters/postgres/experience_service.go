@@ -60,7 +60,10 @@ func (s *ShadowStore) IngestExperience(ctx context.Context, in c.ExperienceInges
 			if existing.Status != c.Active {
 				return fmt.Errorf("%w: 经历 %s 已非活跃状态(%s)", c.ErrTombstoneBlocked, existing.ID, existing.Status)
 			}
-			wm, err := advanceWatermarkTx(tx, existing.SourceSeq, norm.AdvanceSafeSeq)
+			if err := norm.MatchExistingExperience(existing); err != nil {
+				return err
+			}
+			wm, err := advanceFastWatermarkTx(tx, existing.SourceSeq)
 			if err != nil {
 				return err
 			}
@@ -70,6 +73,14 @@ func (s *ShadowStore) IngestExperience(ctx context.Context, in c.ExperienceInges
 				Watermark:  wm,
 			}
 			return nil
+		}
+
+		var idExists bool
+		if err := tx.Raw("SELECT EXISTS(SELECT 1 FROM cog_experience WHERE id=?)", norm.ID).Row().Scan(&idExists); err != nil {
+			return fmt.Errorf("检查经历 ID 唯一性失败: %w", err)
+		}
+		if idExists {
+			return fmt.Errorf("经历 ID 冲突: %w", c.ErrConflict)
 		}
 
 		ident, err := ensureIdentityTx(tx, norm.Original, norm.PersonID, norm.BindingVersion)
@@ -136,7 +147,7 @@ func (s *ShadowStore) IngestExperience(ctx context.Context, in c.ExperienceInges
 			}
 		}
 
-		wm, err := advanceWatermarkTx(tx, ev.SourceSeq, norm.AdvanceSafeSeq)
+		wm, err := advanceFastWatermarkTx(tx, ev.SourceSeq)
 		if err != nil {
 			return err
 		}
@@ -181,8 +192,9 @@ func findExperienceBySourceOrSeq(tx *gorm.DB, sourceEventID string, sourceSeq in
 	return c.ExperienceEvent{}, false, fmt.Errorf("经历 source_event_id 或 source_seq 与既有记录冲突: %w", c.ErrConflict)
 }
 
-// ensureIdentityTx 在同一事务内幂等确保 person_entity 与 person_channel_identity 存在，
-// 严禁修改既有行的 allow_private_channel 权限。
+// ensureIdentityTx 在同一事务内幂等确保 person_entity 与 person_channel_identity 存在：
+// - 既有账号严禁修改 allow_private_channel；
+// - 未绑定账号禁止指定非空 personID（防止绕过治理静默合户或提权至 person:owner），仅分配全新陌生人主体。
 func ensureIdentityTx(tx *gorm.DB, account p.Account, personID string, bindingVersion uint64) (p.ChannelIdentity, error) {
 	existing, err := identity(tx, account)
 	if err == nil {
@@ -197,45 +209,39 @@ func ensureIdentityTx(tx *gorm.DB, account p.Account, personID string, bindingVe
 	if !errors.Is(err, sql.ErrNoRows) {
 		return p.ChannelIdentity{}, fmt.Errorf("读取账号身份失败: %w", err)
 	}
+	if personID != "" {
+		return p.ChannelIdentity{}, fmt.Errorf("未绑定账号禁止直接指定主体 %s，请先经身份治理绑定: %w", personID, c.ErrConflict)
+	}
 	if bindingVersion != 0 && bindingVersion != 1 {
 		return p.ChannelIdentity{}, fmt.Errorf("新建账号初始绑定版本必须为 1: %w", c.ErrConflict)
 	}
-	targetPerson := personID
-	if targetPerson == "" {
-		targetPerson = "person:" + id.New("p")
-	}
-	role := "stranger"
-	if targetPerson == p.OwnerID {
-		role = "owner"
-	}
-	if err := createPerson(tx, targetPerson, role); err != nil {
+	targetPerson := "person:" + id.New("p")
+	if err := createPerson(tx, targetPerson, "stranger"); err != nil {
 		return p.ChannelIdentity{}, fmt.Errorf("创建主体记录失败: %w", err)
 	}
 	if err := tx.Exec(`INSERT INTO person_channel_identity(channel,external_user_id,person_id,version,allow_private_channel)
- VALUES (?,?,?,1,false) ON CONFLICT(channel,external_user_id) DO NOTHING`, account.Channel, account.ExternalUserID, targetPerson).Error; err != nil {
+ VALUES (?,?,?,1,false)`, account.Channel, account.ExternalUserID, targetPerson).Error; err != nil {
 		return p.ChannelIdentity{}, fmt.Errorf("创建通道身份失败: %w", err)
 	}
 	created, err := identity(tx, account)
 	if err != nil {
 		return p.ChannelIdentity{}, fmt.Errorf("复核通道身份失败: %w", err)
 	}
+	if created.PersonID != targetPerson || created.Version != 1 || created.AllowPrivateChannel {
+		return p.ChannelIdentity{}, fmt.Errorf("新建通道身份复核异常: %w", c.ErrConflict)
+	}
 	return created, nil
 }
 
-// advanceWatermarkTx 在事务内单调推进水位线（始终满足 fast_seq >= safe_seq >= 0）。
-func advanceWatermarkTx(tx *gorm.DB, seq int64, advanceSafe bool) (c.WatermarkState, error) {
-	safeSeq := int64(0)
-	if advanceSafe {
-		safeSeq = seq
-	}
+// advanceFastWatermarkTx 在事务内仅单调推进 fast_seq，保持既有 safe_seq 不变。
+func advanceFastWatermarkTx(tx *gorm.DB, seq int64) (c.WatermarkState, error) {
 	var wm c.WatermarkState
-	err := tx.Raw(`INSERT INTO cog_shadow_watermark(fast_seq,safe_seq) VALUES (?,?)
+	err := tx.Raw(`INSERT INTO cog_shadow_watermark(fast_seq,safe_seq) VALUES (?,0)
  ON CONFLICT(singleton) DO UPDATE SET
-  fast_seq = GREATEST(cog_shadow_watermark.fast_seq, excluded.fast_seq),
-  safe_seq = GREATEST(cog_shadow_watermark.safe_seq, excluded.safe_seq)
- RETURNING fast_seq, safe_seq`, seq, safeSeq).Row().Scan(&wm.FastSeq, &wm.SafeSeq)
+  fast_seq = GREATEST(cog_shadow_watermark.fast_seq, excluded.fast_seq)
+ RETURNING fast_seq, safe_seq`, seq).Row().Scan(&wm.FastSeq, &wm.SafeSeq)
 	if err != nil {
-		return c.WatermarkState{}, fmt.Errorf("推进影子水位线失败: %w", err)
+		return c.WatermarkState{}, fmt.Errorf("推进影子 fast_seq 水位线失败: %w", err)
 	}
 	return wm, nil
 }

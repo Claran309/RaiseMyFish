@@ -11,6 +11,7 @@ import (
 
 	c "RaiseMyFish/internal/core/cognition"
 	"RaiseMyFish/internal/core/event"
+	"RaiseMyFish/internal/core/id"
 	"RaiseMyFish/internal/core/person"
 )
 
@@ -74,7 +75,10 @@ func (s *ShadowStore) IngestExperience(ctx context.Context, in c.ExperienceInges
 			if existing.Status != c.Active {
 				return c.ExperienceIngestResult{}, fmt.Errorf("%w: 经历 %s 已非活跃状态", c.ErrTombstoneBlocked, existing.ID)
 			}
-			wm := s.advanceWatermarkLocked(existing.SourceSeq, norm.AdvanceSafeSeq)
+			if err := norm.MatchExistingExperience(existing); err != nil {
+				return c.ExperienceIngestResult{}, err
+			}
+			wm := s.advanceFastWatermarkLocked(existing.SourceSeq)
 			return c.ExperienceIngestResult{Experience: existing, Inserted: false, Watermark: wm}, nil
 		}
 		return c.ExperienceIngestResult{}, fmt.Errorf("经历 source_event_id 或 source_seq 冲突: %w", c.ErrConflict)
@@ -84,6 +88,8 @@ func (s *ShadowStore) IngestExperience(ctx context.Context, in c.ExperienceInges
 	}
 
 	ident, ok := s.accounts[norm.Original]
+	needCreateIdentity := !ok
+	var newPersonID string
 	if ok {
 		if norm.PersonID != "" && ident.PersonID != norm.PersonID {
 			return c.ExperienceIngestResult{}, fmt.Errorf("经历归属主体与现有账号绑定不一致: %w", c.ErrConflict)
@@ -92,21 +98,14 @@ func (s *ShadowStore) IngestExperience(ctx context.Context, in c.ExperienceInges
 			return c.ExperienceIngestResult{}, fmt.Errorf("经历绑定版本与现有账号不一致: %w", c.ErrConflict)
 		}
 	} else {
+		if norm.PersonID != "" {
+			return c.ExperienceIngestResult{}, fmt.Errorf("未绑定账号禁止直接指定主体 %s，请先经身份治理绑定: %w", norm.PersonID, c.ErrConflict)
+		}
 		if norm.BindingVersion != 0 && norm.BindingVersion != 1 {
 			return c.ExperienceIngestResult{}, fmt.Errorf("新建账号初始绑定版本必须为 1: %w", c.ErrConflict)
 		}
-		personID := norm.PersonID
-		if personID == "" {
-			personID = s.newPerson()
-		} else if _, exists := s.relations[personID]; !exists {
-			role := "stranger"
-			if personID == person.OwnerID {
-				role = "owner"
-			}
-			s.relations[personID] = person.Relationship{PersonID: personID, Role: role}
-		}
-		ident = person.ChannelIdentity{Account: norm.Original, PersonID: personID, Version: 1, AllowPrivateChannel: false}
-		s.accounts[norm.Original] = ident
+		newPersonID = "person:" + id.New("p")
+		ident = person.ChannelIdentity{Account: norm.Original, PersonID: newPersonID, Version: 1, AllowPrivateChannel: false}
 	}
 
 	access := norm.Access
@@ -146,19 +145,22 @@ func (s *ShadowStore) IngestExperience(ctx context.Context, in c.ExperienceInges
 			return c.ExperienceIngestResult{}, errors.New("更正链无效")
 		}
 	}
+
+	// 全部校验通过后再一次性提交内存状态，保证失败零残留。
+	if needCreateIdentity {
+		s.relations[newPersonID] = person.Relationship{PersonID: newPersonID, Role: "stranger"}
+		s.accounts[norm.Original] = ident
+	}
 	s.experiences[ev.ID] = ev
 	s.bySource[ev.SourceEventID] = ev.ID
 	s.bySeq[ev.SourceSeq] = ev.ID
-	wm := s.advanceWatermarkLocked(ev.SourceSeq, norm.AdvanceSafeSeq)
+	wm := s.advanceFastWatermarkLocked(ev.SourceSeq)
 	return c.ExperienceIngestResult{Experience: ev, Inserted: true, Watermark: wm}, nil
 }
 
-func (s *ShadowStore) advanceWatermarkLocked(seq int64, advanceSafe bool) c.WatermarkState {
+func (s *ShadowStore) advanceFastWatermarkLocked(seq int64) c.WatermarkState {
 	if seq > s.watermark.FastSeq {
 		s.watermark.FastSeq = seq
-	}
-	if advanceSafe && seq > s.watermark.SafeSeq {
-		s.watermark.SafeSeq = seq
 	}
 	return s.watermark
 }

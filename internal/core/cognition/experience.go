@@ -60,7 +60,6 @@ type ExperienceIngestInput struct {
 	SupersedesID      string
 	Body              string
 	Embedding         []float32
-	AdvanceSafeSeq    bool
 }
 
 // ExperienceIngestResult 描述单次写入结果。
@@ -226,4 +225,42 @@ func (e ExperienceEvent) SameContent(other ExperienceEvent) bool {
 		return true
 	}
 	return aTime.UTC().Truncate(time.Microsecond).Equal(bTime.UTC().Truncate(time.Microsecond))
+}
+
+// MatchExistingExperience 校验重复投递的标准化输入与既有活跃经历内容完全一致。
+func (in ExperienceIngestInput) MatchExistingExperience(existing ExperienceEvent) error {
+	if in.PersonID != "" && in.PersonID != existing.PersonID {
+		return fmt.Errorf("重复投递主体与既有经历不一致: %w", ErrConflict)
+	}
+	if in.BindingVersion != 0 && in.BindingVersion != existing.BindingVersion {
+		return fmt.Errorf("重复投递绑定版本与既有经历不一致: %w", ErrConflict)
+	}
+	access := in.Access
+	if access.Scope == event.ScopeUserPrivate && access.OwnerPersonID == "" {
+		access.OwnerPersonID = existing.PersonID
+	}
+	if access.Scope == event.ScopeRoom && access.Channel == "" {
+		access.Channel = in.Original.Channel
+	}
+	expected := ExperienceEvent{
+		ID:                in.ID,
+		SourceEventID:     in.SourceEventID,
+		SourceSeq:         in.SourceSeq,
+		OccurredAt:        in.OccurredAt,
+		Original:          in.Original,
+		PersonID:          existing.PersonID,
+		BindingVersion:    existing.BindingVersion,
+		Access:            access,
+		EventAuthenticity: in.EventAuthenticity,
+		ClaimVeracity:     in.ClaimVeracity,
+		SourceType:        in.SourceType,
+		Status:            Active,
+		ReceiptID:         in.ReceiptID,
+		SupersedesID:      in.SupersedesID,
+		Body:              in.Body,
+	}
+	if !existing.SameContent(expected) {
+		return fmt.Errorf("重复投递内容与既有经历不一致: %w", ErrConflict)
+	}
+	return nil
 }
