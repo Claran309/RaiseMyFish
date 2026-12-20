@@ -1,7 +1,7 @@
 # RaiseMyFish · Global Planner 双模式运行宪章与跨会话交接手册（Roadmap V4.0）
 
 > **权威层级**：`L2 Active Ledger`（控制面运行与交接真相）
-> **更新日期**：2026-12-20 · **当前开发基线**：`stage4/phase2b-integration`（已合并 `V4-M0-0` PR #14 与 `docs/v4-detailed-spec`；生产运行 `v2.0.3 LIVE`，按 `PD-22` 暂缓变更）
+> **更新日期**：2026-12-21 · **当前开发基线**：`stage4/phase2b-integration`（已合并 `V4-M0-0` PR #14 与 `docs/v4-detailed-spec`；生产运行 `v2.0.3 LIVE`，按 `PD-22` 暂缓变更）
 > **政策继承声明**：本手册严格继承既有 L0 工程宪法（[AGENTS.md](../AGENTS.md)、[harness-playbook.md](../docs/governance/harness-playbook.md)、`.agents/skills/rmf-*/SKILL.md`），不擅自修改既定模型白名单、个人算力预留、R0–R3 审查收敛或生产/开发隔离红线（如涉及 L0 修订，必须先形成草案获主人明确批准）。
 
 ---
@@ -142,11 +142,11 @@ GP 会话固定驻留于本项目的 Paseo 本地主工作区（`isolation=local
 
 ---
 
-## 五、当前交接检查点（Checkpoint · 2026-12-20 M1 工程侧全量收口 · GP4 → GP5 换代就绪）
+## 五、当前交接检查点（2026-12-21，UTC+8 · V4-M2-1）
 
 - **当前控制面状态**：
-  - **本地控制者**：`Global Planner 4`（Gemini Neon，已连续完成 `V4-M0-2` + `V4-M1-1` + `V4-M1-2` + `V4-M1-3` 四批完整闭环，当前停在 **`M1` 工程侧收口**，已就绪向 **`Global Planner 5`** 交接换代）
-  - **本地主工作区与唯一集成树**：`D:/CodeStudy/RaiseMyFish`（`isolation=local`，`workspaceId: wks_8585228304138c2c`，分支 `stage4/phase2b-integration`，工作区洁净，无在途 Worker 或其他任务 Worktree）。
+  - **本地控制者**：GP5（Codex GPT-6.3 Astra Medium），GP4 已签发 `Handover Commit`，原调度权冻结。
+  - **本地主工作区与唯一集成树**：`D:/CodeStudy/RaiseMyFish`（`isolation=local`，`workspaceId: wks_8585228304138c2c`，分支 `stage4/phase2b-integration`）。
   - **云端人机交互层**：Gemini + 远程 GitHub MCP（已连通主仓 `Claran309/RaiseMyFish` 与私有归档仓 `Claran309/RaiseMyFish-private-archive`；M1 详版规格 `docs/research/2026-12-20-v4-m1-agentic-retrieval-and-routing-spec.md` 已全部落地）。
 - **最新代码基线与历史收官锚点**：
   - Stage 4 正式收官：`l2-v3` 自由文本摘要巩固已冻结，现有 Holdout 保持冻结；
@@ -157,6 +157,6 @@ GP 会话固定驻留于本项目的 Paseo 本地主工作区（`isolation=local
   3. **`V4-M1-2` 已收口**：3 个 PG17 Agentic 检索工具（`recall_experiences` / `get_person_context` / `get_recent_timeline`；`search_commitments` 延后至 `M2-1`）+ `toolruntime` 硬步数/墙钟预算/无进展熔断护栏（已审 `9a61917660eae73321e06bc23a169556303455c5` → 集成 `0bc5c179fe1673b94176eec406f0860dc14fa45f`）。
   4. **`V4-M1-3` 已收口（M1 工程侧完结）**：Fast/Strong 双档固定前缀路由 + Strong→Fast 显式降级 + 分档延迟/工具命中率/Cache 命中率/成本观测与 Web 面板同步（已审 `07c76f2209639eeb97662d6723b36d29d867c2eb` → 集成 `b5e6113fdf00ba211af3e0b0add91e00434d0631`，原生 PG17 全量门禁 **190 PASS / 0 SKIP**）。
   5. **非阻塞 Backlog 备注（留待 M2 或后续按需优化）**：① `KindLiveJoke` 关键词可进一步限定至 `KindDirect` 控耗；② 工具循环降级后首次 `Generate` 的 `Metadata["tier"]` 口径统一；③ `runNative` 网络可重试错短路与 `ShouldDegradeStrongToFast` 对齐；④ `/api/usage` `routing_tiers` 2000 条窗口标注或 SQL 下推；⑤ `shadowcog/project.go` 透传 `e.OccurredAt`。
-- **GP4 → GP5 交接与下一步停止边界**：
-  - 当前停在 **`M1` 工程侧收口**，**严禁擅自启动 `M2`**（`V4-M2-1` 双时态状态边 `cog_state_edge` + 承诺账本 `cog_commitment` & `search_commitments`、`V4-M2-2` `QQ-Lite`、`V4-M2-3` `PersonEntity` 合流需待 Owner 确认规格并下发授权）；
-  - GP5 接任须按 §3.3–3.4 执行 7 步只读冷启动，严守：不解冻 Holdout、不碰 `v2.0.3 LIVE`、不动 `master`、继续冻结 `l2-v3`、绝不将 `personas/dafeiyu/` 或 `plans/reports/` 提交至主仓、各池双窗口 `≥ 1%` 硬底线、最多 2 并发 Worker、统一使用 `UTC+8`。
+- **V4-M2-1 集成**：规格 `b17dd2533d03b15b110a6bf1212cf2c861fd1e5d`。Neon High 首审发现明确更正或到期后旧冲突仍可见。独立 Neon High 修复后，Astra High 增量复审 `APPROVE`，已审 `e59542e6608025db66a81e8d8648c48bf648b156` → 集成 `4b7424bee6d31228b48902f08a0dc993cd7d82bf`，原生 PG17 194 PASS / 0 SKIP，详见 [状态页](../docs/status.md)。 全仓 race 重跑通过，四道门已完成，任务树已归档，无在途 Worker。
+  - **停止边界**：Owner 授权止于 `V4-M2-1`。未获新授权不得推进 `V4-M2-2`，不提前实施跨渠道身份和 `FORCE RLS`。
+  - GP5 已完成 §3.3–3.4 七步冷启动。继续遵守以下约束，不解冻 Holdout、不碰 `v2.0.3 LIVE`、不动 `master`、继续冻结 `l2-v3`、绝不将 `personas/dafeiyu/` 或 `plans/reports/` 提交至主仓、各池双窗口 `≥ 1%` 硬底线、最多 2 并发 Worker、统一使用 `UTC+8`。

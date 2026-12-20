@@ -1,11 +1,11 @@
 # RaiseMyFish · 项目实时状态页（Status）
 
-> **状态**：`Active Ledger` · 最后更新：2026-12-20
+> **状态**：`Active Ledger` · 最后更新：2026-12-21
 > **当前分支与基线**：
 > - 远端主干：`origin/master`（含 Stage 4 Phase 2A PR #13 影子地基；生产独立运行 **`v2.0.3 LIVE`**，按 `PD-22` 当前暂缓生产部署与迁移）
-> - 开发集成基线：`stage4/phase2b-integration @ b5e6113fdf00ba211af3e0b0add91e00434d0631`（15 份 SQL 迁移 `0001..0015`）
+> - 开发集成基线：`stage4/phase2b-integration @ 4b7424bee6d31228b48902f08a0dc993cd7d82bf`（16 份 SQL 迁移 `0001..0016`）
 > - `V4-M0-0` 已通过 PR #14 合入开发分支；**`M0` 已于 2026-12-20 经 Owner 裁决正式收口**；**`M1`（`V4-M1-1`/`V4-M1-2`/`V4-M1-3`）已全部完成工程侧收口**。
-> **当前工程阶段**：**`M0` 与 `M1` 工程侧全部收口**（原生 PG17 回归 190 PASS / 0 SKIP）；停在 `M1` 收口（并已就绪 `GP4 → GP5` 换代检查点），等待 Owner 确认后再启动 `M2`。
+> **当前工程阶段**：GP5 已接班，`V4-M2-1` 已收口。停在本批，`V4-M2-2` 须经 Owner 明确确认。
 
 ---
 
@@ -25,7 +25,7 @@
 - **当前严格停止边界**：
   1. `V4-M0-1` 独立复审 APPROVE `63818c2d306d80a9a8eea10eedea48688c3f135c`，合入 `f1be346dd77a6ccf2ac91dac95fdd4d8164cf5b6`，未新增迁移。合并后 `verify.ps1 -WithPG -PgBackend local` 通过，全仓单测、core/runtime/trace race、构建、Node、隐私检查通过，原生 PG17 178 PASS / 0 SKIP（26 + 121 + 5 + 26）。本机 golangci-lint 为 SKIP-TOOL。静态前缀已测，线上缓存命中率未测。`l2-v3` 继续冻结。
   2. 不解冻 Holdout，不启动付费模型实验，不触碰生产库或 `v2.0.3 LIVE`；
-  3. **M0 正式收口与 M1 工程侧收口边界（2026-12-20，UTC+8）**：Owner 放行 `M0` 收口后，已依次完成 `V4-M1-1`、`V4-M1-2`、`V4-M1-3` 三批独立审查与全量原生 PG17 集成回归。当前停在 **`M1` 工程侧收口**，严禁擅自启动 `M2`；不解冻 Holdout，不触碰 `v2.0.3 LIVE`，继续冻结 `l2-v3`。
+  3. **M0 正式收口与 M1 工程侧收口边界（2026-12-20，UTC+8）**：Owner 放行 `M0` 收口后，已依次完成 `V4-M1-1`、`V4-M1-2`、`V4-M1-3` 三批独立审查与全量原生 PG17 集成回归。此后 Owner 单独批准 `V4-M2-1`；不解冻 Holdout，不触碰 `v2.0.3 LIVE`，继续冻结 `l2-v3`。
 
 ---
 
@@ -62,6 +62,14 @@
   3. 观测账本与 Web 面板同步（`internal/obs/routing.go`、`internal/web/{status,pages}.go`）：复用 `llm_usage_ledger`（零新 SQL 迁移）按 `tier`（`fast`/`strong`）聚合 P50/P95 延迟、工具触发率/有效命中率/熔断次数、Prompt Cache 命中率（未知不伪造 0）、单轮平均 Token 成本估算与 `degraded` 次数，并同步暴露至 `/api/status`、`/api/usage` 与概览页（配 `httptest` 与页面断言）。
 - **验证结果**：集成后执行 `scripts/harness/verify.ps1 -WithPG -PgBackend local` 全绿（全仓单测、core/runtime/trace race、构建、vet、Node 52/52、架构边界与 `0001..0015` 迁移序列、隐私门禁 0 命中、原生 PG17 **190 PASS / 0 SKIP**：`adapters/postgres 32/0`、`internal/app 125/0`、`adapters/bilibili 5/0`、`adapters/inmem 28/0`；`golangci-lint` 本机默认 PATH 为 `SKIP-TOOL`，Worker 另行实跑增量 `golangci-lint` 为 0 issues）。注：真实长窗多模型路由线上成本账单仍待实跑观测。`l2-v3` 与 Holdout 继续冻结，不触碰 `v2.0.3 LIVE`。
 
+### V4-M2-1（2026-12-21，UTC+8）
+
+- 按 [M2 规格 §1](research/2026-12-20-v4-m2-bitemporal-commitment-and-identity-spec.md) 新增迁移 `0016`，实现双时态状态边、承诺状态机、租约调度、`search_commitments`、写入回执校验与现行/历史双区。写入限 [README 中的显式指令](../README.md)，投递仍受通道策略、审批和动作账本约束。
+- Astra High 初版 `168b06ba611a6897f9b0d55d8bb7fa77c5de0b32` 经 Neon High 首审发现一项 P1。明确更正后旧冲突仍被召回，已先红后绿。Neon High 修复切分残段与到期边界，独立 Astra High 对 `e59542e6608025db66a81e8d8648c48bf648b156` 增量复审 `APPROVE`。按完整 SHA 合入 `4b7424bee6d31228b48902f08a0dc993cd7d82bf`。
+- 发布前需在受控副本确认 `LC_CTYPE` 为 `C.UTF-8` 或 `zh_CN.UTF-8` 并演练迁移。未访问生产库，未验证 Docker、远端 CI 或真实投递。直播通道重新启用后，早于启用时间的源消息可能导致对应提醒被取消，沿用当前通道策略。
+- 集成后 `scripts/harness/verify.ps1 -WithPG -PgBackend local` 通过。原生 PG17 四包 194 PASS / 0 SKIP（postgres 32、app 127、bilibili 5、inmem 30），含离线连续性。Node 52/0、全仓单测、脚本内 race、构建、迁移和架构检查通过，隐私命中 0。脚本 lint 为 `SKIP-TOOL`，另用本机 v2.15.0 对比规格基线与已审任务树，全仓各 69 项，新增 0。任务树附加验证曾出现 Windows 临时文件重命名失败，单包重试和集成全仓单测通过。
+- 补充全仓 race 首轮 4 分钟超时，放宽后 `internal/knowledge` 通过，但 `TestFileCursorStoreCorruptFile` 一次失败，未确定根因。该用例单独连续 10 次通过，最终 `go test -race -count=1 -timeout 60m -p 3 ./...` 完整通过。隔离任务树已按四道门回收。
+
 ## 二、已验证 vs 未验证边界（严格区分口径，禁止跨版本外推）
 
 ### 2.1 历史治理与里程碑审查台账
@@ -94,7 +102,7 @@
   - DSH 自主创建子 Agent 闭环、项目 Skills 自动发现、完整 Harness 沙箱与复杂 Go/PG 并发开发能力；
   - B 站真实新私信长窗无人值守接续、QQ OneBot 真实协议端连接与 B 站↔QQ 跨通道身份绑定（排入 V4.0 M2）；
   - 真实多模型分级路由长窗成本账单与快照容量增长（排入 V4.0 M1）；
-  - Roadmap V4.0 新增设计（M1 主动检索、M2 双时态状态/承诺、M3–M4 三速成长闭环）均**尚未编码实现**，不得提前宣称已具备。
+  - M1 已工程收口。M2 的 QQ-Lite 与跨渠道身份演进、M3–M4 三速成长闭环尚未验收。
 - **历史隐私残余（未改写 Git 历史）**：现役跟踪文件已完成脱敏；历史 Git 对象中曾留存的 `shots/弹幕归档-2026-11-05.md` 与 `plans/failure-cases.md` 按安全红线不擅自重写历史。
 
 ---
