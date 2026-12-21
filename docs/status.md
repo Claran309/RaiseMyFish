@@ -3,9 +3,9 @@
 > **状态**：`Active Ledger` · 最后更新：2026-12-21
 > **当前分支与基线**：
 > - 远端主干：`origin/master`（含 Stage 4 Phase 2A PR #13 影子地基；生产独立运行 **`v2.0.3 LIVE`**，按 `PD-22` 当前暂缓生产部署与迁移）
-> - 开发集成基线：`stage4/phase2b-integration @ 4b7424bee6d31228b48902f08a0dc993cd7d82bf`（16 份 SQL 迁移 `0001..0016`）
-> - `V4-M0-0` 已通过 PR #14 合入开发分支；**`M0` 已于 2026-12-20 经 Owner 裁决正式收口**；**`M1`（`V4-M1-1`/`V4-M1-2`/`V4-M1-3`）已全部完成工程侧收口**。
-> **当前工程阶段**：GP5 已接班，`V4-M2-1` 已收口。停在本批，`V4-M2-2` 须经 Owner 明确确认。
+> - 开发集成基线：`stage4/phase2b-integration @ 72b0cbd3fa9ca97cfd50ab1e47a66577c3423e53`（17 份 SQL 迁移 `0001..0017`）
+> - `V4-M0-0` 已通过 PR #14 合入开发分支；**`M0` 已于 2026-12-20 经 Owner 裁决正式收口**；**`M1`（`V4-M1-1`/`V4-M1-2`/`V4-M1-3`）已全部完成工程侧收口**；**`V4-M2-1`/`V4-M2-2` 已完成独立 R3/High 跨模型复核与本地集成**。
+> **当前工程阶段**：GP6（Gemini 4 Neon Medium）已接班，`V4-M2-2` 已收口。停在本批，`V4-M2-3`（离线回归套件 + `FORCE RLS` 加固 + M2 合并 `master` PR）须经 Owner 明确确认。
 
 ---
 
@@ -70,6 +70,12 @@
 - 集成后 `scripts/harness/verify.ps1 -WithPG -PgBackend local` 通过。原生 PG17 四包 194 PASS / 0 SKIP（postgres 32、app 127、bilibili 5、inmem 30），含离线连续性。Node 52/0、全仓单测、脚本内 race、构建、迁移和架构检查通过，隐私命中 0。脚本 lint 为 `SKIP-TOOL`，另用本机 v2.15.0 对比规格基线与已审任务树，全仓各 69 项，新增 0。任务树附加验证曾出现 Windows 临时文件重命名失败，单包重试和集成全仓单测通过。
 - 补充全仓 race 首轮 4 分钟超时，放宽后 `internal/knowledge` 通过，但 `TestFileCursorStoreCorruptFile` 一次失败，未确定根因。该用例单独连续 10 次通过，最终 `go test -race -count=1 -timeout 60m -p 3 ./...` 完整通过。隔离任务树已按四道门回收。
 
+### V4-M2-2（2026-12-21，UTC+8）
+
+- 按 [M2 规格 §2](research/2026-12-20-v4-m2-bitemporal-commitment-and-identity-spec.md) 新增纯 LF 迁移 `0017_person_bind_challenge.sql`，完成三块核心交付：① 复用现有 OneBot 11 通道接入 `QQ-Lite`（群聊 `thread_id="qq:group:"+group_id`、`scope='room'`、回执不提权，私聊 `scope='user_private'`，全量接通 `cog_experience`、PG17 Agentic 检索工具含 `search_commitments` 与 Fast/Strong 双档固定前缀路由）；② 双通道私密挑战码绑定（`/bind` / `/verify` / `/confirm`，`crypto/rand` 8 位 Base32 码仅存 SHA-256 哈希、TTL 10 分钟、3 次试错锁定、公开弹幕/QQ 群明文泄露立即作废告警、双侧长期私密历史 ≥ 10 条需双向确认、拒绝自助绑定至 `person:owner`）；③ `Unbind`/`SplitMerged` 事务内 `cog_state_edge` 与 `cog_commitment` 拆户联动传播（PG 与 `inmem` 双端对称，单源重指、跨源/混合与排他重叠按 `unmerge_isolation` 隔离、承诺遵守 FSM，并同步更新 `contracts/person.md`）。
+- **跨模型 R3/High 独立复核与收敛**：Codex `GPT-6.3 Astra High` 初版 `eaf0f612eb61ceeedf7f0970461b4935ecf82be0` 经异构独立 Reviewer（Gemini 4 Neon High）首审签发 `REQUEST CHANGES`，抓出 3 条 P1（F-1：`scope='system'` 边脱户遗留僵尸活跃边撞 `23P01`；F-2：`sendBinding` 外发前落库导致瞬时发送失败后重试死锁 10 分钟，且无效 `/bind` 提前 `ResolveOrCreate` 污染身份表并令 DM Continuity 滞留；F-3：`inmem` 单遍 map 迭代原地修改破坏与 PG 拆户对称）。原 Worker 前向修复提交 `7ff9a70496348f12c7173a4776c28e20aeb0801e`（同步捎带 `EventScope()` 大小写兼容与 `StatesAsOf` 双向零泄露断言），Neon High 定向增量复审确认 3 条 P1 全部关闭并签发 `APPROVE WITH NOTES`。按已审 40 位 SHA `--no-ff` 集成至 `72b0cbd3fa9ca97cfd50ab1e47a66577c3423e53`。
+- **集成验证与未验证边界**：集成后 `scripts/harness/verify.ps1 -WithPG -PgBackend local` 退出码 0（`ALL VERIFICATION GATES PASSED`）：原生 PG17 四包 **212 PASS / 0 SKIP**（`adapters/postgres 32/0`、`internal/app 132/0` 含离线连续性、`adapters/bilibili 5/0`、`adapters/inmem 43/0`）、Node 52/0、全仓单测与脚本内 race、构建、迁移 `0001..0017` 与架构边界全绿、隐私扫描 `826 / 0 命中`，脚本 lint 为 `SKIP-TOOL`；Worker 另跑全仓 `-race` 与定向 `-race` 均 PASS，未复现 `TestFileCursorStoreCorruptFile` 抖动。未验证真实 OneBot 线上协议端联调、Docker 后端与远端 CI；非阻塞备注 NB-1（跨账号 `Overlay` `superseded_by` 兼容 `FORCE RLS`）归入 `V4-M2-3` 同步收口，NB-2（公屏高频 8 位串免锁短路）留待后续优化。隔离任务树已按四道门回收。
+
 ## 二、已验证 vs 未验证边界（严格区分口径，禁止跨版本外推）
 
 ### 2.1 历史治理与里程碑审查台账
@@ -102,7 +108,7 @@
   - DSH 自主创建子 Agent 闭环、项目 Skills 自动发现、完整 Harness 沙箱与复杂 Go/PG 并发开发能力；
   - B 站真实新私信长窗无人值守接续、QQ OneBot 真实协议端连接与 B 站↔QQ 跨通道身份绑定（排入 V4.0 M2）；
   - 真实多模型分级路由长窗成本账单与快照容量增长（排入 V4.0 M1）；
-  - M1 已工程收口。M2 的 QQ-Lite 与跨渠道身份演进、M3–M4 三速成长闭环尚未验收。
+  - M1 已工程收口，M2 的 `V4-M2-1`（双时态/承诺）与 `V4-M2-2`（QQ-Lite/挑战码绑定/拆户联动）已完成离线与原生 PG17 集成收口；`V4-M2-3`（离线回归套件 + `FORCE RLS` 加固）、真实 OneBot 联调及 M3–M4 三速成长闭环尚未验收。
 - **历史隐私残余（未改写 Git 历史）**：现役跟踪文件已完成脱敏；历史 Git 对象中曾留存的 `shots/弹幕归档-2026-11-05.md` 与 `plans/failure-cases.md` 按安全红线不擅自重写历史。
 
 ---

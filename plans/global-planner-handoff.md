@@ -142,10 +142,10 @@ GP 会话固定驻留于本项目的 Paseo 本地主工作区（`isolation=local
 
 ---
 
-## 五、当前交接检查点（2026-12-21，UTC+8 · V4-M2-1）
+## 五、当前交接检查点（2026-12-21，UTC+8 · V4-M2-2）
 
 - **当前控制面状态**：
-  - **本地控制者**：GP5（Codex GPT-6.3 Astra Medium），GP4 已签发 `Handover Commit`，原调度权冻结。
+  - **本地控制者**：GP6（Antigravity Gemini 4 Neon Medium，`9cd3a691-c25d-4f96-94d3-022bf0499e8a`），GP5（`b05adbfa-ce6a-45f7-bc55-697658ccec10`）已签发 `Handover Commit` 并已归档。
   - **本地主工作区与唯一集成树**：`D:/CodeStudy/RaiseMyFish`（`isolation=local`，`workspaceId: wks_8585228304138c2c`，分支 `stage4/phase2b-integration`）。
   - **云端人机交互层**：Gemini + 远程 GitHub MCP（已连通主仓 `Claran309/RaiseMyFish` 与私有归档仓 `Claran309/RaiseMyFish-private-archive`；M1 详版规格 `docs/research/2026-12-20-v4-m1-agentic-retrieval-and-routing-spec.md` 已全部落地）。
 - **最新代码基线与历史收官锚点**：
@@ -158,5 +158,7 @@ GP 会话固定驻留于本项目的 Paseo 本地主工作区（`isolation=local
   4. **`V4-M1-3` 已收口（M1 工程侧完结）**：Fast/Strong 双档固定前缀路由 + Strong→Fast 显式降级 + 分档延迟/工具命中率/Cache 命中率/成本观测与 Web 面板同步（已审 `07c76f2209639eeb97662d6723b36d29d867c2eb` → 集成 `b5e6113fdf00ba211af3e0b0add91e00434d0631`，原生 PG17 全量门禁 **190 PASS / 0 SKIP**）。
   5. **非阻塞 Backlog 备注（留待 M2 或后续按需优化）**：① `KindLiveJoke` 关键词可进一步限定至 `KindDirect` 控耗；② 工具循环降级后首次 `Generate` 的 `Metadata["tier"]` 口径统一；③ `runNative` 网络可重试错短路与 `ShouldDegradeStrongToFast` 对齐；④ `/api/usage` `routing_tiers` 2000 条窗口标注或 SQL 下推；⑤ `shadowcog/project.go` 透传 `e.OccurredAt`。
 - **V4-M2-1 集成**：规格 `b17dd2533d03b15b110a6bf1212cf2c861fd1e5d`。Neon High 首审发现明确更正或到期后旧冲突仍可见。独立 Neon High 修复后，Astra High 增量复审 `APPROVE`，已审 `e59542e6608025db66a81e8d8648c48bf648b156` → 集成 `4b7424bee6d31228b48902f08a0dc993cd7d82bf`，原生 PG17 194 PASS / 0 SKIP，详见 [状态页](../docs/status.md)。 全仓 race 重跑通过，四道门已完成，任务树已归档，无在途 Worker。
-  - **停止边界**：Owner 授权止于 `V4-M2-1`。未获新授权不得推进 `V4-M2-2`，不提前实施跨渠道身份和 `FORCE RLS`。
-  - GP5 已完成 §3.3–3.4 七步冷启动。继续遵守以下约束，不解冻 Holdout、不碰 `v2.0.3 LIVE`、不动 `master`、继续冻结 `l2-v3`、绝不将 `personas/dafeiyu/` 或 `plans/reports/` 提交至主仓、各池双窗口 `≥ 1%` 硬底线、最多 2 并发 Worker、统一使用 `UTC+8`。
+- **V4-M2-2 集成**：按 M2 规格 §2 新增纯 LF 迁移 `0017_person_bind_challenge.sql`，完成 QQ-Lite 接入现有 OneBot 11（群 `qq:group:<id>` 不提权 + 接通 `cog_experience`/Agentic 检索含 `search_commitments`/Fast-Strong 双档路由）、双通道私密挑战码绑定（SHA-256 哈希/TTL 10m/3 次锁定/公屏泄露熔断/双长历史双向确认）与 `Unbind`/`SplitMerged` 状态边/承诺拆户联动传播。Codex Astra High 初版 `eaf0f612eb61ceeedf7f0970461b4935ecf82be0` 经异构 Gemini 4 Neon High R3/High 首审抓出 3 条 P1（`system` 边脱户僵尸边撞 `23P01`、`sendBinding` 外发前落库重试死锁/无效 `/bind` 造孤户与 DM Continuity 滞留、`inmem` 单遍迭代非确定性）；原 Worker 修复提交 `7ff9a70496348f12c7173a4776c28e20aeb0801e` 后，Neon High 增量复审 `APPROVE WITH NOTES`；已按 40 位 SHA `--no-ff` 集成 `72b0cbd3fa9ca97cfd50ab1e47a66577c3423e53`，原生 PG17 **212 PASS / 0 SKIP**（详见 [状态页](../docs/status.md)），隔离任务树已按四道门回收，无在途 Worker。
+  - **非阻塞 Backlog 备注**：① NB-1 跨账号 `Overlay` 产生的 `superseded_by` 跨主体 JOIN 须在 `V4-M2-3` 开启 `FORCE RLS` 时同步收口；② NB-2 公屏高频 8 位 `[A-Z2-7]` 串在 `Expose` 前可加只读快速短路减少全局锁竞争。
+  - **停止边界**：Owner 授权止于 `V4-M2-2`。停在 `V4-M2-2` 收口待命，未获 Owner 明确确认不得启动 `V4-M2-3`（离线回归套件 + `FORCE RLS` 加固 + M2 合并 `master` 的 PR）。
+  - GP6 已完成 §3.3–3.4 七步冷启动并接管唯一控制权。继续遵守以下约束：不解冻 Holdout、不碰 `v2.0.3 LIVE`、不动 `master`、继续冻结 `l2-v3`、绝不将 `personas/dafeiyu/` 或 `plans/reports/` 提交至主仓、各池双窗口 `≥ 1%` 硬底线、最多 2 并发 Worker、统一使用 `UTC+8`。
