@@ -426,4 +426,60 @@ func runDisputedLifecycle(t *testing.T, s temporalContract) {
 		Operation: c.PrivacyDelete, Reason: c.PrivacyRequest, At: base,
 	}))
 	assertEmpty(u, t1, tombSlot)
+
+	// 6. NB-1 跨账号 Overlay 拆户兼容：superseded_by 指向拆出后归属另一主体的边时，inmem 与 PG17 均须同主体限定且零泄露。
+	qqAcc := p.Account{Channel: event.ChannelQQ, ExternalUserID: "熬夜冠军阿哲_nb1_qq"}
+	dmAcc := p.Account{Channel: event.ChannelDM, ExternalUserID: "熬夜冠军阿哲_nb1_dm"}
+	qqID, err := s.ResolveOrCreate(ctx, qqAcc)
+	check(t, err)
+	qqID, err = s.Bind(ctx, change(qqID), qqID.PersonID, true)
+	check(t, err)
+	dmID, err := s.ResolveOrCreate(ctx, dmAcc)
+	check(t, err)
+	dmID, err = s.Bind(ctx, change(dmID), qqID.PersonID, true)
+	check(t, err)
+	nbPriv := p.Access{Scope: event.ScopeUserPrivate, OwnerPersonID: qqID.PersonID}
+	mkNB := func(idObj p.ChannelIdentity, eid string, seq int64) c.ExperienceEvent {
+		ev := experience(idObj, eid, seq)
+		ev.Access = nbPriv
+		check(t, s.RecordExperience(ctx, ev))
+		return ev
+	}
+	nbBase := mkNB(qqID, "nb1-base", 201)
+	nbConf := mkNB(qqID, "nb1-conf", 202)
+	nbCorr := mkNB(dmID, "nb1-corr", 203)
+	nbSlot := "diet.nb1_cross_split"
+	_, err = s.PutState(ctx, c.StateInput{
+		Origin: c.OriginOf(nbBase), SlotKey: nbSlot, Tier: "hard_constraint", CardinalityMode: "exclusive",
+		ValueJSON: `"no_mango"`, SummaryText: "芒果过敏", Confidence: 1, StatedEffectiveTime: t0,
+	})
+	check(t, err)
+	_, err = s.PutState(ctx, c.StateInput{
+		Origin: c.OriginOf(nbConf), SlotKey: nbSlot, Tier: "hard_constraint", CardinalityMode: "exclusive",
+		ValueJSON: `"mango"`, SummaryText: "想喝杨枝甘露", Confidence: 0.7, StatedEffectiveTime: t1,
+	})
+	check(t, err)
+	_, err = s.PutState(ctx, c.StateInput{
+		Origin: c.OriginOf(nbCorr), SlotKey: nbSlot, Tier: "hard_constraint", CardinalityMode: "exclusive",
+		ValueJSON: `"retest"`, SummaryText: "医院复查窗口", Confidence: 1, StatedEffectiveTime: t2, ValidUntil: t3, ExplicitCorrection: true,
+	})
+	check(t, err)
+	qqAud := p.Audience{Account: qqAcc, PersonID: qqID.PersonID, IsPrivate: true, AllowPrivateChannel: true}
+	if got := edgesForSlot(qqAud, t1, nbSlot); len(got) != 2 {
+		t.Fatalf("NB-1 拆户前 t1 期望 2 条边，实际 %+v", got)
+	}
+	dmSplit, err := s.SplitMerged(ctx, change(dmID))
+	check(t, err)
+	dmSplit, err = s.Bind(ctx, change(dmSplit), dmSplit.PersonID, true)
+	check(t, err)
+	if got := edgesForSlot(qqAud, t1, nbSlot); len(got) != 1 || got[0].Status != "active" || got[0].SummaryText != "芒果过敏" {
+		t.Fatalf("NB-1 拆户后 QQ 端 t1 期望仅保留自身有效残段，实际 %+v", got)
+	}
+	dmAud := p.Audience{Account: dmAcc, PersonID: dmSplit.PersonID, IsPrivate: true, AllowPrivateChannel: true}
+	if got := edgesForSlot(dmAud, t2, nbSlot); len(got) != 1 || got[0].SummaryText != "医院复查窗口" {
+		t.Fatalf("NB-1 拆户后 DM 端 t2 期望仅见自身边，实际 %+v", got)
+	}
+	if got := edgesForSlot(dmAud, t1, nbSlot); len(got) != 0 {
+		t.Fatalf("NB-1 拆户后 DM 端 t1 不得泄露 QQ 端状态，实际 %+v", got)
+	}
 }

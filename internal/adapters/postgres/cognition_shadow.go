@@ -48,7 +48,13 @@ func scanExperience(row interface{ Scan(...any) error }) (c.ExperienceEvent, err
 
 func (s *ShadowStore) Experience(ctx context.Context, id string, u p.Audience) (c.ExperienceEvent, error) {
 	const query = experienceByID + visibleShadow
-	return scanExperience(s.db.WithContext(ctx).Raw(query, append([]any{id}, audienceArgs(u)...)...).Row())
+	var out c.ExperienceEvent
+	err := s.WithScopedTx(ctx, u, func(tx *gorm.DB) error {
+		var err error
+		out, err = scanExperience(tx.Raw(query, append([]any{id}, audienceArgs(u)...)...).Row())
+		return err
+	})
+	return out, err
 }
 
 func (s *ShadowStore) RecordExperience(ctx context.Context, e c.ExperienceEvent) error {
@@ -240,11 +246,21 @@ func (s *ShadowStore) Episode(ctx context.Context, id string, u p.Audience) (c.P
 	return c.ParentEpisode{Projection: v.Projection, Participants: v.People}, err
 }
 func (s *ShadowStore) Unit(ctx context.Context, id string, u p.Audience) (c.CognitionUnit, error) {
-	v, err := loadView(s.db.WithContext(ctx), c.Target{ID: id, IsUnit: true}, &u, false)
+	var v shadowView
+	err := s.withSystemTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted, ReadOnly: true}, func(tx *gorm.DB) error {
+		var err error
+		v, err = loadView(tx, c.Target{ID: id, IsUnit: true}, &u, false)
+		return err
+	})
 	return v.CognitionUnit, err
 }
 func (s *ShadowStore) ProjectionState(ctx context.Context, key c.Target) (c.Projection, error) {
-	v, err := loadView(s.db.WithContext(ctx), key, nil, true)
+	var v shadowView
+	err := s.withSystemTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted, ReadOnly: true}, func(tx *gorm.DB) error {
+		var err error
+		v, err = loadView(tx, key, nil, true)
+		return err
+	})
 	return v.Projection, err
 }
 

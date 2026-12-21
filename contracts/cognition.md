@@ -85,3 +85,8 @@ Dev 固定 S/M/L 各 5/4/3 条，12 条轨迹仅用于阶段性有效性验证�
 - 显式写入入口为 toolruntime.ExecuteExplicit。只处理单个真实消息触发，复读事件日志，逐项核对原文、通道、线程、发言人、受众和当前身份。模型工具目录只开放查询，写工具由 Go 调用。支持单行 `长期偏好 槽名 值`、`硬约束 槽名 值`、`更正硬约束 槽名 值` 和 `提醒我 YYYY-MM-DD HH:mm 本人活动`，时间为 UTC+8。自然语言推测、聊天历史和模型自述均不能授权写入。显式前缀不豁免分级或 Felicity。活动按 ExplicitReminderAction 与 README 的封闭清单核验，不能拼接第三方或外部动作。
 - 运行时主动提醒限 QQ、直播原会话，实际发送前重查绑定、来源和当前承诺。B 站私信及评论继续遵循原防误发规则。既有审批、通道开关和账本核验照常生效。仓储还支持可信调用方提交带生效区间的分类状态、双向承诺及 proposed。未指定结束点的单值补录止于下一项已知变化。撤回和隐私删除同步清空派生正文。
 - PostgreSQL 17 启动要求 datctype 为 C.UTF-8 或 zh_CN.UTF-8。Windows 原生测试使用中文 LC_CTYPE，Linux CI 和容器使用 C.UTF-8，新集群均显式选择 builtin C.UTF-8。检索在 pgvector 0.8.0 及以上的同一事务设置 hnsw.iterative_scan 为 relaxed_order。
+
+## V4-M2-3 · 0018 FORCE RLS 加固与 NB-1 同主体收口
+
+- `ShadowStore` 全部受众只读入口（`Experience`、`QueryExperiences`、`RecallExperiences`、`PersonContext`、`RecentTimeline`、`TruthAt`、`StatesAsOf`、`Nearest`）均在 `WithScopedTx` 下以非特权角色 `companion_app` 执行，与 SQL `visibleShadow` 构成双层防线；`cog_unit` 仅向 `companion_app` 开放向量检索所需的非正文列并叠加 `FORCE RLS`，`person_relationship` 叠加 `FORCE RLS` 且公开上下文经 `cog_public_relationship` 物理裁剪敏感字段；所有受众写与后台维护入口仅在事务局部 `app.system_context='shadow_write'` 下执行。
+- `TruthAt` 回溯 Overlay 残段时强制同主体限定（PG `live_target` CTE 中 `JOIN cog_state_edge s ON s.id=p.superseded_by AND s.person_id=p.person_id` 与 `o.person_id=c.person_id`，以及 `inmem` 对称校验），保证跨账号 Overlay 拆户后在 `FORCE RLS` 下零跨主体 JOIN 且行为一致。

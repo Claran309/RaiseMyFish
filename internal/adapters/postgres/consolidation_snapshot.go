@@ -14,11 +14,11 @@ const partitionFilter = "scope=? AND owner_person_id=? AND thread_id=? AND chann
 
 func (s *ShadowStore) Snapshot(ctx context.Context, r c.Request, l c.Limits) (c.PartitionSnapshot, error) {
 	var snap c.PartitionSnapshot
-	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := s.withSystemTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}, func(tx *gorm.DB) error {
 		var err error
 		snap, err = readSnapshot(tx, r, l, nil)
 		return err
-	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	})
 	if err != nil {
 		return c.PartitionSnapshot{Request: r, Limits: l}, err
 	}

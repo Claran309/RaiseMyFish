@@ -111,9 +111,19 @@ func (a Access) Valid() bool {
 	return false
 }
 
-// PrivateSession 防止伪造私聊标记将新旧两种 QQ 群线程提权。
+// PrivateSession 仅允许真实私聊通道（B站私信与非群聊 QQ），拒绝公开通道与 QQ 群线程提权。
 func (u Audience) PrivateSession() bool {
-	return u.IsPrivate && !(u.Channel == event.ChannelQQ && strings.Contains(strings.ToLower(u.ThreadID), ":group:"))
+	if !u.IsPrivate {
+		return false
+	}
+	switch u.Channel {
+	case event.ChannelDM:
+		return true
+	case event.ChannelQQ:
+		return !strings.Contains(strings.ToLower(u.ThreadID), ":group:")
+	default:
+		return false
+	}
 }
 
 // Visible 仅使用已由仓储复核的受众，角色或昵称不能替代授权。
