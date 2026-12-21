@@ -62,74 +62,77 @@ type Stores struct {
 
 // App 是模块化单体的运行装配。
 type App struct {
-	Stores             Stores
-	Persona            persona.Pack
-	State              *self.StateService
-	Presence           *self.PresenceService
-	Room               *room.Manager
-	Workers            *worker.Pool
-	Dispatcher         *action.Dispatcher
-	Sender             action.Sender
-	Reasoner           reasoner.Reasoner
-	StrongReasoner     reasoner.Reasoner
-	Operator           *operator.Service
-	Tools              *operator.ToolGateway
-	FactGuard          *operator.FactGuard
-	Jobs               *jobs.Runner
-	ToolLoop           *toolruntime.Loop
-	FastToolLoop       *toolruntime.Loop
-	StrongToolLoop     *toolruntime.Loop
-	WatchSource        perception.Source
-	watch              *watchRuntime
-	Embedder           memory.Embedder
-	LLMEnabled         bool
-	Channels           []channel.Channel
-	Metrics            *obs.Metrics
-	Usage              *obs.UsageRecorder
-	Config             configv2.Config
-	Web                *webv2.Server
-	Ready              func(context.Context) error
-	StartupGap         *self.Gap
-	Now                func() time.Time
-	WarmOptions        room.WarmOptions
-	WarmTimeout        time.Duration
-	ReadyEvery         time.Duration
-	ChannelRetryMin    time.Duration
-	ChannelRetryMax    time.Duration
-	ChannelHealthEvery time.Duration
-	SilenceSubmit      func(context.Context, event.Delivery, gatesilence.Result) error
-	silenceMu          sync.RWMutex
-	silenceEnqueue     func(context.Context, string, event.Event) error
-	silenceAudit       silenceAuditReader
-	closeOnce          sync.Once
-	closeErr           error
-	closers            []func() error
-	jobMu              sync.Mutex
-	queuedJobs         map[string]struct{}
-	lastJobKey         map[string]string
-	background         sync.WaitGroup
-	channelRuntime     *channelRuntime
-	channelModes       *channelModeController
-	instanceID         string
-	channelMu          sync.Mutex
-	channelCtrlMu      sync.Mutex
-	channelParentCtx   context.Context
-	channelSupers      map[event.Channel]*channelSupervisor
-	channelStopping    map[event.Channel]chan struct{}
-	channelGens        map[event.Channel]uint64
-	channelSupSeq      map[event.Channel]int64
-	watchCtrlMu        sync.Mutex
-	watchParentCtx     context.Context
-	watchCancel        context.CancelFunc
-	watchDone          chan struct{}
-	watchGen           uint64
-	shutdownMu         sync.Mutex
-	shutdownCancel     context.CancelFunc
-	shutdownRequested  atomic.Bool
-	warmDone           chan struct{}
-	warmOnce           sync.Once
-	startedDone        chan struct{}
-	startedOnce        sync.Once
+	Stores                 Stores
+	Persona                persona.Pack
+	State                  *self.StateService
+	Presence               *self.PresenceService
+	Room                   *room.Manager
+	Workers                *worker.Pool
+	Dispatcher             *action.Dispatcher
+	Sender                 action.Sender
+	Reasoner               reasoner.Reasoner
+	StrongReasoner         reasoner.Reasoner
+	Operator               *operator.Service
+	Tools                  *operator.ToolGateway
+	FactGuard              *operator.FactGuard
+	Jobs                   *jobs.Runner
+	ToolLoop               *toolruntime.Loop
+	FastToolLoop           *toolruntime.Loop
+	StrongToolLoop         *toolruntime.Loop
+	WatchSource            perception.Source
+	watch                  *watchRuntime
+	Embedder               memory.Embedder
+	LLMEnabled             bool
+	Channels               []channel.Channel
+	Metrics                *obs.Metrics
+	Usage                  *obs.UsageRecorder
+	Config                 configv2.Config
+	Web                    *webv2.Server
+	Ready                  func(context.Context) error
+	StartupGap             *self.Gap
+	Now                    func() time.Time
+	WarmOptions            room.WarmOptions
+	WarmTimeout            time.Duration
+	ReadyEvery             time.Duration
+	ChannelRetryMin        time.Duration
+	ChannelRetryMax        time.Duration
+	ChannelHealthEvery     time.Duration
+	SilenceSubmit          func(context.Context, event.Delivery, gatesilence.Result) error
+	silenceMu              sync.RWMutex
+	silenceEnqueueCh       chan silenceEnqueueItem
+	silenceAudit           silenceAuditReader
+	silenceEnqueueOverride func(context.Context, string, event.Event) error
+	silenceQueueCap        int
+	silenceRetryBase       time.Duration
+	closeOnce              sync.Once
+	closeErr               error
+	closers                []func() error
+	jobMu                  sync.Mutex
+	queuedJobs             map[string]struct{}
+	lastJobKey             map[string]string
+	background             sync.WaitGroup
+	channelRuntime         *channelRuntime
+	channelModes           *channelModeController
+	instanceID             string
+	channelMu              sync.Mutex
+	channelCtrlMu          sync.Mutex
+	channelParentCtx       context.Context
+	channelSupers          map[event.Channel]*channelSupervisor
+	channelStopping        map[event.Channel]chan struct{}
+	channelGens            map[event.Channel]uint64
+	channelSupSeq          map[event.Channel]int64
+	watchCtrlMu            sync.Mutex
+	watchParentCtx         context.Context
+	watchCancel            context.CancelFunc
+	watchDone              chan struct{}
+	watchGen               uint64
+	shutdownMu             sync.Mutex
+	shutdownCancel         context.CancelFunc
+	shutdownRequested      atomic.Bool
+	warmDone               chan struct{}
+	warmOnce               sync.Once
+	startedDone            chan struct{}
+	startedOnce            sync.Once
 }
 
 // DryRunStats 返回模拟发送的统计快照。实际投递仍经 App 装配的发送器。
@@ -175,12 +178,12 @@ func (a *App) Ingest(ctx context.Context, e event.Event) (event.AppendResult, er
 		} else if a.Metrics != nil {
 			a.Metrics.IncDeduped()
 		}
-		a.enqueueSilenceShadow(ctx, res)
+		a.enqueueSilenceShadow(res)
 		return res, nil
 	}
 	res, err := a.Room.Ingest(ctx, prepared)
 	if err == nil {
-		a.enqueueSilenceShadow(ctx, res)
+		a.enqueueSilenceShadow(res)
 	}
 	return res, err
 }

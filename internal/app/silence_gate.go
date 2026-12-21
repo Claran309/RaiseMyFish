@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 	"strings"
-	"sync"
 	"time"
+	"unicode"
 
 	"RaiseMyFish/internal/adapters/inmem"
 	"RaiseMyFish/internal/adapters/postgres"
@@ -15,8 +15,22 @@ import (
 	gatesilence "RaiseMyFish/internal/runtime/silence"
 )
 
+const (
+	defaultSilenceQueueCap   = 256
+	defaultSilenceRetryBase  = 200 * time.Millisecond
+	maxSilenceRetryBackoff   = 5 * time.Second
+	silenceEnqueueOpTimeout  = 3 * time.Second
+	peerResolvedWindow       = 90 * time.Second
+	peerResolvedMaxFollowups = 4
+)
+
 type silenceAuditReader interface {
 	Records() []coresilence.Decision
+}
+
+type silenceEnqueueItem struct {
+	owner string
+	ev    event.Event
 }
 
 type silenceGateDeps struct {
@@ -53,8 +67,8 @@ func (a *App) buildSilenceGateDeps(ctx context.Context) silenceGateDeps {
 }
 
 // startSilenceGate 按配置启动 V4 主动沉默门控后台循环。
-// 当 Config.SilenceGate.ShadowMode=true 时，仅在旁路执行折叠、三级门控与 gate_decision_log(shadow_mode=true) 落库，
-// 绝不拦截或改变既有 V2 发送链路。
+// 1. 影子入队通过有界非阻塞 channel 交由单一后台 goroutine 带超时异步消费，绝不阻塞 App.Ingest V2 热路径；
+// 2. gate.Run 遇可恢复错误时按指数退避重启，仅在 ctx.Done() 时优雅退出并关闭审计器刷盘。
 func (a *App) startSilenceGate(ctx context.Context) error {
 	if !a.Config.SilenceGate.Enabled {
 		return nil
@@ -77,6 +91,10 @@ func (a *App) startSilenceGate(ctx context.Context) error {
 	}
 
 	deps := a.buildSilenceGateDeps(ctx)
+	enqueueFn := deps.enqueue
+	if a.silenceEnqueueOverride != nil {
+		enqueueFn = a.silenceEnqueueOverride
+	}
 	gate, err := gatesilence.New(gatesilence.Options{
 		Fast:   a.Reasoner,
 		Strong: strong,
@@ -90,23 +108,75 @@ func (a *App) startSilenceGate(ctx context.Context) error {
 		return err
 	}
 
+	queueCap := a.silenceQueueCap
+	if queueCap <= 0 {
+		queueCap = defaultSilenceQueueCap
+	}
+	enqueueCh := make(chan silenceEnqueueItem, queueCap)
+
 	a.silenceMu.Lock()
-	a.silenceEnqueue = deps.enqueue
+	a.silenceEnqueueCh = enqueueCh
 	a.silenceAudit = deps.reader
 	a.silenceMu.Unlock()
 
+	// 单一受控异步入队消费者：带单次超时，ctx 取消即优雅退出，严禁逐事件起无界 goroutine。
 	a.background.Add(1)
 	go func() {
 		defer a.background.Done()
 		defer func() {
 			a.silenceMu.Lock()
-			a.silenceEnqueue = nil
+			if a.silenceEnqueueCh == enqueueCh {
+				a.silenceEnqueueCh = nil
+			}
 			a.silenceMu.Unlock()
+		}()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case item := <-enqueueCh:
+				enqCtx, cancel := context.WithTimeout(ctx, silenceEnqueueOpTimeout)
+				err := enqueueFn(enqCtx, item.owner, item.ev)
+				cancel()
+				if err != nil && ctx.Err() == nil && a.Metrics != nil {
+					a.Metrics.IncFailed()
+				}
+			}
+		}
+	}()
+
+	// 门控主循环：遇可恢复错误按指数退避重启，绝不永久停摆；仅在 ctx.Done() 时关闭审计器刷盘。
+	retryBase := a.silenceRetryBase
+	if retryBase <= 0 {
+		retryBase = defaultSilenceRetryBase
+	}
+	a.background.Add(1)
+	go func() {
+		defer a.background.Done()
+		defer func() {
 			_ = deps.closeFn()
 		}()
-		err := gate.Run(ctx, deps.source, submit)
-		if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) && a.Metrics != nil {
-			a.Metrics.IncFailed()
+		backoff := retryBase
+		for ctx.Err() == nil {
+			started := time.Now()
+			err := gate.Run(ctx, deps.source, submit)
+			if err == nil || ctx.Err() != nil {
+				return
+			}
+			if a.Metrics != nil {
+				a.Metrics.IncFailed()
+			}
+			if time.Since(started) >= maxSilenceRetryBackoff {
+				backoff = retryBase
+			}
+			timer := time.NewTimer(backoff)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+			backoff = min(maxSilenceRetryBackoff, backoff*2)
 		}
 	}()
 	return nil
@@ -123,16 +193,16 @@ func (a *App) SilenceAuditRecords() []coresilence.Decision {
 	return r.Records()
 }
 
-// enqueueSilenceShadow 在 V2 主链路落库后以非侵入旁路投递沉默门控队列。
-// 任何旁路异常只记指标，绝不改变 V2 Ingest 返回值或既有发送行为。
-func (a *App) enqueueSilenceShadow(ctx context.Context, res event.AppendResult) {
+// enqueueSilenceShadow 在 V2 主链路落库后以非阻塞旁路投递到有界入队通道。
+// 队列满时立即丢弃并记失败指标，绝不阻塞 App.Ingest 或改变既有 V2 发送行为。
+func (a *App) enqueueSilenceShadow(res event.AppendResult) {
 	if !res.Inserted {
 		return
 	}
 	a.silenceMu.RLock()
-	enqueue := a.silenceEnqueue
+	ch := a.silenceEnqueueCh
 	a.silenceMu.RUnlock()
-	if enqueue == nil {
+	if ch == nil {
 		return
 	}
 	owner := strings.TrimSpace(res.Event.ActorID)
@@ -142,8 +212,12 @@ func (a *App) enqueueSilenceShadow(ctx context.Context, res event.AppendResult) 
 	if owner == "" {
 		owner = "system"
 	}
-	if err := enqueue(ctx, owner, res.Event); err != nil && a.Metrics != nil {
-		a.Metrics.IncFailed()
+	select {
+	case ch <- silenceEnqueueItem{owner: owner, ev: res.Event}:
+	default:
+		if a.Metrics != nil {
+			a.Metrics.IncDropped(1)
+		}
 	}
 }
 
@@ -159,15 +233,19 @@ func (a *App) readSilenceSnapshot(ctx context.Context, d event.Delivery) (gatesi
 		PeerSeq: max(int64(1), e.Seq),
 		Direct:  isDirectSilenceEvent(e, a.Config.Identity.SelfID, a.Config.Identity.SelfName),
 	}
-	if a.Stores.Scenes == nil || strings.TrimSpace(e.ThreadID) == "" {
+	if strings.TrimSpace(e.ThreadID) == "" {
 		return snap, nil
 	}
-	sc, err := a.Stores.Scenes.Load(ctx, e.ThreadID)
-	if err != nil {
-		if errors.Is(err, scene.ErrNotFound) {
-			return snap, nil
+	var sc scene.Scene
+	if a.Stores.Scenes != nil {
+		loaded, err := a.Stores.Scenes.Load(ctx, e.ThreadID)
+		if err != nil {
+			if !errors.Is(err, scene.ErrNotFound) {
+				return gatesilence.Snapshot{}, err
+			}
+		} else {
+			sc = loaded
 		}
-		return gatesilence.Snapshot{}, err
 	}
 	if sc.LastSeq > 0 {
 		snap.Seq = sc.LastSeq
@@ -191,7 +269,172 @@ func (a *App) readSilenceSnapshot(ctx context.Context, d event.Delivery) (gatesi
 			snap.RecentSelf = append(snap.RecentSelf, act.Text)
 		}
 	}
+	if !e.Private() && !snap.Direct {
+		followups := a.loadSilenceFollowups(ctx, e, sc)
+		snap.PeerResolved = isPeerResolvedByFollowups(e, a.Config.Identity.SelfID, followups)
+	}
 	return snap, nil
+}
+
+func (a *App) loadSilenceFollowups(ctx context.Context, trigger event.Event, sc scene.Scene) []event.Event {
+	if a.Stores.Events != nil {
+		q := event.Query{ThreadIDs: []string{trigger.ThreadID}, Limit: 24}
+		if trigger.Seq > 0 {
+			q.AfterSeq = trigger.Seq
+		}
+		if listed, err := a.Stores.Events.List(ctx, q); err == nil && len(listed) > 0 {
+			return listed
+		}
+	}
+	out := make([]event.Event, 0, len(sc.Recent))
+	for _, rec := range sc.Recent {
+		out = append(out, event.Event{
+			ID:          rec.ID,
+			Seq:         rec.Seq,
+			Channel:     rec.Channel,
+			ThreadID:    rec.ThreadID,
+			ActorID:     rec.ActorID,
+			ActorName:   rec.ActorName,
+			AddresseeID: rec.AddresseeID,
+			Kind:        rec.Kind,
+			Text:        rec.Text,
+			Scope:       rec.Scope,
+			OccurredAt:  rec.At,
+		})
+	}
+	return out
+}
+
+// isPeerResolvedByFollowups 基于触发事件与同线程后续其他成员的明确回复关系或紧随实质性回答判断他人是否已答，
+// 自动排除刷屏、纯感叹、无关插话及提问者/自身的后续发言。
+func isPeerResolvedByFollowups(trigger event.Event, selfID string, followups []event.Event) bool {
+	if trigger.Private() || len(followups) == 0 {
+		return false
+	}
+	triggerText := strings.TrimSpace(trigger.Text)
+	if triggerText == "" {
+		return false
+	}
+	isQuestion := strings.ContainsAny(triggerText, "?？吗呢么")
+	triggerGrams := silenceBigrams(triggerText)
+
+	seenAfter := 0
+	for _, ev := range followups {
+		if ev.ID != "" && ev.ID == trigger.ID {
+			continue
+		}
+		if trigger.Seq > 0 && ev.Seq > 0 && ev.Seq <= trigger.Seq {
+			continue
+		}
+		if trigger.Seq == 0 && !trigger.OccurredAt.IsZero() && !ev.OccurredAt.IsZero() && ev.OccurredAt.Before(trigger.OccurredAt) {
+			continue
+		}
+		if ev.Kind != "" && ev.Kind != event.KindMessage {
+			continue
+		}
+		if ev.ActorID == "" || ev.ActorID == selfID || ev.ActorID == trigger.ActorID {
+			continue
+		}
+		seenAfter++
+		if !isSubstantivePeerAnswer(ev.Text) {
+			continue
+		}
+		// 1. 明确回复关系：ReplyTo 命中或定向回复原提问者
+		if trigger.ID != "" && ev.ReplyTo != "" && ev.ReplyTo == trigger.ID {
+			return true
+		}
+		if trigger.ActorID != "" && ev.AddresseeID == trigger.ActorID {
+			return true
+		}
+		if trigger.ActorName != "" && strings.Contains(ev.Text, trigger.ActorName) {
+			return true
+		}
+		// 2. 紧随提问后的同主题实质性回答（有界消息步数与时间窗内，须与提问存在词项重叠以排除无关插话）
+		if isQuestion && seenAfter <= peerResolvedMaxFollowups {
+			if !trigger.OccurredAt.IsZero() && !ev.OccurredAt.IsZero() && ev.OccurredAt.Sub(trigger.OccurredAt) > peerResolvedWindow {
+				continue
+			}
+			if hasSharedBigram(triggerGrams, silenceBigrams(ev.Text)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// isSubstantivePeerAnswer 过滤刷屏梗、纯感叹附和、单字符重复与纯反问句，仅保留实质性回答。
+func isSubstantivePeerAnswer(text string) bool {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" || coresilence.Empty(trimmed) {
+		return false
+	}
+	if strings.HasSuffix(trimmed, "?") || strings.HasSuffix(trimmed, "？") {
+		return false
+	}
+	cleanRunes := silenceCleanRunes(trimmed)
+	if len(cleanRunes) < 3 {
+		return false
+	}
+	// 过滤纯数字/纯同字刷屏（如 666666、233333、哈哈哈哈）
+	allDigits := true
+	unique := make(map[rune]struct{}, len(cleanRunes))
+	for _, r := range cleanRunes {
+		if !unicode.IsDigit(r) {
+			allDigits = false
+		}
+		unique[r] = struct{}{}
+	}
+	if allDigits || len(unique) <= 1 {
+		return false
+	}
+	switch string(cleanRunes) {
+	case "好家伙", "牛蛙", "绝了", "笑死", "离谱", "加油", "收到", "明白", "知道啦", "确实啊":
+		return false
+	}
+	return true
+}
+
+func silenceCleanRunes(s string) []rune {
+	out := make([]rune, 0, len(s))
+	for _, r := range s {
+		if unicode.IsLetter(r) || unicode.IsNumber(r) {
+			out = append(out, unicode.ToLower(r))
+		}
+	}
+	return out
+}
+
+func silenceBigrams(s string) map[[2]rune]struct{} {
+	rs := silenceCleanRunes(s)
+	if len(rs) < 2 {
+		return nil
+	}
+	stop := map[[2]rune]struct{}{
+		{'什', '么'}: {}, {'怎', '么'}: {}, {'是', '不'}: {}, {'不', '是'}: {},
+		{'有', '没'}: {}, {'没', '有'}: {}, {'大', '家'}: {}, {'今', '天'}: {},
+		{'一', '下'}: {}, {'可', '以'}: {}, {'知', '道'}: {}, {'这', '个'}: {},
+	}
+	out := make(map[[2]rune]struct{}, len(rs)-1)
+	for i := 1; i < len(rs); i++ {
+		bg := [2]rune{rs[i-1], rs[i]}
+		if _, skip := stop[bg]; skip {
+			continue
+		}
+		out[bg] = struct{}{}
+	}
+	return out
+}
+
+func hasSharedBigram(a, b map[[2]rune]struct{}) bool {
+	if len(a) == 0 || len(b) == 0 {
+		return false
+	}
+	for bg := range a {
+		if _, ok := b[bg]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 func isDirectSilenceEvent(e event.Event, selfID, selfName string) bool {
@@ -202,186 +445,4 @@ func isDirectSilenceEvent(e event.Event, selfID, selfName string) bool {
 		return true
 	}
 	return false
-}
-
-// inmemSilenceAudit 为内存后端提供并发安全的门控审计收集器。
-type inmemSilenceAudit struct {
-	mu      sync.Mutex
-	records []coresilence.Decision
-}
-
-func newInmemSilenceAudit() *inmemSilenceAudit { return &inmemSilenceAudit{} }
-
-func (a *inmemSilenceAudit) Record(d coresilence.Decision) bool {
-	a.mu.Lock()
-	a.records = append(a.records, d)
-	a.mu.Unlock()
-	return true
-}
-
-func (a *inmemSilenceAudit) Records() []coresilence.Decision {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return append([]coresilence.Decision(nil), a.records...)
-}
-
-func (a *inmemSilenceAudit) Close() error { return nil }
-
-type inmemOutboxItem struct {
-	id         string
-	owner      string
-	batch      event.Batch
-	status     string
-	reconsider bool
-	leaseUntil time.Time
-}
-
-// inmemSilenceQueue 为内存/Demo 模式提供支持窗口折叠（event.NewBatch/Merge）的门控队列。
-type inmemSilenceQueue struct {
-	mu     sync.Mutex
-	now    func() time.Time
-	items  []*inmemOutboxItem
-	seen   map[string]struct{}
-	notify chan struct{}
-}
-
-func newInmemSilenceQueue(now func() time.Time) *inmemSilenceQueue {
-	if now == nil {
-		now = time.Now
-	}
-	return &inmemSilenceQueue{
-		now:    now,
-		seen:   make(map[string]struct{}),
-		notify: make(chan struct{}, 1),
-	}
-}
-
-func (q *inmemSilenceQueue) Enqueue(ctx context.Context, owner string, input event.Event) error {
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	now := q.now().UTC()
-	e, err := input.Normalize(now)
-	if err != nil {
-		return err
-	}
-	if strings.TrimSpace(owner) == "" || len(e.ID) > 128 || e.OccurredAt.IsZero() {
-		return errors.New("缺少事件归属、时间或事件标识过长")
-	}
-	batch := event.NewBatch(e, now)
-
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	if _, dup := q.seen[e.DedupeKey]; dup {
-		return nil
-	}
-	q.seen[e.DedupeKey] = struct{}{}
-	if batch.Event.CoalesceKey != "" {
-		for i := len(q.items) - 1; i >= 0; i-- {
-			item := q.items[i]
-			if item.status != "pending" || item.reconsider || item.owner != owner {
-				continue
-			}
-			if merged, ok := item.batch.Merge(batch); ok {
-				item.batch = merged
-				q.signalLocked()
-				return nil
-			}
-		}
-	}
-	q.items = append(q.items, &inmemOutboxItem{
-		id:     e.ID,
-		owner:  owner,
-		batch:  batch,
-		status: "pending",
-	})
-	q.signalLocked()
-	return nil
-}
-
-func (q *inmemSilenceQueue) Claim(ctx context.Context) (event.Delivery, error) {
-	if ctx.Err() != nil {
-		return event.Delivery{}, ctx.Err()
-	}
-	now := q.now().UTC()
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	for _, item := range q.items {
-		due := (item.status == "pending" && !item.batch.Due.After(now)) ||
-			(item.status == "processing" && !item.leaseUntil.After(now))
-		if !due {
-			continue
-		}
-		item.status = "processing"
-		item.leaseUntil = now.Add(2 * time.Minute)
-		return event.Delivery{
-			Event:      item.batch.Event,
-			Owner:      item.owner,
-			Token:      item.id,
-			Reconsider: item.reconsider,
-		}, nil
-	}
-	return event.Delivery{}, event.ErrNotFound
-}
-
-func (q *inmemSilenceQueue) Finish(ctx context.Context, d event.Delivery, reconsiderAt time.Time) error {
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	for _, item := range q.items {
-		if item.id != d.Event.ID {
-			continue
-		}
-		if !reconsiderAt.IsZero() && !item.reconsider {
-			item.status = "pending"
-			item.reconsider = true
-			item.batch.Due = reconsiderAt
-			item.leaseUntil = time.Time{}
-			q.signalLocked()
-			return nil
-		}
-		item.status = "done"
-		item.leaseUntil = time.Time{}
-		return nil
-	}
-	return nil
-}
-
-func (q *inmemSilenceQueue) Listen(ctx context.Context, wake chan<- struct{}) error {
-	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-q.notify:
-			select {
-			case wake <- struct{}{}:
-			default:
-			}
-		}
-	}
-}
-
-func (q *inmemSilenceQueue) NextDue(ctx context.Context) (time.Time, error) {
-	if ctx.Err() != nil {
-		return time.Time{}, ctx.Err()
-	}
-	now := q.now().UTC()
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	next := now.Add(5 * time.Second)
-	for _, item := range q.items {
-		if item.status == "pending" && item.batch.Due.Before(next) {
-			next = item.batch.Due
-		}
-	}
-	return next, nil
-}
-
-func (q *inmemSilenceQueue) signalLocked() {
-	select {
-	case q.notify <- struct{}{}:
-	default:
-	}
 }

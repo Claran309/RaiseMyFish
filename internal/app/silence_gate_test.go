@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -91,7 +92,7 @@ func TestSilenceGateShadowModeZeroInterferenceInmem(t *testing.T) {
 	}
 
 	cancel()
-	if err := <-runErr; err != nil {
+	if err := <-runErr; err != nil && !errors.Is(err, context.Canceled) {
 		t.Fatalf("App.Run 退出报错: %v", err)
 	}
 
@@ -202,7 +203,7 @@ func TestSilenceGateActiveModeSwitch(t *testing.T) {
 	}
 
 	cancel()
-	if err := <-runErr; err != nil {
+	if err := <-runErr; err != nil && !errors.Is(err, context.Canceled) {
 		t.Fatalf("App.Run 退出报错: %v", err)
 	}
 
@@ -304,7 +305,7 @@ func TestSilenceGateShadowModePG17(t *testing.T) {
 	}
 
 	cancel()
-	if err := <-runErr; err != nil {
+	if err := <-runErr; err != nil && !errors.Is(err, context.Canceled) {
 		t.Fatalf("PG17 App.Run 退出报错: %v", err)
 	}
 
