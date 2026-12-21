@@ -154,14 +154,18 @@ func upgradeShadow(t *testing.T, ctx context.Context, db *gorm.DB) {
 	}
 	check(t, db.Exec(appendEvent, "original", "original").Error)
 	check(t, pg.LegacyImportReady(ctx, db))
+	// 在升级前固定旧表集合。按名称重新解析，仍能捕获旧表被删除或重建。
+	var oldTables string
+	check(t, db.Raw(`SELECT jsonb_agg(relname)::text FROM pg_class
+ WHERE relnamespace=current_schema()::regnamespace AND relkind='r'`).Row().Scan(&oldTables))
 	snapshot := func() string {
 		var result string
-		check(t, db.Raw(`WITH old AS (SELECT oid FROM pg_class WHERE relnamespace=current_schema()::regnamespace AND relkind='r' AND relname !~ '^(person_|cog_|commitment_state_transition$)')
+		check(t, db.Raw(`WITH old AS (SELECT oid FROM pg_class WHERE relnamespace=current_schema()::regnamespace AND relkind='r' AND relname IN (SELECT jsonb_array_elements_text(?::jsonb)))
  SELECT jsonb_build_array(
  (SELECT jsonb_agg(to_jsonb(a) ORDER BY attrelid,attnum) FROM pg_attribute a WHERE attrelid IN (SELECT oid FROM old)),
  (SELECT jsonb_agg(pg_get_constraintdef(oid) ORDER BY oid) FROM pg_constraint WHERE conrelid IN (SELECT oid FROM old)),
  (SELECT jsonb_agg(pg_get_indexdef(indexrelid) ORDER BY indexrelid) FROM pg_index WHERE indrelid IN (SELECT oid FROM old)),
- (SELECT jsonb_agg(e) FROM event_log e))::text`).Row().Scan(&result))
+ (SELECT jsonb_agg(e) FROM event_log e))::text`, oldTables).Row().Scan(&result))
 		return result
 	}
 	before := snapshot()

@@ -49,6 +49,10 @@ auto_approve_live = true
 auto_approve_comment = false
 auto_approve_dm = false
 
+[silence_gate]
+enabled = false
+shadow_mode = true # 默认影子模式：完整执行折叠、门控与 gate_decision_log 落库，不改变既有 V2 发送行为
+
 [policy]
 blocked_words = []
 tool_whitelist = []

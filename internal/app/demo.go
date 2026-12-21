@@ -15,6 +15,7 @@ import (
 	"RaiseMyFish/internal/core/action"
 	"RaiseMyFish/internal/core/attention"
 	"RaiseMyFish/internal/core/channel"
+	"RaiseMyFish/internal/core/cognition"
 	corecontext "RaiseMyFish/internal/core/context"
 	"RaiseMyFish/internal/core/event"
 	"RaiseMyFish/internal/core/id"
@@ -71,6 +72,7 @@ type DemoOptions struct {
 	Channels           []channel.Channel
 	LiveDirectOnly     bool
 	LiveRoomProactive  bool
+	SilenceGate        *configv2.SilenceGate
 }
 
 // NewDemo 构造一个完全内存、无真实外呼的运行实例。
@@ -138,6 +140,9 @@ func NewDemo(ctx context.Context, opts DemoOptions) (*App, error) {
 	cfg.Identity = configv2.Identity{SelfID: opts.SelfID, SelfName: opts.SelfName, OwnerIDs: opts.OwnerIDs}
 	cfg.Attention.LiveDirectOnly = opts.LiveDirectOnly
 	cfg.Attention.LiveRoomProactive = opts.LiveRoomProactive
+	if opts.SilenceGate != nil {
+		cfg.SilenceGate = *opts.SilenceGate
+	}
 	cfg.Web.Enabled = false
 	channelModes, err := newChannelModeController(ctx, cfg, opts.Channels, backend.ChannelModes, opts.Now, true)
 	if err != nil {
@@ -175,9 +180,12 @@ func NewDemo(ctx context.Context, opts DemoOptions) (*App, error) {
 		return nil, err
 	}
 	factGuard := &operator.FactGuard{SelfID: opts.SelfID, Presence: backend.Self, Events: backend.EventLog, Now: opts.Now}
+	shadow := backend.Shadow()
+	shadow.SetLessonGovernance(cognition.LessonGovernanceOptions{Constitution: opts.Persona.Constitution})
 	compiler := opts.Compiler
 	if compiler == nil {
-		providers := contextproviders.All(contextproviders.Deps{Temporal: backend.Shadow(),
+		providers := contextproviders.All(contextproviders.Deps{
+			Temporal: shadow, Lessons: shadow, LessonIdentity: shadow,
 			Persona: opts.Persona, SelfID: opts.SelfID, Self: backend.Self,
 			Memory: memoryRepo, Embedder: opts.Embedder, Profiles: backend.Viewer, Perception: backend.Perception,
 			PerceptionTTL: 2 * time.Hour,

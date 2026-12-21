@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	c "RaiseMyFish/internal/core/cognition"
 	corecontext "RaiseMyFish/internal/core/context"
 	"RaiseMyFish/internal/core/event"
 	"RaiseMyFish/internal/core/memory"
@@ -29,21 +30,24 @@ type KnowledgeProvider interface {
 
 // Deps 是 provider 装配依赖。
 type Deps struct {
-	Temporal      TemporalSource
-	Constitution  string // 旧静态输入，仅当人格包无宪法时使用
-	Persona       persona.Pack
-	SelfID        string
-	Self          self.Repository
-	Memory        memory.Repository
-	Embedder      memory.Embedder
-	Profiles      viewer.Store
-	Perception    perception.Store
-	PerceptionTTL time.Duration
-	Knowledge     KnowledgeProvider
-	Injections    corecontext.InjectionStore
-	ToolEvidence  []corecontext.ToolEvidence
-	FactGuard     self.FactGuard
-	Now           func() time.Time
+	Temporal       TemporalSource
+	Lessons        c.LessonRetriever
+	LessonIdentity c.IdentityReader
+	ChannelRules   string
+	Constitution   string // 旧静态输入，仅当人格包无宪法时使用
+	Persona        persona.Pack
+	SelfID         string
+	Self           self.Repository
+	Memory         memory.Repository
+	Embedder       memory.Embedder
+	Profiles       viewer.Store
+	Perception     perception.Store
+	PerceptionTTL  time.Duration
+	Knowledge      KnowledgeProvider
+	Injections     corecontext.InjectionStore
+	ToolEvidence   []corecontext.ToolEvidence
+	FactGuard      self.FactGuard
+	Now            func() time.Time
 }
 
 // All 返回固定顺序的上下文 provider。
@@ -62,6 +66,7 @@ func All(d Deps) []corecontext.Provider {
 		corecontext.ProviderFunc{Name: corecontext.SectionToolSchemas, Provider: func(_ context.Context, r corecontext.Request) (corecontext.SectionData, error) {
 			return corecontext.SectionData{Text: r.ToolSchemas}, nil
 		}},
+		channelRulesProvider{dep: d},
 		personaProvider{pack: d.Persona},
 		temporalProvider{d.Temporal},
 		selfProvider{dep: d},
@@ -78,6 +83,7 @@ func All(d Deps) []corecontext.Provider {
 		recentProvider{dep: d},
 		toolProvider{dep: d},
 		policyProvider{dep: d},
+		lessonProvider{dep: d},
 	}
 }
 
@@ -203,23 +209,16 @@ type personaProvider struct{ pack persona.Pack }
 
 func (personaProvider) Section() corecontext.Section { return corecontext.SectionPersona }
 
-func (p personaProvider) Provide(_ context.Context, req corecontext.Request) (corecontext.SectionData, error) {
+func (p personaProvider) Provide(_ context.Context, _ corecontext.Request) (corecontext.SectionData, error) {
 	soul := strings.TrimSpace(p.pack.Soul)
 	rules := strings.TrimSpace(p.pack.Rules)
 	samples := strings.TrimSpace(p.pack.Samples)
 	if soul == "" && rules == "" {
 		return corecontext.SectionData{}, errors.New("人格核心为空")
 	}
-	channelPart := ""
-	if channelContext, err := p.pack.ContextFor(string(req.Scene.Channel), req.Scene.Channel == event.ChannelDM || (req.Scene.Channel == event.ChannelQQ && req.Scene.PeerID != "" && req.Scene.Kind == scene.KindDM)); err == nil {
-		channelPart = strings.TrimSpace(channelContext)
-	}
-	text := strings.Join(nonEmptyStrings(soul, rules, channelPart, samples), "\n\n")
-	limit := 6000
-	if req.Scene.Channel == event.ChannelLive {
-		limit = 3000
-	}
-	text, truncated := truncateToTokenBudget(text, limit)
+	// Tier 0 保持严格渠道无关（渠道口径与渠道预算差异归入 Tier 1 channelRulesProvider）。
+	text := strings.Join(nonEmptyStrings(soul, rules, samples), "\n\n")
+	text, truncated := truncateToTokenBudget(text, 3000)
 	return corecontext.SectionData{
 		Section: corecontext.SectionPersona, Text: text, Mandatory: true, Truncated: truncated,
 		Items: []corecontext.ItemRef{{Kind: "persona", ID: p.pack.Meta.Name, Label: p.pack.Meta.Version}},

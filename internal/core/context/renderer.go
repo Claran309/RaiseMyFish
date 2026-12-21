@@ -43,6 +43,8 @@ func sectionTitle(s Section) string {
 		return "宪法"
 	case SectionToolSchemas:
 		return "工具定义"
+	case SectionChannelRules:
+		return "渠道与房间固定规则"
 	case SectionPersona:
 		return "人格核心"
 	case SectionSelf:
@@ -73,6 +75,8 @@ func sectionTitle(s Section) string {
 		return "工具证据"
 	case SectionPolicy:
 		return "策略提示"
+	case SectionProceduralLessons:
+		return "程序性经验参考"
 	default:
 		return string(s)
 	}

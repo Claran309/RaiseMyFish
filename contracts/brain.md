@@ -59,3 +59,7 @@ Provide(context.Context, Request) (SectionData, error)
 ## V4-M0-2 宪法预算
 
 SectionConstitution 优先采用人格包宪法，缺省沿用静态输入。Safety 优先，完整宪法占总预算，不占 L1 局部预算。已截断或剩余预算不足时 Compile 返回错误。
+
+## V4 沉默门控
+
+V4 独立管道以最新受众隔离快照和已脱敏事件为输入。快照提供静态 System、动态上下文、水位、点名与他人已答证据。Fast 仅评估非点名公共候选，输出 action、proposition、silence_reason、utility_score（0–1）。Strong 仅在动态尾部接收命题。Reconsider 最多延迟复评一次，重新取快照。Shadow 默认开启，只记录决策。主动模式只交付候选，仍须经过原策略、审批、账本与回执链路。反馈端口记录确认发言后的承接或负反馈。日志队列满时拒收并计数，关闭后拒收，关闭报告持久化错误。

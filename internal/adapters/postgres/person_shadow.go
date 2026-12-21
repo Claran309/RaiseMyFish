@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 
 	"gorm.io/gorm"
 
@@ -17,9 +18,26 @@ import (
 )
 
 // ShadowStore 共享身份、经历、派生证据及治理的数据库事务边界。
-type ShadowStore struct{ db *gorm.DB }
+type ShadowStore struct {
+	db         *gorm.DB
+	lessonMu   sync.RWMutex
+	lessonOpts c.LessonGovernanceOptions
+}
 
 func NewShadowStore(db *gorm.DB) *ShadowStore { return &ShadowStore{db: db} }
+
+// SetLessonGovernance 配置程序性经验仓储的默认 L0 宪法基线与短返回观测回调。
+func (s *ShadowStore) SetLessonGovernance(opts c.LessonGovernanceOptions) {
+	s.lessonMu.Lock()
+	defer s.lessonMu.Unlock()
+	s.lessonOpts = opts
+}
+
+func (s *ShadowStore) lessonGovernance() c.LessonGovernanceOptions {
+	s.lessonMu.RLock()
+	defer s.lessonMu.RUnlock()
+	return s.lessonOpts
+}
 
 var _ p.Store = (*ShadowStore)(nil)
 var _ c.Store = (*ShadowStore)(nil)

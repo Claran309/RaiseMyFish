@@ -16,6 +16,7 @@ import (
 // Config 是新架构唯一配置入口。
 type Config struct {
 	ShadowMemory  ShadowMemory `toml:"shadow_memory"`
+	SilenceGate   SilenceGate  `toml:"silence_gate"`
 	ConfigVersion int          `toml:"config_version"`
 	DB            DB           `toml:"db"`
 	Log           Log          `toml:"log"`
@@ -245,7 +246,9 @@ type QQ struct {
 // Default 返回安全的本地默认值。
 func Default() Config {
 	return Config{
-		ConfigVersion: 2, ShadowMemory: ShadowMemory{WorkerConcurrency: 1, BatchSize: 50, QueryTimeoutMS: 3000, TxTimeoutMS: 3000},
+		ConfigVersion: 2,
+		ShadowMemory:  ShadowMemory{WorkerConcurrency: 1, BatchSize: 50, QueryTimeoutMS: 3000, TxTimeoutMS: 3000},
+		SilenceGate:   SilenceGate{ShadowMode: true},
 		DB: DB{DSNEnv: "FISH_REFACTOR_DSN", TimeoutSeconds: 5, MaxOpen: 20, MaxIdle: 10,
 			ConnMaxLifetimeSeconds: 1800, MigrateOnStart: true},
 		Log:       Log{Level: "info", Dir: "logs"},

@@ -272,6 +272,7 @@ func checkReceiptRecovery(t *testing.T, ctx context.Context, stores Stores, send
 	}
 	got := events[0]
 	want := event.Event{
+		Domain: event.Conversation, Severity: 2,
 		DedupeKey: "action-acked:" + act.ID, Source: "action_ledger", Channel: event.ChannelLive,
 		ThreadID: act.ThreadID, ActorID: "fish", ActorName: "鱼", AddresseeID: "fixture-peer",
 		ReplyTo: act.ReplyToEventID, Kind: event.KindActionSent, Text: act.Text, Scope: event.ScopeRoom,

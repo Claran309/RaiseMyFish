@@ -20,6 +20,8 @@ type ShadowStore struct {
 	challenges  map[string]person.Challenge
 	edges       map[string]c.StateEdge
 	promises    map[string]c.Commitment
+	lessons     map[string]c.ProceduralLesson
+	lessonOpts  c.LessonGovernanceOptions
 	wake        chan struct{}
 	accounts    map[person.Account]person.ChannelIdentity
 	history     map[person.Account][]person.MergeLogEntry
@@ -45,7 +47,7 @@ func (b *Backend) Shadow() *ShadowStore {
 		return b.DB.shadow
 	}
 	b.DB.shadow = &ShadowStore{mu: &b.DB.mu, db: b.DB, consolidationState: newConsolidationState(),
-		challenges: make(map[string]person.Challenge), edges: make(map[string]c.StateEdge), promises: make(map[string]c.Commitment), wake: make(chan struct{}, 1),
+		challenges: make(map[string]person.Challenge), edges: make(map[string]c.StateEdge), promises: make(map[string]c.Commitment), lessons: make(map[string]c.ProceduralLesson), wake: make(chan struct{}, 1),
 		accounts:    make(map[person.Account]person.ChannelIdentity),
 		history:     make(map[person.Account][]person.MergeLogEntry),
 		relations:   map[string]person.Relationship{person.OwnerID: {PersonID: person.OwnerID, Role: "owner"}},
