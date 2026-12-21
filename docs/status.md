@@ -3,9 +3,9 @@
 > **状态**：`Active Ledger` · 最后更新：2026-12-21
 > **当前分支与基线**：
 > - 远端主干：`origin/master`（含 Stage 4 Phase 2A PR #13 影子地基；生产独立运行 **`v2.0.3 LIVE`**，按 `PD-22` 当前暂缓生产部署与迁移）
-> - 开发集成基线：`stage4/phase2b-integration @ 72b0cbd3fa9ca97cfd50ab1e47a66577c3423e53`（17 份 SQL 迁移 `0001..0017`）
-> - `V4-M0-0` 已通过 PR #14 合入开发分支；**`M0` 已于 2026-12-20 经 Owner 裁决正式收口**；**`M1`（`V4-M1-1`/`V4-M1-2`/`V4-M1-3`）已全部完成工程侧收口**；**`V4-M2-1`/`V4-M2-2` 已完成独立 R3/High 跨模型复核与本地集成**。
-> **当前工程阶段**：GP6（Gemini 4 Neon Medium）已接班，`V4-M2-2` 已收口。停在本批，`V4-M2-3`（离线回归套件 + `FORCE RLS` 加固 + M2 合并 `master` PR）须经 Owner 明确确认。
+> - 开发集成基线：`stage4/phase2b-integration @ 5720b226fb2a4ffd56e5cec126228f05fc6d73a2`（18 份 SQL 迁移 `0001..0018`）
+> - `V4-M0-0` 已通过 PR #14 合入开发分支；**`M0` 已于 2026-12-20 经 Owner 裁决正式收口**；**`M1`（`V4-M1-1`/`V4-M1-2`/`V4-M1-3`）已全部完成工程侧收口**；**`M2`（`V4-M2-1`/`V4-M2-2`/`V4-M2-3`）已全部完成跨模型独立 R3/High 复核与原生 PG17 集成收口**。
+> **当前工程阶段**：GP6（Gemini 4 Neon Medium）已接班，**`M2` 工程侧全量收口**（已发起 `stage4/phase2b-integration -> master` 统一里程碑交付 PR，待 Owner 确认与远程 CI 放行，绝不自动合并 `master`；`M3` 须经 Owner 另行授权）。
 
 ---
 
@@ -76,6 +76,12 @@
 - **跨模型 R3/High 独立复核与收敛**：Codex `GPT-6.3 Astra High` 初版 `eaf0f612eb61ceeedf7f0970461b4935ecf82be0` 经异构独立 Reviewer（Gemini 4 Neon High）首审签发 `REQUEST CHANGES`，抓出 3 条 P1（F-1：`scope='system'` 边脱户遗留僵尸活跃边撞 `23P01`；F-2：`sendBinding` 外发前落库导致瞬时发送失败后重试死锁 10 分钟，且无效 `/bind` 提前 `ResolveOrCreate` 污染身份表并令 DM Continuity 滞留；F-3：`inmem` 单遍 map 迭代原地修改破坏与 PG 拆户对称）。原 Worker 前向修复提交 `7ff9a70496348f12c7173a4776c28e20aeb0801e`（同步捎带 `EventScope()` 大小写兼容与 `StatesAsOf` 双向零泄露断言），Neon High 定向增量复审确认 3 条 P1 全部关闭并签发 `APPROVE WITH NOTES`。按已审 40 位 SHA `--no-ff` 集成至 `72b0cbd3fa9ca97cfd50ab1e47a66577c3423e53`。
 - **集成验证与未验证边界**：集成后 `scripts/harness/verify.ps1 -WithPG -PgBackend local` 退出码 0（`ALL VERIFICATION GATES PASSED`）：原生 PG17 四包 **212 PASS / 0 SKIP**（`adapters/postgres 32/0`、`internal/app 132/0` 含离线连续性、`adapters/bilibili 5/0`、`adapters/inmem 43/0`）、Node 52/0、全仓单测与脚本内 race、构建、迁移 `0001..0017` 与架构边界全绿、隐私扫描 `826 / 0 命中`，脚本 lint 为 `SKIP-TOOL`；Worker 另跑全仓 `-race` 与定向 `-race` 均 PASS，未复现 `TestFileCursorStoreCorruptFile` 抖动。未验证真实 OneBot 线上协议端联调、Docker 后端与远端 CI；非阻塞备注 NB-1（跨账号 `Overlay` `superseded_by` 兼容 `FORCE RLS`）归入 `V4-M2-3` 同步收口，NB-2（公屏高频 8 位串免锁短路）留待后续优化。隔离任务树已按四道门回收。
 
+### V4-M2-3（2026-12-21，UTC+8 · M2 工程侧全量收口）
+
+- 按 [M2 规格 §3](research/2026-12-20-v4-m2-bitemporal-commitment-and-identity-spec.md) 新增纯 LF 迁移 `0018_cognition_force_rls.sql`，完成三块核心交付：① 最小权限非特权角色 `companion_app`（`NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS`，迁移创建/复用后强校验属性与零成员关系并先收回冗余权限），对 `cog_experience`、`cog_state_edge`、`cog_commitment`、`cog_unit`（列级授权禁正文）、`person_relationship` 启用 `ENABLE/FORCE ROW LEVEL SECURITY`，提供 `WithScopedTx` 仅以事务级 `set_config(..., true)` 注入上下文（绝不用连接级 `SET`/`BeforeAcquire`），收紧 `Audience.PrivateSession()` 仅允许 `dm` 与非群聊 `qq`，并为公开关系提供受限 `SECURITY DEFINER` 裁剪函数 `cog_public_relationship`（`SET search_path = pg_catalog, pg_temp`，通道白名单 `'live','comment'`）；② 彻底收口 `NB-1`（`live_target` CTE 增加同主体限定，双端实测跨账号 `Overlay` 拆户与 `FORCE RLS` 兼容）；③ 新增零外部依赖、全真实自然中文网名（零 `UserA`/`UserB`）的离线回归套件（`internal/app/v4_m2_offline_regression_test.go`，`inmem` + 原生 PG17 双跑），覆盖双时态更新/#2012/#2357/`disputed`、四重 Felicity Gate/终态不可逆/`NO_MATCH` 信封/后置 Verifier、以及 `CANARY-7F2A` 全链路 **0% 泄露**（`inmem` 80 探针 / PG17 112 探针 0 泄露），同步更新 `contracts/{person,cognition}.md`。
+- **跨模型 R3/High 独立复核与收敛**：Gemini 4 Neon High 初版 `1201ed451b32880fd928b2c238160f568aa0bf9e` 经异构独立 Reviewer（Codex `GPT-6.3 Astra High`）首审签发 `REQUEST CHANGES`（F1–F4：复用角色属性校验、最小权限表/列授权收紧、公开通道私聊白名单、默认优化器 `EXPLAIN ANALYZE` 真实计划）；前向修复 `249944ad04c1163ebb442b8e8e3d3c2222d6536d` 关闭 F2–F4/NB-A/NB-B 后，复审指出 F1-R1（补 `rolcanlogin`）与 F5（角色负向测试包裹外层回滚事务不向集群提交）；最终前向提交 `b506620960e3483f1f38a9e8e61fef69ad5f372f` 经 Codex `GPT-6.3 Astra High` 定向复审签发 **`APPROVE`**。按已审 40 位 SHA `--no-ff` 集成至 `5720b226fb2a4ffd56e5cec126228f05fc6d73a2`。
+- **集成验证与 `EXPLAIN ANALYZE` 实测边界**：集成后 `scripts/harness/verify.ps1 -WithPG -PgBackend local` 退出码 0（`ALL VERIFICATION GATES PASSED`）：原生 PG17 四包 **219 PASS / 0 SKIP**（`adapters/postgres 37/0`、`internal/app 134/0` 含 `TestOfflineContinuityPostgresEndToEnd=PASS`、`adapters/bilibili 5/0`、`adapters/inmem 43/0`）、Node 52/0、全仓单测与脚本内 `-race`、构建、迁移 `0001..0018` 单调与架构边界全绿、隐私扫描 `830 / 0 命中`，脚本 lint 为 `SKIP-TOOL`。PG17 默认优化器（`enable_seqscan=on`）+ `companion_app` + `FORCE RLS` 实测 `EXPLAIN (ANALYZE, FORMAT TEXT)`：`cog_exp_privacy_timeline`、`cog_exp_person_recent`、`cog_state_edge_active_lookup`、`cog_commitment_person_active`、`cog_commitment_due_scan` 均真实命中索引（`0.056–0.299 ms`，零 `Seq Scan`）；**PG17 已知安全屏障限制**：因 `pg_proc.proleakproof` 中 `texticlike`/`similarity` 为 `false`，PG17 安全屏障故意阻止将非 `LEAKPROOF` 文本谓词下推至 RLS 之前的 `cog_exp_body_trgm` GIN 索引，但优化器先借 `LEAKPROOF` RLS 谓词走 `cog_exp_privacy_timeline` 局部索引完成租户隔离后再过滤正文（`2.179 ms`，零全表 `Seq Scan`）。隔离任务树已按四道门回收。
+
 ## 二、已验证 vs 未验证边界（严格区分口径，禁止跨版本外推）
 
 ### 2.1 历史治理与里程碑审查台账
@@ -108,7 +114,7 @@
   - DSH 自主创建子 Agent 闭环、项目 Skills 自动发现、完整 Harness 沙箱与复杂 Go/PG 并发开发能力；
   - B 站真实新私信长窗无人值守接续、QQ OneBot 真实协议端连接与 B 站↔QQ 跨通道身份绑定（排入 V4.0 M2）；
   - 真实多模型分级路由长窗成本账单与快照容量增长（排入 V4.0 M1）；
-  - M1 已工程收口，M2 的 `V4-M2-1`（双时态/承诺）与 `V4-M2-2`（QQ-Lite/挑战码绑定/拆户联动）已完成离线与原生 PG17 集成收口；`V4-M2-3`（离线回归套件 + `FORCE RLS` 加固）、真实 OneBot 联调及 M3–M4 三速成长闭环尚未验收。
+  - M0、M1、M2（`V4-M2-1` 双时态/承诺、`V4-M2-2` QQ-Lite/挑战码绑定/拆户联动、`V4-M2-3` 离线回归套件/`FORCE RLS`/NB-1 收口）已全部完成工程侧与原生 PG17 集成收口；真实 OneBot 线上联调、远程 GitHub Actions CI（随 M2 PR 触发）及 M3–M4 三速成长闭环尚未验收。
 - **历史隐私残余（未改写 Git 历史）**：现役跟踪文件已完成脱敏；历史 Git 对象中曾留存的 `shots/弹幕归档-2026-11-05.md` 与 `plans/failure-cases.md` 按安全红线不擅自重写历史。
 
 ---
