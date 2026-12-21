@@ -514,7 +514,7 @@ func TestToolWallBudgetAndMaxRunesTruncation(t *testing.T) {
 	model := llm.NewFake(func(req reasoner.Request) (reasoner.Response, error) {
 		if req.Purpose == "tool_react" {
 			step++
-			return reasoner.Response{Text: `{"action":"recall_experiences","args":"q` + string(rune('0'+step)) + `"}`}, nil
+			return reasoner.Response{Text: `{"action":"recall_experiences","args":"q` + strconv.Itoa(step) + `"}`}, nil
 		}
 		return reasoner.Response{Text: "预算耗尽，基于已有证据回复。"}, nil
 	})

@@ -343,9 +343,6 @@ func (c *channelModeController) admitBeforeSend(ctx context.Context, act action.
 	if c == nil || !c.enforced {
 		return nil
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	st, ok := c.get(act.Channel)
 	if !ok {
 		return nil

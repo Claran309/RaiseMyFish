@@ -112,12 +112,12 @@ func (g *dmSendGuard) admitModeOnly(act action.Action) error {
 	return nil
 }
 
-func (g *dmSendGuard) admitFinal(act action.Action, source *event.Event) error {
+func (g *dmSendGuard) admitFinal(ctx context.Context, act action.Action, source *event.Event) error {
 	if g.allowGlobal != nil && !g.allowGlobal() {
 		return &action.Error{Code: "global_paused", Permanent: true}
 	}
 	if g.channelModes != nil {
-		if err := g.channelModes.admitBeforeSend(context.Background(), act, source); err != nil {
+		if err := g.channelModes.admitBeforeSend(ctx, act, source); err != nil {
 			return err
 		}
 	}
@@ -239,7 +239,7 @@ func (g *dmSendGuard) prepareAndAdmit(ctx context.Context, act action.Action) er
 			}
 		}
 	}
-	return g.admitFinal(act, source)
+	return g.admitFinal(ctx, act, source)
 }
 
 func (g *dmSendGuard) checkRemoteComment(ctx context.Context, incoming event.Event) error {
