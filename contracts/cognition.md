@@ -88,5 +88,5 @@ Dev 固定 S/M/L 各 5/4/3 条，12 条轨迹仅用于阶段性有效性验证�
 
 ## V4-M2-3 · 0018 FORCE RLS 加固与 NB-1 同主体收口
 
-- `ShadowStore` 全部受众只读入口（`Experience`、`QueryExperiences`、`RecallExperiences`、`PersonContext`、`RecentTimeline`、`TruthAt`、`StatesAsOf`、`Nearest`）均在 `WithScopedTx` 下以非特权角色 `companion_app` 执行，与 SQL `visibleShadow` 构成双层防线；所有受众写与后台维护入口仅在事务局部 `app.system_context='shadow_write'` 下执行。
+- `ShadowStore` 全部受众只读入口（`Experience`、`QueryExperiences`、`RecallExperiences`、`PersonContext`、`RecentTimeline`、`TruthAt`、`StatesAsOf`、`Nearest`）均在 `WithScopedTx` 下以非特权角色 `companion_app` 执行，与 SQL `visibleShadow` 构成双层防线；`cog_unit` 仅向 `companion_app` 开放向量检索所需的非正文列并叠加 `FORCE RLS`，`person_relationship` 叠加 `FORCE RLS` 且公开上下文经 `cog_public_relationship` 物理裁剪敏感字段；所有受众写与后台维护入口仅在事务局部 `app.system_context='shadow_write'` 下执行。
 - `TruthAt` 回溯 Overlay 残段时强制同主体限定（PG `live_target` CTE 中 `JOIN cog_state_edge s ON s.id=p.superseded_by AND s.person_id=p.person_id` 与 `o.person_id=c.person_id`，以及 `inmem` 对称校验），保证跨账号 Overlay 拆户后在 `FORCE RLS` 下零跨主体 JOIN 且行为一致。

@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"gorm.io/gorm"
@@ -319,7 +320,12 @@ func (s *ShadowStore) PersonContext(ctx context.Context, audience p.Audience, q 
 			return nil
 		}
 
-		rel, err := relationship(tx, targetPersonID)
+		var rel p.Relationship
+		if allowPrivateRel {
+			rel, err = relationship(tx, targetPersonID)
+		} else {
+			rel, err = publicRelationship(tx, targetPersonID)
+		}
 		if errors.Is(err, sql.ErrNoRows) {
 			if len(recent) == 0 {
 				out = c.PersonContextResult{Found: false}
@@ -404,6 +410,28 @@ func resolveVisiblePersonByHandle(tx *gorm.DB, audience p.Audience, verifiedPriv
 		return "", false, fmt.Errorf("按账号标识解析可见主体失败: %w", err)
 	}
 	return personID, true, nil
+}
+
+func publicRelationship(tx *gorm.DB, key string) (p.Relationship, error) {
+	var r p.Relationship
+	r.PersonID = key
+	var rawLastSeen sql.NullString
+	err := tx.Raw("SELECT version, role, disputed, public_last_seen::text FROM cog_public_relationship(?)", key).Row().Scan(
+		&r.Version, &r.Role, &r.Disputed, &rawLastSeen,
+	)
+	if err != nil {
+		return p.Relationship{}, err
+	}
+	if rawLastSeen.Valid && strings.TrimSpace(rawLastSeen.String) != "" && rawLastSeen.String != "null" {
+		var seen map[event.Channel]time.Time
+		if err := json.Unmarshal([]byte(rawLastSeen.String), &seen); err != nil {
+			return p.Relationship{}, err
+		}
+		if len(seen) > 0 {
+			r.LastSeenByChannel = seen
+		}
+	}
+	return r, nil
 }
 
 func redactPublicRelationship(rel p.Relationship) p.Relationship {

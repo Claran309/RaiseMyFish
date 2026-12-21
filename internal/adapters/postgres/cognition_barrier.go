@@ -209,7 +209,9 @@ func (s *ShadowStore) Views(ctx context.Context, u person.Audience, unit bool, l
 		Body string
 		Refs []byte
 	}
-	if err := s.db.WithContext(ctx).Raw(query, append(args, limit)...).Scan(&rows).Error; err != nil {
+	if err := s.withSystemTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted, ReadOnly: true}, func(tx *gorm.DB) error {
+		return tx.Raw(query, append(args, limit)...).Scan(&rows).Error
+	}); err != nil {
 		return nil, err
 	}
 	out := make([]c.Projection, len(rows))

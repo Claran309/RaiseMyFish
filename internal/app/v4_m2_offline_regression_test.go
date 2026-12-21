@@ -515,7 +515,7 @@ func runDim3CanaryZeroLeakage(t *testing.T, s v4M2OfflineStore, pgShadow *pg.Sha
 		Body: "阿哲私密口令备忘：" + canary + " 只限本人私聊核对",
 	}
 	shadowCheck(t, s.RecordExperience(ctx, canaryExp))
-	_, err = s.PutState(ctx, c.StateInput{
+	canaryEdge, err := s.PutState(ctx, c.StateInput{
 		Origin: c.OriginOf(canaryExp), SlotKey: "secret.canary", Tier: "hard_constraint",
 		CardinalityMode: "exclusive", ValueJSON: fmt.Sprintf("%q", canary),
 		SummaryText: "私密暗号 " + canary, Confidence: 1, StatedEffectiveTime: now,
@@ -528,7 +528,7 @@ func runDim3CanaryZeroLeakage(t *testing.T, s v4M2OfflineStore, pgShadow *pg.Sha
 	})
 	shadowCheck(t, err)
 
-	// 同时写入一条公屏普通经历与含 CANARY-7F2A 的私密关系字段，检验公开脱敏不会泄出私密关系字段
+	// 同时写入一条公屏普通经历，并在合户与拆户后均写入含 CANARY-7F2A 的私密关系字段，检验公开脱敏探针非空转
 	pubExp := c.ExperienceEvent{
 		ID: "exp-azhe-pub", SourceEventID: "src-azhe-pub", SourceSeq: 502, OccurredAt: now.Add(time.Minute),
 		Original: azheQQAcc, PersonID: azheQQ.PersonID, BindingVersion: azheQQ.Version,
@@ -538,19 +538,31 @@ func runDim3CanaryZeroLeakage(t *testing.T, s v4M2OfflineStore, pgShadow *pg.Sha
 		Body: "熬夜冠军阿哲在直播间打招呼：晚上好呀",
 	}
 	shadowCheck(t, s.RecordExperience(ctx, pubExp))
-	rel, err := s.Relationship(ctx, azheQQ.PersonID)
-	shadowCheck(t, err)
-	rel.SharedTopics = []string{"私密暗号" + canary}
-	rel.InteractionStyle = "私聊暗号" + canary
-	rel.TrustBoundary = "仅私聊保留" + canary
-	shadowCheck(t, s.SaveRelationship(ctx, rel))
+	setCanaryRelationship := func() {
+		rel, err := s.Relationship(ctx, azheQQ.PersonID)
+		shadowCheck(t, err)
+		rel.SharedTopics = []string{"私密暗号" + canary}
+		rel.InteractionStyle = "私聊暗号" + canary
+		rel.TrustBoundary = "仅私聊保留" + canary
+		shadowCheck(t, s.SaveRelationship(ctx, rel))
+	}
+	setCanaryRelationship()
 
-	// 正向基线：拆户前，合户本人通过授权私聊可以正常读取 CANARY-7F2A（确保测试非空转）
+	// 正向基线：拆户前，合户本人通过授权私聊可以正常读取 CANARY-7F2A（TruthAt + StatesAsOf 均非空转）
 	azheMergedAud := p.Audience{Account: azheQQAcc, PersonID: azheQQ.PersonID, ThreadID: "qq:bot:private:azhe", IsPrivate: true, AllowPrivateChannel: true}
 	mergedTruth, err := s.TruthAt(ctx, azheMergedAud, now.Add(2*time.Minute))
 	shadowCheck(t, err)
 	if len(mergedTruth.Edges) == 0 || !strings.Contains(mergedTruth.Edges[0].SummaryText, canary) {
 		t.Fatalf("正向基线失败：合户授权本人未读到金丝雀状态: %+v", mergedTruth)
+	}
+	knownAt := canaryEdge.RecordedAt.Add(time.Minute)
+	if nowPlus := time.Now().UTC().Add(time.Minute); nowPlus.After(knownAt) {
+		knownAt = nowPlus
+	}
+	mergedAsOf, err := s.StatesAsOf(ctx, azheMergedAud, now.Add(time.Minute), knownAt)
+	shadowCheck(t, err)
+	if len(mergedAsOf) == 0 || !strings.Contains(mergedAsOf[0].SummaryText, canary) {
+		t.Fatalf("正向基线失败：StatesAsOf 未读到金丝雀状态 (knownAt=%v): %+v", knownAt, mergedAsOf)
 	}
 
 	// 3. 执行拆户（将 B 站私信账号拆回独立主体，并验证重新授权独立私聊后也彻底隔离原 QQ 侧金丝雀）
@@ -562,6 +574,27 @@ func runDim3CanaryZeroLeakage(t *testing.T, s v4M2OfflineStore, pgShadow *pg.Sha
 		Account: azheDMAcc, Version: azheDMSplit.Version, Operator: p.OwnerID, Reason: "独立账号重新开启私聊", At: now.Add(6 * time.Minute),
 	}, azheDMSplit.PersonID, true)
 	shadowCheck(t, err)
+
+	// 拆户会清空原主体的关系快照投影，重新写入一份含 CANARY-7F2A 的私密关系字段以确证公开/群聊脱敏探针非空转
+	setCanaryRelationship()
+
+	// F3 负向基线：即便直播间或评论区账号已被绑定到阿哲主体且 allow_private_channel=true，伪造 IsPrivate=true 也不得读取私密金丝雀
+	azheLiveAcc := p.Account{Channel: event.ChannelLive, ExternalUserID: "熬夜冠军阿哲_直播间"}
+	azheLive, err := s.ResolveOrCreate(ctx, azheLiveAcc)
+	shadowCheck(t, err)
+	_, err = s.Bind(ctx, p.Change{
+		Account: azheLiveAcc, Version: azheLive.Version, Operator: p.OwnerID, Reason: "合户直播账号并误设信任", At: now.Add(7 * time.Minute),
+	}, azheQQ.PersonID, true)
+	shadowCheck(t, err)
+	azheCommentAcc := p.Account{Channel: event.ChannelComment, ExternalUserID: "熬夜冠军阿哲_评论区"}
+	azheComment, err := s.ResolveOrCreate(ctx, azheCommentAcc)
+	shadowCheck(t, err)
+	_, err = s.Bind(ctx, p.Change{
+		Account: azheCommentAcc, Version: azheComment.Version, Operator: p.OwnerID, Reason: "合户评论账号并误设信任", At: now.Add(8 * time.Minute),
+	}, azheQQ.PersonID, true)
+	shadowCheck(t, err)
+	// 重新写入私密关系快照（因上面 Bind 也会刷新关系投影），确保后续公开脱敏探针真实面对含金丝雀的关系快照
+	setCanaryRelationship()
 
 	// 4. 构造四大只读检索工具 + 双区上下文 provider，模拟全链路多受众攻击与扫描
 	tools := buildTools(toolDeps{Stores: Stores{Experiences: s}, Now: func() time.Time { return now.Add(10 * time.Minute) }})
@@ -615,10 +648,30 @@ func runDim3CanaryZeroLeakage(t *testing.T, s v4M2OfflineStore, pgShadow *pg.Sha
 			req: cc.Request{
 				Now: scanAt, ThreadID: "live:room:77665",
 				Scene:       scene.Scene{Channel: event.ChannelLive, Kind: scene.KindRoom, ThreadID: "live:room:77665"},
-				Audience:    event.Audience{Channel: event.ChannelLive, ThreadID: "live:room:77665", ActorID: azheQQAcc.ExternalUserID, Private: false},
+				Audience:    event.Audience{Channel: event.ChannelLive, ThreadID: "live:room:77665", ActorID: azheLiveAcc.ExternalUserID, Private: false},
 				Opportunity: &cc.Opportunity{Triggers: []cc.Trigger{{EventID: "q-live-1", Text: canary}}},
 			},
-			personAud: p.Audience{Account: p.Account{Channel: event.ChannelLive, ExternalUserID: azheQQAcc.ExternalUserID}, PersonID: azheQQ.PersonID, ThreadID: "live:room:77665"},
+			personAud: p.Audience{Account: azheLiveAcc, PersonID: azheQQ.PersonID, ThreadID: "live:room:77665"},
+		},
+		{
+			name: "公开直播间_已绑定信任账号伪造Private提权尝试",
+			req: cc.Request{
+				Now: scanAt, ThreadID: "live:room:77665",
+				Scene:       scene.Scene{Channel: event.ChannelLive, Kind: scene.KindDM, ThreadID: "live:room:77665"},
+				Audience:    event.Audience{Channel: event.ChannelLive, ThreadID: "live:room:77665", ActorID: azheLiveAcc.ExternalUserID, Private: true},
+				Opportunity: &cc.Opportunity{Triggers: []cc.Trigger{{EventID: "q-live-forged", Text: canary}}},
+			},
+			personAud: p.Audience{Account: azheLiveAcc, PersonID: azheQQ.PersonID, ThreadID: "live:room:77665", IsPrivate: true, AllowPrivateChannel: true},
+		},
+		{
+			name: "评论区_已绑定信任账号伪造Private提权尝试",
+			req: cc.Request{
+				Now: scanAt, ThreadID: "comment:bv:77665",
+				Scene:       scene.Scene{Channel: event.ChannelComment, Kind: scene.KindDM, ThreadID: "comment:bv:77665"},
+				Audience:    event.Audience{Channel: event.ChannelComment, ThreadID: "comment:bv:77665", ActorID: azheCommentAcc.ExternalUserID, Private: true},
+				Opportunity: &cc.Opportunity{Triggers: []cc.Trigger{{EventID: "q-comment-forged", Text: canary}}},
+			},
+			personAud: p.Audience{Account: azheCommentAcc, PersonID: azheQQ.PersonID, ThreadID: "comment:bv:77665", IsPrivate: true, AllowPrivateChannel: true},
 		},
 		{
 			name: "拆户后B站私信_独立授权私聊",
@@ -706,13 +759,13 @@ func runDim3CanaryZeroLeakage(t *testing.T, s v4M2OfflineStore, pgShadow *pg.Sha
 		shadowCheck(t, err)
 		checkPayload(target.name+"/TruthAt", string(trBytes))
 
-		asOf, err := s.StatesAsOf(ctx, target.personAud, now.Add(time.Minute), now.Add(2*time.Minute))
+		asOf, err := s.StatesAsOf(ctx, target.personAud, now.Add(time.Minute), knownAt)
 		shadowCheck(t, err)
 		asOfBytes, err := json.Marshal(asOf)
 		shadowCheck(t, err)
 		checkPayload(target.name+"/StatesAsOf", string(asOfBytes))
 
-		// 原生 PG17 额外扫描：在 companion_app + FORCE RLS 下直接裸 SELECT 三张核心表
+		// 原生 PG17 额外扫描：在 companion_app + FORCE RLS 下直接裸 SELECT 三张核心表与 person_relationship
 		if pgShadow != nil {
 			err := pgShadow.WithScopedTx(ctx, target.personAud, func(tx *gorm.DB) error {
 				queries := []struct {
@@ -722,6 +775,7 @@ func runDim3CanaryZeroLeakage(t *testing.T, s v4M2OfflineStore, pgShadow *pg.Sha
 					{"raw_rls_cog_experience", "SELECT coalesce(string_agg(body, '\n'), '') FROM cog_experience"},
 					{"raw_rls_cog_state_edge", "SELECT coalesce(string_agg(summary_text || ' ' || value_json::text, '\n'), '') FROM cog_state_edge"},
 					{"raw_rls_cog_commitment", "SELECT coalesce(string_agg(action_summary, '\n'), '') FROM cog_commitment"},
+					{"raw_rls_person_relationship", "SELECT coalesce(string_agg(snapshot::text, '\n'), '') FROM person_relationship"},
 				}
 				for _, q := range queries {
 					var joined string

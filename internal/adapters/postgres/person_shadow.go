@@ -214,7 +214,13 @@ func mergeHistory(tx *gorm.DB, a p.Account) ([]p.MergeLogEntry, error) {
 	return log, nil
 }
 func (s *ShadowStore) Relationship(ctx context.Context, key string) (p.Relationship, error) {
-	return relationship(s.db.WithContext(ctx), key)
+	var r p.Relationship
+	err := s.withSystemTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted, ReadOnly: true}, func(tx *gorm.DB) error {
+		var err error
+		r, err = relationship(tx, key)
+		return err
+	})
+	return r, err
 }
 func relationship(tx *gorm.DB, key string) (p.Relationship, error) {
 	var data []byte

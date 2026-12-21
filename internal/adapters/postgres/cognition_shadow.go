@@ -246,11 +246,21 @@ func (s *ShadowStore) Episode(ctx context.Context, id string, u p.Audience) (c.P
 	return c.ParentEpisode{Projection: v.Projection, Participants: v.People}, err
 }
 func (s *ShadowStore) Unit(ctx context.Context, id string, u p.Audience) (c.CognitionUnit, error) {
-	v, err := loadView(s.db.WithContext(ctx), c.Target{ID: id, IsUnit: true}, &u, false)
+	var v shadowView
+	err := s.withSystemTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted, ReadOnly: true}, func(tx *gorm.DB) error {
+		var err error
+		v, err = loadView(tx, c.Target{ID: id, IsUnit: true}, &u, false)
+		return err
+	})
 	return v.CognitionUnit, err
 }
 func (s *ShadowStore) ProjectionState(ctx context.Context, key c.Target) (c.Projection, error) {
-	v, err := loadView(s.db.WithContext(ctx), key, nil, true)
+	var v shadowView
+	err := s.withSystemTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted, ReadOnly: true}, func(tx *gorm.DB) error {
+		var err error
+		v, err = loadView(tx, key, nil, true)
+		return err
+	})
 	return v.Projection, err
 }
 
