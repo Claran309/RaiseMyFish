@@ -182,8 +182,8 @@ func (s *ShadowStore) TruthAt(ctx context.Context, u p.Audience, at time.Time) (
        c.scope,c.owner_person_id,c.channel,c.thread_id,
        c.tier,c.cardinality_mode,c.value_json,c.summary_text,c.confidence)
   AND p.valid_range @> c.valid_range AND p.valid_range<>c.valid_range
- JOIN cog_state_edge s ON s.id=p.superseded_by
- WHERE NOT EXISTS(SELECT 1 FROM cog_state_edge o WHERE o.superseded_by=c.id)
+ JOIN cog_state_edge s ON s.id=p.superseded_by AND s.person_id=p.person_id
+ WHERE NOT EXISTS(SELECT 1 FROM cog_state_edge o WHERE o.person_id=c.person_id AND o.superseded_by=c.id)
   AND ((p.valid_from<s.valid_from AND c.valid_from=p.valid_from AND c.valid_until=s.valid_from)
     OR (s.valid_until IS NOT NULL AND p.valid_from<s.valid_until AND c.valid_from=s.valid_until AND c.valid_until IS NOT DISTINCT FROM p.valid_until))
 ) SELECT id FROM live_target`
@@ -192,7 +192,7 @@ func (s *ShadowStore) TruthAt(ctx context.Context, u p.Audience, at time.Time) (
 	queryArgs = append(queryArgs, at)
 	queryArgs = append(queryArgs, args...)
 	queryArgs = append(queryArgs, at)
-	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := s.withScopedTx(ctx, u, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}, func(tx *gorm.DB, _ ScopedContext) error {
 		var err error
 		t.Edges, err = readEdges(tx, audienceJoin+` AND x.superseded_at IS NULL AND x.valid_range @> ?::timestamptz AND
  (x.status='active' OR (x.status='disputed' AND x.disputed_with IN (`+liveTargetSQL+`)))`, queryArgs...)
@@ -221,7 +221,7 @@ func (s *ShadowStore) TruthAt(ctx context.Context, u p.Audience, at time.Time) (
 			t.Covered[key] = date.UTC()
 		}
 		return rows.Err()
-	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	})
 	if err != nil {
 		return c.Truth{}, err
 	}
@@ -231,8 +231,13 @@ func (s *ShadowStore) TruthAt(ctx context.Context, u p.Audience, at time.Time) (
 
 // StatesAsOf 读取记录时点当时认为有效的权威事实。授权和墓碑永远以当前快照为准。
 func (s *ShadowStore) StatesAsOf(ctx context.Context, u p.Audience, valid, known time.Time) ([]c.StateEdge, error) {
-	edges, err := readEdges(s.db.WithContext(ctx), audienceJoin+` AND x.valid_range @> ?::timestamptz AND x.recorded_at<=?
+	var edges []c.StateEdge
+	err := s.WithScopedTx(ctx, u, func(tx *gorm.DB) error {
+		var err error
+		edges, err = readEdges(tx, audienceJoin+` AND x.valid_range @> ?::timestamptz AND x.recorded_at<=?
 	AND (x.status='active' OR (x.status='superseded' AND x.superseded_reason<>'unmerge_isolation' AND x.superseded_at>?)) ORDER BY x.id`, append(temporalArgs(u), valid, known, known)...)
+		return err
+	})
 	for i := range edges {
 		edges[i].Status = "active"
 	}

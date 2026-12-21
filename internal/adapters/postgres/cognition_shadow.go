@@ -48,7 +48,13 @@ func scanExperience(row interface{ Scan(...any) error }) (c.ExperienceEvent, err
 
 func (s *ShadowStore) Experience(ctx context.Context, id string, u p.Audience) (c.ExperienceEvent, error) {
 	const query = experienceByID + visibleShadow
-	return scanExperience(s.db.WithContext(ctx).Raw(query, append([]any{id}, audienceArgs(u)...)...).Row())
+	var out c.ExperienceEvent
+	err := s.WithScopedTx(ctx, u, func(tx *gorm.DB) error {
+		var err error
+		out, err = scanExperience(tx.Raw(query, append([]any{id}, audienceArgs(u)...)...).Row())
+		return err
+	})
+	return out, err
 }
 
 func (s *ShadowStore) RecordExperience(ctx context.Context, e c.ExperienceEvent) error {

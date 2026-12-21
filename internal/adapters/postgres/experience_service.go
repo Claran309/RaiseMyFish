@@ -279,22 +279,28 @@ func (s *ShadowStore) QueryExperiences(ctx context.Context, q c.ExperienceQuery)
 	sb.WriteString(" ORDER BY d.occurred_at DESC, d.source_seq DESC LIMIT ?")
 	args = append(args, q.NormalizedLimit())
 
-	rows, err := s.db.WithContext(ctx).Raw(sb.String(), args...).Rows()
-	if err != nil {
-		return nil, fmt.Errorf("查询影子经历失败: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-
 	out := make([]c.ExperienceEvent, 0)
-	for rows.Next() {
-		ev, err := scanExperience(rows)
+	err := s.WithScopedTx(ctx, q.Audience, func(tx *gorm.DB) error {
+		rows, err := tx.Raw(sb.String(), args...).Rows()
 		if err != nil {
-			return nil, fmt.Errorf("扫描影子经历失败: %w", err)
+			return fmt.Errorf("查询影子经历失败: %w", err)
 		}
-		out = append(out, ev)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("遍历影子经历失败: %w", err)
+		defer func() { _ = rows.Close() }()
+
+		for rows.Next() {
+			ev, err := scanExperience(rows)
+			if err != nil {
+				return fmt.Errorf("扫描影子经历失败: %w", err)
+			}
+			out = append(out, ev)
+		}
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("遍历影子经历失败: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return out, nil
 }

@@ -205,7 +205,7 @@ LIMIT ?`)
 	}
 
 	var out []c.RecalledExperience
-	err := vectorRead(s.db.WithContext(ctx), vectorLiteral != "", func(tx *gorm.DB) error {
+	err := s.withScopedVectorTx(ctx, audience, vectorLiteral != "", func(tx *gorm.DB, _ ScopedContext) error {
 		var err error
 		out, err = scanRecallRows(tx, sb.String(), args, limit)
 		return err
@@ -262,129 +262,121 @@ func sanitizeFinite(v, fallback float64) float64 {
 
 // PersonContext 读取当前受众可见的人物关系快照与最近可见经历，严禁向公开场合泄露私聊关系或经历。
 func (s *ShadowStore) PersonContext(ctx context.Context, audience p.Audience, q c.PersonContextQuery) (c.PersonContextResult, error) {
-	db := s.db.WithContext(ctx)
-	verifiedPrivate, err := s.isVerifiedPrivateAudience(ctx, audience)
+	var out c.PersonContextResult
+	err := s.withScopedTx(ctx, audience, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}, func(tx *gorm.DB, sc ScopedContext) error {
+		verifiedPrivate := sc.PrivateVerified
+
+		targetPersonID := strings.TrimSpace(q.PersonID)
+		handle := strings.TrimSpace(q.NameOrHandle)
+		if targetPersonID == "" && handle != "" {
+			if strings.HasPrefix(handle, "person:") {
+				targetPersonID = handle
+			} else {
+				resolved, found, err := resolveVisiblePersonByHandle(tx, audience, verifiedPrivate, handle)
+				if err != nil {
+					return err
+				}
+				if !found {
+					out = c.PersonContextResult{Found: false}
+					return nil
+				}
+				targetPersonID = resolved
+			}
+		}
+		if targetPersonID == "" {
+			out = c.PersonContextResult{Found: false}
+			return nil
+		}
+
+		allowPrivateRel := verifiedPrivate && (audience.PersonID == targetPersonID || audience.PersonID == p.OwnerID)
+
+		limit := q.NormalizedLimit()
+		expSQL := "SELECT " + experienceFieldsD + " FROM cog_experience d WHERE d.person_id=?" + visibleShadow +
+			" ORDER BY d.occurred_at DESC, d.source_seq DESC LIMIT ?"
+		expArgs := append([]any{targetPersonID}, audienceArgs(audience)...)
+		expArgs = append(expArgs, limit)
+		rows, err := tx.Raw(expSQL, expArgs...).Rows()
+		if err != nil {
+			return fmt.Errorf("查询人物最近经历失败: %w", err)
+		}
+		defer func() { _ = rows.Close() }()
+
+		recent := make([]c.ExperienceEvent, 0, limit)
+		for rows.Next() {
+			ev, err := scanExperience(rows)
+			if err != nil {
+				return fmt.Errorf("扫描人物最近经历失败: %w", err)
+			}
+			recent = append(recent, ev)
+		}
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("遍历人物最近经历失败: %w", err)
+		}
+
+		// 公开场合或非本人私域查询时，若该主体没有任何可见经历，直接返回未找到，避免暴露纯私聊主体的存在。
+		if !allowPrivateRel && len(recent) == 0 {
+			out = c.PersonContextResult{Found: false}
+			return nil
+		}
+
+		rel, err := relationship(tx, targetPersonID)
+		if errors.Is(err, sql.ErrNoRows) {
+			if len(recent) == 0 {
+				out = c.PersonContextResult{Found: false}
+				return nil
+			}
+			rel = p.Relationship{PersonID: targetPersonID}
+		} else if err != nil {
+			return fmt.Errorf("读取人物关系快照失败: %w", err)
+		}
+
+		if !allowPrivateRel {
+			rel = redactPublicRelationship(rel)
+		}
+
+		var channels []p.Account
+		if allowPrivateRel {
+			chRows, err := tx.Raw("SELECT channel, external_user_id FROM person_channel_identity WHERE person_id=? ORDER BY channel, external_user_id", targetPersonID).Rows()
+			if err != nil {
+				return fmt.Errorf("查询主体关联账号失败: %w", err)
+			}
+			defer func() { _ = chRows.Close() }()
+			for chRows.Next() {
+				var acc p.Account
+				if err := chRows.Scan(&acc.Channel, &acc.ExternalUserID); err != nil {
+					return fmt.Errorf("扫描主体关联账号失败: %w", err)
+				}
+				channels = append(channels, acc)
+			}
+			if err := chRows.Err(); err != nil {
+				return fmt.Errorf("遍历主体关联账号失败: %w", err)
+			}
+		} else {
+			seen := make(map[p.Account]struct{}, len(recent))
+			for _, ev := range recent {
+				if _, ok := seen[ev.Original]; !ok {
+					seen[ev.Original] = struct{}{}
+					channels = append(channels, ev.Original)
+				}
+			}
+		}
+
+		out = c.PersonContextResult{
+			Found:             true,
+			PersonID:          targetPersonID,
+			Relationship:      rel,
+			Channels:          channels,
+			RecentExperiences: recent,
+		}
+		return nil
+	})
 	if err != nil {
 		return c.PersonContextResult{}, err
 	}
-
-	targetPersonID := strings.TrimSpace(q.PersonID)
-	handle := strings.TrimSpace(q.NameOrHandle)
-	if targetPersonID == "" && handle != "" {
-		if strings.HasPrefix(handle, "person:") {
-			targetPersonID = handle
-		} else {
-			resolved, found, err := s.resolveVisiblePersonByHandle(ctx, audience, verifiedPrivate, handle)
-			if err != nil {
-				return c.PersonContextResult{}, err
-			}
-			if !found {
-				return c.PersonContextResult{Found: false}, nil
-			}
-			targetPersonID = resolved
-		}
-	}
-	if targetPersonID == "" {
-		return c.PersonContextResult{Found: false}, nil
-	}
-
-	allowPrivateRel := verifiedPrivate && (audience.PersonID == targetPersonID || audience.PersonID == p.OwnerID)
-
-	limit := q.NormalizedLimit()
-	expSQL := "SELECT " + experienceFieldsD + " FROM cog_experience d WHERE d.person_id=?" + visibleShadow +
-		" ORDER BY d.occurred_at DESC, d.source_seq DESC LIMIT ?"
-	expArgs := append([]any{targetPersonID}, audienceArgs(audience)...)
-	expArgs = append(expArgs, limit)
-	rows, err := db.Raw(expSQL, expArgs...).Rows()
-	if err != nil {
-		return c.PersonContextResult{}, fmt.Errorf("查询人物最近经历失败: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-
-	recent := make([]c.ExperienceEvent, 0, limit)
-	for rows.Next() {
-		ev, err := scanExperience(rows)
-		if err != nil {
-			return c.PersonContextResult{}, fmt.Errorf("扫描人物最近经历失败: %w", err)
-		}
-		recent = append(recent, ev)
-	}
-	if err := rows.Err(); err != nil {
-		return c.PersonContextResult{}, fmt.Errorf("遍历人物最近经历失败: %w", err)
-	}
-
-	// 公开场合或非本人私域查询时，若该主体没有任何可见经历，直接返回未找到，避免暴露纯私聊主体的存在。
-	if !allowPrivateRel && len(recent) == 0 {
-		return c.PersonContextResult{Found: false}, nil
-	}
-
-	rel, err := relationship(db, targetPersonID)
-	if errors.Is(err, sql.ErrNoRows) {
-		if len(recent) == 0 {
-			return c.PersonContextResult{Found: false}, nil
-		}
-		rel = p.Relationship{PersonID: targetPersonID}
-	} else if err != nil {
-		return c.PersonContextResult{}, fmt.Errorf("读取人物关系快照失败: %w", err)
-	}
-
-	if !allowPrivateRel {
-		rel = redactPublicRelationship(rel)
-	}
-
-	var channels []p.Account
-	if allowPrivateRel {
-		chRows, err := db.Raw("SELECT channel, external_user_id FROM person_channel_identity WHERE person_id=? ORDER BY channel, external_user_id", targetPersonID).Rows()
-		if err != nil {
-			return c.PersonContextResult{}, fmt.Errorf("查询主体关联账号失败: %w", err)
-		}
-		defer func() { _ = chRows.Close() }()
-		for chRows.Next() {
-			var acc p.Account
-			if err := chRows.Scan(&acc.Channel, &acc.ExternalUserID); err != nil {
-				return c.PersonContextResult{}, fmt.Errorf("扫描主体关联账号失败: %w", err)
-			}
-			channels = append(channels, acc)
-		}
-		if err := chRows.Err(); err != nil {
-			return c.PersonContextResult{}, fmt.Errorf("遍历主体关联账号失败: %w", err)
-		}
-	} else {
-		seen := make(map[p.Account]struct{}, len(recent))
-		for _, ev := range recent {
-			if _, ok := seen[ev.Original]; !ok {
-				seen[ev.Original] = struct{}{}
-				channels = append(channels, ev.Original)
-			}
-		}
-	}
-
-	return c.PersonContextResult{
-		Found:             true,
-		PersonID:          targetPersonID,
-		Relationship:      rel,
-		Channels:          channels,
-		RecentExperiences: recent,
-	}, nil
+	return out, nil
 }
 
-func (s *ShadowStore) isVerifiedPrivateAudience(ctx context.Context, audience p.Audience) (bool, error) {
-	if !audience.PrivateSession() || !audience.AllowPrivateChannel || strings.TrimSpace(audience.PersonID) == "" ||
-		!audience.Channel.Valid() || strings.TrimSpace(audience.ExternalUserID) == "" {
-		return false, nil
-	}
-	var ok bool
-	err := s.db.WithContext(ctx).Raw(`SELECT EXISTS(
- SELECT 1 FROM person_channel_identity a
- WHERE a.channel=? AND a.external_user_id=? AND a.person_id=? AND a.allow_private_channel
-)`, audience.Channel, audience.ExternalUserID, audience.PersonID).Row().Scan(&ok)
-	if err != nil {
-		return false, fmt.Errorf("复核受众私聊授权失败: %w", err)
-	}
-	return ok, nil
-}
-
-func (s *ShadowStore) resolveVisiblePersonByHandle(ctx context.Context, audience p.Audience, verifiedPrivate bool, handle string) (string, bool, error) {
+func resolveVisiblePersonByHandle(tx *gorm.DB, audience p.Audience, verifiedPrivate bool, handle string) (string, bool, error) {
 	query := `SELECT a.person_id
  FROM person_channel_identity a
  WHERE LOWER(a.external_user_id) = LOWER(?)
@@ -404,7 +396,7 @@ func (s *ShadowStore) resolveVisiblePersonByHandle(ctx context.Context, audience
 	args = append(args, audience.Channel)
 
 	var personID string
-	err := s.db.WithContext(ctx).Raw(query, args...).Row().Scan(&personID)
+	err := tx.Raw(query, args...).Row().Scan(&personID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", false, nil
 	}
@@ -462,22 +454,28 @@ func (s *ShadowStore) RecentTimeline(ctx context.Context, audience p.Audience, q
 	sb.WriteString(" ORDER BY d.occurred_at DESC, d.source_seq DESC LIMIT ?")
 	args = append(args, limit)
 
-	rows, err := s.db.WithContext(ctx).Raw(sb.String(), args...).Rows()
-	if err != nil {
-		return nil, fmt.Errorf("查询最近时间线失败: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-
 	out := make([]c.ExperienceEvent, 0, limit)
-	for rows.Next() {
-		ev, err := scanExperience(rows)
+	err := s.WithScopedTx(ctx, audience, func(tx *gorm.DB) error {
+		rows, err := tx.Raw(sb.String(), args...).Rows()
 		if err != nil {
-			return nil, fmt.Errorf("扫描最近时间线失败: %w", err)
+			return fmt.Errorf("查询最近时间线失败: %w", err)
 		}
-		out = append(out, ev)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("遍历最近时间线失败: %w", err)
+		defer func() { _ = rows.Close() }()
+
+		for rows.Next() {
+			ev, err := scanExperience(rows)
+			if err != nil {
+				return fmt.Errorf("扫描最近时间线失败: %w", err)
+			}
+			out = append(out, ev)
+		}
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("遍历最近时间线失败: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return out, nil
 }

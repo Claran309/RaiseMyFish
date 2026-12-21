@@ -61,7 +61,7 @@ func (s *ShadowStore) XMin(ctx context.Context) (uint64, error) {
 	return strconv.ParseUint(raw, 10, 64)
 }
 
-func (s *ShadowStore) Page(ctx context.Context, after, through int64, limit int) ([]shadowcog.Row, error) {
+func pageRows(tx *gorm.DB, after, through int64, limit int) ([]shadowcog.Row, error) {
 	const query = `WITH page AS MATERIALIZED (
  SELECT id,seq FROM event_log WHERE seq>? AND seq<=? ORDER BY seq LIMIT ?
  ), blockers AS (
@@ -74,7 +74,17 @@ func (s *ShadowStore) Page(ctx context.Context, after, through int64, limit int)
  LEFT JOIN cog_redaction_tombstone t ON t.source_event_id=e.id
  LEFT JOIN blockers b ON b.source_id=e.id ORDER BY e.seq`
 	var rows []shadowcog.Row
-	err := s.db.WithContext(ctx).Raw(query, after, through, limit, shadowcog.Kind).Scan(&rows).Error
+	err := tx.Raw(query, after, through, limit, shadowcog.Kind).Scan(&rows).Error
+	return rows, err
+}
+
+func (s *ShadowStore) Page(ctx context.Context, after, through int64, limit int) ([]shadowcog.Row, error) {
+	var rows []shadowcog.Row
+	err := s.withSystemTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted, ReadOnly: true}, func(tx *gorm.DB) error {
+		var err error
+		rows, err = pageRows(tx, after, through, limit)
+		return err
+	})
 	return rows, err
 }
 
@@ -86,7 +96,9 @@ func (s *ShadowStore) Covered(ctx context.Context, e event.Event) (bool, error) 
 	const query = `SELECT EXISTS(SELECT 1 FROM cog_experience WHERE source_event_id=? AND source_seq=?)
  OR EXISTS(SELECT 1 FROM cog_redaction_tombstone WHERE source_event_id=?)`
 	var done bool
-	err := s.db.WithContext(ctx).Raw(query, e.ID, e.Seq, e.ID).Row().Scan(&done)
+	err := s.withSystemTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted, ReadOnly: true}, func(tx *gorm.DB) error {
+		return tx.Raw(query, e.ID, e.Seq, e.ID).Row().Scan(&done)
+	})
 	return done, err
 }
 
@@ -152,7 +164,7 @@ func (s *ShadowStore) Schedule(ctx context.Context, r shadowcog.Row) error {
 		if res.Error != nil || res.RowsAffected == 1 {
 			return res.Error
 		}
-		rows, err := NewShadowStore(tx).Page(ctx, r.Seq-1, r.Seq, 1)
+		rows, err := pageRows(tx, r.Seq-1, r.Seq, 1)
 		if err != nil {
 			return err
 		}

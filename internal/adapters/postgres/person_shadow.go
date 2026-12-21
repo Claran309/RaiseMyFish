@@ -28,7 +28,7 @@ var _ c.Store = (*ShadowStore)(nil)
 // READ COMMITTED 让等待者在下一条语句看到前一写者的提交，不沿用等待前的快照。
 func (s *ShadowStore) write(ctx context.Context, fn func(*gorm.DB) error) error {
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended('rmf:cognition:shadow',0))").Error; err != nil {
+		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended('rmf:cognition:shadow',0)), set_config('app.system_context','shadow_write',true)").Error; err != nil {
 			return err
 		}
 		return fn(tx)

@@ -13,7 +13,7 @@ func (s *ShadowStore) EvalSample(ctx context.Context, u person.Audience, a perso
 	if !person.Visible(a, u) {
 		return out, c.ErrRejected
 	}
-	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := s.withSystemTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}, func(tx *gorm.DB) error {
 		args := []any{a.Scope, a.OwnerPersonID, a.ThreadID, a.Channel}
 		const guard = "SELECT coalesce((SELECT safe_seq FROM cog_shadow_watermark),0)=? AND NOT EXISTS(SELECT 1 FROM cog_experience WHERE source_seq>? AND " + partitionFilter + ")"
 		var ok bool
@@ -49,7 +49,7 @@ func (s *ShadowStore) EvalSample(ctx context.Context, u person.Audience, a perso
 			out.Derived = append(out.Derived, v.CognitionUnit)
 		}
 		return nil
-	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	})
 	if err != nil {
 		return c.EvalSample{}, err
 	}

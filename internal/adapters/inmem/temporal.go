@@ -76,7 +76,7 @@ func (s *ShadowStore) TruthAt(ctx context.Context, u person.Audience, at time.Ti
 	visible := func(o c.Origin) bool { return o.PersonID == u.PersonID && s.validOrigin(o) && s.visible(o.Access, u) }
 	supersededBy := make(map[string]bool)
 	for _, e := range s.edges {
-		if e.SupersededBy != "" {
+		if e.PersonID == u.PersonID && e.SupersededBy != "" {
 			supersededBy[e.SupersededBy] = true
 		}
 	}
@@ -94,7 +94,7 @@ func (s *ShadowStore) TruthAt(ctx context.Context, u person.Audience, at time.Ti
 				return false
 			}
 			sup, hasSup := s.edges[cur.SupersededBy]
-			if !hasSup {
+			if !hasSup || sup.PersonID != cur.PersonID {
 				return false
 			}
 			var next c.StateEdge

@@ -75,7 +75,9 @@ func (s *ShadowStore) Nearest(ctx context.Context, unit bool, u p.Audience, valu
 	}
 	args := append([]any{vector}, audienceArgs(u)...)
 	var matches []ShadowMatch
-	err = vectorRead(s.db.WithContext(ctx), true, func(tx *gorm.DB) error { return tx.Raw(query, append(args, limit)...).Scan(&matches).Error })
+	err = s.withScopedVectorTx(ctx, u, true, func(tx *gorm.DB, _ ScopedContext) error {
+		return tx.Raw(query, append(args, limit)...).Scan(&matches).Error
+	})
 	return matches, err
 }
 

@@ -99,7 +99,13 @@ func (s *ShadowStore) ClaimReminders(ctx context.Context, limit int) ([]c.Commit
  ORDER BY x.remind_at,x.id LIMIT ? FOR UPDATE OF x SKIP LOCKED),
  claimed AS (UPDATE cog_commitment x SET lease_locked_until=now()+interval '2 minutes' FROM due WHERE x.id=due.id RETURNING x.*)
  SELECT ` + promiseFields + ` FROM claimed x ORDER BY x.remind_at,x.id`
-	return readPromises(s.db.WithContext(ctx), query, max(0, limit))
+	var out []c.Commitment
+	err := s.withSystemTx(ctx, nil, func(tx *gorm.DB) error {
+		var err error
+		out, err = readPromises(tx, query, max(0, limit))
+		return err
+	})
+	return out, err
 }
 
 // LISTEN 独占一条连接，退出时丢弃物理连接，避免通知状态泄入连接池。

@@ -14,3 +14,9 @@ person.Store 与 cognition.Store 必须共享事务边界。内存版使用同�
 - 私聊 /bind <另一端账号> 指定另一平台（DM 与 QQ 互为对端），对端私聊 /verify <码>。每个对端同时只允许一个有效挑战。两端各有至少 10 条有效私密经历时，核验后双方分别私聊 /confirm <码>。全流程共用十分钟、三次错误预算。双方版本冻结，拒绝主人及已合户主体的自助扩权。成功时 B 归入 A，两端开启私聊信任。公开出现挑战码立即熔断。失效摘要在原有效期内继续用于重复曝光脱敏，不阻止重新发起。
 - ChallengeStore 在影子写事务中执行挑战状态机，业务拒绝正常提交计数，基础设施错误回滚。仅持久化 SHA-256 摘要。入站指令与泄露告警脱敏，出站动作仅在发送边界填充一次性明文。
 - 身份变更同步迁移单源状态与承诺，清理旧租约。跨账号来源、跨户争议依赖和目标排他重叠边按 unmerge_isolation 隔离，清除争议指针。跨源 active 承诺转 superseded，proposed 转 cancelled，终态不回退。
+
+## 0018 FORCE RLS 与事务级受众上下文
+
+- 数据库创建无特权只读角色 `companion_app`（`NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS`），仅授予当前 schema 必要影子与身份表的 `SELECT` 权限；对 `cog_experience`、`cog_state_edge`、`cog_commitment` 启用 `ENABLE ROW LEVEL SECURITY` 与 `FORCE ROW LEVEL SECURITY`。
+- PostgreSQL 适配层提供 `WithScopedTx(ctx, db, audience, fn)`：在显式只读事务内先执行 `SET LOCAL ROLE companion_app`，再复核 `person_channel_identity.allow_private_channel` 与 `Audience.PrivateSession()`，并仅以事务局部 `set_config('app.person_id' / 'app.scope' / 'app.channel' / 'app.thread_id' / 'app.private_verified', ..., true)` 注入上下文；严禁使用连接级 `SET` 或 `BeforeAcquire`。
+- `companion_app` 策略统一以 `NULLIF(current_setting(...), '')` 防空串误匹配，未设上下文或越权访问时四层均 fail-closed 返回 0 行，且不接受任何系统维护标记放宽；表所有者写入与后台投影仅在显式受控写/系统事务局部设置 `app.system_context='shadow_write'` 下放行。
