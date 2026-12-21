@@ -17,7 +17,7 @@ person.Store 与 cognition.Store 必须共享事务边界。内存版使用同�
 
 ## 0018 FORCE RLS 与事务级受众上下文
 
-- 数据库创建或复用无特权只读角色 `companion_app`（迁移内强制校验 `NOT rolsuper AND NOT rolbypassrls AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolinherit` 且在 `pg_auth_members` 无任何成员提权关系，否则拒绝迁移）；收回当前 schema 既有表/序列权限后仅按最小权限授予只读访问：不授予 `cog_episode` / `cog_evidence_link`，`cog_unit` 仅授非正文列级 `SELECT`（不含 `body`/`summary`），并对 `cog_experience`、`cog_state_edge`、`cog_commitment`、`cog_unit`、`person_relationship` 启用 `ENABLE ROW LEVEL SECURITY` 与 `FORCE ROW LEVEL SECURITY`。
-- `Audience.PrivateSession()` 仅接受真实私聊通道（`bilibili_dm` 与非群聊 `qq`），严禁 `bilibili_live`、`bilibili_comment` 等公开通道即使已绑定信任且伪造 `IsPrivate=true` 时通过私聊复核。
+- 数据库创建或复用无特权只读角色 `companion_app`（迁移内强制校验 `NOT rolsuper AND NOT rolbypassrls AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolinherit AND NOT rolcanlogin` 且在 `pg_auth_members` 无任何成员提权关系，否则拒绝迁移）；收回当前 schema 既有表/序列权限后仅按最小权限授予只读访问：不授予 `cog_episode` / `cog_evidence_link`，`cog_unit` 仅授非正文列级 `SELECT`（不含 `body`/`summary`），并对 `cog_experience`、`cog_state_edge`、`cog_commitment`、`cog_unit`、`person_relationship` 启用 `ENABLE ROW LEVEL SECURITY` 与 `FORCE ROW LEVEL SECURITY`。
+- `Audience.PrivateSession()` 仅接受真实私聊通道（`dm` 与非群聊 `qq`），严禁 `live`、`comment` 等公开通道即使已绑定信任且伪造 `IsPrivate=true` 时通过私聊复核。
 - PostgreSQL 适配层提供 `WithScopedTx(ctx, db, audience, fn)`：在显式只读事务内先执行 `SET LOCAL ROLE companion_app`，再复核 `person_channel_identity.allow_private_channel` 与 `Audience.PrivateSession()`，并仅以事务局部 `set_config('app.person_id' / 'app.scope' / 'app.channel' / 'app.thread_id' / 'app.private_verified', ..., true)` 注入上下文；严禁使用连接级 `SET` 或 `BeforeAcquire`。
 - `companion_app` 策略统一以 `NULLIF(current_setting(...), '')` 防空串误匹配，未设上下文或越权访问时一律 fail-closed 返回 0 行且不受 `app.system_context` 放宽；`person_relationship` 仅对已验证私聊本人或主人 `system` 开放完整快照，公开/房间上下文仅能经 `cog_public_relationship` 读取裁剪掉私域字段与私聊通道的脱敏摘要；表所有者写入与后台投影仅在显式受控写/系统事务局部设置 `app.system_context='shadow_write'` 下放行。

@@ -13,7 +13,7 @@ BEGIN
         END;
     END IF;
 
-    SELECT oid, rolsuper, rolbypassrls, rolcreatedb, rolcreaterole, rolinherit
+    SELECT oid, rolsuper, rolbypassrls, rolcreatedb, rolcreaterole, rolinherit, rolcanlogin
       INTO r
       FROM pg_roles
      WHERE rolname = 'companion_app';
@@ -22,9 +22,9 @@ BEGIN
         RAISE EXCEPTION 'companion_app role missing after migration initialization';
     END IF;
 
-    IF r.rolsuper OR r.rolbypassrls OR r.rolcreatedb OR r.rolcreaterole OR r.rolinherit THEN
-        RAISE EXCEPTION 'companion_app role violates least-privilege attributes (super=%, bypassrls=%, createdb=%, createrole=%, inherit=%)',
-            r.rolsuper, r.rolbypassrls, r.rolcreatedb, r.rolcreaterole, r.rolinherit;
+    IF r.rolsuper OR r.rolbypassrls OR r.rolcreatedb OR r.rolcreaterole OR r.rolinherit OR r.rolcanlogin THEN
+        RAISE EXCEPTION 'companion_app role violates least-privilege attributes (super=%, bypassrls=%, createdb=%, createrole=%, inherit=%, login=%)',
+            r.rolsuper, r.rolbypassrls, r.rolcreatedb, r.rolcreaterole, r.rolinherit, r.rolcanlogin;
     END IF;
 
     SELECT EXISTS(SELECT 1 FROM pg_auth_members WHERE member = r.oid) INTO has_membership;
@@ -260,7 +260,7 @@ BEGIN
         LANGUAGE sql
         STABLE
         SECURITY DEFINER
-        SET search_path = %I, pg_catalog
+        SET search_path = pg_catalog, pg_temp
         SET app.system_context = 'shadow_write'
         AS $body$
             SELECT
@@ -275,7 +275,7 @@ BEGIN
                              ELSE '{}'::jsonb
                         END
                     ) AS kv(key, value)
-                    WHERE kv.key IN ('bilibili_live', 'bilibili_comment')
+                    WHERE kv.key IN ('live', 'comment')
                 )
             FROM %I.person_relationship r
             WHERE r.person_id = target_person_id
@@ -309,7 +309,7 @@ BEGIN
                     )
               );
         $body$;
-    $fn$, s, s, s, s);
+    $fn$, s, s, s);
 
     EXECUTE format('REVOKE ALL ON FUNCTION %I.cog_public_relationship(text) FROM PUBLIC', s);
     EXECUTE format('GRANT EXECUTE ON FUNCTION %I.cog_public_relationship(text) TO companion_app', s);

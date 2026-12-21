@@ -118,60 +118,59 @@ func openRawIsolatedSchema(t *testing.T, prefix string) *pg.Store {
 	return store
 }
 
-// F1: 预置不安全的同名 companion_app 角色（BYPASSRLS 或挂接角色成员提权）时，0018 迁移必须明确失败。
+// F1 / F1-R1 / F5: 预置不安全的同名 companion_app 角色（BYPASSRLS / LOGIN / 挂接角色成员提权）时，
+// 0018 迁移必须明确失败；且所有集群级角色修改均包裹在未提交外层事务内（defer tx.Rollback()），永不污染其他会话。
 func TestPG17ForceRLSRejectsUnsafeExistingCompanionRole(t *testing.T) {
 	ctx := t.Context()
 
-	t.Run("RejectBypassRLS", func(t *testing.T) {
-		store := openRawIsolatedSchema(t, "rls_f1_bypass")
-		// 确保角色存在后注入 BYPASSRLS，并在 Cleanup 中无条件恢复安全属性
-		if err := store.DB.WithContext(ctx).Exec(`
+	runInRolledBackTx := func(t *testing.T, prefix, mutateSQL, wantErrSubstr string) {
+		t.Helper()
+		store := openRawIsolatedSchema(t, prefix)
+		var dbName string
+		if err := store.DB.WithContext(ctx).Raw("SELECT current_database()").Row().Scan(&dbName); err != nil {
+			t.Fatalf("确认当前数据库名失败: %v", err)
+		}
+		if !strings.Contains(dbName, "_test") && !strings.Contains(dbName, "_refactor") {
+			t.Fatalf("拒绝在非 _test/_refactor 数据库执行角色探针: %s", dbName)
+		}
+
+		tx := store.DB.WithContext(ctx).Begin()
+		if tx.Error != nil {
+			t.Fatalf("开启外层回滚事务失败: %v", tx.Error)
+		}
+		defer func() { _ = tx.Rollback() }()
+
+		if err := tx.Exec(`
 			DO $$ BEGIN
 				IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'companion_app') THEN
 					CREATE ROLE companion_app NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
 				END IF;
-			END $$;
-			ALTER ROLE companion_app BYPASSRLS;`).Error; err != nil {
-			t.Fatalf("预置不安全 companion_app(BYPASSRLS) 失败: %v", err)
+			END $$;`).Error; err != nil {
+			t.Fatalf("事务内初始化 companion_app 失败: %v", err)
 		}
-		t.Cleanup(func() {
-			cleanCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-			defer stop()
-			if err := store.DB.WithContext(cleanCtx).Exec("ALTER ROLE companion_app NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS").Error; err != nil {
-				t.Errorf("恢复 companion_app 安全属性失败: %v", err)
-			}
-		})
+		if err := tx.Exec(mutateSQL).Error; err != nil {
+			t.Fatalf("事务内注入不安全角色属性失败: %v", err)
+		}
 
-		err := pg.Migrate(ctx, store.DB)
-		if err == nil || !strings.Contains(err.Error(), "least-privilege attributes") {
-			t.Fatalf("预置 BYPASSRLS 的 companion_app 应被 0018 迁移拒绝，实际: %v", err)
+		// pg.Migrate 在已有 tx 内自动使用 SAVEPOINT，失败回滚子保存点而不提交外层角色修改。
+		err := pg.Migrate(ctx, tx)
+		if err == nil || !strings.Contains(err.Error(), wantErrSubstr) {
+			t.Fatalf("不安全 companion_app 应被 0018 迁移拒绝（期望包含 %q），实际: %v", wantErrSubstr, err)
 		}
+	}
+
+	t.Run("RejectBypassRLS", func(t *testing.T) {
+		runInRolledBackTx(t, "rls_f1_bypass", "ALTER ROLE companion_app BYPASSRLS", "least-privilege attributes")
+	})
+
+	t.Run("RejectLoginRole", func(t *testing.T) {
+		runInRolledBackTx(t, "rls_f1_login", "ALTER ROLE companion_app LOGIN", "least-privilege attributes")
 	})
 
 	t.Run("RejectRoleMembershipEscalation", func(t *testing.T) {
-		store := openRawIsolatedSchema(t, "rls_f1_member")
 		parentRole := fmt.Sprintf("rmf_parent_probe_%d", time.Now().UnixNano())
-		if err := store.DB.WithContext(ctx).Exec(fmt.Sprintf(`
-			DO $$ BEGIN
-				IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'companion_app') THEN
-					CREATE ROLE companion_app NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
-				END IF;
-			END $$;
-			CREATE ROLE %s NOLOGIN;
-			GRANT %s TO companion_app;`, parentRole, parentRole)).Error; err != nil {
-			t.Fatalf("预置 companion_app 成员提权关系失败: %v", err)
-		}
-		t.Cleanup(func() {
-			cleanCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-			defer stop()
-			_ = store.DB.WithContext(cleanCtx).Exec(fmt.Sprintf("REVOKE %s FROM companion_app", parentRole)).Error
-			_ = store.DB.WithContext(cleanCtx).Exec(fmt.Sprintf("DROP ROLE IF EXISTS %s", parentRole)).Error
-		})
-
-		err := pg.Migrate(ctx, store.DB)
-		if err == nil || !strings.Contains(err.Error(), "membership") {
-			t.Fatalf("挂接成员提权的 companion_app 应被 0018 迁移拒绝，实际: %v", err)
-		}
+		mutate := fmt.Sprintf("CREATE ROLE %s NOLOGIN; GRANT %s TO companion_app;", parentRole, parentRole)
+		runInRolledBackTx(t, "rls_f1_member", mutate, "membership")
 	})
 }
 
@@ -530,7 +529,10 @@ func TestPG17ForceRLSCompanionAppFailClosedAndZeroBleed(t *testing.T) {
 		if err := tx.Raw("SELECT role, coalesce(public_last_seen::text, '') FROM cog_public_relationship(?)", azhe.PersonID).Row().Scan(&role, &lastSeen); err != nil {
 			return fmt.Errorf("公开人物脱敏摘要查询失败: %w", err)
 		}
-		if strings.Contains(lastSeen, "bilibili_dm") || strings.Contains(lastSeen, "阿哲私密关系边界") {
+		if !strings.Contains(lastSeen, `"live"`) {
+			t.Fatalf("cog_public_relationship 应保留公开通道 live 时间戳，实际: %s", lastSeen)
+		}
+		if strings.Contains(lastSeen, `"dm"`) || strings.Contains(lastSeen, "阿哲私密关系边界") {
 			t.Fatalf("cog_public_relationship 泄露了私聊通道或敏感字段: %s", lastSeen)
 		}
 		// 函数返回后外层事务的 app.system_context 不得被污染
