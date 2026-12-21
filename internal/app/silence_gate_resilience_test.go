@@ -266,7 +266,7 @@ func TestReadSilenceSnapshotPeerResolved(t *testing.T) {
 		t.Fatalf("F3 正例B(紧随同题回答) 应命中 peer_resolved 且 0 模型调用，实际 out=%+v fast=%d strong=%d", outB, len(fast.calls), len(strong.calls))
 	}
 
-	// 反例：刷屏感叹 + 无关主题插话 -> PeerResolved 必须为 false
+	// 反例：刷屏感叹 + 无关主题插话 + 仅共享时间停用词("今晚") + 明确回复其他事件(ReplyTo != trigger.ID) -> PeerResolved 必须为 false
 	q3, err := demo.Ingest(ctx, event.Event{
 		ID: "evt-f3-q3", ThreadID: "qq:group:夜宵探店分队", Channel: event.ChannelQQ,
 		Scope: event.ScopeRoom, ActorID: "海盐芝士泡芙", ActorName: "海盐芝士泡芙",
@@ -274,13 +274,28 @@ func TestReadSilenceSnapshotPeerResolved(t *testing.T) {
 		OccurredAt: past, ReceivedAt: past,
 	})
 	shadowCheck(t, err)
-	for i, noise := range []string{"666666", "哈哈哈绝了", "我快递到了先下楼取一趟"} {
-		_, err = demo.Ingest(ctx, event.Event{
-			ID: "evt-f3-noise-" + string(rune('a'+i)), ThreadID: "qq:group:夜宵探店分队", Channel: event.ChannelQQ,
+	negEvents := []event.Event{
+		{
+			ID: "evt-f3-noise-a", ThreadID: "qq:group:夜宵探店分队", Channel: event.ChannelQQ,
 			Scope: event.ScopeRoom, ActorID: "路过吃瓜阿明", ActorName: "路过吃瓜阿明",
-			Kind: event.KindMessage, Text: noise,
-			OccurredAt: past.Add(time.Duration(i+1) * time.Second), ReceivedAt: past.Add(time.Duration(i+1) * time.Second),
-		})
+			Kind: event.KindMessage, Text: "666666",
+			OccurredAt: past.Add(1 * time.Second), ReceivedAt: past.Add(1 * time.Second),
+		},
+		{
+			ID: "evt-f3-noise-b", ThreadID: "qq:group:夜宵探店分队", Channel: event.ChannelQQ,
+			Scope: event.ScopeRoom, ActorID: "路过吃瓜阿明", ActorName: "路过吃瓜阿明",
+			Kind: event.KindMessage, Text: "今晚我要加班，估计赶不上末班车了",
+			OccurredAt: past.Add(2 * time.Second), ReceivedAt: past.Add(2 * time.Second),
+		},
+		{
+			ID: "evt-f3-noise-c", ThreadID: "qq:group:夜宵探店分队", Channel: event.ChannelQQ,
+			Scope: event.ScopeRoom, ActorID: "熬夜煮泡面阿杰", ActorName: "熬夜煮泡面阿杰",
+			ReplyTo: "evt-unrelated-other-msg", Kind: event.KindMessage, Text: "西门烤冷面开到十一点半",
+			OccurredAt: past.Add(3 * time.Second), ReceivedAt: past.Add(3 * time.Second),
+		},
+	}
+	for _, ne := range negEvents {
+		_, err = demo.Ingest(ctx, ne)
 		shadowCheck(t, err)
 	}
 	shadowCheck(t, demo.Room.Wait(ctx, "qq:group:夜宵探店分队"))
@@ -288,6 +303,6 @@ func TestReadSilenceSnapshotPeerResolved(t *testing.T) {
 	snapNeg, err := demo.readSilenceSnapshot(ctx, event.Delivery{Owner: q3.Event.ActorID, Event: q3.Event})
 	shadowCheck(t, err)
 	if snapNeg.PeerResolved {
-		t.Fatalf("F3 反例(刷屏与无关插话) PeerResolved 必须为 false，实际为 true")
+		t.Fatalf("F3 反例(刷屏、仅共享时间停用词、指向其他事件的 ReplyTo) PeerResolved 必须为 false，实际为 true")
 	}
 }

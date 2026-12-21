@@ -335,6 +335,10 @@ func isPeerResolvedByFollowups(trigger event.Event, selfID string, followups []e
 		if ev.ActorID == "" || ev.ActorID == selfID || ev.ActorID == trigger.ActorID {
 			continue
 		}
+		// 明确回复了另一条消息的发言，绝不当作回答当前 trigger。
+		if ev.ReplyTo != "" && ev.ReplyTo != trigger.ID {
+			continue
+		}
 		seenAfter++
 		if !isSubstantivePeerAnswer(ev.Text) {
 			continue
@@ -349,12 +353,12 @@ func isPeerResolvedByFollowups(trigger event.Event, selfID string, followups []e
 		if trigger.ActorName != "" && strings.Contains(ev.Text, trigger.ActorName) {
 			return true
 		}
-		// 2. 紧随提问后的同主题实质性回答（有界消息步数与时间窗内，须与提问存在词项重叠以排除无关插话）
+		// 2. 紧随提问后的同主题实质性回答（有界步数与时间窗内，至少命中 2 个非停用共享二元词以排除无关插话）
 		if isQuestion && seenAfter <= peerResolvedMaxFollowups {
 			if !trigger.OccurredAt.IsZero() && !ev.OccurredAt.IsZero() && ev.OccurredAt.Sub(trigger.OccurredAt) > peerResolvedWindow {
 				continue
 			}
-			if hasSharedBigram(triggerGrams, silenceBigrams(ev.Text)) {
+			if sharedBigramCount(triggerGrams, silenceBigrams(ev.Text)) >= 2 {
 				return true
 			}
 		}
@@ -410,9 +414,13 @@ func silenceBigrams(s string) map[[2]rune]struct{} {
 		return nil
 	}
 	stop := map[[2]rune]struct{}{
-		{'什', '么'}: {}, {'怎', '么'}: {}, {'是', '不'}: {}, {'不', '是'}: {},
-		{'有', '没'}: {}, {'没', '有'}: {}, {'大', '家'}: {}, {'今', '天'}: {},
-		{'一', '下'}: {}, {'可', '以'}: {}, {'知', '道'}: {}, {'这', '个'}: {},
+		{'今', '晚'}: {}, {'今', '天'}: {}, {'明', '天'}: {}, {'昨', '天'}: {},
+		{'刚', '才'}: {}, {'现', '在'}: {}, {'时', '候'}: {}, {'一', '下'}: {},
+		{'大', '家'}: {}, {'估', '计'}: {}, {'可', '能'}: {}, {'应', '该'}: {},
+		{'真', '的'}: {}, {'感', '觉'}: {}, {'已', '经'}: {}, {'不', '是'}: {},
+		{'没', '有'}: {}, {'什', '么'}: {}, {'怎', '么'}: {}, {'是', '不'}: {},
+		{'有', '没'}: {}, {'可', '以'}: {}, {'知', '道'}: {}, {'这', '个'}: {},
+		{'那', '个'}: {}, {'我', '们'}: {}, {'你', '们'}: {}, {'他', '们'}: {},
 	}
 	out := make(map[[2]rune]struct{}, len(rs)-1)
 	for i := 1; i < len(rs); i++ {
@@ -425,16 +433,17 @@ func silenceBigrams(s string) map[[2]rune]struct{} {
 	return out
 }
 
-func hasSharedBigram(a, b map[[2]rune]struct{}) bool {
+func sharedBigramCount(a, b map[[2]rune]struct{}) int {
 	if len(a) == 0 || len(b) == 0 {
-		return false
+		return 0
 	}
+	hits := 0
 	for bg := range a {
 		if _, ok := b[bg]; ok {
-			return true
+			hits++
 		}
 	}
-	return false
+	return hits
 }
 
 func isDirectSilenceEvent(e event.Event, selfID, selfName string) bool {

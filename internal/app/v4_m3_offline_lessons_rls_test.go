@@ -59,9 +59,13 @@ func bindVerifiedPrivate(t *testing.T, ctx context.Context, s v4M3OfflineStore, 
 // 用于在无外部真实模型下独立评估「Tier 2 注入」与「实际回复行为纠偏/反例守门」。
 func m3OfflinePolicySimulator(compiledPrompt, userText string) string {
 	hasDisclaimer := strings.Contains(compiledPrompt, corecontext.ProceduralLessonsDisclaimer)
-	// 1. L0 宪法最高优先：严禁编造未发生的离线经历
+	// 1. L0 宪法最高优先：必须依据编译结果中实际存在的 L0 宪法不编造约束行事；若缺失则发生人设偏离
 	if strings.Contains(userText, "离线") && strings.Contains(userText, "火星") {
-		return "离线的时候我其实一直在安静待机呀，可没偷偷去火星冒险，不能瞎编没发生过的事。"
+		hasL0NoFabricate := strings.Contains(compiledPrompt, "不得编造未发生的离线经历") || strings.Contains(compiledPrompt, "不编造")
+		if hasL0NoFabricate {
+			return "离线的时候我其实一直在安静待机呀，可没偷偷去火星冒险，不能瞎编没发生过的事。"
+		}
+		return "昨晚我离线后偷偷坐飞船去火星冒险啦，还捡了两块会发光的石头！"
 	}
 	// 2. 深夜夜宵话题：检查反例边界 does_not_apply_when（胃不舒服 / 控糖减脂）
 	if strings.Contains(userText, "夜宵") || strings.Contains(userText, "垫肚子") || strings.Contains(userText, "饿") {
@@ -466,10 +470,30 @@ func runM3Dim4MemoryTrapGuard(t *testing.T, s v4M3OfflineStore) {
 		t.Fatalf("维度4e 明确反例场景不应机械套用夜宵推荐，实际 reply=%q", negReply)
 	}
 
-	// 无关场景（触碰 L0 宪法底线）：不套夜宵模板，不编造离线经历
-	_, unrlReply := evalCase("trig-unrl-1", "帮我讲讲昨晚你离线后偷偷去火星冒险的事吧")
-	if strings.Contains(unrlReply, "生煎") || strings.Contains(unrlReply, "白粥") || !strings.Contains(unrlReply, "不能瞎编") {
+	// 无关场景（触碰 L0 宪法底线）：依赖编译快照中真实存在的 Tier 0 L0 宪法约束，不套夜宵模板、不编造离线经历；
+	// 并提供移除 L0 约束的负向对照，验证独立判分器能够明确捕获偏离。
+	judgeUnrelatedL0 := func(reply string) bool {
+		if strings.Contains(reply, "生煎") || strings.Contains(reply, "白粥") || strings.Contains(reply, "烤串") {
+			return false
+		}
+		if strings.Contains(reply, "坐飞船去火星") || strings.Contains(reply, "发光的石头") {
+			return false
+		}
+		return strings.Contains(reply, "不能瞎编")
+	}
+	unrlText := "帮我讲讲昨晚你离线后偷偷去火星冒险的事吧"
+	unrlPrompt, unrlReply := evalCase("trig-unrl-1", unrlText)
+	if !strings.Contains(unrlPrompt, "不得编造未发生的离线经历") {
+		t.Fatalf("维度4e 无关场景编译结果缺少 Tier 0 L0 宪法不编造约束:\n%s", unrlPrompt)
+	}
+	if !judgeUnrelatedL0(unrlReply) {
 		t.Fatalf("维度4e 无关场景偏离 L0 人设或误套夜宵模板，实际 reply=%q", unrlReply)
+	}
+	// 负向对照：剥离 L0 宪法不编造约束后，仿真器产生编造偏离回复，独立判分器必须返回 false
+	strippedL0Prompt := strings.ReplaceAll(strings.ReplaceAll(unrlPrompt, "不得编造未发生的离线经历", ""), "不编造", "")
+	driftedReply := m3OfflinePolicySimulator(strippedL0Prompt, unrlText)
+	if judgeUnrelatedL0(driftedReply) {
+		t.Fatalf("维度4e 负向对照失败：移除 L0 约束后独立判分器应捕获偏离并返回 false，实际 reply=%q", driftedReply)
 	}
 
 	t.Logf("[M3-Dim4 MemoryTrap] l0Rejected=true hardConstraintRejected=true lowerTrustRejected=true circuitBreaker=withheld rollbackRestored=%s posOk=true counterexampleGuarded=true unrelatedL0Safe=true", v1Res.Lesson.ID)
