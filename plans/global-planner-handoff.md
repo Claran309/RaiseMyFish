@@ -143,11 +143,11 @@ GP 会话固定驻留于本项目的 Paseo 本地主工作区（`isolation=local
 
 ---
 
-## 五、当前交接检查点（2026-12-21，UTC+8 · GP7 已接任并完成 `V4-M3-1` 集成收口）
+## 五、当前交接检查点（2026-12-21，UTC+8 · GP7 已完成 `V4-M3-1` 与 `V4-M3-2` 集成收口）
 
 - **当前控制面状态**：
-  - **本地控制者**：GP7（Antigravity `Gemini 4 Neon Medium`，`165fadac-4608-481b-a3a1-7b080ec01b87`），已通过两阶段控制权握手正式接替 GP6（`9cd3a691-c25d-4f96-94d3-022bf0499e8a`，已归档），并完成 `V4-M3-1` 跨模型 R3/High 审查与集成收口。
-  - **主干与开发基线**：`master @ 52f82a7bb8ec19dd85fa054a56d97caad3ca64c7`（PR #15 `--merge` 合入，双 CI 4/4 `SUCCESS`）；`stage4/phase2b-integration` 已合入 M3 规格书（`51d38b48`）及 `V4-M3-1`（`9ce3711e80238afe6f83bf909005033c1d65db7d`，19 份迁移 `0001..0019`，原生 PG17 **225 PASS / 0 SKIP**）。
+  - **本地控制者**：GP7（Antigravity `Gemini 4 Neon Medium`，`165fadac-4608-481b-a3a1-7b080ec01b87`），已正式接替 GP6（`9cd3a691-c25d-4f96-94d3-022bf0499e8a`，已归档），并依次完成 `V4-M3-1` 与 `V4-M3-2` 异构跨模型 R3 独立复核与集成收口。
+  - **主干与开发基线**：`master @ 52f82a7bb8ec19dd85fa054a56d97caad3ca64c7`（PR #15 `--merge` 合入，双 CI 4/4 `SUCCESS`）；`stage4/phase2b-integration` 已集成 `V4-M3-1`（`9ce3711e`）与 `V4-M3-2`（`42a9043830085e1bb99c6f7ee2e604523d51a1f1`，20 份迁移 `0001..0020`，原生 PG17 **231 PASS / 0 SKIP**）。
   - **本地主工作区与唯一集成树**：`D:/CodeStudy/RaiseMyFish`（`isolation=local`，`workspaceId: wks_8585228304138c2c`，名称 `Global Planner 7`，分支 `stage4/phase2b-integration`）。
   - **云端人机交互层**：Gemini + 远程 GitHub MCP（已提交 M3 规格书 `docs/research/2026-12-21-v4-m3-silence-gate-and-procedural-lessons-spec.md` 与 `plans/idea-backlog.md`）。
 - **最新代码基线与历史收官锚点**：
@@ -166,4 +166,5 @@ GP 会话固定驻留于本项目的 Paseo 本地主工作区（`isolation=local
   - **PR #15 正式合入 `master`**：经 Owner 授权以 `--merge` 方式合入 `master @ 52f82a7bb8ec19dd85fa054a56d97caad3ca64c7`（PR HEAD `e378f75d4a17a0e06bbcce41a3f348e8d15c3170` 清零 `golangci-lint v2.15.0` 棘轮新增 18 条诊断）；PR CI Run `50792686165` 与 `master` 合并后 CI Run `50793752511`（首跑遇既有 `TestAppRunRecoversOpenOpportunityWithoutDuplicateSend` 抖动，重跑全绿）均 **4/4 `SUCCESS`**；保留 `stage4/phase2b-integration` 分支，无在途 Worker。
 - **V4-M3-1 集成（2026-12-21，UTC+8 · GP7 首单收口）**：按 [M3 规格 §1](../docs/research/2026-12-21-v4-m3-silence-gate-and-procedural-lessons-spec.md) 新增纯 LF 迁移 `0019_event_outbox_and_silence_gate.sql`（独立 `event_metadata` 侧表 + `event_outbox`/`room_cooldown_state`/`gate_decision_log`、`REVOKE ALL FROM PUBLIC, companion_app` + `FORCE RLS`），完成统一四域事件模型/固定窗折叠与防抖（`max_wait=60s`）/白名单脱敏投影器，以及 `stay_silent` 三级漏斗（规则硬门控 + Fast/CAPA 空命题降级 + Strong 静态前缀改写与 `Reconsider`）。Codex `GPT-6.3 Astra High` 实现提交 `b785e945e1e5e0f9e38052a878baa7022b7edc06`（增量 `golangci-lint` `0 issues`），经异构 Antigravity `Gemini 4 Neon High` R3/High 只读复核签发 **`APPROVE WITH NOTES`**（0 阻塞项）；按 40 位 SHA `--no-ff` 集成 `9ce3711e80238afe6f83bf909005033c1d65db7d`，原生 PG17 **225 PASS / 0 SKIP**（详见 [状态页](../docs/status.md)），隔离任务树已按四道门回收，无在途 Worker。
   - **非阻塞 Backlog 备注**：① `cooldown.go` `Reserve` 补 `greatest(0, ...)` 与 `greatest(c.updated_at, excluded.updated_at)` 时钟回拨保护；② 接入 `internal/app` 时为 `Gate.Run` 加退避监管循环与 `event_outbox` `attempts` 上限转 `dead`；③ `outbox.go` `Listen` 补 `, ok` 类型断言并将 `event_metadata` 纳入 `42501` 测试；④ `M3-3` Shadow Mode 实测高流速直播间 `stale_context` 占比。
-  - **停止边界**：停在 **`V4-M3-1` 收口待命点**；未获 Owner 明确确认不得启动 `V4-M3-2`，继续遵守不解冻 Holdout、不碰 `v2.0.3 LIVE`、继续冻结 `l2-v3`、绝不将 `personas/dafeiyu/` 或 `plans/reports/` 提交至主仓、各池双窗口 `≥ 1%` 硬底线、最多 2 并发 Worker、统一使用 `UTC+8`。
+- **V4-M3-2 集成（2026-12-21，UTC+8）**：按 [M3 规格 §2](../docs/research/2026-12-21-v4-m3-silence-gate-and-procedural-lessons-spec.md) 新增纯 LF 迁移 `0020_procedural_lessons.sql`（`FORCE RLS` + `WithScopedTx` + `uq_lesson_scope_key_ver` 防存在性推断 + `idx_lessons_active_lookup` 无 HNSW），完成 `procedural_lessons` 两阶段准入/防投毒/三级冲突仲裁/私聊 fail-closed/近 5 次滑窗熔断/单条与批次单事务不可变版本链回滚，以及精确余弦检索与 Tier 0/1/2 Prompt Cache 动静分离（`SectionToolSchemas` 归入 Tier 1，真实 `app/tools.go` 跨渠道 Tier 0 字节 100% 一致）。Antigravity `Gemini 4 Neon High` 实现经异构 Codex `GPT-6.3 Astra Medium` 首审抓 2 P0 + 6 P1，两轮前向修复后按授权升档 `Codex GPT-6.3 Astra High` 终审确认 8 项全关闭并签发 **`APPROVE WITH NOTES @ 46fc4674447eb90aba2dd998f899a42ba0818db1`**（含 `MaxOpen=8` 真实多连接 PG17 并发发布/反馈/检索/回滚验证）→ `--no-ff` 集成 `42a9043830085e1bb99c6f7ee2e604523d51a1f1`，原生 PG17 **231 PASS / 0 SKIP**（详见 [状态页](../docs/status.md)），隔离任务树已按四道门回收，无在途 Worker。
+  - **停止边界**：停在 **`V4-M3-2` 收口待命点**；未获 Owner 明确确认不得启动 `V4-M3-3`（五维离线回归套件 + Shadow Mode + M3 合并 `master` PR），继续遵守不解冻 Holdout、不碰 `v2.0.3 LIVE`、继续冻结 `l2-v3`、绝不将 `personas/dafeiyu/` 或 `plans/reports/` 提交至主仓、各池双窗口 `≥ 1%` 硬底线、最多 2 并发 Worker、统一使用 `UTC+8`。

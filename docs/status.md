@@ -3,9 +3,9 @@
 > **状态**：`Active Ledger` · 最后更新：2026-12-21
 > **当前分支与基线**：
 > - 远端主干：`origin/master @ 52f82a7bb8ec19dd85fa054a56d97caad3ca64c7`（**Roadmap V4.0 M0–M2 已通过 PR #15 正式合入 `master`**，PR CI Run `50792686165` 与合并后 `master` CI Run `50793752511` 均 4/4 `SUCCESS`；生产独立运行 **`v2.0.3 LIVE`**，按 `PD-22` 当前暂缓生产部署与迁移）
-> - 开发集成分支：`stage4/phase2b-integration`（已合入 M3 规格书 `51d38b48` 并完成 **`V4-M3-1` 本地 `--no-ff` 集成 `9ce3711e80238afe6f83bf909005033c1d65db7d`**；19 份 SQL 迁移 `0001..0019`，原生 PG17 **225 PASS / 0 SKIP**）
-> - `V4-M0-0` 已通过 PR #14 合入；`M0`、`M1`、`M2` 已通过 PR #15 合入 `master`；**`V4-M3-1` 已完成跨模型 R3/High 独立复核并集成至 `stage4/phase2b-integration`**。
-> **当前工程阶段**：**`V4-M3-1` 收口待命（GP7 `Gemini 4 Neon Medium` 接任完成）**；停在 `V4-M3-1` 收口点，等待 Owner 确认后再启动 `V4-M3-2`。
+> - 开发集成分支：`stage4/phase2b-integration`（已集成 `V4-M3-1` `9ce3711e` 与 **`V4-M3-2` `42a9043830085e1bb99c6f7ee2e604523d51a1f1`**；20 份 SQL 迁移 `0001..0020`，原生 PG17 **231 PASS / 0 SKIP**）
+> - `V4-M0-0` 已通过 PR #14 合入；`M0`、`M1`、`M2` 已通过 PR #15 合入 `master`；**`V4-M3-1` 与 `V4-M3-2` 均已完成异构跨模型 R3/High 独立复核并集成至 `stage4/phase2b-integration`**。
+> **当前工程阶段**：**`V4-M3-2` 收口待命（GP7 `Gemini 4 Neon Medium`）**；停在 `V4-M3-2` 收口点，等待 Owner 确认后再启动 `V4-M3-3`（五维离线回归套件 + Shadow Mode + M3 合入 `master` PR）。
 
 ---
 
@@ -91,6 +91,16 @@
 - **跨模型 R3/High 独立复核**：Codex `GPT-6.3 Astra High` 实现提交 `b785e945e1e5e0f9e38052a878baa7022b7edc06`（23 文件，`+2019/-51`，增量 `golangci-lint v2.15.0` `0 issues`）；经异构独立 Reviewer（Antigravity `Gemini 4 Neon High`，严格只读）按 R3/High 审查签发 **`APPROVE WITH NOTES`**（0 条 P0/P1 阻塞缺陷）；已按 40 位 SHA `--no-ff` 集成至 `stage4/phase2b-integration @ 9ce3711e80238afe6f83bf909005033c1d65db7d`。
 - **合并后全量原生 PG17 门禁与未验证边界**：集成后执行 `scripts/harness/verify.ps1 -WithPG -PgBackend local` 退出码 `0`（`ALL VERIFICATION GATES PASSED`）：原生 PG17 四包 **225 PASS / 0 SKIP**（`adapters/postgres 42/0`、`internal/app 134/0` 含 `TestOfflineContinuityPostgresEndToEnd=PASS`、`adapters/bilibili 5/0`、`adapters/inmem 44/0`）、Node `52/0`、全仓单测与脚本内 `-race`、构建、架构边界与迁移 `0001..0019` 单调全绿、隐私扫描 `849 / 0 命中`，脚本 lint 为 `SKIP-TOOL`（Worker 另跑增量 `golangci-lint v2.15.0` 为 `0 issues`）。未验证边界：当前尚未接入 `internal/app` 现役发送主循环、未实跑非 superuser 表所有者下的 `gate_audit` 暂存表路径、未验证 Docker 后端与远端 CI。
 - **非阻塞备注（留待 M3-2/M3-3 接入时顺手加固）**：① `cooldown.go` `Reserve` 补 `greatest(0, ...)` 与 `greatest(c.updated_at, excluded.updated_at)` 应对极窄 NTP 时钟回拨边界；② 接入 `internal/app` 时为 `Gate.Run` 增加退避监管循环与 `event_outbox` `attempts` 上限转 `dead`；③ `outbox.go` `Listen` 补 `, ok` 类型断言并将 `event_metadata` 纳入 `42501` 负向断言；④ `M3-3` Shadow Mode 实测高流速直播间 `stale_context` 占比以校准漂移阈值。隔离任务树已按四道门回收。
+
+### V4-M3-2（2026-12-21，UTC+8 · `procedural_lessons` 状态机 + 防污染 + 动静分离注入 + 迁移 `0020`）
+
+- **核心交付**（严格对齐 [M3 规格 §2](research/2026-12-21-v4-m3-silence-gate-and-procedural-lessons-spec.md)）：
+  1. **纯 LF 迁移 `0020_procedural_lessons.sql`（对齐 `0012–0018`）**：新建 `procedural_lessons` 表（含 `recent_outcomes` 近 5 次滑窗列、`chk_lesson_scope_shape` 四层形态约束、防存在性推断唯一键 `uq_lesson_scope_key_ver (scope, channel, owner_person_id, thread_id, rule_key, version)`、单活跃局部唯一索引 `uq_lesson_single_active`、精确检索索引 `idx_lessons_active_lookup`（不建 HNSW）与 `idx_lessons_lineage_batch`）；显式 `REVOKE ALL FROM PUBLIC, companion_app` + 仅授 `companion_app` `SELECT` + `ENABLE/FORCE ROW LEVEL SECURITY` + 复用 `0018` `WithScopedTx` GUC `NULLIF` fail-closed 策略；
+  2. **纯领域治理状态机与 PG17/`inmem` 对称实现（`internal/core/cognition/lesson*.go`、`adapters/{postgres,inmem}/lessons*.go`、`contracts/cognition.md`）**：两阶段准入（单调相邻连续 2 次同类结构化工具失败回执或经 `OperatorVerifier` 认证的 `person:owner` 显式纠正可直入；软反馈先落 `candidate`，先按稳定 `EventID`/`ReceiptID` 去重且 `≥2` 独立会话 + Anchor 局部正向偏移验证后晋升 `active`）；写前防投毒（`RuleKey` 白名单、凭据/Cookie/堆栈/陌生外链/提示词覆盖提权/公开弹幕祈使句拦截进 `quarantined`）；激活与回滚恢复强制非空有效 `does_not_apply_when`；三级优先级仲裁（服务端只读 L0 `constitution.md` > `cog_state_edge` `hard_constraint` > `L1_owner` > `L2_verified` > `L3_candidate`，召回先在完整可见活跃集内按 `rule_key` 仲裁再做 `Tags` 筛选与截断）；私聊来源优先识别 fail-closed 绝不降级至 `public`/`room`；近 5 次命中 `harmful_ratio > 0.4` 自动 `withheld` 熔断；单条 ID 与 `lineage_batch_id` 单事务不可变版本链回滚（恢复前重检 L0/硬约束/有效期/反例边界）；
+  3. **小表精确余弦检索与 Tier 0/1/2 Prompt Cache 动静分离（`internal/core/context`、`internal/runtime/contextproviders`、`internal/app/{prod,demo}.go`）**：走 `idx_lessons_active_lookup` + 精确 1024 维余弦（零 `NaN`）并记录 `len(rows) < limit` 短返回回调；接入 `Deps.Embedder` 与 `Deps.Lessons`；`PromptTier0Static` 仅含严格渠道无关静态内容（`SectionSafety`/`SectionConstitution`/`SectionPersona` 静态核心），`SectionToolSchemas` 与 `SectionChannelRules` 归入 `PromptTier1Channel`，最多 2–3 条动态教训落入静态断点后的 `PromptTier2Dynamic` 尾部并转义 `<`/`>` 边界标签且附优先级免责声明；经真实 `app/tools.go` 工具目录验证跨渠道 Tier 0 字节 100% 一致、同渠道增删动态教训 Tier 0+1 字节 100% 一致。
+- **异构跨模型 R3 独立复核与收敛**：Antigravity `Gemini 4 Neon High` 初版 `8dd1747232502377dcce4f2a4b677e13a9316476` 经异构 Codex `GPT-6.3 Astra Medium` 首审抓出 2 条 P0 + 6 条 P1（`P0-01` 私聊复核失败降级、`P0-02` L0 可被覆盖与 `ChannelOperator` 自声明、`P1-01..P1-06`）；原 Worker 前向修复 `f4bc672525dc9365fbb988a7e0b5236b05070647` 后按授权升档至 **Codex `GPT-6.3 Astra High`** 定向复审确认 2 条 P0 + 2 条 P1 关闭并指出 4 项精准收口点；原 Worker 提交前向收口 `46fc4674447eb90aba2dd998f899a42ba0818db1`（含 `MaxOpen=8` 真实多连接 PG17 并发发布/反馈/检索/回滚同波次验证），Codex `GPT-6.3 Astra High` 终审确认 8 项全关闭并签发 **`APPROVE WITH NOTES`**（0 阻塞项）。按已审 40 位 SHA `--no-ff` 集成至 `42a9043830085e1bb99c6f7ee2e604523d51a1f1`。
+- **合并后全量原生 PG17 门禁与未验证边界**：集成后执行 `scripts/harness/verify.ps1 -WithPG -PgBackend local` 退出码 `0`（`ALL VERIFICATION GATES PASSED`）：原生 PG17 四包 **231 PASS / 0 SKIP**（`adapters/postgres 45/0`、`internal/app 136/0` 含 `TestOfflineContinuityPostgresEndToEnd=PASS`、`adapters/bilibili 5/0`、`adapters/inmem 45/0`）、Node `52/0`、全仓单测与脚本内 `-race`、构建、架构边界与迁移 `0001..0020` 单调全绿、隐私扫描 `866 / 0 命中`，脚本 lint 为 `SKIP-TOOL`（Worker 另跑增量 `golangci-lint v2.15.0` 为 `0 issues`）。未验证边界：未验证 Docker 后端、远端 CI 及 M3-3 五维离线基准/Shadow Mode 实跑校准。
+- **非阻塞备注（留待 M3-3 顺手处理）**：① `HasRepeatedToolFailure` 注释与“跳过去重”实现微调对齐；② `EXPLAIN ANALYZE` 可扩展至多作用域 OR 实际检索 SQL、`EvaluateAnchor` 最小样本数与 `ScoreLesson` 无关召回在 M3-3 Memory Trap 基准中验证；③ `lessons_test.go` 按需拆分控制单文件行数。隔离任务树已按四道门回收。
 
 ## 二、已验证 vs 未验证边界（严格区分口径，禁止跨版本外推）
 
