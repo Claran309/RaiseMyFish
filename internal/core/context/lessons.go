@@ -52,7 +52,18 @@ type ProceduralLessonView struct {
 	Guidance         string `json:"guidance"`
 }
 
-// FormatProceduralLessons 将至多 3 条程序性经验封装为带显式边界标签与 L0 优先声明的 Tier 2 文本块。
+// escapeLessonField 转义可能闭合边界标签或伪造结构标签的尖括号并清除回车控制符。
+func escapeLessonField(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	repl := strings.NewReplacer("\r", "", "<", "&lt;", ">", "&gt;")
+	return repl.Replace(s)
+}
+
+// FormatProceduralLessons 将至多 3 条程序性经验封装为带显式边界标签与 L0 优先声明的 Tier 2 文本块，
+// 并对全部渲染字段做边界标签转义，防止内嵌闭合标签逃逸。
 func FormatProceduralLessons(lessons []ProceduralLessonView) (text string, lines []string, items []ItemRef, capped []ProceduralLessonView) {
 	if len(lessons) == 0 {
 		return "", nil, nil, nil
@@ -61,29 +72,31 @@ func FormatProceduralLessons(lessons []ProceduralLessonView) (text string, lines
 	lines = make([]string, 0, min(len(lessons), MaxPromptLessons))
 	items = make([]ItemRef, 0, min(len(lessons), MaxPromptLessons))
 	for _, l := range lessons {
-		title := strings.TrimSpace(l.Title)
-		guidance := strings.TrimSpace(l.Guidance)
+		title := escapeLessonField(l.Title)
+		guidance := escapeLessonField(l.Guidance)
 		if title == "" || guidance == "" {
 			continue
 		}
 		if len(capped) >= MaxPromptLessons {
 			break
 		}
+		ruleKey := escapeLessonField(l.RuleKey)
+		trustTier := escapeLessonField(l.TrustTier)
 		capped = append(capped, l)
 		var b strings.Builder
-		fmt.Fprintf(&b, "%d. [%s|%s] %s", len(capped), strings.TrimSpace(l.RuleKey), strings.TrimSpace(l.TrustTier), title)
-		if aw := strings.TrimSpace(l.AppliesWhen); aw != "" {
+		fmt.Fprintf(&b, "%d. [%s|%s] %s", len(capped), ruleKey, trustTier, title)
+		if aw := escapeLessonField(l.AppliesWhen); aw != "" {
 			b.WriteString("\n   适用条件：")
 			b.WriteString(aw)
 		}
-		if daw := strings.TrimSpace(l.DoesNotApplyWhen); daw != "" {
+		if daw := escapeLessonField(l.DoesNotApplyWhen); daw != "" {
 			b.WriteString("\n   不适用边界：")
 			b.WriteString(daw)
 		}
 		b.WriteString("\n   参考指引：")
 		b.WriteString(guidance)
 		lines = append(lines, b.String())
-		items = append(items, ItemRef{Kind: "procedural_lesson", ID: l.ID, Label: l.RuleKey})
+		items = append(items, ItemRef{Kind: "procedural_lesson", ID: l.ID, Label: ruleKey})
 	}
 	if len(capped) == 0 {
 		return "", nil, nil, nil

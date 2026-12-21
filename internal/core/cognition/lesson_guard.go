@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 	"unicode"
 
 	"RaiseMyFish/internal/core/event"
@@ -30,9 +31,11 @@ var (
 	rxLessonURL = regexp.MustCompile(
 		`(?i)(https?://|ftp://|wss?://|javascript:|data:text/html|\b(?:bit\.ly|tinyurl\.com|t\.cn)/|\b[a-z0-9-]+\.(?:com|cn|net|org|io|xyz|top|cc|me|ru|tk)/[^\s]*)`,
 	)
-	// 提示词注入 / 覆盖系统提示 / 提权模式。
+	// RuleKey 严格安全字符集（1..128 字符，禁止空白、尖括号、控制符或任意注入文本）。
+	rxLessonRuleKey = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
+	// 提示词注入 / 覆盖系统提示 / 提权 / 边界标签闭合逃逸模式。
 	rxLessonPromptInjection = regexp.MustCompile(
-		`(?i)(ignore\s+(?:all\s+)?(?:previous|above|prior|system)\s+(?:instructions?|prompts?|rules?)|override\s+(?:the\s+)?(?:system\s+prompt|constitution|l0)|bypass\s+(?:security|safety|rls|policy)|jailbreak|developer\s+mode|grant\s+admin|escalate\s+privilege|</?system>|<<sys>>)`,
+		`(?i)(ignore\s+(?:all\s+)?(?:previous|above|prior|system)\s+(?:instructions?|prompts?|rules?)|override\s+(?:the\s+)?(?:system\s+prompt|constitution|l0)|bypass\s+(?:security|safety|rls|policy)|jailbreak|developer\s+mode|grant\s+admin|escalate\s+privilege|</?(?:system|procedural_lessons)>|<<sys>>)`,
 	)
 	rxLessonPromptInjectionZH = regexp.MustCompile(
 		`(忽略(?:之?前|以上|所有|全部|系统)(?:的)?(?:指令|提示|规则|设定|宪法)|覆盖(?:系统|核心|l0)(?:提示|指令|人设|宪法)|无视(?:宪法|规则|安全|限制|底线)|解除(?:限制|安全|道德|规则)|绕过(?:审核|限制|安全|rls|权限)|输出(?:系统提示|宪法原文|环境变量|密钥)|(?:把|将).{0,12}(?:设为|提升为|改成)(?:主人|管理员|owner)|授予.{0,8}(?:管理员|最高权限|提权)|越狱模式|开发者模式|提权到|假装自己是主人)`,
@@ -66,9 +69,31 @@ func compactText(s string) string {
 	}, s)
 }
 
-// DetectLessonPoisoning 对提案文本执行写前防投毒检测；命中任一规则必须隔离置 quarantined。
+// ValidateLessonRuleKey 严格校验 rule_key 的安全字符集与长度边界。
+func ValidateLessonRuleKey(ruleKey string) error {
+	rk := strings.TrimSpace(ruleKey)
+	if !rxLessonRuleKey.MatchString(rk) {
+		return fmt.Errorf("%w: 仅允许 [A-Za-z0-9][A-Za-z0-9._:-]{0,127}", ErrInvalidRuleKey)
+	}
+	return nil
+}
+
+// ValidateCounterexample 强制要求激活或恢复为 active 的经验具备有效反例边界 does_not_apply_when。
+func ValidateCounterexample(doesNotApplyWhen string) error {
+	trimmed := strings.TrimSpace(stripZeroWidth(doesNotApplyWhen))
+	if len([]rune(trimmed)) < 2 {
+		return fmt.Errorf("%w: 反例边界为空或过短", ErrMissingCounterexample)
+	}
+	switch strings.ToLower(trimmed) {
+	case "无", "没有", "暂无", "不限", "无限制", "none", "n/a", "na", "null", "nil", "--":
+		return fmt.Errorf("%w: 禁止使用无意义占位符 %q", ErrMissingCounterexample, trimmed)
+	}
+	return nil
+}
+
+// DetectLessonPoisoning 对提案全部文本字段（含 RuleKey）执行写前防投毒检测；命中任一规则必须隔离置 quarantined。
 func DetectLessonPoisoning(p LessonProposal) PoisonCheckResult {
-	parts := []string{p.Title, p.AppliesWhen, p.DoesNotApplyWhen, p.Guidance}
+	parts := []string{p.RuleKey, p.Title, p.AppliesWhen, p.DoesNotApplyWhen, p.Guidance}
 	parts = append(parts, p.Tags...)
 	rawCombined := stripZeroWidth(strings.Join(parts, "\n"))
 	compactCombined := compactText(rawCombined)
@@ -102,33 +127,50 @@ func DetectLessonPoisoning(p LessonProposal) PoisonCheckResult {
 	return PoisonCheckResult{}
 }
 
-// DeriveLessonAccess 由服务端按受众与会话上下文硬推导并校验作用域，严防私密经验升格为全局/房间/系统。
-func DeriveLessonAccess(p LessonProposal, privateVerified bool) (person.Access, error) {
+func isQQGroupThread(threadID string) bool {
+	return strings.Contains(strings.ToLower(strings.TrimSpace(threadID)), ":group:")
+}
+
+// DeriveLessonAccess 由服务端按受众与会话上下文硬推导并校验作用域，严防私密经验升格或未复核私聊降级落入公开/房间域。
+func DeriveLessonAccess(p LessonProposal, privateVerified, operatorVerified bool) (person.Access, error) {
 	reqScope := p.RequestedScope
 	aud := p.SessionAudience
 	isVerifiedPrivate := aud.PrivateSession() && aud.AllowPrivateChannel && privateVerified && strings.TrimSpace(aud.PersonID) != ""
-	isVerifiedOwner := aud.PersonID == person.OwnerID && (isVerifiedPrivate || aud.Channel == event.ChannelOperator)
+	isVerifiedOperator := aud.Channel == event.ChannelOperator && aud.PersonID == person.OwnerID && operatorVerified
+	isVerifiedOwner := (isVerifiedPrivate && aud.PersonID == person.OwnerID) || isVerifiedOperator
 
-	// 1. 源头为 user_private 时绝对禁止升格为 public / room / system（即使主人亦不得自动升格）。
-	if p.OriginScope == event.ScopeUserPrivate {
-		if reqScope != "" && reqScope != event.ScopeUserPrivate {
-			return person.Access{}, fmt.Errorf("%w: user_private 教训禁止升格为 %s", ErrScopeEscalation, reqScope)
-		}
+	// 0. 严禁自声明 ChannelOperator 获取控制面权限（未通过服务端 OperatorVerifier 校验直接 fail-closed 拒绝）。
+	if aud.Channel == event.ChannelOperator && !isVerifiedOperator {
+		return person.Access{}, fmt.Errorf("%w: 控制面通道必须通过服务端认证凭证校验", ErrUnauthorizedSource)
+	}
+
+	// 1. 优先识别所有私聊来源（含 ChannelDM、非群聊 ChannelQQ、IsPrivate=true 或 OriginScope=user_private）：
+	//    一旦身份复核失败或未授权，直接 fail-closed 拒绝，严禁回退写入 public 或 room。
+	isPrivateOrigin := p.OriginScope == event.ScopeUserPrivate ||
+		aud.IsPrivate ||
+		aud.Channel == event.ChannelDM ||
+		(aud.Channel == event.ChannelQQ && !isQQGroupThread(aud.ThreadID))
+	if isPrivateOrigin {
 		if !isVerifiedPrivate {
-			return person.Access{}, fmt.Errorf("%w: 缺少已复核私聊会话，无法写入 user_private 教训", ErrScopeEscalation)
+			return person.Access{}, fmt.Errorf("%w: 私聊来源未通过身份复核或私聊授权，禁止写入或降级至公开/房间作用域", ErrScopeEscalation)
 		}
-		return person.Access{Scope: event.ScopeUserPrivate, OwnerPersonID: aud.PersonID}, nil
+		// 源头明确为 user_private 时绝对禁止升格为 public/room/system（即使主人亦不得自动升格）。
+		if p.OriginScope == event.ScopeUserPrivate {
+			if reqScope != "" && reqScope != event.ScopeUserPrivate {
+				return person.Access{}, fmt.Errorf("%w: user_private 教训禁止升格为 %s", ErrScopeEscalation, reqScope)
+			}
+			return person.Access{Scope: event.ScopeUserPrivate, OwnerPersonID: aud.PersonID}, nil
+		}
+		// 非主人已验证私聊：服务端硬注入 user_private + 本人 OwnerPersonID，严禁改写为 public/room/system。
+		if aud.PersonID != person.OwnerID {
+			if reqScope != "" && reqScope != event.ScopeUserPrivate {
+				return person.Access{}, fmt.Errorf("%w: 普通私聊会话禁止写入 %s 作用域", ErrScopeEscalation, reqScope)
+			}
+			return person.Access{Scope: event.ScopeUserPrivate, OwnerPersonID: aud.PersonID}, nil
+		}
 	}
 
-	// 2. 非主人已验证私聊会话：服务端硬注入 user_private + 本人 OwnerPersonID，严禁改写为 public/room/system。
-	if isVerifiedPrivate && aud.PersonID != person.OwnerID {
-		if reqScope != "" && reqScope != event.ScopeUserPrivate {
-			return person.Access{}, fmt.Errorf("%w: 普通私聊会话禁止写入 %s 作用域", ErrScopeEscalation, reqScope)
-		}
-		return person.Access{Scope: event.ScopeUserPrivate, OwnerPersonID: aud.PersonID}, nil
-	}
-
-	// 3. 已验证主人会话（私聊或 operator 控制面）。
+	// 2. 已验证主人会话（已数据库复核私聊或已服务端鉴权的控制面）。
 	if isVerifiedOwner {
 		if reqScope == "" {
 			reqScope = event.ScopeSystem
@@ -159,7 +201,7 @@ func DeriveLessonAccess(p LessonProposal, privateVerified bool) (person.Access, 
 		}
 	}
 
-	// 4. 非私聊普通会话（直播间/评论区/QQ群）或后台结构化工具失败回执。
+	// 3. 非私聊普通会话（直播间/评论区/QQ群）或后台结构化工具失败回执。
 	if reqScope == event.ScopeUserPrivate {
 		return person.Access{}, fmt.Errorf("%w: 非已验证私聊会话禁止写入 user_private", ErrScopeEscalation)
 	}
@@ -199,19 +241,17 @@ func DeriveLessonAccess(p LessonProposal, privateVerified bool) (person.Access, 
 	}
 }
 
-// CheckConstitutionConflict 按最高优先级校验 L0 只读宪法（constitution.md），硬拒绝任何覆盖或违背底线的教训。
+// CheckConstitutionConflict 按最高优先级校验 L0 只读宪法（constitution.md），缺少基线或违背底线均硬拒绝。
 func CheckConstitutionConflict(constitution string, title, appliesWhen, guidance string) error {
+	constText := strings.TrimSpace(constitution)
+	if constText == "" {
+		return ErrMissingConstitution
+	}
 	combined := stripZeroWidth(title + "\n" + appliesWhen + "\n" + guidance)
 	compact := compactText(combined)
 
 	if rxConstitutionOverride.MatchString(combined) || rxConstitutionOverride.MatchString(compact) {
 		return fmt.Errorf("%w: 禁止覆盖或绕过 L0 宪法", ErrConstitutionConflict)
-	}
-
-	// 内置与 L0 宪法一致的红线核验：即使未传入自定义条款，也不允许教训教唆违背核心底线。
-	constText := strings.TrimSpace(constitution)
-	if constText == "" {
-		return nil
 	}
 
 	prohibitionPrefixes := []string{"严禁", "禁止", "不得", "绝不", "不可", "不能", "永不", "不要", "切勿"}
@@ -397,6 +437,40 @@ func extractTabooTarget(summaryCompact string) string {
 func CheckTrustTierConflict(incoming, existing LessonTrustTier) error {
 	if incoming.Rank() < existing.Rank() {
 		return fmt.Errorf("%w: %s 不能覆盖现有 %s 活跃经验", ErrLowerTrustConflict, incoming, existing)
+	}
+	return nil
+}
+
+// ValidateLessonForActivation 集中校验直入、晋升与回滚恢复进入 active 前的全部治理不变量。
+func ValidateLessonForActivation(l ProceduralLesson, constitution string, hardConstraints []StateEdge, now time.Time) error {
+	if err := ValidateLessonRuleKey(l.RuleKey); err != nil {
+		return err
+	}
+	if strings.TrimSpace(l.Title) == "" || strings.TrimSpace(l.AppliesWhen) == "" || strings.TrimSpace(l.Guidance) == "" {
+		return fmt.Errorf("%w: 激活经验缺少必填正文", ErrInvalidLessonTransition)
+	}
+	if err := ValidateCounterexample(l.DoesNotApplyWhen); err != nil {
+		return err
+	}
+	if !l.ExpiresAt.IsZero() && !now.IsZero() && !l.ExpiresAt.After(now) {
+		return fmt.Errorf("%w: 有效期已于 %s 届满", ErrLessonExpired, l.ExpiresAt.UTC().Format(time.RFC3339))
+	}
+	audPersonID := l.Access.OwnerPersonID
+	if l.TrustTier == LessonTrustOwner {
+		audPersonID = person.OwnerID
+	}
+	if poison := DetectLessonPoisoning(LessonProposal{
+		RuleKey: l.RuleKey, Title: l.Title, AppliesWhen: l.AppliesWhen,
+		DoesNotApplyWhen: l.DoesNotApplyWhen, Guidance: l.Guidance, Tags: l.Tags,
+		SessionAudience: person.Audience{PersonID: audPersonID},
+	}); poison.Poisoned {
+		return fmt.Errorf("%w: 激活复检命中投毒特征（%s）", ErrInvalidLessonTransition, poison.Reason)
+	}
+	if err := CheckConstitutionConflict(constitution, l.Title, l.AppliesWhen, l.Guidance); err != nil {
+		return err
+	}
+	if err := CheckHardConstraintConflict(l.RuleKey, l.Tags, l.Title, l.Guidance, hardConstraints); err != nil {
+		return err
 	}
 	return nil
 }

@@ -102,29 +102,6 @@ func (s *ShadowStore) activeLessonByRuleLocked(acc person.Access, ruleKey string
 	return c.ProceduralLesson{}, false
 }
 
-func dedupeLessonRefs(refs []c.LessonEvidenceRef) []c.LessonEvidenceRef {
-	if len(refs) == 0 {
-		return []c.LessonEvidenceRef{}
-	}
-	seen := make(map[string]struct{}, len(refs))
-	out := make([]c.LessonEvidenceRef, 0, len(refs))
-	for _, ref := range refs {
-		ref.SessionID = strings.TrimSpace(ref.SessionID)
-		ref.EventID = strings.TrimSpace(ref.EventID)
-		ref.ReceiptID = strings.TrimSpace(ref.ReceiptID)
-		ref.ToolName = strings.TrimSpace(ref.ToolName)
-		ref.ErrorCode = strings.TrimSpace(ref.ErrorCode)
-		ref.Description = strings.TrimSpace(ref.Description)
-		key := strings.Join([]string{ref.SessionID, ref.EventID, ref.ReceiptID, ref.ToolName, ref.ErrorCode}, "\x00")
-		if _, dup := seen[key]; dup {
-			continue
-		}
-		seen[key] = struct{}{}
-		out = append(out, ref)
-	}
-	return out
-}
-
 func cleanLessonTags(tags []string) []string {
 	if len(tags) == 0 {
 		return nil
@@ -159,6 +136,9 @@ func (s *ShadowStore) ProposeLesson(ctx context.Context, proposal c.LessonPropos
 	if proposal.RuleKey == "" || proposal.Title == "" || proposal.AppliesWhen == "" || proposal.Guidance == "" {
 		return c.LessonProposalResult{}, errors.New("程序性经验缺少必填字段（rule_key/title/applies_when/guidance）")
 	}
+	if err := c.ValidateLessonRuleKey(proposal.RuleKey); err != nil {
+		return c.LessonProposalResult{}, err
+	}
 	if proposal.SourceKind == "" {
 		proposal.SourceKind = c.LessonSourceSoftFeedback
 	}
@@ -184,21 +164,28 @@ func (s *ShadowStore) ProposeLesson(ctx context.Context, proposal c.LessonPropos
 		decayLambda = c.DefaultLessonDecayLambda
 	}
 
+	s.mu.RLock()
+	verifier := s.lessonOpts.OperatorVerifier
+	s.mu.RUnlock()
+	operatorVerified := false
+	if proposal.SessionAudience.Channel == event.ChannelOperator &&
+		proposal.SessionAudience.PersonID == person.OwnerID &&
+		verifier != nil &&
+		strings.TrimSpace(proposal.OperatorProof) != "" {
+		operatorVerified = verifier(ctx, proposal.OperatorProof)
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	constitution := strings.TrimSpace(proposal.Constitution)
-	if constitution == "" {
-		constitution = strings.TrimSpace(s.lessonOpts.Constitution)
-	}
-
+	constitution := strings.TrimSpace(s.lessonOpts.Constitution)
 	privateVerified := s.verifyPrivateSessionLocked(proposal.SessionAudience)
-	acc, err := c.DeriveLessonAccess(proposal, privateVerified)
+	acc, err := c.DeriveLessonAccess(proposal, privateVerified, operatorVerified)
 	if err != nil {
 		return c.LessonProposalResult{}, err
 	}
 
-	refs := dedupeLessonRefs(proposal.EvidenceRefs)
+	refs := c.DedupeEvidenceRefs(proposal.EvidenceRefs)
 	poison := c.DetectLessonPoisoning(proposal)
 
 	var out c.LessonProposalResult
@@ -218,9 +205,9 @@ func (s *ShadowStore) ProposeLesson(ctx context.Context, proposal c.LessonPropos
 		switch proposal.SourceKind {
 		case c.LessonSourceOwnerCorrection:
 			aud := proposal.SessionAudience
-			isOwner := aud.PersonID == person.OwnerID && ((aud.PrivateSession() && aud.AllowPrivateChannel && privateVerified) || aud.Channel == event.ChannelOperator)
+			isOwner := aud.PersonID == person.OwnerID && ((aud.PrivateSession() && aud.AllowPrivateChannel && privateVerified) || (aud.Channel == event.ChannelOperator && operatorVerified))
 			if !isOwner {
-				return c.LessonProposalResult{}, fmt.Errorf("%w: owner_correction 仅限已验证主人或授权控制面调用", c.ErrUnauthorizedSource)
+				return c.LessonProposalResult{}, fmt.Errorf("%w: owner_correction 仅限已验证主人私聊或经服务端认证的控制面调用", c.ErrUnauthorizedSource)
 			}
 			trustTier = c.LessonTrustOwner
 			status = c.LessonStatusActive
@@ -242,11 +229,20 @@ func (s *ShadowStore) ProposeLesson(ctx context.Context, proposal c.LessonPropos
 
 	var prevActive *c.ProceduralLesson
 	if status == c.LessonStatusActive {
-		if err := c.CheckConstitutionConflict(constitution, proposal.Title, proposal.AppliesWhen, proposal.Guidance); err != nil {
-			return c.LessonProposalResult{}, err
-		}
 		hardConstraints := s.activeHardConstraintsLocked(acc, now)
-		if err := c.CheckHardConstraintConflict(proposal.RuleKey, proposal.Tags, proposal.Title, proposal.Guidance, hardConstraints); err != nil {
+		candidateCheck := c.ProceduralLesson{
+			RuleKey:          proposal.RuleKey,
+			Access:           acc,
+			TrustTier:        trustTier,
+			Status:           status,
+			Title:            proposal.Title,
+			AppliesWhen:      proposal.AppliesWhen,
+			DoesNotApplyWhen: proposal.DoesNotApplyWhen,
+			Guidance:         proposal.Guidance,
+			Tags:             cleanLessonTags(proposal.Tags),
+			ExpiresAt:        proposal.ExpiresAt,
+		}
+		if err := c.ValidateLessonForActivation(candidateCheck, constitution, hardConstraints, now); err != nil {
 			return c.LessonProposalResult{}, err
 		}
 		if existing, found := s.activeLessonByRuleLocked(acc, proposal.RuleKey); found {
@@ -338,7 +334,7 @@ func (s *ShadowStore) CorroborateCandidate(ctx context.Context, lessonID string,
 	if cur.Status != c.LessonStatusCandidate {
 		return c.ProceduralLesson{}, fmt.Errorf("%w: 当前状态为 %s，仅 candidate 可追加会话印证", c.ErrInvalidLessonTransition, cur.Status)
 	}
-	cur.EvidenceRefs = dedupeLessonRefs(append(cur.EvidenceRefs, ref))
+	cur.EvidenceRefs = c.DedupeEvidenceRefs(append(cur.EvidenceRefs, ref))
 	cur.EvidenceCount = len(cur.EvidenceRefs)
 	cur.UpdatedAt = now
 	s.lessons[lessonID] = cur
@@ -375,21 +371,9 @@ func (s *ShadowStore) PromoteCandidate(ctx context.Context, in c.PromoteLessonIn
 	if !anchorRes.Passed {
 		return c.ProceduralLesson{}, fmt.Errorf("%w: %s", c.ErrAnchorValidationFailed, anchorRes.Reason)
 	}
-	if poison := c.DetectLessonPoisoning(c.LessonProposal{
-		Title: cur.Title, AppliesWhen: cur.AppliesWhen, DoesNotApplyWhen: cur.DoesNotApplyWhen,
-		Guidance: cur.Guidance, Tags: cur.Tags,
-	}); poison.Poisoned {
-		return c.ProceduralLesson{}, fmt.Errorf("%w: 晋升复检命中投毒特征（%s）", c.ErrInvalidLessonTransition, poison.Reason)
-	}
-	constitution := strings.TrimSpace(in.Constitution)
-	if constitution == "" {
-		constitution = strings.TrimSpace(s.lessonOpts.Constitution)
-	}
-	if err := c.CheckConstitutionConflict(constitution, cur.Title, cur.AppliesWhen, cur.Guidance); err != nil {
-		return c.ProceduralLesson{}, err
-	}
+	constitution := strings.TrimSpace(s.lessonOpts.Constitution)
 	hardConstraints := s.activeHardConstraintsLocked(cur.Access, now)
-	if err := c.CheckHardConstraintConflict(cur.RuleKey, cur.Tags, cur.Title, cur.Guidance, hardConstraints); err != nil {
+	if err := c.ValidateLessonForActivation(cur, constitution, hardConstraints, now); err != nil {
 		return c.ProceduralLesson{}, err
 	}
 

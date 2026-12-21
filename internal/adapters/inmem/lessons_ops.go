@@ -90,7 +90,9 @@ func (s *ShadowStore) rollbackLessons(ctx context.Context, match func(c.Procedur
 		affected[pk] = append(affected[pk], item)
 	}
 
+	constitution := strings.TrimSpace(s.lessonOpts.Constitution)
 	var restoredIDs []string
+	var skippedRestores []c.SkippedLessonRestore
 	for pk, items := range affected {
 		hasActive := false
 		for _, l := range nextMap {
@@ -127,6 +129,15 @@ func (s *ShadowStore) rollbackLessons(ctx context.Context, match func(c.Procedur
 				continue
 			}
 			if pred.Status == c.LessonStatusSuperseded {
+				hardConstraints := s.activeHardConstraintsLocked(pred.Access, at)
+				if valErr := c.ValidateLessonForActivation(pred, constitution, hardConstraints, at); valErr != nil {
+					skippedRestores = append(skippedRestores, c.SkippedLessonRestore{
+						LessonID: pred.ID,
+						Reason:   valErr.Error(),
+						Err:      valErr,
+					})
+					break
+				}
 				pred.Status = c.LessonStatusActive
 				pred.SupersededBy = ""
 				pred.UpdatedAt = at
@@ -140,7 +151,14 @@ func (s *ShadowStore) rollbackLessons(ctx context.Context, match func(c.Procedur
 	s.lessons = nextMap
 	slices.Sort(rolledBackIDs)
 	slices.Sort(restoredIDs)
-	return c.LessonRollbackResult{RolledBackIDs: rolledBackIDs, RestoredIDs: restoredIDs}, nil
+	slices.SortFunc(skippedRestores, func(a, b c.SkippedLessonRestore) int {
+		return strings.Compare(a.LessonID, b.LessonID)
+	})
+	return c.LessonRollbackResult{
+		RolledBackIDs:   rolledBackIDs,
+		RestoredIDs:     restoredIDs,
+		SkippedRestores: skippedRestores,
+	}, nil
 }
 
 // GetLesson 按受众隔离规则读取单条可见程序性经验。
@@ -232,21 +250,7 @@ func (s *ShadowStore) RetrieveLessons(ctx context.Context, audience person.Audie
 	privateVerified := s.verifyPrivateSessionLocked(audience)
 	s.mu.RUnlock()
 
-	slices.SortFunc(scored, func(a, b c.RetrievedLesson) int {
-		if a.Score != b.Score {
-			if a.Score > b.Score {
-				return -1
-			}
-			return 1
-		}
-		if a.Lesson.Version != b.Lesson.Version {
-			if a.Lesson.Version > b.Lesson.Version {
-				return -1
-			}
-			return 1
-		}
-		return strings.Compare(a.Lesson.ID, b.Lesson.ID)
-	})
+	scored = c.ArbitrateRetrievedLessons(scored)
 	if len(scored) > limit {
 		scored = scored[:limit]
 	}

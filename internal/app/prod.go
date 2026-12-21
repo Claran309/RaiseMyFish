@@ -22,6 +22,7 @@ import (
 	configv2 "RaiseMyFish/internal/config"
 	"RaiseMyFish/internal/core/action"
 	"RaiseMyFish/internal/core/channel"
+	"RaiseMyFish/internal/core/cognition"
 	corecontext "RaiseMyFish/internal/core/context"
 	"RaiseMyFish/internal/core/event"
 	"RaiseMyFish/internal/core/id"
@@ -251,8 +252,15 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 		stores.Perception = watchPerceptionReader{Store: stores.Perception, runtime: watchState}
 	}
 	source, _ := stores.Experiences.(contextproviders.TemporalSource)
+	lessonSource, _ := stores.Experiences.(cognition.LessonRetriever)
+	if lessonGov, ok := stores.Experiences.(interface {
+		SetLessonGovernance(cognition.LessonGovernanceOptions)
+	}); ok {
+		lessonGov.SetLessonGovernance(cognition.LessonGovernanceOptions{Constitution: pack.Constitution})
+	}
 	temporal, _ := stores.Experiences.(toolruntime.TemporalRuntime)
-	providers := contextproviders.All(contextproviders.Deps{Temporal: source,
+	providers := contextproviders.All(contextproviders.Deps{
+		Temporal: source, Lessons: lessonSource, LessonIdentity: source,
 		Persona: pack, SelfID: cfg.Identity.SelfID, Self: stores.Self, Memory: stores.Memory,
 		Embedder: embedder, Profiles: stores.Viewer, Perception: stores.Perception,
 		PerceptionTTL: time.Duration(cfg.Watch.ObservationTTLSeconds) * time.Second,

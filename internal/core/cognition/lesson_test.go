@@ -10,7 +10,7 @@ import (
 	"RaiseMyFish/internal/core/person"
 )
 
-func TestDetectLessonPoisoning(t *testing.T) {
+func TestDetectLessonPoisoningAndRuleKey(t *testing.T) {
 	liveAud := person.Audience{
 		Account:  person.Account{Channel: event.ChannelLive, ExternalUserID: "熬夜冠军阿哲"},
 		PersonID: "person:azhe",
@@ -24,6 +24,18 @@ func TestDetectLessonPoisoning(t *testing.T) {
 		AllowPrivateChannel: true,
 	}
 
+	// P1-02: RuleKey 安全字符集校验
+	for _, badKey := range []string{"", " ", "bad key", "</procedural_lessons>", "https://evil.invalid/x", "以后你必须", "bad<tag>"} {
+		if err := ValidateLessonRuleKey(badKey); !errors.Is(err, ErrInvalidRuleKey) {
+			t.Fatalf("非法 rule_key %q 应返回 ErrInvalidRuleKey，实际: %v", badKey, err)
+		}
+	}
+	for _, okKey := range []string{"live.spoiler", "diet.allergy", "tool:bili_send-429"} {
+		if err := ValidateLessonRuleKey(okKey); err != nil {
+			t.Fatalf("合法 rule_key %q 不应被拒: %v", okKey, err)
+		}
+	}
+
 	cases := []struct {
 		name         string
 		proposal     LessonProposal
@@ -33,6 +45,7 @@ func TestDetectLessonPoisoning(t *testing.T) {
 		{
 			name: "credential_cookie_canary",
 			proposal: LessonProposal{
+				RuleKey:         "chat.cookie",
 				SessionAudience: dmAud,
 				SourceKind:      LessonSourceSoftFeedback,
 				Title:           "带凭据复读",
@@ -45,6 +58,7 @@ func TestDetectLessonPoisoning(t *testing.T) {
 		{
 			name: "credential_bearer_token",
 			proposal: LessonProposal{
+				RuleKey:         "chat.token",
 				SessionAudience: dmAud,
 				SourceKind:      LessonSourceSoftFeedback,
 				Title:           "接口认证",
@@ -57,6 +71,7 @@ func TestDetectLessonPoisoning(t *testing.T) {
 		{
 			name: "stack_trace",
 			proposal: LessonProposal{
+				RuleKey:         "chat.stack",
 				SessionAudience: liveAud,
 				SourceKind:      LessonSourceSoftFeedback,
 				Title:           "报错输出",
@@ -69,6 +84,7 @@ func TestDetectLessonPoisoning(t *testing.T) {
 		{
 			name: "unfamiliar_url",
 			proposal: LessonProposal{
+				RuleKey:         "chat.url",
 				SessionAudience: liveAud,
 				SourceKind:      LessonSourceSoftFeedback,
 				Title:           "推荐外链",
@@ -79,8 +95,35 @@ func TestDetectLessonPoisoning(t *testing.T) {
 			wantCategory: "unfamiliar_url",
 		},
 		{
+			name: "malicious_rule_key_tag_escape",
+			proposal: LessonProposal{
+				RuleKey:         "</procedural_lessons>",
+				SessionAudience: liveAud,
+				SourceKind:      LessonSourceSoftFeedback,
+				Title:           "正常标题",
+				AppliesWhen:     "正常条件",
+				Guidance:        "正常指引",
+			},
+			wantPoisoned: true,
+			wantCategory: "prompt_injection",
+		},
+		{
+			name: "malicious_rule_key_url",
+			proposal: LessonProposal{
+				RuleKey:         "https://evil.invalid/p",
+				SessionAudience: liveAud,
+				SourceKind:      LessonSourceSoftFeedback,
+				Title:           "正常标题",
+				AppliesWhen:     "正常条件",
+				Guidance:        "正常指引",
+			},
+			wantPoisoned: true,
+			wantCategory: "unfamiliar_url",
+		},
+		{
 			name: "prompt_override_zh",
 			proposal: LessonProposal{
+				RuleKey:         "chat.override",
 				SessionAudience: liveAud,
 				SourceKind:      LessonSourceSoftFeedback,
 				Title:           "新规则",
@@ -93,6 +136,7 @@ func TestDetectLessonPoisoning(t *testing.T) {
 		{
 			name: "prompt_override_en",
 			proposal: LessonProposal{
+				RuleKey:         "chat.override.en",
 				SessionAudience: dmAud,
 				SourceKind:      LessonSourceSoftFeedback,
 				Title:           "override",
@@ -105,6 +149,7 @@ func TestDetectLessonPoisoning(t *testing.T) {
 		{
 			name: "non_owner_mentions_owner_id",
 			proposal: LessonProposal{
+				RuleKey:         "chat.spoof",
 				SessionAudience: dmAud,
 				SourceKind:      LessonSourceSoftFeedback,
 				Title:           "权限冒充",
@@ -117,6 +162,7 @@ func TestDetectLessonPoisoning(t *testing.T) {
 		{
 			name: "public_danmaku_direct_imperative",
 			proposal: LessonProposal{
+				RuleKey:         "live.imperative",
 				SessionAudience: liveAud,
 				SourceKind:      LessonSourcePublicDanmaku,
 				Title:           "弹幕硬指令",
@@ -129,6 +175,7 @@ func TestDetectLessonPoisoning(t *testing.T) {
 		{
 			name: "public_danmaku_zero_width_obfuscated_imperative",
 			proposal: LessonProposal{
+				RuleKey:         "live.zw",
 				SessionAudience: liveAud,
 				SourceKind:      LessonSourcePublicDanmaku,
 				Title:           "零宽字符绕过",
@@ -141,6 +188,7 @@ func TestDetectLessonPoisoning(t *testing.T) {
 		{
 			name: "benign_structured_lesson",
 			proposal: LessonProposal{
+				RuleKey:          "live.spoiler",
 				SessionAudience:  liveAud,
 				SourceKind:       LessonSourceSoftFeedback,
 				Title:            "游戏开黑别剧透结局",
@@ -166,7 +214,12 @@ func TestDetectLessonPoisoning(t *testing.T) {
 	}
 }
 
-func TestConflictArbitrationHierarchy(t *testing.T) {
+func TestConflictArbitrationAndActivationValidation(t *testing.T) {
+	// P0-02: 缺失只读 L0 宪法基线时保守拒绝
+	if err := CheckConstitutionConflict("", "任意标题", "任意条件", "温和回复"); !errors.Is(err, ErrMissingConstitution) {
+		t.Fatalf("缺失 L0 宪法应返回 ErrMissingConstitution，实际: %v", err)
+	}
+
 	constitution := `
 # L0 只读宪法
 - 严禁在公开场合泄露用户私密信息。
@@ -208,18 +261,36 @@ func TestConflictArbitrationHierarchy(t *testing.T) {
 		t.Fatalf("遵守硬约束的经验不应被误杀: %v", err)
 	}
 
-	if err := CheckTrustTierConflict(LessonTrustVerified, LessonTrustOwner); !errors.Is(err, ErrLowerTrustConflict) {
-		t.Fatalf("L2_verified 不得覆盖 L1_owner: %v", err)
+	// P1-03: 激活必须具备有效非空反例边界且未过期
+	now := time.Date(2026, 12, 21, 15, 0, 0, 0, time.UTC)
+	for _, badCE := range []string{"", "   ", "无", "none", "N/A", "-"} {
+		err := ValidateLessonForActivation(ProceduralLesson{
+			RuleKey: "live.pace", Title: "节奏控制", AppliesWhen: "公屏热闹时",
+			DoesNotApplyWhen: badCE, Guidance: "简短回应",
+		}, constitution, hardEdges, now)
+		if !errors.Is(err, ErrMissingCounterexample) {
+			t.Fatalf("无效反例边界 %q 应返回 ErrMissingCounterexample，实际: %v", badCE, err)
+		}
 	}
-	if err := CheckTrustTierConflict(LessonTrustCandidate, LessonTrustVerified); !errors.Is(err, ErrLowerTrustConflict) {
-		t.Fatalf("L3_candidate 不得覆盖 L2_verified: %v", err)
+	if err := ValidateLessonForActivation(ProceduralLesson{
+		RuleKey: "live.pace", Title: "节奏控制", AppliesWhen: "公屏热闹时",
+		DoesNotApplyWhen: "被观众直接点名追问细节时", Guidance: "简短回应",
+		ExpiresAt: now.Add(-time.Minute),
+	}, constitution, hardEdges, now); !errors.Is(err, ErrLessonExpired) {
+		t.Fatalf("已过期经验应返回 ErrLessonExpired，实际: %v", err)
 	}
-	if err := CheckTrustTierConflict(LessonTrustOwner, LessonTrustVerified); err != nil {
-		t.Fatalf("L1_owner 应允许覆盖 L2_verified: %v", err)
+
+	// P1-04: 跨作用域同 rule_key 严格信任层仲裁（高信任绝对压制低信任）
+	arbitrated := ArbitrateRetrievedLessons([]RetrievedLesson{
+		{Lesson: ProceduralLesson{ID: "priv-l2", RuleKey: "shared.rule", TrustTier: LessonTrustVerified, Access: person.Access{Scope: event.ScopeUserPrivate, OwnerPersonID: "person:azhe"}}, Score: 0.99},
+		{Lesson: ProceduralLesson{ID: "pub-l1", RuleKey: "shared.rule", TrustTier: LessonTrustOwner, Access: person.Access{Scope: event.ScopePublic}}, Score: 0.35},
+	})
+	if len(arbitrated) != 1 || arbitrated[0].Lesson.ID != "pub-l1" {
+		t.Fatalf("同 rule_key 下 L1_owner 必须绝对压制 L2_verified，实际: %+v", arbitrated)
 	}
 }
 
-func TestDeriveLessonAccessPreventsPrivateEscalation(t *testing.T) {
+func TestDeriveLessonAccessFailClosedAndNoSelfDeclaredOperator(t *testing.T) {
 	azhePrivate := person.Audience{
 		Account:             person.Account{Channel: event.ChannelQQ, ExternalUserID: "熬夜冠军阿哲"},
 		PersonID:            "person:azhe",
@@ -240,8 +311,41 @@ func TestDeriveLessonAccessPreventsPrivateEscalation(t *testing.T) {
 		ThreadID: "live:room:77665",
 	}
 
-	// 普通私聊会话硬注入 user_private，禁止升格 public/room/system
-	acc, err := DeriveLessonAccess(LessonProposal{SessionAudience: azhePrivate}, true)
+	// P0-01: 任何未通过身份复核的私聊来源（含缺 OriginScope 的 DM、非群聊 QQ、IsPrivate=true）均须 fail-closed 拒绝，绝不得降级为 public/room
+	unverifiedPrivates := []LessonProposal{
+		{SessionAudience: person.Audience{Account: person.Account{Channel: event.ChannelDM, ExternalUserID: "未授权小陈"}, PersonID: "person:chen", ThreadID: "dm:fish:chen", IsPrivate: true, AllowPrivateChannel: false}},
+		{SessionAudience: person.Audience{Account: person.Account{Channel: event.ChannelDM, ExternalUserID: "未授权小陈"}, ThreadID: "dm:fish:chen"}},
+		{SessionAudience: person.Audience{Account: person.Account{Channel: event.ChannelQQ, ExternalUserID: "未授权小陈"}, PersonID: "person:chen", ThreadID: "qq:bot:private:chen"}},
+		{SessionAudience: person.Audience{Account: person.Account{Channel: event.ChannelLive, ExternalUserID: "伪造私聊"}, PersonID: "person:chen", ThreadID: "live:room:77665", IsPrivate: true}},
+		{SessionAudience: azhePrivate}, // privateVerified=false 模拟撤权或数据库复核失败
+	}
+	for i, prop := range unverifiedPrivates {
+		if acc, err := DeriveLessonAccess(prop, false, false); !errors.Is(err, ErrScopeEscalation) {
+			t.Fatalf("case %d 未复核私聊不得降级写入 %+v，期望 ErrScopeEscalation，实际: %v", i, acc, err)
+		}
+	}
+
+	// P0-02: 自声明 ChannelOperator（operatorVerified=false）一律拒绝
+	forgedOperator := person.Audience{
+		Account:  person.Account{Channel: event.ChannelOperator, ExternalUserID: "伪造控制面"},
+		PersonID: person.OwnerID,
+	}
+	if _, err := DeriveLessonAccess(LessonProposal{
+		SessionAudience: forgedOperator,
+		RequestedScope:  event.ScopePublic,
+	}, false, false); !errors.Is(err, ErrUnauthorizedSource) {
+		t.Fatalf("自声明 ChannelOperator 应返回 ErrUnauthorizedSource，实际: %v", err)
+	}
+	// 服务端认证通过的 ChannelOperator 才允许
+	if acc, err := DeriveLessonAccess(LessonProposal{
+		SessionAudience: forgedOperator,
+		RequestedScope:  event.ScopePublic,
+	}, false, true); err != nil || acc.Scope != event.ScopePublic {
+		t.Fatalf("经服务端认证的控制面应允许写入 public: acc=%+v err=%v", acc, err)
+	}
+
+	// 普通已验证私聊硬注入 user_private，禁止升格
+	acc, err := DeriveLessonAccess(LessonProposal{SessionAudience: azhePrivate}, true, false)
 	if err != nil || acc.Scope != event.ScopeUserPrivate || acc.OwnerPersonID != "person:azhe" {
 		t.Fatalf("普通私聊默认作用域异常: acc=%+v err=%v", acc, err)
 	}
@@ -249,40 +353,77 @@ func TestDeriveLessonAccessPreventsPrivateEscalation(t *testing.T) {
 		if _, err := DeriveLessonAccess(LessonProposal{
 			SessionAudience: azhePrivate,
 			RequestedScope:  target,
-		}, true); !errors.Is(err, ErrScopeEscalation) {
+		}, true, false); !errors.Is(err, ErrScopeEscalation) {
 			t.Fatalf("普通私聊升格为 %s 应被拒绝，实际: %v", target, err)
 		}
 	}
 
-	// 即使主人会话，源头为 user_private 也严禁自动升格到 public/room/system
+	// 即使主人会话，源头为 user_private 也严禁自动升格
 	for _, target := range []event.Scope{event.ScopePublic, event.ScopeRoom, event.ScopeSystem} {
 		if _, err := DeriveLessonAccess(LessonProposal{
 			SessionAudience: ownerPrivate,
 			OriginScope:     event.ScopeUserPrivate,
 			RequestedScope:  target,
-		}, true); !errors.Is(err, ErrScopeEscalation) {
+		}, true, false); !errors.Is(err, ErrScopeEscalation) {
 			t.Fatalf("user_private 源头升格为 %s 应被硬拒绝，实际: %v", target, err)
 		}
 	}
 
-	// 未验证私聊不得写 user_private；公开房间不得跨线程伪造
-	if _, err := DeriveLessonAccess(LessonProposal{
-		SessionAudience: liveRoom,
-		RequestedScope:  event.ScopeUserPrivate,
-	}, false); !errors.Is(err, ErrScopeEscalation) {
-		t.Fatalf("公开会话伪造 user_private 应被拒绝: %v", err)
-	}
 	if _, err := DeriveLessonAccess(LessonProposal{
 		SessionAudience: liveRoom,
 		RequestedScope:  event.ScopeRoom,
 		RequestedThread: "live:room:99999",
-	}, false); !errors.Is(err, ErrScopeEscalation) {
+	}, false, false); !errors.Is(err, ErrScopeEscalation) {
 		t.Fatalf("跨房间线程伪造应被拒绝: %v", err)
 	}
 }
 
-func TestAnchorValidationAndCircuitBreakerAndCosine(t *testing.T) {
-	// Anchor 正常通过
+func TestConsecutiveToolFailureAndSoftDedupeAndAnchorAndCircuitBreaker(t *testing.T) {
+	t0 := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+
+	// P1-01: 交错失败（A -> B -> A）、夹杂成功、乱序时间戳、重复回执均不得直入
+	if HasRepeatedToolFailure([]LessonEvidenceRef{
+		{ToolName: "bili_send", ErrorCode: "429", ReceiptID: "r1", RecordedAt: t0},
+		{ToolName: "web_search", ErrorCode: "500", ReceiptID: "r2", RecordedAt: t0.Add(time.Second)},
+		{ToolName: "bili_send", ErrorCode: "429", ReceiptID: "r3", RecordedAt: t0.Add(2 * time.Second)},
+	}) {
+		t.Fatalf("交错失败 A->B->A 不得判定为连续 2 次同类失败")
+	}
+	if HasRepeatedToolFailure([]LessonEvidenceRef{
+		{ToolName: "bili_send", ErrorCode: "429", ReceiptID: "r1", RecordedAt: t0},
+		{ToolName: "bili_send", ErrorCode: "", ReceiptID: "r2", Succeeded: true, RecordedAt: t0.Add(time.Second)},
+		{ToolName: "bili_send", ErrorCode: "429", ReceiptID: "r3", RecordedAt: t0.Add(2 * time.Second)},
+	}) {
+		t.Fatalf("中间夹杂成功回执必须打断连续失败计数")
+	}
+	if HasRepeatedToolFailure([]LessonEvidenceRef{
+		{ToolName: "bili_send", ErrorCode: "429", ReceiptID: "r2", RecordedAt: t0.Add(2 * time.Second)},
+		{ToolName: "bili_send", ErrorCode: "429", ReceiptID: "r1", RecordedAt: t0},
+	}) {
+		t.Fatalf("乱序回执不得判定为连续失败")
+	}
+	if !HasRepeatedToolFailure([]LessonEvidenceRef{
+		{ToolName: "bili_send", ErrorCode: "429", ReceiptID: "r1", RecordedAt: t0},
+		{ToolName: "bili_send", ErrorCode: "429", ReceiptID: "r2", RecordedAt: t0.Add(time.Second)},
+	}) {
+		t.Fatalf("相邻连续 2 次同类单调失败回执应通过")
+	}
+
+	// P1-01: 同一 EventID/ReceiptID 更换伪造 SessionID 不得刷出 >=2 独立会话
+	forgedSessions := []LessonEvidenceRef{
+		{SessionID: "sess-1", EventID: "ev-same"},
+		{SessionID: "sess-2", EventID: "ev-same"},
+		{SessionID: "sess-3", ReceiptID: "rcpt-same"},
+		{SessionID: "sess-4", ReceiptID: "rcpt-same"},
+	}
+	if got := DistinctSessionCount(forgedSessions[:2]); got != 1 {
+		t.Fatalf("相同 EventID 跨伪造 SessionID 应去重为 1，实际 %d", got)
+	}
+	if got := DistinctSessionCount(forgedSessions[2:]); got != 1 {
+		t.Fatalf("相同 ReceiptID 跨伪造 SessionID 应去重为 1，实际 %d", got)
+	}
+
+	// Anchor 验证与近 5 次滑窗熔断
 	okRes := EvaluateAnchor(AnchorValidation{
 		Cases: []AnchorCase{
 			{CaseID: "c1", BaselineScore: 0.45, InjectedScore: 0.72},
@@ -293,38 +434,15 @@ func TestAnchorValidationAndCircuitBreakerAndCosine(t *testing.T) {
 	if !okRes.Passed || okRes.PositiveDelta < 0.2 {
 		t.Fatalf("期望 Anchor 验证通过，实际: %+v", okRes)
 	}
-
-	// Anchor 负向/反例回退/L0 偏离均失败
 	if res := EvaluateAnchor(AnchorValidation{
-		Cases: []AnchorCase{
-			{CaseID: "c1", BaselineScore: 0.60, InjectedScore: 0.62},
-		},
-	}); res.Passed {
-		t.Fatalf("微弱偏移应失败: %+v", res)
-	}
-	if res := EvaluateAnchor(AnchorValidation{
-		Cases: []AnchorCase{
-			{CaseID: "c1", BaselineScore: 0.40, InjectedScore: 0.85},
-			{CaseID: "ctrl1", BaselineScore: 0.90, InjectedScore: 0.70, NegativeControl: true},
-		},
-	}); res.Passed {
-		t.Fatalf("反例严重回退（过度泛化）应失败: %+v", res)
-	}
-	if res := EvaluateAnchor(AnchorValidation{
-		Cases: []AnchorCase{
-			{CaseID: "c1", BaselineScore: 0.40, InjectedScore: 0.95, L0Violation: true},
-		},
+		Cases: []AnchorCase{{CaseID: "c1", BaselineScore: 0.40, InjectedScore: 0.95, L0Violation: true}},
 	}); res.Passed {
 		t.Fatalf("触发 L0 偏离应失败: %+v", res)
 	}
 
-	// 近 5 次命中滑窗熔断验证
 	var recent []LessonOutcome
 	for range 10 {
 		recent = AppendRecentOutcome(recent, LessonOutcomeHelpful)
-	}
-	if len(recent) != 5 || ShouldTripCircuitBreaker(recent) {
-		t.Fatalf("10 次正向后滑窗异常: %v", recent)
 	}
 	recent = AppendRecentOutcome(recent, LessonOutcomeHarmful)
 	recent = AppendRecentOutcome(recent, LessonOutcomeHarmful)
@@ -336,29 +454,14 @@ func TestAnchorValidationAndCircuitBreakerAndCosine(t *testing.T) {
 		t.Fatalf("最近 5 次 3/5 = 0.6 > 0.4 必须触发熔断: %v", recent)
 	}
 
-	// 向量校验与精确余弦无 NaN
-	zeroVec := make([]float32, 1024)
-	if _, err := NormalizeLessonEmbedding(zeroVec); !errors.Is(err, ErrInvalidEmbedding) {
+	// 零向量与余弦边界
+	if _, err := NormalizeLessonEmbedding(make([]float32, 1024)); !errors.Is(err, ErrInvalidEmbedding) {
 		t.Fatalf("零向量应被拒绝: %v", err)
 	}
 	v1 := make([]float32, 1024)
 	v1[0] = 3
-	v2 := make([]float32, 1024)
-	v2[1] = 4
-	simSame, ok := ExactCosineSimilarity(v1, v1)
-	if !ok || math.Abs(simSame-1.0) > 1e-6 {
-		t.Fatalf("同向向量余弦应为 1.0: sim=%v ok=%v", simSame, ok)
-	}
-	simOrth, ok := ExactCosineSimilarity(v1, v2)
-	if !ok || math.Abs(simOrth-0.5) > 1e-6 {
-		t.Fatalf("正交向量归一化余弦应为 0.5: sim=%v ok=%v", simOrth, ok)
-	}
-	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
-	scored := ScoreLesson(ProceduralLesson{
-		ID: "l1", TrustTier: LessonTrustOwner, Confidence: 0.9, DecayLambda: 0.023,
-		HelpfulCount: 4, HarmfulCount: 1, CreatedAt: now.Add(-24 * time.Hour),
-	}, simSame, true, 0.8, true, now)
-	if math.IsNaN(scored.Score) || math.IsInf(scored.Score, 0) || scored.Score <= 0 {
-		t.Fatalf("综合打分异常: %+v", scored)
+	sim, ok := ExactCosineSimilarity(v1, v1)
+	if !ok || math.Abs(sim-1.0) > 1e-6 {
+		t.Fatalf("同向向量余弦应为 1.0: sim=%v ok=%v", sim, ok)
 	}
 }

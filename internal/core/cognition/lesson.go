@@ -57,6 +57,14 @@ var (
 	ErrAnchorValidationFailed = errors.New("候选经验未通过 Anchor 局部效果验证")
 	// ErrInvalidLessonTransition 表示不允许的程序性经验状态流转。
 	ErrInvalidLessonTransition = errors.New("程序性经验状态流转无效")
+	// ErrMissingConstitution 表示仓储未配置只读 L0 宪法基线，拒绝激活或晋升经验。
+	ErrMissingConstitution = errors.New("缺少只读 L0 宪法基线，拒绝激活或晋升程序性经验")
+	// ErrMissingCounterexample 表示激活或恢复活跃状态时缺少有效反例边界 does_not_apply_when。
+	ErrMissingCounterexample = errors.New("激活程序性经验必须提供有效反例边界 does_not_apply_when")
+	// ErrInvalidRuleKey 表示 rule_key 不符合安全标识符格式约束。
+	ErrInvalidRuleKey = errors.New("程序性经验 rule_key 格式非法")
+	// ErrLessonExpired 表示经验已超过有效期，禁止激活或回滚恢复。
+	ErrLessonExpired = errors.New("程序性经验已过期，禁止激活或恢复")
 )
 
 // LessonTrustTier 定义程序性经验的信任层级。
@@ -155,6 +163,7 @@ type LessonEvidenceRef struct {
 	ReceiptID   string    `json:"receipt_id,omitempty"`
 	ToolName    string    `json:"tool_name,omitempty"`
 	ErrorCode   string    `json:"error_code,omitempty"`
+	Succeeded   bool      `json:"succeeded,omitempty"`
 	RecordedAt  time.Time `json:"recorded_at,omitempty"`
 	Description string    `json:"description,omitempty"`
 }
@@ -191,11 +200,12 @@ type ProceduralLesson struct {
 }
 
 // LessonProposal 是经服务端受众硬注入后的经验写入提案。
-// 调用方不可任意指定 OwnerPersonID，作用域由 SessionAudience 与策略硬约束推导。
+// 调用方不可指定 OwnerPersonID，也不可覆盖仓储持有的只读 L0 宪法基线。
 type LessonProposal struct {
 	ID               string
 	RuleKey          string
 	SessionAudience  person.Audience
+	OperatorProof    string
 	RequestedScope   event.Scope
 	RequestedChannel event.Channel
 	RequestedThread  string
@@ -212,7 +222,6 @@ type LessonProposal struct {
 	EvidenceRefs     []LessonEvidenceRef
 	LineageBatchID   string
 	ExpiresAt        time.Time
-	Constitution     string
 	Now              time.Time
 }
 
@@ -246,12 +255,11 @@ type AnchorResult struct {
 	Reason               string
 }
 
-// PromoteLessonInput 封装候选经验晋升所需的 Anchor 验证与宪法上下文。
+// PromoteLessonInput 封装候选经验晋升所需的 Anchor 验证入参（只读 L0 宪法仅由仓储服务端注入）。
 type PromoteLessonInput struct {
-	LessonID     string
-	Anchor       AnchorValidation
-	Constitution string
-	Now          time.Time
+	LessonID string
+	Anchor   AnchorValidation
+	Now      time.Time
 }
 
 // LessonQuery 定义程序性经验小表精确检索入参。
@@ -304,16 +312,25 @@ type LessonRetrievalResult struct {
 	ShortReturn   bool
 }
 
-// LessonRollbackResult 表示单条或批次事务回滚的结果摘要。
-type LessonRollbackResult struct {
-	RolledBackIDs []string
-	RestoredIDs   []string
+// SkippedLessonRestore 记录回滚时因违背当前治理约束而被阻止复活的历史版本。
+type SkippedLessonRestore struct {
+	LessonID string
+	Reason   string
+	Err      error
 }
 
-// LessonGovernanceOptions 配置程序性经验仓储的只读宪法基线与短返回观测回调。
+// LessonRollbackResult 表示单条或批次事务回滚的结果摘要。
+type LessonRollbackResult struct {
+	RolledBackIDs   []string
+	RestoredIDs     []string
+	SkippedRestores []SkippedLessonRestore
+}
+
+// LessonGovernanceOptions 配置程序性经验仓储的只读 L0 宪法基线、主人控制面鉴权器与短返回观测回调。
 type LessonGovernanceOptions struct {
-	Constitution  string
-	OnShortReturn func(LessonShortReturnEvent)
+	Constitution     string
+	OperatorVerifier func(ctx context.Context, proof string) bool
+	OnShortReturn    func(LessonShortReturnEvent)
 }
 
 // LessonRetriever 定义只读程序性经验小表精确检索端口。

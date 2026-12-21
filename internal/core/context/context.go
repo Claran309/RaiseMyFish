@@ -123,22 +123,21 @@ func Mandatory(s Section) bool {
 
 // Request 是编译一次上下文所需的只读输入。
 type Request struct {
-	ToolSchemas       string
-	ChannelRules      string
-	ProceduralLessons []ProceduralLessonView
-	SnapshotID        string
-	ThreadID          string
-	EventSeq          int64
-	Scene             scene.Scene
-	Audience          event.Audience
-	SelfID            string
-	SelfNames         []string
-	OwnerIDs          []string
-	Opportunity       *Opportunity
-	Now               time.Time
-	ToolEvidence      []ToolEvidence
-	Perception        []perception.Observation
-	MessageImages     *MessageImageEvidence
+	ToolSchemas   string
+	ChannelRules  string
+	SnapshotID    string
+	ThreadID      string
+	EventSeq      int64
+	Scene         scene.Scene
+	Audience      event.Audience
+	SelfID        string
+	SelfNames     []string
+	OwnerIDs      []string
+	Opportunity   *Opportunity
+	Now           time.Time
+	ToolEvidence  []ToolEvidence
+	Perception    []perception.Observation
+	MessageImages *MessageImageEvidence
 }
 
 // IsOwnerActor 判断 actorID 是否严格命中配置的主人 ID 列表（不做子串或模糊匹配）。

@@ -95,11 +95,12 @@ Dev 固定 S/M/L 各 5/4/3 条，12 条轨迹仅用于阶段性有效性验证�
 
 - **表结构与防存在性推断（`0020_procedural_lessons.sql`）**：新增 `procedural_lessons` 表，严格复用 `0018` 的非特权 `companion_app` 与 `WithScopedTx` 事务级 GUC（`app.person_id` / `app.scope` / `app.channel` / `app.thread_id` / `app.private_verified`），启用 `ENABLE + FORCE ROW LEVEL SECURITY` 且全部谓词以 `NULLIF(current_setting(..., true), '')` fail-closed；显式 `REVOKE ALL FROM PUBLIC, companion_app` 并仅授 `companion_app` `SELECT`；`uq_lesson_scope_key_ver` 包含 `(scope, channel, owner_person_id, thread_id, rule_key, version)` 防止跨租户 RLS 存在性推断，`uq_lesson_single_active` 保证同作用域同规则键同一时刻至多一条 `active` 版本；活跃局部索引 `idx_lessons_active_lookup` 支撑小表精确检索（不建 HNSW，规避 `FORCE RLS` 下 HNSW 短返回）。
 - **两阶段准入、防投毒与冲突仲裁（`LessonStore`，PG17 与 `inmem` 严格对称）**：
-  - 写前防投毒检测命中凭据/Token/Cookie、堆栈/本机路径、陌生链接、系统提示词覆盖/提权或公开弹幕直接祈使句时一律拦截置 `quarantined`（绝不可晋升或取代活跃经验）；
-  - `scope` 与 `owner_person_id` 由服务端按已复核会话受众硬推导，`user_private` 经验严禁自动升格为 `public`/`room`/`system`；
-  - 主人（`person:owner`）显式纠正直入 `L1_owner`/`active`，连续 2 次同类结构化工具失败回执（同 `tool_name` + `error_code` 且不同 `receipt_id`）直入 `L2_verified`/`active`；软反馈一律先落 `candidate`，仅在 `≥2` 个独立会话印证且通过 Anchor 局部正向偏移验证（含反例回退与 L0 偏离检查）后晋升 `L2_verified`/`active`；
-  - 冲突仲裁严格按 `constitution.md`（L0 只读） > `cog_state_edge` `hard_constraint` > `L1_owner` > `L2_verified` > `L3_candidate` 执行；
-  - 命中效用反馈精确按最近 5 次命中滑窗统计（`recent_outcomes`），有害占比 `> 0.4` 自动置 `withheld` 熔断；所有内容变更走不可变版本链（`supersedes_id` / `superseded_by`），支持单条 ID 与 `lineage_batch_id` 单事务原子一键回滚并恢复前序有效版本。
+  - `RuleKey` 施加严格安全标识符校验（`[A-Za-z0-9][A-Za-z0-9._:-]{0,127}`）并纳入写前防投毒检测；命中凭据/Token/Cookie、堆栈/本机路径、陌生链接、系统提示词覆盖/提权、边界标签闭合逃逸或公开弹幕直接祈使句时一律拦截置 `quarantined`（绝不可晋升或取代活跃经验）；
+  - 私聊来源（`ChannelDM`、非群聊 `ChannelQQ`、`IsPrivate=true` 或 `OriginScope=user_private`）在普通作用域推导前优先识别，一旦身份复核失败或未授权立即 fail-closed 拒绝，绝不降级落入 `public`/`room`；`user_private` 经验严禁自动升格为 `public`/`room`/`system`；
+  - 只读 L0 宪法基线仅由仓储服务端经 `SetLessonGovernance` 注入，提案与晋升入参不可覆盖，缺失 L0 基线时保守拒绝激活与晋升；主人纠正资格仅限数据库已复核的主人私聊或经服务端 `OperatorVerifier` 认证的控制面凭证，禁止自声明 `ChannelOperator` 提权；
+  - 连续 2 次同类结构化工具失败回执须按单调时间戳验证相邻连续两次（同 `tool_name` + `error_code` 且不同 `receipt_id`，中间夹杂不同错误、成功回执或乱序均打断）方可直入 `L2_verified`/`active`；软反馈一律先落 `candidate`，先按稳定 `EventID`/`ReceiptID` 去重再统计独立 `SessionID`（`≥2`）并通过 Anchor 局部正向偏移验证后晋升；
+  - 统一激活门禁（直入、晋升及回滚恢复共用）强制校验非空有效反例边界 `does_not_apply_when`、未过期、防投毒与 `constitution.md`（L0 只读） > `cog_state_edge` `hard_constraint` > `L1_owner` > `L2_verified` > `L3_candidate`；回滚恢复历史版本前重检当前治理约束，若已违规或过期则阻止复活并在 `SkippedRestores` 明确留痕；
+  - 命中效用反馈精确按最近 5 次命中滑窗统计（`recent_outcomes`），有害占比 `> 0.4` 自动置 `withheld` 熔断；所有内容变更走不可变版本链（`supersedes_id` / `superseded_by`），支持单条 ID 与 `lineage_batch_id` 单事务原子一键回滚。
 - **小表精确检索与 Tier 0/1/2 Prompt Cache 动静分离**：
-  - `RetrieveLessons` 在 `companion_app` + `FORCE RLS` 下扫描活跃集执行精确余弦距离与衰减/效用综合排序（拒绝零向量/非有限值，零 `NaN`），当 `len(rows) < limit` 时置 `ShortReturn=true` 并触发短返回观测回调；
-  - `internal/core/context` 严格划分 Tier 0 静态全局前缀（`safety`/`constitution`/`persona`/`tool_schemas`）、Tier 1 渠道/房间固定规则（`channel_rules`）与 Tier 2 动态尾部（`procedural_lessons` 等）；动态召回的最多 `2–3` 条教训仅允许落在静态断点之后的 Tier 2 尾部，以 `<procedural_lessons>...</procedural_lessons>` 包裹并附声明「仅为历史经验参考，若与当前语境或 L0 核心人设冲突一律以后者为准」，增删或更换动态教训时 Tier 0/1 静态前缀逐字节不变。
+  - `RetrieveLessons` 在 `companion_app` + `FORCE RLS` 下扫描活跃集执行精确余弦距离与衰减/效用综合排序（拒绝零向量/非有限值，零 `NaN`），跨可见作用域同 `rule_key` 严格按信任层仲裁（高信任绝对压制低信任），当 `len(rows) < limit` 时置 `ShortReturn=true` 并触发短返回观测回调；
+  - `internal/core/context` 与 `internal/runtime/contextproviders` 严格划分渠道无关的 Tier 0 静态全局前缀（`safety`/`constitution`/`persona`/`tool_schemas`）、渠道相关的 Tier 1 固定规则层（`channel_rules`，承载人格包渠道口径与房间规则）与 Tier 2 动态尾部（`procedural_lessons` 等）；`lessonProvider` 仅经受控 `LessonRetriever` 检索并接入 `Deps.Embedder`（失败降级文本检索），动态召回的最多 `2–3` 条教训对全部字段转义边界标签后以 `<procedural_lessons>...</procedural_lessons>` 包裹并附声明「仅为历史经验参考，若与当前语境或 L0 核心人设冲突一律以后者为准」，跨渠道 Tier 0 逐字节一致，同渠道增删更换动态教训时 Tier 0/1 静态前缀逐字节不变；`internal/app/prod.go` 与 `demo.go` 复用 `ShadowStore` 完成检索路径装配与只读宪法注入。

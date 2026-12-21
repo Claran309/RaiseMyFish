@@ -167,7 +167,7 @@ func TestPackConstitutionBudget(t *testing.T) {
 	var ps []corecontext.Provider
 	for _, p := range All(Deps{Persona: pack, Constitution: "旧输入"}) {
 		switch p.Section() {
-		case corecontext.SectionSafety, corecontext.SectionConstitution, corecontext.SectionPersona:
+		case corecontext.SectionSafety, corecontext.SectionConstitution, corecontext.SectionPersona, corecontext.SectionChannelRules:
 			ps = append(ps, p)
 		}
 	}
@@ -184,8 +184,11 @@ func TestPackConstitutionBudget(t *testing.T) {
 			}
 			continue
 		}
-		if err != nil || !strings.HasPrefix(snap.Rendered, "## 硬约束") || strings.Count(snap.Rendered, "合成核心") != 1 || !strings.Contains(snap.Rendered, "合成核心\n\n## 人格核心\n合成身份\n\n合成规则\n\n合成场景") || strings.Contains(snap.Rendered, "旧输入") {
-			t.Fatalf("静态段顺序或去重错误 %v", err)
+		if err != nil || !strings.HasPrefix(snap.Rendered, "## 硬约束") || strings.Count(snap.Rendered, "合成核心") != 1 ||
+			!strings.Contains(snap.Rendered, "合成核心\n\n## 人格核心\n合成身份\n\n合成规则") ||
+			!strings.Contains(snap.Rendered, "## 渠道与房间固定规则\n合成场景") ||
+			strings.Contains(snap.Rendered, "旧输入") {
+			t.Fatalf("静态段顺序或去重错误 %v %q", err, snap.Rendered)
 		}
 	}
 }

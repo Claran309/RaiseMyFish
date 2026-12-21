@@ -108,8 +108,11 @@ func (s *ShadowStore) rollbackLessons(ctx context.Context, whereSQL string, wher
 			affected[pk] = append(affected[pk], item)
 		}
 
-		// 2. 对每个受影响规则分区，若原活跃/熔断头部被回滚且分区内无其他 active，则沿 supersedes_id 恢复最近未回滚的前序版本。
+		// 2. 对每个受影响规则分区，若原活跃/熔断头部被回滚且分区内无其他 active，则沿 supersedes_id 查找最近未回滚的前序版本，
+		//    并在恢复为 active 前强制重检当前 L0 宪法、当前 hard_constraint、有效期与反例边界。
+		constitution := strings.TrimSpace(s.lessonGovernance().Constitution)
 		var restoredIDs []string
+		var skippedRestores []c.SkippedLessonRestore
 		for pk, items := range affected {
 			_, hasActive, err := loadActiveByRuleTx(tx, p.Access{
 				Scope: pk.Scope, Channel: pk.Channel, OwnerPersonID: pk.OwnerPersonID, ThreadID: pk.ThreadID,
@@ -148,6 +151,18 @@ func (s *ShadowStore) rollbackLessons(ctx context.Context, whereSQL string, wher
 					continue
 				}
 				if pred.Status == c.LessonStatusSuperseded {
+					hardConstraints, hcErr := loadActiveHardConstraintsTx(tx, pred.Access, at)
+					if hcErr != nil {
+						return fmt.Errorf("回滚恢复加载活跃硬约束失败: %w", hcErr)
+					}
+					if valErr := c.ValidateLessonForActivation(pred, constitution, hardConstraints, at); valErr != nil {
+						skippedRestores = append(skippedRestores, c.SkippedLessonRestore{
+							LessonID: pred.ID,
+							Reason:   valErr.Error(),
+							Err:      valErr,
+						})
+						break
+					}
 					if err := shadowCAS(tx.Exec(
 						"UPDATE procedural_lessons SET status='active', superseded_by=NULL, updated_at=? WHERE id=? AND status='superseded'",
 						at, pred.ID,
@@ -162,7 +177,14 @@ func (s *ShadowStore) rollbackLessons(ctx context.Context, whereSQL string, wher
 
 		slices.Sort(rolledBackIDs)
 		slices.Sort(restoredIDs)
-		res = c.LessonRollbackResult{RolledBackIDs: rolledBackIDs, RestoredIDs: restoredIDs}
+		slices.SortFunc(skippedRestores, func(a, b c.SkippedLessonRestore) int {
+			return strings.Compare(a.LessonID, b.LessonID)
+		})
+		res = c.LessonRollbackResult{
+			RolledBackIDs:   rolledBackIDs,
+			RestoredIDs:     restoredIDs,
+			SkippedRestores: skippedRestores,
+		}
 		return nil
 	})
 	if err != nil {

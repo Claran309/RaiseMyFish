@@ -209,23 +209,16 @@ type personaProvider struct{ pack persona.Pack }
 
 func (personaProvider) Section() corecontext.Section { return corecontext.SectionPersona }
 
-func (p personaProvider) Provide(_ context.Context, req corecontext.Request) (corecontext.SectionData, error) {
+func (p personaProvider) Provide(_ context.Context, _ corecontext.Request) (corecontext.SectionData, error) {
 	soul := strings.TrimSpace(p.pack.Soul)
 	rules := strings.TrimSpace(p.pack.Rules)
 	samples := strings.TrimSpace(p.pack.Samples)
 	if soul == "" && rules == "" {
 		return corecontext.SectionData{}, errors.New("人格核心为空")
 	}
-	channelPart := ""
-	if channelContext, err := p.pack.ContextFor(string(req.Scene.Channel), req.Scene.Channel == event.ChannelDM || (req.Scene.Channel == event.ChannelQQ && req.Scene.PeerID != "" && req.Scene.Kind == scene.KindDM)); err == nil {
-		channelPart = strings.TrimSpace(channelContext)
-	}
-	text := strings.Join(nonEmptyStrings(soul, rules, channelPart, samples), "\n\n")
-	limit := 6000
-	if req.Scene.Channel == event.ChannelLive {
-		limit = 3000
-	}
-	text, truncated := truncateToTokenBudget(text, limit)
+	// Tier 0 保持严格渠道无关（渠道口径与渠道预算差异归入 Tier 1 channelRulesProvider）。
+	text := strings.Join(nonEmptyStrings(soul, rules, samples), "\n\n")
+	text, truncated := truncateToTokenBudget(text, 3000)
 	return corecontext.SectionData{
 		Section: corecontext.SectionPersona, Text: text, Mandatory: true, Truncated: truncated,
 		Items: []corecontext.ItemRef{{Kind: "persona", ID: p.pack.Meta.Name, Label: p.pack.Meta.Version}},

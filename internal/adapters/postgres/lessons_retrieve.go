@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"slices"
 	"strings"
 	"time"
 
@@ -18,13 +17,13 @@ import (
 	p "RaiseMyFish/internal/core/person"
 )
 
-func determineAdmission(proposal c.LessonProposal, privateVerified bool, refs []c.LessonEvidenceRef) (c.LessonTrustTier, c.LessonStatus, error) {
+func determineAdmission(proposal c.LessonProposal, privateVerified, operatorVerified bool, refs []c.LessonEvidenceRef) (c.LessonTrustTier, c.LessonStatus, error) {
 	switch proposal.SourceKind {
 	case c.LessonSourceOwnerCorrection:
 		aud := proposal.SessionAudience
-		isOwner := aud.PersonID == p.OwnerID && ((aud.PrivateSession() && aud.AllowPrivateChannel && privateVerified) || aud.Channel == event.ChannelOperator)
+		isOwner := aud.PersonID == p.OwnerID && ((aud.PrivateSession() && aud.AllowPrivateChannel && privateVerified) || (aud.Channel == event.ChannelOperator && operatorVerified))
 		if !isOwner {
-			return "", "", fmt.Errorf("%w: owner_correction 仅限已验证主人或授权控制面调用", c.ErrUnauthorizedSource)
+			return "", "", fmt.Errorf("%w: owner_correction 仅限已验证主人私聊或经服务端认证的控制面调用", c.ErrUnauthorizedSource)
 		}
 		return c.LessonTrustOwner, c.LessonStatusActive, nil
 	case c.LessonSourceToolFailureRepeat:
@@ -37,29 +36,6 @@ func determineAdmission(proposal c.LessonProposal, privateVerified bool, refs []
 	default:
 		return "", "", fmt.Errorf("不支持的经验来源类型: %q", proposal.SourceKind)
 	}
-}
-
-func dedupeEvidenceRefs(refs []c.LessonEvidenceRef) []c.LessonEvidenceRef {
-	if len(refs) == 0 {
-		return []c.LessonEvidenceRef{}
-	}
-	seen := make(map[string]struct{}, len(refs))
-	out := make([]c.LessonEvidenceRef, 0, len(refs))
-	for _, ref := range refs {
-		ref.SessionID = strings.TrimSpace(ref.SessionID)
-		ref.EventID = strings.TrimSpace(ref.EventID)
-		ref.ReceiptID = strings.TrimSpace(ref.ReceiptID)
-		ref.ToolName = strings.TrimSpace(ref.ToolName)
-		ref.ErrorCode = strings.TrimSpace(ref.ErrorCode)
-		ref.Description = strings.TrimSpace(ref.Description)
-		key := strings.Join([]string{ref.SessionID, ref.EventID, ref.ReceiptID, ref.ToolName, ref.ErrorCode}, "\x00")
-		if _, dup := seen[key]; dup {
-			continue
-		}
-		seen[key] = struct{}{}
-		out = append(out, ref)
-	}
-	return out
 }
 
 func cleanTags(tags []string) []string {
@@ -289,21 +265,8 @@ func (s *ShadowStore) RetrieveLessons(ctx context.Context, audience p.Audience, 
 		return c.LessonRetrievalResult{}, err
 	}
 
-	slices.SortFunc(scored, func(a, b c.RetrievedLesson) int {
-		if a.Score != b.Score {
-			if a.Score > b.Score {
-				return -1
-			}
-			return 1
-		}
-		if a.Lesson.Version != b.Lesson.Version {
-			if a.Lesson.Version > b.Lesson.Version {
-				return -1
-			}
-			return 1
-		}
-		return strings.Compare(a.Lesson.ID, b.Lesson.ID)
-	})
+	// 跨可见作用域同 rule_key 严格按信任优先级仲裁（L1_owner > L2_verified > L3_candidate），再按综合得分截断。
+	scored = c.ArbitrateRetrievedLessons(scored)
 	if len(scored) > limit {
 		scored = scored[:limit]
 	}

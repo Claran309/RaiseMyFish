@@ -2,6 +2,8 @@ package contextproviders
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -15,10 +17,23 @@ import (
 	"RaiseMyFish/internal/core/scene"
 )
 
-func TestLessonProviderTierSeparationAndAudienceIsolation(t *testing.T) {
+type captureLessonRetriever struct {
+	lastQuery c.LessonQuery
+	res       c.LessonRetrievalResult
+}
+
+func (r *captureLessonRetriever) RetrieveLessons(_ context.Context, _ person.Audience, q c.LessonQuery) (c.LessonRetrievalResult, error) {
+	r.lastQuery = q
+	return r.res, nil
+}
+
+func TestLessonProviderTierSeparationCrossChannelAndEmbedder(t *testing.T) {
 	ctx := t.Context()
 	now := time.Date(2026, 12, 21, 18, 0, 0, 0, time.UTC)
 	shadow := inmem.NewShadowStore()
+	shadow.SetLessonGovernance(c.LessonGovernanceOptions{
+		Constitution: "- 严禁泄露用户私密信息。\n- 不得编造离线经历。\n",
+	})
 
 	ownerAcc := person.Account{Channel: event.ChannelDM, ExternalUserID: "直播间掌柜"}
 	ownerID, err := shadow.ResolveOrCreate(ctx, ownerAcc)
@@ -43,14 +58,15 @@ func TestLessonProviderTierSeparationAndAudienceIsolation(t *testing.T) {
 
 	// 写入 1 条私密经验（仅阿哲私聊可见）
 	privProp, err := shadow.ProposeLesson(ctx, c.LessonProposal{
-		RuleKey:         "study.encourage",
-		SessionAudience: azhePrivAud,
-		SourceKind:      c.LessonSourceSoftFeedback,
-		Title:           "考研复试别给太大压力",
-		AppliesWhen:     "阿哲私聊聊到复试焦虑时",
-		Guidance:        "先安抚情绪再陪他拆解复习节奏",
-		EvidenceRefs:    []c.LessonEvidenceRef{{SessionID: "sess-1", EventID: "ev-1"}},
-		Now:             now,
+		RuleKey:          "study.encourage",
+		SessionAudience:  azhePrivAud,
+		SourceKind:       c.LessonSourceSoftFeedback,
+		Title:            "考研复试别给太大压力",
+		AppliesWhen:      "阿哲私聊聊到复试焦虑时",
+		DoesNotApplyWhen: "阿哲明确要求高压模拟面试追问时",
+		Guidance:         "先安抚情绪再陪他拆解复习节奏",
+		EvidenceRefs:     []c.LessonEvidenceRef{{SessionID: "sess-1", EventID: "ev-1"}},
+		Now:              now,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -71,13 +87,13 @@ func TestLessonProviderTierSeparationAndAudienceIsolation(t *testing.T) {
 		Soul:         "魔鱼灵魂设定",
 		Rules:        "通用表达规则",
 		Samples:      "示例对话",
-		Contexts:     map[string]string{"live": "直播间口径", "qq_private": "QQ私聊口径"},
+		Contexts:     map[string]string{"live": "直播间口径：简短欢快", "dm": "私信口径：温和细致"},
 	}
 
 	var providers []corecontext.Provider
 	for _, prov := range All(Deps{
 		Persona:        pack,
-		ChannelRules:   "直播弹幕不超过 40 字",
+		ChannelRules:   "房间固定规则：不刷屏",
 		Lessons:        shadow,
 		LessonIdentity: shadow,
 		Now:            func() time.Time { return now },
@@ -95,6 +111,7 @@ func TestLessonProviderTierSeparationAndAudienceIsolation(t *testing.T) {
 	}
 
 	liveScene := scene.New(scene.Thread{ID: "live:room:77665", Kind: scene.KindRoom, Channel: event.ChannelLive, CreatedAt: now})
+	dmScene := scene.New(scene.Thread{ID: "dm:fish:guest", Kind: scene.KindDM, Channel: event.ChannelDM, CreatedAt: now})
 	liveReq := corecontext.Request{
 		ThreadID:    liveScene.ThreadID,
 		Scene:       liveScene,
@@ -102,40 +119,65 @@ func TestLessonProviderTierSeparationAndAudienceIsolation(t *testing.T) {
 		ToolSchemas: "- recall_experiences: 检索可见经历",
 		Now:         now.Add(5 * time.Minute),
 	}
+	dmReq := corecontext.Request{
+		ThreadID:    dmScene.ThreadID,
+		Scene:       dmScene,
+		Audience:    event.Audience{Channel: event.ChannelDM, ThreadID: dmScene.ThreadID, ActorID: "晚风吹过南岸", Private: true},
+		ToolSchemas: "- recall_experiences: 检索可见经历",
+		Now:         now.Add(5 * time.Minute),
+	}
 
-	// 1. 公开直播间此时无公开教训，且绝不能泄露阿哲的 user_private 教训
-	snapBefore, err := compiler.Compile(ctx, liveReq)
+	// P1-06: 跨渠道（live vs dm）Tier 0（截止于 "## 渠道与房间固定规则" 之前）必须字节级 100% 一致
+	snapLiveBefore, err := compiler.Compile(ctx, liveReq)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(snapBefore.Rendered, "考研复试") {
-		t.Fatalf("公开直播间泄露了 user_private 经验: %s", snapBefore.Rendered)
+	snapDM, err := compiler.Compile(ctx, dmReq)
+	if err != nil {
+		t.Fatal(err)
 	}
-	prefixBefore, _, ok := strings.Cut(snapBefore.Rendered, "\n\n## 当前场景")
-	if !ok {
-		t.Fatalf("缺少场景分界: %s", snapBefore.Rendered)
+	tier0Live, tier1And2Live, okLive := strings.Cut(snapLiveBefore.Rendered, "\n\n## 渠道与房间固定规则")
+	tier0DM, tier1And2DM, okDM := strings.Cut(snapDM.Rendered, "\n\n## 渠道与房间固定规则")
+	if !okLive || !okDM {
+		t.Fatalf("缺少 Tier 1 渠道规则段: live=%q dm=%q", snapLiveBefore.Rendered, snapDM.Rendered)
+	}
+	if !bytes.Equal([]byte(tier0Live), []byte(tier0DM)) {
+		t.Fatalf("跨渠道 Tier 0 静态前缀必须字节级完全一致!\nlive:\n%s\ndm:\n%s", tier0Live, tier0DM)
+	}
+	if !strings.Contains(tier1And2Live, "直播间口径") || !strings.Contains(tier1And2DM, "私信口径") {
+		t.Fatalf("渠道口径应归属 Tier 1: live=%q dm=%q", tier1And2Live, tier1And2DM)
 	}
 
-	// 2. 主人新增一条公开直播间教训后，再次编译：Tier 0/1 静态前缀必须字节级完全不变，且新教训落在 Tier 2 动态尾部
+	// 公开直播间此时无公开教训，且绝不能泄露阿哲的 user_private 教训
+	if strings.Contains(snapLiveBefore.Rendered, "考研复试") {
+		t.Fatalf("公开直播间泄露了 user_private 经验: %s", snapLiveBefore.Rendered)
+	}
+	prefixBefore, _, ok := strings.Cut(snapLiveBefore.Rendered, "\n\n## 当前场景")
+	if !ok {
+		t.Fatalf("缺少场景分界: %s", snapLiveBefore.Rendered)
+	}
+
+	// 主人新增公开教训后再次编译：同渠道 Tier 0+1 静态前缀必须字节级完全不变，新教训落在 Tier 2 动态尾部
 	if _, err := shadow.ProposeLesson(ctx, c.LessonProposal{
-		RuleKey:         "live.food",
-		SessionAudience: ownerAud,
-		RequestedScope:  event.ScopePublic,
-		SourceKind:      c.LessonSourceOwnerCorrection,
-		Title:           "深夜夜宵互动节奏",
-		AppliesWhen:     "观众讨论深夜吃什么时",
-		Guidance:        "挑一种具体小吃轻松接话",
-		Now:             now.Add(6 * time.Minute),
+		RuleKey:          "live.food",
+		SessionAudience:  ownerAud,
+		RequestedScope:   event.ScopePublic,
+		SourceKind:       c.LessonSourceOwnerCorrection,
+		Title:            "深夜夜宵互动节奏",
+		AppliesWhen:      "观众讨论深夜吃什么时",
+		DoesNotApplyWhen: "观众明确说正在控制饮食不聊食物时",
+		Guidance:         "挑一种具体小吃轻松接话",
+		Now:              now.Add(6 * time.Minute),
 	}); err != nil {
 		t.Fatal(err)
 	}
-	snapAfter, err := compiler.Compile(ctx, liveReq)
+	snapLiveAfter, err := compiler.Compile(ctx, liveReq)
 	if err != nil {
 		t.Fatal(err)
 	}
-	prefixAfter, tailAfter, ok := strings.Cut(snapAfter.Rendered, "\n\n## 当前场景")
+	prefixAfter, tailAfter, ok := strings.Cut(snapLiveAfter.Rendered, "\n\n## 当前场景")
 	if !ok {
-		t.Fatalf("缺少场景分界: %s", snapAfter.Rendered)
+		t.Fatalf("缺少场景分界: %s", snapLiveAfter.Rendered)
 	}
 	if !bytes.Equal([]byte(prefixBefore), []byte(prefixAfter)) {
 		t.Fatalf("新增动态教训后 Tier 0/1 静态前缀发生变化!\nbefore:\n%s\nafter:\n%s", prefixBefore, prefixAfter)
@@ -147,5 +189,30 @@ func TestLessonProviderTierSeparationAndAudienceIsolation(t *testing.T) {
 	}
 	if strings.Contains(tailAfter, "考研复试") {
 		t.Fatalf("公开直播间仍不得看到私密经验: %s", tailAfter)
+	}
+
+	// P1-06: 验证 lessonProvider 接入 Embedder（成功时传归一化 1024 维向量，失败时优雅降级文本检索）
+	vec1024 := make([]float32, 1024)
+	vec1024[7] = 2.5
+	embed := &scriptedEmbedder{vector: vec1024}
+	capRet := &captureLessonRetriever{}
+	lp := lessonProvider{dep: Deps{Lessons: capRet, Embedder: embed, Now: func() time.Time { return now }}}
+	reqWithTrigger := liveReq
+	reqWithTrigger.Opportunity = &corecontext.Opportunity{
+		Triggers: []corecontext.Trigger{{EventID: "t1", Text: "深夜吃生煎包"}},
+	}
+	if _, err := lp.Provide(ctx, reqWithTrigger); err != nil {
+		t.Fatalf("lessonProvider 接入 Embedder 失败: %v", err)
+	}
+	if len(capRet.lastQuery.Embedding) != 1024 || capRet.lastQuery.QueryText != "深夜吃生煎包" {
+		t.Fatalf("lessonProvider 未传递归一化 1024 维查询向量: dim=%d query=%q", len(capRet.lastQuery.Embedding), capRet.lastQuery.QueryText)
+	}
+
+	embed.err = errors.New("向量服务短暂不可用")
+	if _, err := lp.Provide(ctx, reqWithTrigger); err != nil {
+		t.Fatalf("Embedder 失败不应导致 lessonProvider 失败: %v", err)
+	}
+	if len(capRet.lastQuery.Embedding) != 0 || capRet.lastQuery.QueryText != "深夜吃生煎包" {
+		t.Fatalf("Embedder 失败应优雅降级为纯文本检索: dim=%d query=%q", len(capRet.lastQuery.Embedding), capRet.lastQuery.QueryText)
 	}
 }

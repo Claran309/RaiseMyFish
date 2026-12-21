@@ -3,8 +3,11 @@ package cognition
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
+
+	"RaiseMyFish/internal/core/event"
 )
 
 // EvaluateAnchor 评估候选经验注入前后行为分布是否具备可信正向偏移且无反例回退或 L0 偏离。
@@ -71,10 +74,54 @@ func EvaluateAnchor(v AnchorValidation) AnchorResult {
 	}
 }
 
-// DistinctSessionCount 统计证据列表中去重后的非空独立会话数。
-func DistinctSessionCount(refs []LessonEvidenceRef) int {
-	seen := make(map[string]struct{}, len(refs))
+// DedupeEvidenceRefs 先按稳定 EventID 与 ReceiptID 去重，再兜底按完整证据元组去重，防止同一事件伪造多会话刷票。
+func DedupeEvidenceRefs(refs []LessonEvidenceRef) []LessonEvidenceRef {
+	if len(refs) == 0 {
+		return []LessonEvidenceRef{}
+	}
+	seenEvent := make(map[string]struct{}, len(refs))
+	seenReceipt := make(map[string]struct{}, len(refs))
+	seenTuple := make(map[string]struct{}, len(refs))
+	out := make([]LessonEvidenceRef, 0, len(refs))
 	for _, ref := range refs {
+		ref.SessionID = strings.TrimSpace(ref.SessionID)
+		ref.EventID = strings.TrimSpace(ref.EventID)
+		ref.ReceiptID = strings.TrimSpace(ref.ReceiptID)
+		ref.ToolName = strings.TrimSpace(ref.ToolName)
+		ref.ErrorCode = strings.TrimSpace(ref.ErrorCode)
+		ref.Description = strings.TrimSpace(ref.Description)
+		if ref.EventID != "" {
+			if _, dup := seenEvent[ref.EventID]; dup {
+				continue
+			}
+		}
+		if ref.ReceiptID != "" {
+			if _, dup := seenReceipt[ref.ReceiptID]; dup {
+				continue
+			}
+		}
+		tupleKey := fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%s\x00%t",
+			ref.SessionID, ref.EventID, ref.ReceiptID, ref.ToolName, ref.ErrorCode, ref.Succeeded)
+		if _, dup := seenTuple[tupleKey]; dup {
+			continue
+		}
+		if ref.EventID != "" {
+			seenEvent[ref.EventID] = struct{}{}
+		}
+		if ref.ReceiptID != "" {
+			seenReceipt[ref.ReceiptID] = struct{}{}
+		}
+		seenTuple[tupleKey] = struct{}{}
+		out = append(out, ref)
+	}
+	return out
+}
+
+// DistinctSessionCount 先按稳定 EventID/ReceiptID 去重，再统计非空独立会话数。
+func DistinctSessionCount(refs []LessonEvidenceRef) int {
+	deduped := DedupeEvidenceRefs(refs)
+	seen := make(map[string]struct{}, len(deduped))
+	for _, ref := range deduped {
 		sid := strings.TrimSpace(ref.SessionID)
 		if sid != "" {
 			seen[sid] = struct{}{}
@@ -83,24 +130,56 @@ func DistinctSessionCount(refs []LessonEvidenceRef) int {
 	return len(seen)
 }
 
-// HasRepeatedToolFailure 检查是否存在至少 2 次同类（ToolName + ErrorCode 相同）且具备不同回执 ID 的结构化工具失败证据。
+// HasRepeatedToolFailure 按可信单调时间顺序校验相邻连续 2 次同类结构化工具失败回执。
+// 中间夹杂不同工具/不同错误码、成功回执、缺失或乱序时间戳，或重复回执 ID 均不计入连续失败。
 func HasRepeatedToolFailure(refs []LessonEvidenceRef) bool {
-	byKey := make(map[string]map[string]struct{})
+	var lastKey string
+	var lastReceipt string
+	var lastTime time.Time
+	streak := 0
+	seenReceipt := make(map[string]struct{}, len(refs))
+
 	for _, ref := range refs {
 		tool := strings.TrimSpace(ref.ToolName)
-		code := strings.TrimSpace(ref.ErrorCode)
 		receipt := strings.TrimSpace(ref.ReceiptID)
-		if tool == "" || code == "" || receipt == "" {
+		code := strings.TrimSpace(ref.ErrorCode)
+		if ref.RecordedAt.IsZero() {
+			return false
+		}
+		curTime := ref.RecordedAt.UTC()
+		if !lastTime.IsZero() && curTime.Before(lastTime) {
+			// 乱序回执拒绝作为连续失败证明。
+			return false
+		}
+		lastTime = curTime
+
+		if receipt != "" {
+			if _, dup := seenReceipt[receipt]; dup {
+				continue
+			}
+			seenReceipt[receipt] = struct{}{}
+		}
+
+		// 成功回执或非结构化失败条目立即打断连续失败计数。
+		if ref.Succeeded || tool == "" || code == "" || receipt == "" {
+			streak = 0
+			lastKey = ""
+			lastReceipt = ""
 			continue
 		}
+
 		key := tool + "\x00" + code
-		if byKey[key] == nil {
-			byKey[key] = make(map[string]struct{})
+		if key == lastKey && receipt != lastReceipt {
+			streak++
+			lastReceipt = receipt
+			if streak >= MinToolFailureRepeats {
+				return true
+			}
+			continue
 		}
-		byKey[key][receipt] = struct{}{}
-		if len(byKey[key]) >= MinToolFailureRepeats {
-			return true
-		}
+		lastKey = key
+		lastReceipt = receipt
+		streak = 1
 	}
 	return false
 }
@@ -289,4 +368,77 @@ func ScoreLesson(l ProceduralLesson, cosineSim float64, hasCosine bool, textScor
 		UtilityFactor:  utility,
 		ConfidenceTerm: conf,
 	}
+}
+
+func scopeSpecificity(scope event.Scope) int {
+	switch scope {
+	case event.ScopeSystem:
+		return 4
+	case event.ScopeUserPrivate:
+		return 3
+	case event.ScopeRoom:
+		return 2
+	case event.ScopePublic:
+		return 1
+	default:
+		return 0
+	}
+}
+
+// ArbitrateRetrievedLessons 在跨可见作用域召回结果中对同 rule_key 执行严格信任优先级仲裁：
+// L1_owner > L2_verified > L3_candidate（高信任绝对压制低信任），同层级按作用域更具体者、得分与版本决胜。
+func ArbitrateRetrievedLessons(scored []RetrievedLesson) []RetrievedLesson {
+	if len(scored) <= 1 {
+		return scored
+	}
+	bestByKey := make(map[string]RetrievedLesson, len(scored))
+	for _, cand := range scored {
+		key := strings.ToLower(strings.TrimSpace(cand.Lesson.RuleKey))
+		cur, exists := bestByKey[key]
+		if !exists || retrievedOutranks(cand, cur) {
+			bestByKey[key] = cand
+		}
+	}
+	out := make([]RetrievedLesson, 0, len(bestByKey))
+	for _, v := range bestByKey {
+		out = append(out, v)
+	}
+	slices.SortFunc(out, func(a, b RetrievedLesson) int {
+		if a.Score != b.Score {
+			if a.Score > b.Score {
+				return -1
+			}
+			return 1
+		}
+		if a.Lesson.TrustTier.Rank() != b.Lesson.TrustTier.Rank() {
+			if a.Lesson.TrustTier.Rank() > b.Lesson.TrustTier.Rank() {
+				return -1
+			}
+			return 1
+		}
+		if a.Lesson.Version != b.Lesson.Version {
+			if a.Lesson.Version > b.Lesson.Version {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.Lesson.ID, b.Lesson.ID)
+	})
+	return out
+}
+
+func retrievedOutranks(a, b RetrievedLesson) bool {
+	if a.Lesson.TrustTier.Rank() != b.Lesson.TrustTier.Rank() {
+		return a.Lesson.TrustTier.Rank() > b.Lesson.TrustTier.Rank()
+	}
+	if scopeSpecificity(a.Lesson.Access.Scope) != scopeSpecificity(b.Lesson.Access.Scope) {
+		return scopeSpecificity(a.Lesson.Access.Scope) > scopeSpecificity(b.Lesson.Access.Scope)
+	}
+	if a.Score != b.Score {
+		return a.Score > b.Score
+	}
+	if a.Lesson.Version != b.Lesson.Version {
+		return a.Lesson.Version > b.Lesson.Version
+	}
+	return a.Lesson.ID < b.Lesson.ID
 }
