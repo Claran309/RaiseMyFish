@@ -22,7 +22,6 @@ type GateAudit struct {
 	dropped atomic.Uint64
 	err     error
 	db      *gorm.DB
-	baseCtx context.Context
 }
 
 func NewGateAudit(db *gorm.DB) *GateAudit {
@@ -31,12 +30,11 @@ func NewGateAudit(db *gorm.DB) *GateAudit {
 
 func newGateAudit(ctx context.Context, db *gorm.DB) *GateAudit {
 	a := &GateAudit{
-		queue:   make(chan silence.Decision, 4096),
-		done:    make(chan struct{}),
-		db:      db,
-		baseCtx: context.WithoutCancel(ctx),
+		queue: make(chan silence.Decision, 4096),
+		done:  make(chan struct{}),
+		db:    db,
 	}
-	go a.run()
+	go a.run(context.WithoutCancel(ctx))
 	return a
 }
 
@@ -75,7 +73,7 @@ func (a *GateAudit) Close() error {
 	return a.err
 }
 
-func (a *GateAudit) run() {
+func (a *GateAudit) run(baseCtx context.Context) {
 	defer close(a.done)
 	t := time.NewTicker(500 * time.Millisecond)
 	defer t.Stop()
@@ -84,7 +82,7 @@ func (a *GateAudit) run() {
 		if len(batch) == 0 {
 			return
 		}
-		if err := a.copy(batch); err != nil {
+		if err := a.copy(baseCtx, batch); err != nil {
 			if a.err == nil {
 				a.err = err
 			}
@@ -109,8 +107,8 @@ func (a *GateAudit) run() {
 	}
 }
 
-func (a *GateAudit) copy(batch []silence.Decision) error {
-	ctx, cancel := context.WithTimeout(a.baseCtx, 5*time.Second)
+func (a *GateAudit) copy(baseCtx context.Context, batch []silence.Decision) error {
+	ctx, cancel := context.WithTimeout(baseCtx, 5*time.Second)
 	defer cancel()
 	pool, err := a.db.DB()
 	if err != nil {
