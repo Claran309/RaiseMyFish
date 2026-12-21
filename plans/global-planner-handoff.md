@@ -143,10 +143,11 @@ GP 会话固定驻留于本项目的 Paseo 本地主工作区（`isolation=local
 
 ---
 
-## 五、当前交接检查点（2026-12-21，UTC+8 · M2 全量工程收口）
+## 五、当前交接检查点（2026-12-21，UTC+8 · M0–M2 已合入 `master`，GP6 可归档换代）
 
 - **当前控制面状态**：
-  - **本地控制者**：GP6（Antigravity Gemini 4 Neon Medium，`9cd3a691-c25d-4f96-94d3-022bf0499e8a`），GP5（`b05adbfa-ce6a-45f7-bc55-697658ccec10`）已签发 `Handover Commit` 并已归档。
+  - **本地控制者**：GP6（Antigravity Gemini 4 Neon Medium，`9cd3a691-c25d-4f96-94d3-022bf0499e8a`），已完成 M0–M2 全量交付收口，**可按 §3.4 归档换代至下一代 Global Planner**；GP5（`b05adbfa-ce6a-45f7-bc55-697658ccec10`）已归档。
+  - **主干与开发基线**：`master @ 52f82a7bb8ec19dd85fa054a56d97caad3ca64c7`（PR #15 `--merge` 合入，PR CI Run `50792686165` 与合并后 CI Run `50793752511` 均 4/4 `SUCCESS`）；`stage4/phase2b-integration` 保留并已同步。
   - **本地主工作区与唯一集成树**：`D:/CodeStudy/RaiseMyFish`（`isolation=local`，`workspaceId: wks_8585228304138c2c`，分支 `stage4/phase2b-integration`）。
   - **云端人机交互层**：Gemini + 远程 GitHub MCP（已连通主仓 `Claran309/RaiseMyFish` 与私有归档仓 `Claran309/RaiseMyFish-private-archive`；M1 详版规格 `docs/research/2026-12-20-v4-m1-agentic-retrieval-and-routing-spec.md` 已全部落地）。
 - **最新代码基线与历史收官锚点**：
@@ -162,5 +163,5 @@ GP 会话固定驻留于本项目的 Paseo 本地主工作区（`isolation=local
 - **V4-M2-2 集成**：按 M2 规格 §2 新增纯 LF 迁移 `0017_person_bind_challenge.sql`，完成 QQ-Lite 接入现有 OneBot 11（群 `qq:group:<id>` 不提权 + 接通 `cog_experience`/Agentic 检索含 `search_commitments`/Fast-Strong 双档路由）、双通道私密挑战码绑定（SHA-256 哈希/TTL 10m/3 次锁定/公屏泄露熔断/双长历史双向确认）与 `Unbind`/`SplitMerged` 状态边/承诺拆户联动传播。Codex Astra High 初版 `eaf0f612eb61ceeedf7f0970461b4935ecf82be0` 经异构 Gemini 4 Neon High R3/High 首审抓出 3 条 P1（`system` 边脱户僵尸边撞 `23P01`、`sendBinding` 外发前落库重试死锁/无效 `/bind` 造孤户与 DM Continuity 滞留、`inmem` 单遍迭代非确定性）；原 Worker 修复提交 `7ff9a70496348f12c7173a4776c28e20aeb0801e` 后，Neon High 增量复审 `APPROVE WITH NOTES`；已按 40 位 SHA `--no-ff` 集成 `72b0cbd3fa9ca97cfd50ab1e47a66577c3423e53`，原生 PG17 **212 PASS / 0 SKIP**（详见 [状态页](../docs/status.md)），隔离任务树已按四道门回收，无在途 Worker。
 - **V4-M2-3 集成（M2 工程侧全量收口）**：按 M2 规格 §3 新增纯 LF 迁移 `0018_cognition_force_rls.sql`，完成 `companion_app` 非特权只读角色强校验、`cog_experience`/`cog_state_edge`/`cog_commitment`/`cog_unit`(列级)/`person_relationship` `FORCE RLS` + `WithScopedTx` 事务级 `set_config`、公开通道私聊白名单、`NB-1` 跨主体 JOIN 收口，以及全中文自然网名双时态/承诺/`CANARY-7F2A` 0% 泄露离线回归套件。Gemini 4 Neon High 实现经异构 Codex `GPT-6.3 Astra High` 两轮 R3/High 审查收口 F1–F5，最终签发 `APPROVE @ b506620960e3483f1f38a9e8e61fef69ad5f372f` → `--no-ff` 集成 `5720b226fb2a4ffd56e5cec126228f05fc6d73a2`，原生 PG17 **219 PASS / 0 SKIP**（详见 [状态页](../docs/status.md)），隔离任务树已按四道门回收，无在途 Worker。
   - **非阻塞 Backlog 备注**：① NB-2 公屏高频 8 位 `[A-Z2-7]` 串在 `Expose` 前可加只读快速短路减少全局锁竞争；② PG17 `proleakproof=false` 安全屏障对 `pg_trgm` 下推限制已实测记录（走 `cog_exp_privacy_timeline` 局部索引租户隔离后再过滤，零 `Seq Scan`）。
-  - **停止边界**：Owner 授权止于 `V4-M2-3` 与发起 `stage4/phase2b-integration -> master` 统一里程碑交付 PR（**绝不自动合并 `master`**）。停在 PR 待审待命状态，未获 Owner 明确确认不得合并 `master` 或启动 `M3`。
-  - GP6 已完成 §3.3–3.4 七步冷启动并接管唯一控制权。继续遵守以下约束：不解冻 Holdout、不碰 `v2.0.3 LIVE`、不动 `master`、继续冻结 `l2-v3`、绝不将 `personas/dafeiyu/` 或 `plans/reports/` 提交至主仓、各池双窗口 `≥ 1%` 硬底线、最多 2 并发 Worker、统一使用 `UTC+8`。
+  - **PR #15 正式合入 `master`**：经 Owner 授权以 `--merge` 方式合入 `master @ 52f82a7bb8ec19dd85fa054a56d97caad3ca64c7`（PR HEAD `e378f75d4a17a0e06bbcce41a3f348e8d15c3170` 清零 `golangci-lint v2.15.0` 棘轮新增 18 条诊断）；PR CI Run `50792686165` 与 `master` 合并后 CI Run `50793752511`（首跑遇既有 `TestAppRunRecoversOpenOpportunityWithoutDuplicateSend` 抖动，重跑全绿）均 **4/4 `SUCCESS`**；保留 `stage4/phase2b-integration` 分支，无在途 Worker。
+  - **停止边界**：停在 **M2 交付收口点**，GP6 可归档换代；未获 Owner 明确确认不得启动 `M3`，继续遵守不解冻 Holdout、不碰 `v2.0.3 LIVE`、继续冻结 `l2-v3`、绝不将 `personas/dafeiyu/` 或 `plans/reports/` 提交至主仓、各池双窗口 `≥ 1%` 硬底线、最多 2 并发 Worker、统一使用 `UTC+8`。

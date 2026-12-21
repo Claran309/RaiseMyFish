@@ -2,10 +2,10 @@
 
 > **状态**：`Active Ledger` · 最后更新：2026-12-21
 > **当前分支与基线**：
-> - 远端主干：`origin/master`（含 Stage 4 Phase 2A PR #13 影子地基；生产独立运行 **`v2.0.3 LIVE`**，按 `PD-22` 当前暂缓生产部署与迁移）
-> - 开发集成基线：`stage4/phase2b-integration @ 5720b226fb2a4ffd56e5cec126228f05fc6d73a2`（18 份 SQL 迁移 `0001..0018`）
-> - `V4-M0-0` 已通过 PR #14 合入开发分支；**`M0` 已于 2026-12-20 经 Owner 裁决正式收口**；**`M1`（`V4-M1-1`/`V4-M1-2`/`V4-M1-3`）已全部完成工程侧收口**；**`M2`（`V4-M2-1`/`V4-M2-2`/`V4-M2-3`）已全部完成跨模型独立 R3/High 复核与原生 PG17 集成收口**。
-> **当前工程阶段**：GP6（Gemini 4 Neon Medium）已接班，**`M2` 工程侧全量收口**（已发起 `stage4/phase2b-integration -> master` 统一里程碑交付 PR，待 Owner 确认与远程 CI 放行，绝不自动合并 `master`；`M3` 须经 Owner 另行授权）。
+> - 远端主干：`origin/master @ 52f82a7bb8ec19dd85fa054a56d97caad3ca64c7`（**Roadmap V4.0 M0–M2 已通过 PR #15 正式合入 `master`**，PR CI Run `50792686165` 与合并后 `master` CI Run `50793752511` 均 4/4 `SUCCESS`；18 份 SQL 迁移 `0001..0018`；生产独立运行 **`v2.0.3 LIVE`**，按 `PD-22` 当前暂缓生产部署与迁移）
+> - 开发集成分支：`stage4/phase2b-integration`（保留，已快进同步 `master @ 52f82a7bb8ec19dd85fa054a56d97caad3ca64c7`）
+> - `V4-M0-0` 已通过 PR #14 合入；**`M0`、`M1`（`V4-M1-1`/`V4-M1-2`/`V4-M1-3`）、`M2`（`V4-M2-1`/`V4-M2-2`/`V4-M2-3`）已全部完成跨模型独立复核并通过 PR #15 正式交付合入 `master`**。
+> **当前工程阶段**：**M0–M2 正式交付收口（PR #15 → `master @ 52f82a7bb8ec19dd85fa054a56d97caad3ca64c7` 双 CI 4/4 `SUCCESS`）**。GP6（Gemini 4 Neon Medium）已完成本阶段全部交付，可按 §3.4 归档换代；停在 M2 交付收口点，`M3` 须经 Owner 另行授权。
 
 ---
 
@@ -114,7 +114,7 @@
   - DSH 自主创建子 Agent 闭环、项目 Skills 自动发现、完整 Harness 沙箱与复杂 Go/PG 并发开发能力；
   - B 站真实新私信长窗无人值守接续、QQ OneBot 真实协议端连接与 B 站↔QQ 跨通道身份绑定（排入 V4.0 M2）；
   - 真实多模型分级路由长窗成本账单与快照容量增长（排入 V4.0 M1）；
-  - M0、M1、M2（`V4-M2-1` 双时态/承诺、`V4-M2-2` QQ-Lite/挑战码绑定/拆户联动、`V4-M2-3` 离线回归套件/`FORCE RLS`/NB-1 收口）已全部完成工程侧与原生 PG17 集成收口；真实 OneBot 线上联调、远程 GitHub Actions CI（随 M2 PR 触发）及 M3–M4 三速成长闭环尚未验收。
+  - M0、M1、M2（`V4-M2-1` 双时态/承诺、`V4-M2-2` QQ-Lite/挑战码绑定/拆户联动、`V4-M2-3` 离线回归套件/`FORCE RLS`/NB-1 收口）已全部通过 PR #15 正式交付合入 `master @ 52f82a7bb8ec19dd85fa054a56d97caad3ca64c7`（PR CI Run `50792686165` 与 `master` 合并后 CI Run `50793752511` 均 4/4 `SUCCESS`，注：合并后首跑遇既有 `TestAppRunRecoversOpenOpportunityWithoutDuplicateSend` 瞬时抖动，`--failed` 重跑全绿）；真实 OneBot 线上联调、Docker PG17 后端及 M3–M4 三速成长闭环尚未验收。
 - **历史隐私残余（未改写 Git 历史）**：现役跟踪文件已完成脱敏；历史 Git 对象中曾留存的 `shots/弹幕归档-2026-11-05.md` 与 `plans/failure-cases.md` 按安全红线不擅自重写历史。
 
 ---
