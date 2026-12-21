@@ -74,12 +74,15 @@ func (s *ShadowStore) ResolveOrCreate(ctx context.Context, a person.Account) (pe
 	if !a.Channel.Valid() || a.ExternalUserID == "" {
 		return person.ChannelIdentity{}, errors.New("账号无效")
 	}
+	return s.ensureIdentity(a), nil
+}
+func (s *ShadowStore) ensureIdentity(a person.Account) person.ChannelIdentity {
 	if v, ok := s.accounts[a]; ok {
-		return v, nil
+		return v
 	}
 	v := person.ChannelIdentity{Account: a, PersonID: s.newPerson(), Version: 1}
 	s.accounts[a] = v
-	return v, nil
+	return v
 }
 
 func (s *ShadowStore) Bind(ctx context.Context, x person.Change, to string, trust bool) (person.ChannelIdentity, error) {

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"RaiseMyFish/internal/core/action"
+	"RaiseMyFish/internal/core/channel"
 	c "RaiseMyFish/internal/core/cognition"
 	cc "RaiseMyFish/internal/core/context"
 	"RaiseMyFish/internal/core/event"
@@ -154,4 +155,132 @@ func TestQQRetrievalPG(t *testing.T) {
 	search("qq:group:other", "喝水", false)
 	search("qq:group:g", "读书", false)
 	search("qq:bot:private:peer", "读书", true)
+}
+
+type failBindingSender struct {
+	bindingSender
+	failure error
+	calls   int
+}
+
+func (s *failBindingSender) Send(ctx context.Context, a action.Action) (action.Receipt, error) {
+	s.calls++
+	if s.calls == 1 {
+		return action.Receipt{}, s.failure
+	}
+	return s.bindingSender.Send(ctx, a)
+}
+func bindingDM(id, target string, now time.Time) event.Event {
+	dm := event.Event{ID: id, Channel: event.ChannelDM, ActorID: "42", Source: "bilibili-dm", ThreadID: "dm:fish:42", Scope: event.ScopeUserPrivate, Kind: event.KindMessage, OccurredAt: now, ReceivedAt: now, Text: "/bind " + target}
+	return event.MarkDMInboundEligible(dm, "fish", "42", id)
+}
+
+type bindingRateLimit struct{}
+
+func (bindingRateLimit) Error() string     { return "限流" }
+func (bindingRateLimit) ErrorCode() string { return "rate_limit" }
+
+func TestBindingDelivery(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		failure error
+		status  action.Status
+	}{
+		{"429", bindingRateLimit{}, action.StatusRetryWait},
+		{"retry", &action.Error{Retryable: true}, action.StatusRetryWait},
+		{"unknown", &action.Error{Unknown: true}, action.StatusUnknown},
+		{"dead", &action.Error{Permanent: true}, action.StatusDead},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			now := time.Now().UTC()
+			spy := &failBindingSender{failure: tc.failure}
+			a, err := NewDemo(ctx, DemoOptions{ActionSender: spy, AutoApproveDM: true, Now: func() time.Time { return now }})
+			shadowCheck(t, err)
+			defer func() { shadowCheck(t, a.Close(ctx)) }()
+			e := bindingDM("issue", "21", now)
+			_, err = a.Ingest(ctx, e)
+			shadowCheck(t, err)
+			key, _ := event.DMReplyIdempotencyKey(e)
+			act, err := a.Stores.Actions.GetByKey(ctx, key)
+			shadowCheck(t, err)
+			if act.Status != tc.status {
+				t.Fatal(act.Status)
+			}
+			if tc.status == action.StatusRetryWait {
+				now = now.Add(time.Minute)
+				next, err := a.Dispatcher.Submit(ctx, act.Proposal)
+				shadowCheck(t, err)
+				fields := strings.Fields(spy.last)
+				if !next.Said() || spy.calls != 2 || len(fields) == 0 || len(fields[0]) != 8 {
+					t.Fatalf("重试未发码 %s %d", next.Status, spy.calls)
+				}
+				return
+			}
+			rec, err := a.Stores.Continuity.GetInboundReply(ctx, e.ID)
+			shadowCheck(t, err)
+			if rec.Status == channel.InboundPendingReply {
+				t.Fatal("投递失败仍待回复")
+			}
+			if tc.status == action.StatusUnknown {
+				_, err = a.Dispatcher.Submit(ctx, act.Proposal)
+				shadowCheck(t, err)
+				result, err := a.Stores.Experiences.(p.ChallengeStore).ApplyChallenge(ctx, bindRequest(e, "21", "check"))
+				shadowCheck(t, err)
+				if result != p.Denied {
+					t.Fatal("未知结果误撤销挑战")
+				}
+				if spy.calls != 1 {
+					t.Fatal("未知结果重发")
+				}
+			}
+		})
+	}
+}
+func TestBindingRefusal(t *testing.T) {
+	ctx := t.Context()
+	spy := &bindingSender{}
+	a, err := NewDemo(ctx, DemoOptions{ActionSender: spy, AutoApproveDM: true})
+	shadowCheck(t, err)
+	defer func() { shadowCheck(t, a.Close(ctx)) }()
+	now := time.Now().UTC()
+	_, err = a.Ingest(ctx, bindingDM("first", "21", now))
+	shadowCheck(t, err)
+	spy.last = ""
+	_, err = a.Ingest(ctx, bindingDM("second", "22", now))
+	shadowCheck(t, err)
+	_, found, err := a.Stores.Experiences.(c.IdentityReader).LookupIdentity(ctx, p.Account{Channel: event.ChannelQQ, ExternalUserID: "22"})
+	shadowCheck(t, err)
+	rec, err := a.Stores.Continuity.GetInboundReply(ctx, "second")
+	shadowCheck(t, err)
+	if found || rec.Status != channel.InboundRepliedAuto || !strings.Contains(spy.last, "无法") {
+		t.Fatalf("拒绝产生孤户=%v，状态=%s，提示=%t", found, rec.Status, spy.last != "")
+	}
+}
+
+func TestBindingApprovalFailure(t *testing.T) {
+	for _, reject := range []bool{true, false} {
+		ctx := t.Context()
+		spy := &failBindingSender{failure: &action.Error{Permanent: true}}
+		a, err := NewDemo(ctx, DemoOptions{ActionSender: spy, AutoApproveDM: false})
+		shadowCheck(t, err)
+		e := bindingDM("approval", "21", time.Now().UTC())
+		_, err = a.Ingest(ctx, e)
+		shadowCheck(t, err)
+		key, _ := event.DMReplyIdempotencyKey(e)
+		act, err := a.Stores.Actions.GetByKey(ctx, key)
+		shadowCheck(t, err)
+		if reject {
+			_, _, err = a.Operator.Reject(ctx, act.ID, "operator", "测试")
+		} else {
+			_, _, err = a.Operator.Approve(ctx, act.ID, "operator", "测试")
+		}
+		shadowCheck(t, err)
+		rec, err := a.Stores.Continuity.GetInboundReply(ctx, e.ID)
+		shadowCheck(t, err)
+		if rec.Status == channel.InboundPendingReply {
+			t.Errorf("审批后仍待回复 reject=%t", reject)
+		}
+		shadowCheck(t, a.Close(ctx))
+	}
 }

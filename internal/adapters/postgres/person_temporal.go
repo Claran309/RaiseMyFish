@@ -9,7 +9,8 @@ import (
 func reassignTemporal(tx *gorm.DB, v p.ChannelIdentity, moved bool) error {
 	args := map[string]any{"ch": v.Channel, "uid": v.ExternalUserID, "pid": v.PersonID, "ver": v.Version, "moved": moved}
 	const own = "(x.original_channel,x.external_user_id)=(@ch,@uid)"
-	const mixed = `((` + own + ` AND x.scope='user_private' AND x.owner_person_id<>x.person_id) OR EXISTS (SELECT 1 FROM cog_experience d WHERE d.id=x.source_experience_id
+	const mixed = `((` + own + ` AND ((x.scope='system' AND @pid <> 'person:owner')
+ OR (x.scope='user_private' AND x.owner_person_id<>x.person_id))) OR EXISTS (SELECT 1 FROM cog_experience d WHERE d.id=x.source_experience_id
  AND (d.original_channel,d.external_user_id)<>(x.original_channel,x.external_user_id)
  AND (` + own + ` OR (d.original_channel,d.external_user_id)=(@ch,@uid))))`
 	const target = "CASE WHEN x.scope='system' THEN 'person:owner' ELSE @pid END"
@@ -21,7 +22,7 @@ func reassignTemporal(tx *gorm.DB, v p.ChannelIdentity, moved bool) error {
  OR (`+own+` AND x.status='active' AND x.cardinality_mode='exclusive' AND EXISTS(
  SELECT 1 FROM cog_state_edge y WHERE y.person_id=`+target+` AND y.slot_key=x.slot_key
  AND y.status='active' AND y.cardinality_mode='exclusive' AND y.valid_range && x.valid_range
- AND (y.original_channel,y.external_user_id)<>(@ch,@uid))))))`, args).Error; err != nil {
+ AND y.id<>x.id)))))`, args).Error; err != nil {
 		return err
 	}
 	if err := tx.Exec(`UPDATE cog_commitment x SET status=CASE WHEN status='active' THEN 'superseded' ELSE 'cancelled' END,

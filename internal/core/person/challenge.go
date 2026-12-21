@@ -16,6 +16,7 @@ import (
 const (
 	ChallengeTTL = 10 * time.Minute
 	LongHistory  = 10
+	Eligible     = "eligible"
 	Issued       = "issued"
 	Pending      = "pending"
 	Bound        = "bound"
@@ -65,7 +66,7 @@ type ChallengeTx interface {
 
 // Advance 不接收明文。拒绝是业务结果，错误计数不得因事务回滚而丢失。
 func Advance(tx ChallengeTx, r ChallengeRequest, now time.Time) (string, error) {
-	if !r.PrivateSession() || (r.Channel != event.ChannelDM && r.Channel != event.ChannelQQ) || r.ExternalUserID == "" || len(r.Hash) != 64 {
+	if !r.PrivateSession() || (r.Channel != event.ChannelDM && r.Channel != event.ChannelQQ) || r.ExternalUserID == "" || (r.Command != "check" && len(r.Hash) != 64) {
 		return Denied, nil
 	}
 	if _, err := hex.DecodeString(r.Hash); err != nil {
@@ -75,7 +76,7 @@ func Advance(tx ChallengeTx, r ChallengeRequest, now time.Time) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	if r.Command == "bind" {
+	if r.Command == "bind" || r.Command == "check" {
 		if now.Before(x.Expires) || r.Target.Channel == r.Channel || (r.Target.Channel != event.ChannelDM && r.Target.Channel != event.ChannelQQ) || r.Target.ExternalUserID == "" {
 			return Denied, nil
 		}
@@ -111,8 +112,12 @@ func Advance(tx ChallengeTx, r ChallengeRequest, now time.Time) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	if !aloneA || !aloneB || a.PersonID == OwnerID || b.PersonID == OwnerID || a.PersonID == b.PersonID {
+	if !aloneA || !aloneB || a.PersonID == OwnerID || b.PersonID == OwnerID || (a.PersonID != "" && a.PersonID == b.PersonID) {
 		return Denied, nil
+	}
+	// 预检不占位。真正签发时在同一写锁内重新检查，Save 才物化新账号。
+	if r.Command == "check" {
+		return Eligible, nil
 	}
 	if r.Command == "bind" {
 		x.A = a

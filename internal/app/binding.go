@@ -16,6 +16,16 @@ import (
 
 const issueNotice = "私聊绑定码（仅本次发送可见），十分钟内在另一端私聊输入 /verify 加空格和绑定码。"
 
+const bindRefused = "当前无法发起绑定，请检查账号资格或等待已有挑战结束。"
+
+func bindRequest(e event.Event, target, command string) p.ChallengeRequest {
+	peer := event.ChannelDM
+	if e.Channel == event.ChannelDM {
+		peer = event.ChannelQQ
+	}
+	return p.ChallengeRequest{Audience: p.Audience{Account: p.Account{Channel: e.Channel, ExternalUserID: e.ActorID}, ThreadID: e.ThreadID, IsPrivate: true}, Command: command, Target: p.Account{Channel: peer, ExternalUserID: target}}
+}
+
 func privateBinding(e event.Event) bool {
 	if !e.Private() || e.ActorID == "" {
 		return false
@@ -122,10 +132,20 @@ func (a *App) handleBinding(ctx context.Context, e event.Event) (event.AppendRes
 	}
 	if leaked {
 		proposal.Text = "绑定码已泄露并作废，请重新在私聊发起绑定。"
+	} else if private && cmd == "/bind" && len(parts) != 2 {
+		proposal.Text = bindRefused
 	} else if private && len(parts) == 2 {
 		switch cmd {
 		case "/bind":
+			proposal.Text = bindRefused
 			if n, err := strconv.ParseUint(parts[1], 10, 64); err == nil && n != 0 && strconv.FormatUint(n, 10) == parts[1] {
+				result, err := s.ApplyChallenge(ctx, bindRequest(e, parts[1], "check"))
+				if err != nil {
+					return res, true, err
+				}
+				if result != p.Eligible {
+					break
+				}
 				proposal.Text = issueNotice
 				proposal.Metadata, err = json.Marshal(map[string]string{"binding_target": parts[1]})
 				if err != nil {
@@ -153,10 +173,26 @@ func (a *App) handleBinding(ctx context.Context, e event.Event) (event.AppendRes
 		}
 		return res, true, errors.Join(err, recordActionEvent(ctx, a.Room, a.Config.Identity.SelfName, act))
 	}
+	if rec != nil && (act.Status == action.StatusDead || act.Status == action.StatusRejected) {
+		return res, true, errors.Join(err, a.closeFailedBinding(ctx, act))
+	}
 	if rec != nil && act.Status == action.StatusUnknown {
 		a.markInboundUnknownForWorker(ctx, e.ID, act.ID, "绑定提示投递结果未知", a.Now())
 	}
 	return res, true, err
+}
+
+func (a *App) closeFailedBinding(ctx context.Context, act action.Action) error {
+	if act.Channel != event.ChannelDM || a.Stores.Continuity == nil || (act.Text != issueNotice && act.Text != bindRefused) {
+		return nil
+	}
+	id := act.ReplyToEventID
+	q, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if act.Status == action.StatusUnknown {
+		return a.Stores.Continuity.MarkInboundNeedsReview(q, id, "delivery_unknown", "绑定提示投递结果未知", a.Now())
+	}
+	return a.Stores.Continuity.MarkInboundNeedsReview(q, id, "binding_delivery_failed", "绑定提示未送达，请核对后重新发起。", a.Now())
 }
 
 // 只修改即将交给平台的值副本。审批、恢复、回执和动作事件均持有脱敏提案。
@@ -179,27 +215,36 @@ func (g *dmSendGuard) sendBinding(ctx context.Context, sender action.Sender, act
 	if !privateBinding(e) || e.Text != "[绑定指令已隐藏]" || e.ActorID != act.AddresseeID || e.Channel != act.Channel || e.ThreadID != act.ThreadID {
 		return action.Receipt{}, denied
 	}
-	a := p.Account{Channel: e.Channel, ExternalUserID: e.ActorID}
-	b := p.Account{Channel: event.ChannelDM, ExternalUserID: meta.Target}
-	if a.Channel == event.ChannelDM {
-		b.Channel = event.ChannelQQ
-	}
-	for _, account := range []p.Account{a, b} {
-		if _, err := s.ResolveOrCreate(ctx, account); err != nil {
-			return action.Receipt{}, err
-		}
-	}
 	code, err := p.Code()
 	if err != nil {
 		return action.Receipt{}, err
 	}
-	result, err := s.ApplyChallenge(ctx, p.ChallengeRequest{Audience: p.Audience{Account: a, IsPrivate: true, ThreadID: e.ThreadID}, Target: b, Command: "bind", Hash: p.Digest(code)})
+	r := bindRequest(e, meta.Target, "bind")
+	r.Hash = p.Digest(code)
+	result, err := s.ApplyChallenge(ctx, r)
 	if err != nil {
 		return action.Receipt{}, err
 	}
 	if result != p.Issued {
-		return action.Receipt{}, denied
+		// 审批或排队期间资格可能变化，仍经原动作投递拒绝提示。
+		act.Text = bindRefused
+		return sender.Send(ctx, act)
 	}
 	act.Text = code + " " + issueNotice
-	return sender.Send(ctx, act)
+	receipt, sendErr := sender.Send(ctx, act)
+	// OneBot 与 B 站的明确限流只带 ErrorCode。保留已有的调度语义和未知结果。
+	var typed *action.Error
+	var kind interface{ ErrKind() string }
+	var coded interface{ ErrorCode() string }
+	if !errors.As(sendErr, &typed) && !errors.As(sendErr, &kind) && errors.As(sendErr, &coded) && coded.ErrorCode() == "rate_limit" {
+		sendErr = &action.Error{Code: "rate_limit", Retryable: true, Cause: sendErr}
+	}
+	if action.DefinitelyNotSent(receipt, sendErr) {
+		q, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if _, err := s.Expose(q, []string{r.Hash}); err != nil {
+			return receipt, &action.Error{Code: "binding_revoke_failed", Permanent: true, Cause: errors.Join(sendErr, err)}
+		}
+	}
+	return receipt, sendErr
 }

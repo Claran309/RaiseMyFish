@@ -23,11 +23,13 @@ func (s *ShadowStore) reassignTemporal(v p.ChannelIdentity, moved bool) {
 	}
 	mixed := func(o c.Origin) bool {
 		a := s.experiences[o.SourceExperienceID].Original
-		if o.Original == v.Account && o.Scope == event.ScopeUserPrivate && o.OwnerPersonID != o.PersonID {
+		if o.Original == v.Account && ((o.Scope == event.ScopeSystem && v.PersonID != p.OwnerID) || (o.Scope == event.ScopeUserPrivate && o.OwnerPersonID != o.PersonID)) {
 			return true
 		}
 		return a != o.Original && (a == v.Account || o.Original == v.Account)
 	}
+	// 先在同一快照上计算隔离集合，不让本轮写入影响其他边的冲突判定。
+	isolated := make(map[string]bool)
 	for id, e := range s.edges {
 		own := e.Original == v.Account
 		isolate := mixed(e.Origin)
@@ -36,17 +38,28 @@ func (s *ShadowStore) reassignTemporal(v p.ChannelIdentity, moved bool) {
 			isolate = isolate || (other == v.Account) != own
 		}
 		if own {
-			rehome(&e.Origin)
+			target := v.PersonID
+			if e.Scope == event.ScopeSystem {
+				target = p.OwnerID
+			}
 			if moved && e.Status == "active" && e.CardinalityMode == "exclusive" {
 				for _, other := range s.edges {
-					if other.Original != v.Account && other.PersonID == e.PersonID && other.SlotKey == e.SlotKey && other.Status == "active" && other.CardinalityMode == "exclusive" && (other.Contains(e.ValidFrom) || e.Contains(other.ValidFrom)) {
+					if other.ID != id && other.PersonID == target && other.SlotKey == e.SlotKey && other.Status == "active" && other.CardinalityMode == "exclusive" && (other.Contains(e.ValidFrom) || e.Contains(other.ValidFrom)) {
 						isolate = true
 						break
 					}
 				}
 			}
 		}
-		if isolate && e.Status != "superseded" && e.Status != "retracted" {
+		if isolate {
+			isolated[id] = true
+		}
+	}
+	for id, e := range s.edges {
+		if e.Original == v.Account {
+			rehome(&e.Origin)
+		}
+		if isolated[id] && e.Status != "superseded" && e.Status != "retracted" {
 			e.Status = "superseded"
 			e.SupersededAt = now
 			e.DisputedWith = ""

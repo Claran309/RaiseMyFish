@@ -149,6 +149,7 @@ func runBinding(t *testing.T, s bindingContract, unbind bool) {
 	if v := truth(forged); len(v.Edges)+len(v.Commitments) != 0 {
 		t.Fatal("群聊提权")
 	}
+	known := time.Now()
 	if unbind {
 		b, err = s.Unbind(ctx, change(b))
 		check(t, err)
@@ -166,6 +167,7 @@ func runBinding(t *testing.T, s bindingContract, unbind bool) {
 		check(t, s.RecordExperience(ctx, extra))
 		state(extra, "collision")
 		state(eb, "collision")
+		known = time.Now()
 		b, err = s.SplitMerged(ctx, change(b))
 		check(t, err)
 		if b.PersonID != old {
@@ -179,6 +181,11 @@ func runBinding(t *testing.T, s bindingContract, unbind bool) {
 	check(t, err)
 	for _, v := range []p.ChannelIdentity{a, b} {
 		u := aud(v)
+		past, err := s.StatesAsOf(ctx, u, known, known)
+		check(t, err)
+		if len(past) != 1 || past[0].Original != v.Account {
+			t.Fatal("历史时点跨户泄露")
+		}
 		got := truth(u)
 		if len(got.Edges) != 1 || len(got.Commitments) != 1 || got.Edges[0].Original != v.Account || got.Commitments[0].Original != v.Account {
 			t.Fatalf("拆户归属错误 %d %d", len(got.Edges), len(got.Commitments))
@@ -187,10 +194,74 @@ func runBinding(t *testing.T, s bindingContract, unbind bool) {
 		if v == a {
 			foreign = eb
 		}
-		_, err := s.Experience(ctx, foreign.ID, u)
+		_, err = s.Experience(ctx, foreign.ID, u)
 		rejected(t, err)
 	}
 	fresh, err := s.Experience(ctx, eb.ID, aud(b))
 	check(t, err)
 	check(t, s.Transition(ctx, c.OriginOf(fresh), pending.ID, "proposed", "active"))
+}
+
+func TestOwnerRebind(t *testing.T) { ownerRebind(t, inmem.NewShadowStore()) }
+func TestPGOwnerRebind(t *testing.T) {
+	s, db := isolated(t, false)
+	ownerRebind(t, s)
+	var count int
+	check(t, db.Raw(`SELECT (SELECT count(*) FROM cog_state_edge WHERE scope='system' AND status='superseded' AND superseded_reason='unmerge_isolation')+
+ (SELECT count(*) FROM cog_commitment WHERE scope='system' AND status IN ('superseded','cancelled') AND superseded_reason='unmerge_isolation')`).Row().Scan(&count))
+	if count != 3 {
+		t.Fatal("主人记录未隔离")
+	}
+}
+func ownerRebind(t *testing.T, s temporalContract) {
+	ctx := t.Context()
+	a, _ := pair(t, s)
+	a, err := s.Bind(ctx, change(a), p.OwnerID, true)
+	check(t, err)
+	write := func(e c.ExperienceEvent) {
+		check(t, s.RecordExperience(ctx, e))
+		_, err := s.PutState(ctx, c.StateInput{Origin: c.OriginOf(e), Tier: "stable_profile", CardinalityMode: "exclusive", ValueJSON: "true", SummaryText: e.ID, SlotKey: "same-slot"})
+		check(t, err)
+	}
+	e := experience(a, "system-edge", 1)
+	e.Access = p.Access{Scope: event.ScopeSystem, OwnerPersonID: p.OwnerID}
+	write(e)
+	for _, proposed := range []bool{false, true} {
+		_, err = s.PutCommitment(ctx, c.CommitmentInput{Origin: c.OriginOf(e), Debtor: "agent", Creditor: "user", ActionSummary: "读书", CapabilityTag: "conversation", IdempotencyKey: fmt.Sprint(proposed), Proposed: proposed, Final: true})
+		check(t, err)
+	}
+	a, err = s.Unbind(ctx, change(a))
+	check(t, err)
+	write(experience(a, "after-unbind", 2))
+	a, err = s.Bind(ctx, change(a), p.OwnerID, true)
+	check(t, err)
+	got, err := s.TruthAt(ctx, p.Audience{Account: a.Account, PersonID: p.OwnerID, IsPrivate: true, AllowPrivateChannel: true}, time.Now())
+	check(t, err)
+	if len(got.Edges) != 1 || got.Edges[0].SummaryText != "after-unbind" || len(got.Commitments) != 0 {
+		t.Fatalf("主人残留活跃记录：边 %d，承诺 %d", len(got.Edges), len(got.Commitments))
+	}
+}
+
+func TestIssueKeepsVersionOnWrongCode(t *testing.T) {
+	ctx := t.Context()
+	s := inmem.NewShadowStore()
+	a, b := pair(t, s)
+	r := p.ChallengeRequest{Audience: p.Audience{Account: a.Account, IsPrivate: true}, Command: "bind", Target: b.Account, Hash: p.Digest("ABCDEFGH")}
+	got, err := s.ApplyChallenge(ctx, r)
+	check(t, err)
+	if got != p.Issued {
+		t.Fatal(got)
+	}
+	_, err = s.Unbind(ctx, change(a))
+	check(t, err)
+	r.Account = b.Account
+	r.Command = "verify"
+	for _, code := range []string{"wrong", "ABCDEFGH"} {
+		r.Hash = p.Digest(code)
+		got, err = s.ApplyChallenge(ctx, r)
+		check(t, err)
+		if got != p.Denied {
+			t.Fatal("试错刷新了签发时冻结的身份版本")
+		}
+	}
 }

@@ -38,11 +38,21 @@ func (t challengeTx) Save(x p.Challenge) error {
 	if old, ok := t.challenges[x.Hash]; ok && (old.Errors >= 3 || old.A != x.A || old.B != x.B) {
 		return errors.New("挑战摘要冲突")
 	}
+	// 仅补齐首次签发的新账号，保存试错次数时必须保留原版本。
+	if x.A.PersonID == "" {
+		x.A = t.ensureIdentity(x.A.Account)
+	}
+	if x.B.PersonID == "" {
+		x.B = t.ensureIdentity(x.B.Account)
+	}
 	t.challenges[x.Hash] = x
 	return nil
 }
 func (t challengeTx) Inspect(a p.Account) (p.ChannelIdentity, bool, bool, error) {
 	v, ok := t.accounts[a]
+	if !ok {
+		return p.ChannelIdentity{Account: a}, true, false, nil
+	}
 	for _, other := range t.accounts {
 		if other.PersonID == v.PersonID && other.Account != a {
 			ok = false

@@ -75,16 +75,22 @@ func (s *ShadowStore) ResolveOrCreate(ctx context.Context, a p.Account) (p.Chann
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		v = p.ChannelIdentity{Account: a, PersonID: "person:" + id.New("p"), Version: 1}
-		if err := createPerson(tx, v.PersonID, "stranger"); err != nil {
-			return err
-		}
-		return tx.Exec("INSERT INTO person_channel_identity(channel,external_user_id,person_id,version) VALUES (?,?,?,1)", a.Channel, a.ExternalUserID, v.PersonID).Error
+		v, err = createIdentity(tx, a)
+		return err
 	})
 	if err != nil {
 		return p.ChannelIdentity{}, err
 	}
 	return v, nil
+}
+
+func createIdentity(tx *gorm.DB, a p.Account) (p.ChannelIdentity, error) {
+	v := p.ChannelIdentity{Account: a, PersonID: "person:" + id.New("p"), Version: 1}
+	if err := createPerson(tx, v.PersonID, "stranger"); err != nil {
+		return p.ChannelIdentity{}, err
+	}
+	err := tx.Exec("INSERT INTO person_channel_identity(channel,external_user_id,person_id,version) VALUES (?,?,?,1)", a.Channel, a.ExternalUserID, v.PersonID).Error
+	return v, err
 }
 
 func (s *ShadowStore) Bind(ctx context.Context, x p.Change, to string, trust bool) (p.ChannelIdentity, error) {

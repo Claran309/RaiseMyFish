@@ -55,3 +55,45 @@ func TestPGMixedCommitments(t *testing.T) {
 		t.Fatal("未按 FSM 隔离")
 	}
 }
+
+func TestPGIssueEligibility(t *testing.T) {
+	ctx := t.Context()
+	s, db := isolated(t, false)
+	a, b := pair(t, s)
+	target := b.Account
+	target.ExternalUserID = "absent"
+	r := p.ChallengeRequest{Audience: p.Audience{Account: a.Account, IsPrivate: true}, Target: target, Command: "check"}
+	count := func() int { var n int; check(t, db.Raw("SELECT count(*) FROM person_entity").Row().Scan(&n)); return n }
+	before := count()
+	got, err := s.ApplyChallenge(ctx, r)
+	check(t, err)
+	if got != p.Eligible || count() != before {
+		t.Fatal("预检写入了身份")
+	}
+	// 预检后发起方成为主人，签发时必须重新检查。
+	a, err = s.Bind(ctx, change(a), p.OwnerID, true)
+	check(t, err)
+	before = count()
+	r.Command = "bind"
+	r.Hash = p.Digest("ABCDEFGH")
+	got, err = s.ApplyChallenge(ctx, r)
+	check(t, err)
+	if got != p.Denied || count() != before {
+		t.Fatal("拒绝后产生了孤户")
+	}
+	_, err = s.Unbind(ctx, change(a))
+	check(t, err)
+	before = count()
+	got, err = s.ApplyChallenge(ctx, r)
+	check(t, err)
+	if got != p.Issued || count() != before+1 {
+		t.Fatal("未在签发事务创建目标")
+	}
+	r.Command = "verify"
+	r.Account = target
+	got, err = s.ApplyChallenge(ctx, r)
+	check(t, err)
+	if got != p.Bound {
+		t.Fatal("新目标无法核验")
+	}
+}

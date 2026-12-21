@@ -4,6 +4,7 @@ import (
 	c "RaiseMyFish/internal/core/cognition"
 	"RaiseMyFish/internal/core/event"
 	p "RaiseMyFish/internal/core/person"
+	"fmt"
 	"testing"
 	"time"
 )
@@ -51,6 +52,30 @@ func TestMixedCommitments(t *testing.T) {
 	for before, after := range map[string]string{"active": "superseded", "proposed": "cancelled"} {
 		if x := s.promises[before]; x.Status != after || x.SupersededReason != "unmerge_isolation" {
 			t.Fatal("跨户承诺未隔离")
+		}
+	}
+}
+
+func TestIsolationSnapshot(t *testing.T) {
+	s := NewShadowStore()
+	a := p.Account{Channel: event.ChannelQQ, ExternalUserID: "moving"}
+	b := p.Account{Channel: event.ChannelDM, ExternalUserID: "other"}
+	s.experiences["source"] = c.ExperienceEvent{Original: a}
+	// 同一批中目标侧跨源边也会失效，但重叠判定必须使用更新前的活跃集合。
+	for i := range 64 {
+		slot := fmt.Sprint(i)
+		for _, side := range []struct {
+			account p.Account
+			pid     string
+		}{{a, "from"}, {b, "to"}} {
+			id := side.pid + slot
+			s.edges[id] = c.StateEdge{ID: id, Status: "active", StateInput: c.StateInput{SlotKey: slot, CardinalityMode: "exclusive", Origin: c.Origin{Original: side.account, PersonID: side.pid, SourceExperienceID: "source"}}}
+		}
+	}
+	s.reassignTemporal(p.ChannelIdentity{Account: a, PersonID: "to", Version: 2}, true)
+	for _, e := range s.edges {
+		if e.Status != "superseded" || e.SupersededReason != "unmerge_isolation" {
+			t.Fatal("隔离判定依赖遍历顺序")
 		}
 	}
 }

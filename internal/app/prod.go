@@ -423,6 +423,7 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 		Attention: stores.Attention, Dispatcher: dispatcher, Contexts: stores.Contexts,
 		Injections: stores.Injections, FactGuard: factGuard,
 		Audit: stores.Audit, Metrics: metrics, Now: now,
+		OnDeliveryFailure: func(ctx context.Context, act action.Action) error { return appRef.Load().closeFailedBinding(ctx, act) },
 		OnAcked: func(ctx context.Context, act action.Action) error {
 			appRef.Load().markInboundActionReplied(ctx, act)
 			return recordActionEvent(ctx, ingestor, cfg.Identity.SelfName, act)

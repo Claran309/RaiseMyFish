@@ -51,6 +51,15 @@ func (t challengeTx) Find(a p.Account) (p.Challenge, error) {
 	return x, nil
 }
 func (t challengeTx) Save(x p.Challenge) error {
+	for _, v := range []*p.ChannelIdentity{&x.A, &x.B} {
+		if v.PersonID == "" {
+			created, err := createIdentity(t.db, v.Account)
+			if err != nil {
+				return err
+			}
+			*v = created
+		}
+	}
 	data, err := json.Marshal(x)
 	if err != nil {
 		return err
@@ -62,6 +71,9 @@ func (t challengeTx) Save(x p.Challenge) error {
 }
 func (t challengeTx) Inspect(a p.Account) (p.ChannelIdentity, bool, bool, error) {
 	v, err := identity(t.db, a)
+	if errors.Is(err, sql.ErrNoRows) {
+		return p.ChannelIdentity{Account: a}, true, false, nil
+	}
 	if err != nil {
 		return v, false, false, err
 	}
