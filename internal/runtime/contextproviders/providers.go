@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	c "RaiseMyFish/internal/core/cognition"
 	corecontext "RaiseMyFish/internal/core/context"
 	"RaiseMyFish/internal/core/event"
 	"RaiseMyFish/internal/core/memory"
@@ -29,21 +30,24 @@ type KnowledgeProvider interface {
 
 // Deps 是 provider 装配依赖。
 type Deps struct {
-	Temporal      TemporalSource
-	Constitution  string // 旧静态输入，仅当人格包无宪法时使用
-	Persona       persona.Pack
-	SelfID        string
-	Self          self.Repository
-	Memory        memory.Repository
-	Embedder      memory.Embedder
-	Profiles      viewer.Store
-	Perception    perception.Store
-	PerceptionTTL time.Duration
-	Knowledge     KnowledgeProvider
-	Injections    corecontext.InjectionStore
-	ToolEvidence  []corecontext.ToolEvidence
-	FactGuard     self.FactGuard
-	Now           func() time.Time
+	Temporal       TemporalSource
+	Lessons        c.LessonRetriever
+	LessonIdentity c.IdentityReader
+	ChannelRules   string
+	Constitution   string // 旧静态输入，仅当人格包无宪法时使用
+	Persona        persona.Pack
+	SelfID         string
+	Self           self.Repository
+	Memory         memory.Repository
+	Embedder       memory.Embedder
+	Profiles       viewer.Store
+	Perception     perception.Store
+	PerceptionTTL  time.Duration
+	Knowledge      KnowledgeProvider
+	Injections     corecontext.InjectionStore
+	ToolEvidence   []corecontext.ToolEvidence
+	FactGuard      self.FactGuard
+	Now            func() time.Time
 }
 
 // All 返回固定顺序的上下文 provider。
@@ -62,6 +66,7 @@ func All(d Deps) []corecontext.Provider {
 		corecontext.ProviderFunc{Name: corecontext.SectionToolSchemas, Provider: func(_ context.Context, r corecontext.Request) (corecontext.SectionData, error) {
 			return corecontext.SectionData{Text: r.ToolSchemas}, nil
 		}},
+		channelRulesProvider{dep: d},
 		personaProvider{pack: d.Persona},
 		temporalProvider{d.Temporal},
 		selfProvider{dep: d},
@@ -78,6 +83,7 @@ func All(d Deps) []corecontext.Provider {
 		recentProvider{dep: d},
 		toolProvider{dep: d},
 		policyProvider{dep: d},
+		lessonProvider{dep: d},
 	}
 }
 

@@ -23,25 +23,27 @@ import (
 type Section string
 
 const (
-	SectionSafety       Section = "safety"
-	SectionConstitution Section = "constitution"
-	SectionToolSchemas  Section = "tool_schemas"
-	SectionPersona      Section = "persona"
-	SectionTemporal     Section = "temporal"
-	SectionSelf         Section = "self"
-	SectionScene        Section = "scene"
-	SectionInjection    Section = "temporary_injection"
-	SectionPinned       Section = "pinned"
-	SectionTrigger      Section = "trigger"
-	SectionAttachments  Section = "message_images"
-	SectionParticipants Section = "participants"
-	SectionPerception   Section = "perception"
-	SectionMemory       Section = "memory"
-	SectionHistory      Section = "time_scoped_history"
-	SectionKnowledge    Section = "knowledge"
-	SectionRecent       Section = "recent"
-	SectionTools        Section = "tools"
-	SectionPolicy       Section = "policy"
+	SectionSafety            Section = "safety"
+	SectionConstitution      Section = "constitution"
+	SectionToolSchemas       Section = "tool_schemas"
+	SectionChannelRules      Section = "channel_rules"
+	SectionPersona           Section = "persona"
+	SectionTemporal          Section = "temporal"
+	SectionSelf              Section = "self"
+	SectionScene             Section = "scene"
+	SectionInjection         Section = "temporary_injection"
+	SectionPinned            Section = "pinned"
+	SectionTrigger           Section = "trigger"
+	SectionAttachments       Section = "message_images"
+	SectionParticipants      Section = "participants"
+	SectionPerception        Section = "perception"
+	SectionMemory            Section = "memory"
+	SectionHistory           Section = "time_scoped_history"
+	SectionKnowledge         Section = "knowledge"
+	SectionRecent            Section = "recent"
+	SectionTools             Section = "tools"
+	SectionPolicy            Section = "policy"
+	SectionProceduralLessons Section = "procedural_lessons"
 )
 
 // Priority 是预算顺序，独立于模型看到的段落顺序。
@@ -53,6 +55,8 @@ func Priority(s Section) int {
 		return 48
 	case SectionKnowledge:
 		return 85
+	case SectionProceduralLessons:
+		return 88
 	default:
 		return renderOrder(s)
 	}
@@ -66,6 +70,8 @@ func renderOrder(s Section) int {
 		return 5
 	case SectionToolSchemas:
 		return 15
+	case SectionChannelRules:
+		return 16
 	case SectionPersona:
 		return 10
 	case SectionTemporal:
@@ -98,6 +104,8 @@ func renderOrder(s Section) int {
 		return 90
 	case SectionPolicy:
 		return 100
+	case SectionProceduralLessons:
+		return 105
 	default:
 		return 110
 	}
@@ -115,20 +123,22 @@ func Mandatory(s Section) bool {
 
 // Request 是编译一次上下文所需的只读输入。
 type Request struct {
-	ToolSchemas   string
-	SnapshotID    string
-	ThreadID      string
-	EventSeq      int64
-	Scene         scene.Scene
-	Audience      event.Audience
-	SelfID        string
-	SelfNames     []string
-	OwnerIDs      []string
-	Opportunity   *Opportunity
-	Now           time.Time
-	ToolEvidence  []ToolEvidence
-	Perception    []perception.Observation
-	MessageImages *MessageImageEvidence
+	ToolSchemas       string
+	ChannelRules      string
+	ProceduralLessons []ProceduralLessonView
+	SnapshotID        string
+	ThreadID          string
+	EventSeq          int64
+	Scene             scene.Scene
+	Audience          event.Audience
+	SelfID            string
+	SelfNames         []string
+	OwnerIDs          []string
+	Opportunity       *Opportunity
+	Now               time.Time
+	ToolEvidence      []ToolEvidence
+	Perception        []perception.Observation
+	MessageImages     *MessageImageEvidence
 }
 
 // IsOwnerActor 判断 actorID 是否严格命中配置的主人 ID 列表（不做子串或模糊匹配）。
@@ -314,6 +324,7 @@ type Snapshot struct {
 	RecentTurns       []RecentTurn
 	ToolEvidence      []ToolEvidence
 	PolicyHints       []string
+	ProceduralLessons []ProceduralLessonView
 	Social            []social.Observation
 	Budget            BudgetManifest
 	Manifest          Manifest
@@ -411,7 +422,7 @@ func (c *Compiler) Compile(ctx context.Context, req Request) (Snapshot, error) {
 		if !data.Mandatory && data.Tokens > remaining {
 			data = trimEntries(data, remaining)
 		}
-		include := data.Mandatory || data.Tokens <= remaining
+		include := data.Mandatory || (data.Tokens <= remaining && (data.Text != "" || !data.Truncated))
 		if include && data.Tokens > remaining {
 			data.Text = truncateToTokens(data.Text, remaining)
 			data.Tokens = EstimateTokens(data.Text)
@@ -519,6 +530,10 @@ func (c *Compiler) Compile(ctx context.Context, req Request) (Snapshot, error) {
 			if payload, ok := data.Payload.([]string); ok {
 				snap.PolicyHints = payload
 				snap.Manifest.PolicyHints = append([]string(nil), payload...)
+			}
+		case SectionProceduralLessons:
+			if payload, ok := data.Payload.([]ProceduralLessonView); ok && len(payload) > 0 {
+				snap.ProceduralLessons = append([]ProceduralLessonView(nil), payload...)
 			}
 		}
 	}
