@@ -40,6 +40,7 @@ Global Planner 不只是工程任务调度器，而是**与主人共同探索项
    - Worker 交付时严禁反向订阅 Planner 回调（`notifyOnFinish: false`）；批次结束前须核查 `list_agents` 并归档已完工 Worker；
    - 批次结束必报六要素（已完成成果、实际质量、任务复杂度、各 Provider 最后已知额度、下一批预计消耗、建议执行范围）并等待主人授权。
 8. **长期研发认知：可错性原则（Fallibilism / `PD-17`）**：既有架构、实验结论与 ADR 均只是阶段性成果；最高目标始终是实现产品愿景，严防沉没成本偏见。
+9. **Windows 原生 PG17 验证与防管道挂死守则**：Windows 下**严禁手写 `pg_ctl.exe start | Out-Null`**（子进程继承管道句柄会导致 PowerShell 挂死），本地验证统一走 `scripts/harness/verify.ps1 -WithPG -PgBackend local`（确需隔离探针时须用 `Start-Process` 显式重定向 stdout/stderr 并设超时）。
 
 ### 1.4 云端人机交互编排层（Gemini + GitHub MCP）与本地 Global Planner 分工（`PD-23`，2026-12-19 新增）
 
