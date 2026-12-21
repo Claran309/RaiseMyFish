@@ -111,7 +111,7 @@ func (w *Consumer) project(ctx context.Context, r Row) error {
 		var ref struct {
 			ID string `json:"action_id"`
 		}
-		if e.Scope == (action.Action{Proposal: action.Proposal{Channel: e.Channel}}).EventScope() && e.Source == "action_ledger" && json.Unmarshal(e.Payload, &ref) == nil && ref.ID != "" && e.DedupeKey == action.AckedEventKey(ref.ID) {
+		if e.Scope == (action.Action{Proposal: action.Proposal{Channel: e.Channel, ThreadID: e.ThreadID}}).EventScope() && e.Source == "action_ledger" && json.Unmarshal(e.Payload, &ref) == nil && ref.ID != "" && e.DedupeKey == action.AckedEventKey(ref.ID) {
 			ok, verifyErr := bounded(ctx, w.query, func(q context.Context) (bool, error) { return w.store.Verified(q, e, ref.ID) })
 			if verifyErr != nil {
 				return verifyErr

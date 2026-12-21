@@ -184,7 +184,11 @@ func (c *Channel) mapEvent(p oneBotEvent) (event.Event, bool, error) {
 		return event.Event{}, false, errors.New("QQ 消息正文无效")
 	}
 	scope := event.ScopeRoom
-	threadID := "qq:" + self + ":group:" + idString(p.GroupID)
+	groupID := idString(p.GroupID)
+	if p.MessageType == "group" && (groupID == "" || strings.Contains(groupID, ":")) || strings.ContainsAny(self+userID, ":") {
+		return event.Event{}, false, errors.New("QQ 线程标识无效")
+	}
+	threadID := "qq:group:" + groupID
 	metadata := map[string]string{"message_type": "group", "group_id": idString(p.GroupID)}
 	if p.MessageType == "private" {
 		scope = event.ScopeUserPrivate
@@ -290,6 +294,16 @@ func (c *Channel) Send(ctx context.Context, act action.Action) (action.Receipt, 
 }
 
 func qqTarget(act action.Action) (string, string) {
+	parts := strings.Split(act.ThreadID, ":")
+	if len(parts) == 3 && parts[0] == "qq" && parts[1] == "group" {
+		return "group", parts[2]
+	}
+	if len(parts) == 4 && parts[0] == "qq" && (parts[2] == "group" || parts[2] == "private") {
+		return parts[2], parts[3]
+	}
+	if strings.Contains(act.ThreadID, ":group:") {
+		return "", ""
+	}
 	var metadata struct {
 		MessageType string `json:"message_type"`
 		GroupID     string `json:"group_id"`
@@ -301,10 +315,6 @@ func qqTarget(act action.Action) (string, string) {
 	}
 	if metadata.MessageType == "private" && metadata.UserID != "" {
 		return "private", metadata.UserID
-	}
-	parts := strings.Split(act.ThreadID, ":")
-	if len(parts) == 4 && parts[0] == "qq" && (parts[2] == "group" || parts[2] == "private") {
-		return parts[2], parts[3]
 	}
 	if act.AddresseeID != "" {
 		return "private", act.AddresseeID

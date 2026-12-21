@@ -156,7 +156,7 @@ func (s *ShadowStore) StatesAsOf(ctx context.Context, u person.Audience, valid, 
 		if e.PersonID != u.PersonID || !s.validOrigin(e.Origin) || !s.visible(e.Access, u) || !e.Contains(valid) || e.RecordedAt.After(known) {
 			continue
 		}
-		if e.Status == "active" || e.Status == "superseded" && e.SupersededAt.After(known) {
+		if e.Status == "active" || e.Status == "superseded" && e.SupersededReason != "unmerge_isolation" && e.SupersededAt.After(known) {
 			e.Status = "active"
 			e.SupersededAt = time.Time{}
 			e.SupersededBy = ""

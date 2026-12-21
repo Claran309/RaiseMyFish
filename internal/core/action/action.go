@@ -126,6 +126,9 @@ func (a Action) Said() bool { return a.Status == StatusAcked && a.AckedAt != nil
 
 // EventScope 按通道决定动作事件的可见范围，避免 DM/QQ 私密正文写成公开 scope。
 func (a Action) EventScope() event.Scope {
+	if a.Channel == event.ChannelQQ && strings.Contains(a.ThreadID, ":group:") {
+		return event.ScopeRoom
+	}
 	switch a.Channel {
 	case event.ChannelDM, event.ChannelQQ:
 		return event.ScopeUserPrivate

@@ -93,11 +93,11 @@ func TestSelectRouteTierDeterministic(t *testing.T) {
 			wantSteps: toolruntime.StrongMaxSteps,
 		},
 		{
-			name:      "qq_group 要求细说走 Strong",
+			name:      "qq_group 要求细说仍走 Fast",
 			op:        attention.Opportunity{Channel: event.ChannelQQ, ThreadID: "qq:group:999", Kind: attention.KindDirect, Triggers: []attention.Trigger{{Text: "@鱼 细说一下以前的事"}}},
 			sceneKind: scene.KindQQ,
-			wantTier:  toolruntime.TierStrong,
-			wantSteps: toolruntime.StrongMaxSteps,
+			wantTier:  toolruntime.TierFast,
+			wantSteps: toolruntime.FastMaxSteps,
 		},
 	}
 	for _, tc := range cases {

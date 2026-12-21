@@ -369,7 +369,7 @@ func (s *ShadowStore) PersonContext(ctx context.Context, audience p.Audience, q 
 }
 
 func (s *ShadowStore) isVerifiedPrivateAudience(ctx context.Context, audience p.Audience) (bool, error) {
-	if !audience.IsPrivate || !audience.AllowPrivateChannel || strings.TrimSpace(audience.PersonID) == "" ||
+	if !audience.PrivateSession() || !audience.AllowPrivateChannel || strings.TrimSpace(audience.PersonID) == "" ||
 		!audience.Channel.Valid() || strings.TrimSpace(audience.ExternalUserID) == "" {
 		return false, nil
 	}

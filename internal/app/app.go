@@ -144,6 +144,11 @@ func (a *App) DryRunStats() (dryrun.Stats, bool) {
 // 对私信/评论入站，严格按「事件落库 → 登记回复处理账本 → 投递场景与注意力」顺序执行，
 // 确保账本写入阻塞或失败时，事件不会提前暴露给注意力/生成/发送，进程恢复重采后可无缝接续。
 func (a *App) Ingest(ctx context.Context, e event.Event) (event.AppendResult, error) {
+	if e.Kind == event.KindMessage {
+		if result, handled, err := a.handleBinding(ctx, e); handled || err != nil {
+			return result, err
+		}
+	}
 	prepared, pendingRec := a.prepareInboundContinuity(ctx, e)
 	if pendingRec != nil && a.Stores.Continuity != nil && a.Stores.Events != nil {
 		prepared.Tags = append(slices.Clone(prepared.Tags), inboundLedgerRequiredTag)

@@ -232,7 +232,7 @@ func (s *ShadowStore) TruthAt(ctx context.Context, u p.Audience, at time.Time) (
 // StatesAsOf 读取记录时点当时认为有效的权威事实。授权和墓碑永远以当前快照为准。
 func (s *ShadowStore) StatesAsOf(ctx context.Context, u p.Audience, valid, known time.Time) ([]c.StateEdge, error) {
 	edges, err := readEdges(s.db.WithContext(ctx), audienceJoin+` AND x.valid_range @> ?::timestamptz AND x.recorded_at<=?
-	AND (x.status='active' OR (x.status='superseded' AND x.superseded_at>?)) ORDER BY x.id`, append(temporalArgs(u), valid, known, known)...)
+	AND (x.status='active' OR (x.status='superseded' AND x.superseded_reason<>'unmerge_isolation' AND x.superseded_at>?)) ORDER BY x.id`, append(temporalArgs(u), valid, known, known)...)
 	for i := range edges {
 		edges[i].Status = "active"
 	}

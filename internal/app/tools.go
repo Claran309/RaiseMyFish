@@ -59,6 +59,18 @@ var fastTierAllowedTools = map[string]bool{
 	"get_recent_timeline": true,
 }
 
+// QQ 群固定使用 Fast 模型与一步预算，独立装配只读检索目录，保持直播前缀稳定。
+func buildQQFastLoop(deps toolDeps) (*toolruntime.Loop, error) {
+	var selected []toolruntime.Tool
+	for _, tool := range buildTools(deps) {
+		switch tool.Name {
+		case "live_status", "get_recent_timeline", "recall_experiences", "get_person_context", "search_commitments":
+			selected = append(selected, tool)
+		}
+	}
+	return newToolLoopFromTools(deps.Model, selected, toolruntime.FastMaxSteps, 0, deps.Usage, deps.DefaultModel, deps.ProviderScope)
+}
+
 // buildTieredToolLoops 为 Fast 与 Strong 档分别构造固定静态工具目录的工具循环。
 // 两套目录在装配期固定，运行期绝不按单条消息增删工具定义，以保护 Prompt Cache 前缀。
 func buildTieredToolLoops(deps toolDeps, strongModel reasoner.Reasoner, strongModelName, strongProviderScope string) (fastLoop *toolruntime.Loop, strongLoop *toolruntime.Loop, err error) {
@@ -613,6 +625,12 @@ func scopeToPersonAudience(ctx context.Context, retriever cognition.ExperienceRe
 		ThreadID:            threadID,
 		IsPrivate:           false,
 		AllowPrivateChannel: false,
+	}
+	if evAud.Channel == event.ChannelQQ {
+		r := scope.ContextRequest
+		if (scope.ThreadID != "" && scope.ThreadID != threadID) || (r.ThreadID != "" && r.ThreadID != threadID) || (r.Scene.Channel != "" && r.Scene.Channel != evAud.Channel) || (scope.ActorID != "" && scope.ActorID != actorID) {
+			return person.Audience{}, nil
+		}
 	}
 	if !evAud.Private {
 		return aud, nil
