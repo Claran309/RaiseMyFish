@@ -22,12 +22,30 @@ type GateAudit struct {
 	dropped atomic.Uint64
 	err     error
 	db      *gorm.DB
+	baseCtx context.Context
 }
 
 func NewGateAudit(db *gorm.DB) *GateAudit {
-	a := &GateAudit{queue: make(chan silence.Decision, 4096), done: make(chan struct{}), db: db}
+	return newGateAudit(context.Background(), db)
+}
+
+func newGateAudit(ctx context.Context, db *gorm.DB) *GateAudit {
+	a := &GateAudit{
+		queue:   make(chan silence.Decision, 4096),
+		done:    make(chan struct{}),
+		db:      db,
+		baseCtx: context.WithoutCancel(ctx),
+	}
 	go a.run()
 	return a
+}
+
+// NewGateAudit 在 ShadowStore 所属连接池上创建批量门控审计器。
+func (s *ShadowStore) NewGateAudit() *GateAudit { return NewGateAudit(s.db) }
+
+// NewGateAuditWithContext 在 ShadowStore 所属连接池上创建继承上下文值且关闭刷盘不受取消打断的批量门控审计器。
+func (s *ShadowStore) NewGateAuditWithContext(ctx context.Context) *GateAudit {
+	return newGateAudit(ctx, s.db)
 }
 
 func (a *GateAudit) Record(d silence.Decision) bool {
@@ -92,7 +110,7 @@ func (a *GateAudit) run() {
 }
 
 func (a *GateAudit) copy(batch []silence.Decision) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(a.baseCtx, 5*time.Second)
 	defer cancel()
 	pool, err := a.db.DB()
 	if err != nil {
