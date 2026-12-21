@@ -15,25 +15,32 @@ import (
 // EventStore 实现 event.Log。
 type EventStore struct{ db *gorm.DB }
 
+const eventSelect = `SELECT e.*,coalesce(m.domain,'conversation') AS domain,coalesce(m.severity,2) AS severity,
+ m.coalesce_key,m.window_seconds,m.after_seconds,m.delta,m.public_summary
+ FROM event_log e LEFT JOIN event_metadata m ON m.event_id=e.id`
+
 type eventRow struct {
-	ID          string
-	Seq         int64
-	DedupeKey   string
-	Source      string
-	Channel     string
-	ThreadID    string
-	ActorID     string
-	ActorName   string
-	AddresseeID string
-	ReplyTo     string
-	Kind        string
-	Text        string
-	Scope       string
-	Salience    float64
-	Tags        stringArray
-	Payload     []byte
-	OccurredAt  time.Time
-	ReceivedAt  time.Time
+	Domain, CoalesceKey, PublicSummary    string
+	Severity, WindowSeconds, AfterSeconds int
+	Delta                                 int64
+	ID                                    string
+	Seq                                   int64
+	DedupeKey                             string
+	Source                                string
+	Channel                               string
+	ThreadID                              string
+	ActorID                               string
+	ActorName                             string
+	AddresseeID                           string
+	ReplyTo                               string
+	Kind                                  string
+	Text                                  string
+	Scope                                 string
+	Salience                              float64
+	Tags                                  stringArray
+	Payload                               []byte
+	OccurredAt                            time.Time
+	ReceivedAt                            time.Time
 }
 
 func (r eventRow) toDomain() event.Event {
@@ -42,6 +49,7 @@ func (r eventRow) toDomain() event.Event {
 		payload = append(json.RawMessage(nil), r.Payload...)
 	}
 	return event.Event{
+		Domain: event.Domain(r.Domain), Severity: r.Severity, CoalesceKey: r.CoalesceKey, WindowSeconds: r.WindowSeconds, AfterSeconds: r.AfterSeconds, Delta: r.Delta, PublicSummary: r.PublicSummary,
 		ID: r.ID, Seq: r.Seq, DedupeKey: r.DedupeKey, Source: r.Source,
 		Channel: event.Channel(r.Channel), ThreadID: r.ThreadID, ActorID: r.ActorID,
 		ActorName: r.ActorName, AddresseeID: r.AddresseeID, ReplyTo: r.ReplyTo,
@@ -92,7 +100,14 @@ func (s *EventStore) Append(ctx context.Context, e event.Event) (event.AppendRes
 			e.AddresseeID, e.ReplyTo, string(e.Kind), e.Text, string(e.Scope), e.Salience,
 			stringArray(e.Tags), payload, e.OccurredAt, e.ReceivedAt)
 		inserted = result.RowsAffected == 1
-		return result.Error
+		if result.Error != nil || !inserted {
+			return result.Error
+		}
+		if e.Domain == event.Conversation && e.Severity == 2 && e.CoalesceKey == "" && e.WindowSeconds == 0 && e.AfterSeconds == 0 && e.Delta == 0 {
+			return nil
+		}
+		return tx.Exec(`INSERT INTO event_metadata(event_id,domain,severity,coalesce_key,window_seconds,after_seconds,delta,public_summary)
+ VALUES (?,?,?,?,?,?,?,?)`, e.ID, e.Domain, e.Severity, e.CoalesceKey, e.WindowSeconds, e.AfterSeconds, e.Delta, e.PublicSummary).Error
 	})
 	if err != nil {
 		return event.AppendResult{}, err
@@ -122,10 +137,7 @@ func threadKind(e event.Event) scene.Kind {
 
 func (s *EventStore) byDedupe(ctx context.Context, key string) (eventRow, error) {
 	var row eventRow
-	err := s.db.WithContext(ctx).Raw(`
-		SELECT id,seq,dedupe_key,source,channel,thread_id,actor_id,actor_name,addressee_id,reply_to,
-		       kind,text,scope,salience,tags,payload,occurred_at,received_at
-		FROM event_log WHERE dedupe_key=?`, key).Scan(&row).Error
+	err := s.db.WithContext(ctx).Raw(eventSelect+` WHERE dedupe_key=?`, key).Scan(&row).Error
 	if err != nil {
 		return eventRow{}, err
 	}
@@ -138,10 +150,7 @@ func (s *EventStore) byDedupe(ctx context.Context, key string) (eventRow, error)
 // Get 返回事件。
 func (s *EventStore) Get(ctx context.Context, id string) (event.Event, error) {
 	var row eventRow
-	err := s.db.WithContext(ctx).Raw(`
-		SELECT id,seq,dedupe_key,source,channel,thread_id,actor_id,actor_name,addressee_id,reply_to,
-		       kind,text,scope,salience,tags,payload,occurred_at,received_at
-		FROM event_log WHERE id=?`, id).Scan(&row).Error
+	err := s.db.WithContext(ctx).Raw(eventSelect+` WHERE id=?`, id).Scan(&row).Error
 	if err != nil {
 		return event.Event{}, err
 	}
@@ -200,9 +209,7 @@ func (s *EventStore) List(ctx context.Context, q event.Query) ([]event.Event, er
 		args = append(args, *q.Until)
 	}
 	args = append(args, limit)
-	sql := `SELECT id,seq,dedupe_key,source,channel,thread_id,actor_id,actor_name,addressee_id,reply_to,
-		kind,text,scope,salience,tags,payload,occurred_at,received_at
-		FROM event_log WHERE ` + strings.Join(where, " AND ") + ` ORDER BY seq ASC LIMIT ?`
+	sql := eventSelect + ` WHERE ` + strings.Join(where, " AND ") + ` ORDER BY seq ASC LIMIT ?`
 	var rows []eventRow
 	if err := s.db.WithContext(ctx).Raw(sql, args...).Scan(&rows).Error; err != nil {
 		return nil, err

@@ -97,24 +97,32 @@ func Visible(scope Scope, ownerID string, audience Audience) bool {
 
 // Event 是不可变的输入/动作事实。Text 与 Payload 可能含隐私内容，禁止直接写日志。
 type Event struct {
-	ID          string          `json:"id"`
-	Seq         int64           `json:"seq"`
-	DedupeKey   string          `json:"dedupe_key"`
-	Source      string          `json:"source"`
-	Channel     Channel         `json:"channel"`
-	ThreadID    string          `json:"thread_id"`
-	ActorID     string          `json:"actor_id"`
-	ActorName   string          `json:"actor_name"`
-	AddresseeID string          `json:"addressee_id"`
-	ReplyTo     string          `json:"reply_to"`
-	Kind        Kind            `json:"kind"`
-	Text        string          `json:"text"`
-	Scope       Scope           `json:"scope"`
-	Salience    float64         `json:"salience"`
-	Tags        []string        `json:"tags,omitempty"`
-	Payload     json.RawMessage `json:"payload,omitempty"`
-	OccurredAt  time.Time       `json:"occurred_at"`
-	ReceivedAt  time.Time       `json:"received_at"`
+	Domain        Domain          `json:"domain,omitempty"`
+	Severity      int             `json:"severity,omitempty"`
+	CoalesceKey   string          `json:"coalesce_key,omitempty"`
+	WindowSeconds int             `json:"window_seconds,omitempty"`
+	AfterSeconds  int             `json:"after_seconds,omitempty"`
+	Delta         int64           `json:"delta,omitempty"`
+	RawPayload    json.RawMessage `json:"-"`
+	PublicSummary string          `json:"public_summary,omitempty"`
+	ID            string          `json:"id"`
+	Seq           int64           `json:"seq"`
+	DedupeKey     string          `json:"dedupe_key"`
+	Source        string          `json:"source"`
+	Channel       Channel         `json:"channel"`
+	ThreadID      string          `json:"thread_id"`
+	ActorID       string          `json:"actor_id"`
+	ActorName     string          `json:"actor_name"`
+	AddresseeID   string          `json:"addressee_id"`
+	ReplyTo       string          `json:"reply_to"`
+	Kind          Kind            `json:"kind"`
+	Text          string          `json:"text"`
+	Scope         Scope           `json:"scope"`
+	Salience      float64         `json:"salience"`
+	Tags          []string        `json:"tags,omitempty"`
+	Payload       json.RawMessage `json:"payload,omitempty"`
+	OccurredAt    time.Time       `json:"occurred_at"`
+	ReceivedAt    time.Time       `json:"received_at"`
 }
 
 // Private 是 Scope 的派生判断。
@@ -137,6 +145,10 @@ type Ref struct {
 
 // RefOf 把完整事件压缩成场景引用。
 func RefOf(e Event) Ref {
+	e, err := e.project()
+	if err != nil {
+		return Ref{}
+	}
 	return Ref{
 		ID:          e.ID,
 		Seq:         e.Seq,
@@ -211,7 +223,7 @@ func (e Event) Normalize(now time.Time) (Event, error) {
 		}
 		e.Tags = tags
 	}
-	return e, nil
+	return e.project()
 }
 
 // AppendResult 表示一次幂等写入；Inserted=false 表示 dedupe_key 已存在。
