@@ -591,3 +591,97 @@ setTimeout(() => {
 		t.Fatalf("仅返回缓存 0 渲染错误：%+v", rCachedZero)
 	}
 }
+
+func TestStatusUsageAndOverviewExposeRoutingTiers(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	backend := inmem.New()
+	metrics := obs.NewMetrics(64)
+	metrics.RecordRoutingTurn(obs.RoutingTurnOutcome{
+		Tier: obs.TierFast, Latency: 120 * time.Millisecond,
+		ToolsTriggered: true, ToolCalls: 1, ToolEffective: 1,
+	})
+	metrics.RecordRoutingTurn(obs.RoutingTurnOutcome{
+		Tier: obs.TierStrong, Latency: 950 * time.Millisecond,
+		ToolsTriggered: true, ToolCalls: 2, ToolEffective: 1, NoProgressTrip: true, Degraded: true,
+	})
+	recorder := &obs.UsageRecorder{Store: backend.Usage, Metrics: metrics, Now: func() time.Time { return now }}
+	if _, err := recorder.Record(ctx, obs.LLMUsageRecord{
+		TraceID: "t-fast", Model: "fast-model", Purpose: "reply_fast", RequestID: "r-fast-1",
+		PromptTokens: obs.IntPtr(1000), CachedPromptTokens: obs.IntPtr(750), CompletionTokens: obs.IntPtr(100),
+		OK: true, CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := recorder.Record(ctx, obs.LLMUsageRecord{
+		TraceID: "t-strong", Model: "strong-model", Purpose: "reply_strong", RequestID: "r-strong-1",
+		PromptTokens: obs.IntPtr(2000), CachedPromptTokens: nil, CompletionTokens: obs.IntPtr(300),
+		OK: true, CreatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	dispatcher, err := action.NewDispatcher(backend.Actions, dryrun.New(), policy.DefaultActionPolicy(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := operator.New(operator.Deps{
+		SelfID: "fish", Store: backend.Operator, Self: backend.Self, Actions: backend.Actions,
+		Dispatcher: dispatcher, Contexts: backend.Contexts, Metrics: metrics,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cachedRate := 0.5
+	server, err := webv2.New(webv2.Deps{
+		Token: "fixture-token", Operator: svc, Events: backend.EventLog,
+		Scenes: backend.Scenes, Contexts: backend.Contexts, Actions: backend.Actions,
+		Approvals: backend.Operator, Usage: backend.Usage, Metrics: metrics, Now: func() time.Time { return now },
+		Billing: obs.PricingCatalog{
+			Currency: "CNY",
+			Prices:   []obs.ModelPrice{{Model: "fast-model", InputPer1M: 2.0, CachedInputPer1M: &cachedRate, OutputPer1M: 8.0}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, endpoint := range []string{"/api/status", "/api/usage"} {
+		req := httptest.NewRequest(http.MethodGet, endpoint, nil)
+		req.Header.Set("Authorization", "Bearer fixture-token")
+		rec := httptest.NewRecorder()
+		server.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s 返回状态码 %d：%s", endpoint, rec.Code, rec.Body.String())
+		}
+		var body struct {
+			RoutingTiers map[string]obs.RoutingTierStats `json:"routing_tiers"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("解析 %s 响应失败：%v", endpoint, err)
+		}
+		fast := body.RoutingTiers[obs.TierFast]
+		strong := body.RoutingTiers[obs.TierStrong]
+		if fast.Turns != 1 || fast.PromptCacheHitRate == nil || *fast.PromptCacheHitRate != 0.75 || fast.AvgTurnTokenCost == nil {
+			t.Fatalf("%s fast routing_tiers 异常：%+v", endpoint, fast)
+		}
+		if strong.Turns != 1 || strong.NoProgressTrips != 1 || strong.DegradedCount != 1 || strong.PromptCacheHitRate != nil || strong.AvgTurnTokenCost != nil {
+			t.Fatalf("%s strong routing_tiers 异常：%+v", endpoint, strong)
+		}
+	}
+
+	// 页面内容断言：概览页包含双档路由与缓存命中率展示节点
+	pageReq := httptest.NewRequest(http.MethodGet, "/", nil)
+	pageReq.Header.Set("Authorization", "Bearer fixture-token")
+	pageRec := httptest.NewRecorder()
+	server.Handler().ServeHTTP(pageRec, pageReq)
+	htmlBody := pageRec.Body.String()
+	if pageRec.Code != http.StatusOK {
+		t.Fatalf("概览页返回状态码 %d", pageRec.Code)
+	}
+	for _, needle := range []string{"routing-tiers-summary", "双档路由与缓存命中率", "routing-tier-fast", "routing-tier-strong", "routing_tiers"} {
+		if !strings.Contains(htmlBody, needle) {
+			t.Fatalf("概览页缺少双档路由观测标记 %q", needle)
+		}
+	}
+}

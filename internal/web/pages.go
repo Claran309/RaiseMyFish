@@ -128,7 +128,12 @@ func renderOverviewBody() string {
 	return `
 <div id="ov-error-slot"></div>
 <section aria-label="影子认知只读状态"><strong>影子认知</strong> <span id="shadow-progress">需主人登录</span></section>
+<section><strong>影子巩固</strong> <span id="shadow-consolidation">需主人登录</span></section>
 <script>
+fetch('/api/shadow/consolidation',{cache:'no-store'}).then(r=>r.ok?r.json():null).then(s=>{
+ if(s) document.getElementById('shadow-consolidation').textContent=(s.enabled?'运行中':'已关闭')+
+ ' · 成功 '+s.success+' · 失败 '+s.failures+' · 未结算 '+s.pending+' · 已用 Token '+s.used_tokens
+}).catch(()=>{})
 fetch('/api/shadow/status',{cache:'no-store'}).then(r=>r.ok?r.json():null).then(s=>{
  if(s) document.getElementById('shadow-progress').textContent=s.enabled?
  '安全进度 '+s.safe_seq+' / '+s.fast_seq+' · 死信 '+s.dead_jobs+(s.sequence_alert?' · 序列异常':'')+(s.failed?' · 消费失败':''):'已关闭'
@@ -235,6 +240,37 @@ fetch('/api/shadow/status',{cache:'no-store'}).then(r=>r.ok?r.json():null).then(
       <div class="kpi-sub" id="overview-provider-note">尚无供应商实际账单数据源，以供应商控制台账单为准。</div>
     </div>
   </div>
+</section>
+
+<section class="card" id="routing-tiers-summary" aria-label="双档路由与缓存命中率">
+  <div class="card-header">
+    <div>
+      <h2 class="card-title">双档路由与缓存命中率</h2>
+      <p class="card-desc">Fast / Strong 固定前缀档位延迟（P50/P95）、工具触发与有效命中率、无进展熔断、Prompt Cache 命中率及降级次数（未知不伪造为 0）。</p>
+    </div>
+  </div>
+  <div class="grid-2">
+    <div class="kpi-card">
+      <div class="kpi-label">Fast 档（轻检索 / 高速）</div>
+      <div class="kpi-sub mono" id="routing-tier-fast">加载中…</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">Strong 档（完整只读检索）</div>
+      <div class="kpi-sub mono" id="routing-tier-strong">加载中…</div>
+    </div>
+  </div>
+  <script>
+  fetch('/api/status',{cache:'no-store'}).then(r=>r.ok?r.json():null).then(s=>{
+    if(!s||!s.routing_tiers) return;
+    const pct=v=>v==null?'未知':(v*100).toFixed(1)+'%';
+    const cost=(v,cur)=>v==null?'未知':(cur||'CNY')+' '+v.toFixed(4);
+    const fmt=t=>'轮次 '+t.turns+' · P50/P95 '+t.latency_p50_ms+'ms / '+t.latency_p95_ms+'ms · 工具触发 '+pct(t.tool_trigger_rate)+
+      ' · 有效命中 '+pct(t.tool_effective_hit_rate)+' · 熔断 '+t.no_progress_trips+
+      ' · 缓存命中 '+pct(t.prompt_cache_hit_rate)+' · 单轮成本 '+cost(t.avg_turn_token_cost,t.cost_currency)+' · 降级 '+t.degraded_count;
+    if(s.routing_tiers.fast) document.getElementById('routing-tier-fast').textContent=fmt(s.routing_tiers.fast);
+    if(s.routing_tiers.strong) document.getElementById('routing-tier-strong').textContent=fmt(s.routing_tiers.strong);
+  }).catch(()=>{});
+  </script>
 </section>
 
 <section class="card" id="ov-usage-detail-card" hidden>

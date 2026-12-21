@@ -3,6 +3,7 @@ package person
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"RaiseMyFish/internal/core/event"
@@ -110,6 +111,21 @@ func (a Access) Valid() bool {
 	return false
 }
 
+// PrivateSession 仅允许真实私聊通道（B站私信与非群聊 QQ），拒绝公开通道与 QQ 群线程提权。
+func (u Audience) PrivateSession() bool {
+	if !u.IsPrivate {
+		return false
+	}
+	switch u.Channel {
+	case event.ChannelDM:
+		return true
+	case event.ChannelQQ:
+		return !strings.Contains(strings.ToLower(u.ThreadID), ":group:")
+	default:
+		return false
+	}
+}
+
 // Visible 仅使用已由仓储复核的受众，角色或昵称不能替代授权。
 func Visible(a Access, u Audience) bool {
 	if !a.Valid() {
@@ -121,6 +137,6 @@ func Visible(a Access, u Audience) bool {
 	case event.ScopeRoom:
 		return u.Channel == a.Channel && u.ThreadID == a.ThreadID
 	default:
-		return u.PersonID == a.OwnerPersonID && u.IsPrivate && u.AllowPrivateChannel
+		return u.PersonID == a.OwnerPersonID && u.PrivateSession() && u.AllowPrivateChannel
 	}
 }

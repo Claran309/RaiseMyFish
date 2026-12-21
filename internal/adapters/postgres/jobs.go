@@ -49,46 +49,7 @@ func newJobID() string {
 
 // Claim 使用 FOR UPDATE SKIP LOCKED 领取就绪任务或已过期租约任务，并单调递增代次。
 func (s *JobStore) Claim(ctx context.Context, owner string, limit int, now time.Time) ([]jobs.Job, error) {
-	if limit <= 0 {
-		limit = 10
-	}
-	if now.IsZero() {
-		now = time.Now().UTC()
-	} else {
-		now = now.UTC()
-	}
-	var rows []jobRow
-	err := s.db.WithContext(ctx).Raw(`WITH picked AS (
-		SELECT id FROM job
-		WHERE (status = 'ready' AND run_at <= ?)
-		   OR (status = 'running' AND (lease_until IS NULL OR lease_until <= ?))
-		ORDER BY
-			CASE WHEN status = 'running' THEN COALESCE(lease_until, run_at) ELSE run_at END ASC,
-			created_at ASC,
-			id ASC
-		LIMIT ?
-		FOR UPDATE SKIP LOCKED
-	)
-	UPDATE job
-	SET status = 'running',
-		attempts = job.attempts + 1,
-		generation = job.generation + 1,
-		lease_owner = ?,
-		lease_until = ?,
-		updated_at = ?
-	FROM picked
-	WHERE job.id = picked.id
-	RETURNING job.id,job.kind,job.payload,job.status,job.attempts,job.generation,job.run_at,
-		job.lease_owner,job.lease_until,job.last_error,job.created_at,job.updated_at`,
-		now, now, limit, owner, now.Add(jobs.DefaultLeaseDuration), now).Scan(&rows).Error
-	if err != nil {
-		return nil, err
-	}
-	out := make([]jobs.Job, 0, len(rows))
-	for _, row := range rows {
-		out = append(out, row.toDomain())
-	}
-	return out, nil
+	return s.Regular().Claim(ctx, owner, limit, now)
 }
 
 type jobRow struct {

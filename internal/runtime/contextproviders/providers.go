@@ -29,6 +29,8 @@ type KnowledgeProvider interface {
 
 // Deps 是 provider 装配依赖。
 type Deps struct {
+	Temporal      TemporalSource
+	Constitution  string // 旧静态输入，仅当人格包无宪法时使用
 	Persona       persona.Pack
 	SelfID        string
 	Self          self.Repository
@@ -51,7 +53,17 @@ func All(d Deps) []corecontext.Provider {
 	}
 	return []corecontext.Provider{
 		safetyProvider{},
+		corecontext.ProviderFunc{Name: corecontext.SectionConstitution, Provider: func(context.Context, corecontext.Request) (corecontext.SectionData, error) {
+			if strings.TrimSpace(d.Persona.Constitution) != "" {
+				return corecontext.SectionData{Text: d.Persona.Constitution}, nil
+			}
+			return corecontext.SectionData{Text: d.Constitution}, nil
+		}},
+		corecontext.ProviderFunc{Name: corecontext.SectionToolSchemas, Provider: func(_ context.Context, r corecontext.Request) (corecontext.SectionData, error) {
+			return corecontext.SectionData{Text: r.ToolSchemas}, nil
+		}},
 		personaProvider{pack: d.Persona},
+		temporalProvider{d.Temporal},
 		selfProvider{dep: d},
 		sceneProvider{},
 		injectionProvider{dep: d},
@@ -513,7 +525,7 @@ func (p recentProvider) Provide(_ context.Context, req corecontext.Request) (cor
 		items = append(items, corecontext.ItemRef{Kind: "event", ID: ref.ID})
 	}
 	return corecontext.SectionData{
-		Section: corecontext.SectionRecent, Text: strings.Join(lines, "\n"), Payload: turns, Items: items,
+		Section: corecontext.SectionRecent, Text: strings.Join(lines, "\n"), Payload: turns, Lines: lines, Items: items,
 	}, nil
 }
 

@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
+	"time"
 
 	"gorm.io/gorm"
 
@@ -24,28 +26,35 @@ const visibleShadow = ` AND d.status='active' AND (
 const currentUnit = ` AND d.valid_from<=statement_timestamp() AND (d.valid_until IS NULL OR d.valid_until>statement_timestamp())`
 
 func audienceArgs(u p.Audience) []any {
-	return []any{u.Channel, u.ThreadID, u.PersonID, u.IsPrivate, u.AllowPrivateChannel, u.Channel, u.ExternalUserID}
+	return []any{u.Channel, u.ThreadID, u.PersonID, u.PrivateSession(), u.AllowPrivateChannel, u.Channel, u.ExternalUserID}
 }
 
 const experienceFields = `id,source_event_id,source_seq,original_channel,external_user_id,person_id,binding_version,
- scope,owner_person_id,thread_id,channel,authenticity,veracity,source_type,status,receipt_id,supersedes_id,body`
+ scope,owner_person_id,thread_id,channel,authenticity,veracity,source_type,status,receipt_id,supersedes_id,body,occurred_at`
 
 const experienceByID = "SELECT " + experienceFields + " FROM cog_experience d WHERE id=?"
 
-func scanExperience(row *sql.Row) (c.ExperienceEvent, error) {
+func scanExperience(row interface{ Scan(...any) error }) (c.ExperienceEvent, error) {
 	var e c.ExperienceEvent
 	err := row.Scan(
 		&e.ID, &e.SourceEventID, &e.SourceSeq, &e.Original.Channel, &e.Original.ExternalUserID, &e.PersonID, &e.BindingVersion,
-		&e.Scope, &e.OwnerPersonID, &e.ThreadID, &e.Channel, &e.EventAuthenticity, &e.ClaimVeracity, &e.SourceType, &e.Status, &e.ReceiptID, &e.SupersedesID, &e.Body)
+		&e.Scope, &e.OwnerPersonID, &e.ThreadID, &e.Channel, &e.EventAuthenticity, &e.ClaimVeracity, &e.SourceType, &e.Status, &e.ReceiptID, &e.SupersedesID, &e.Body, &e.OccurredAt)
 	if err != nil {
 		return c.ExperienceEvent{}, err
 	}
+	e.OccurredAt = e.OccurredAt.UTC()
 	return e, nil
 }
 
 func (s *ShadowStore) Experience(ctx context.Context, id string, u p.Audience) (c.ExperienceEvent, error) {
 	const query = experienceByID + visibleShadow
-	return scanExperience(s.db.WithContext(ctx).Raw(query, append([]any{id}, audienceArgs(u)...)...).Row())
+	var out c.ExperienceEvent
+	err := s.WithScopedTx(ctx, u, func(tx *gorm.DB) error {
+		var err error
+		out, err = scanExperience(tx.Raw(query, append([]any{id}, audienceArgs(u)...)...).Row())
+		return err
+	})
+	return out, err
 }
 
 func (s *ShadowStore) RecordExperience(ctx context.Context, e c.ExperienceEvent) error {
@@ -69,7 +78,7 @@ func (s *ShadowStore) RecordExperience(ctx context.Context, e c.ExperienceEvent)
 		}
 		old, err := scanExperience(tx.Raw(experienceByID, e.ID).Row())
 		if err == nil {
-			if old == e {
+			if old.SameContent(e) {
 				return nil
 			}
 			return errors.New("经历 ID 冲突")
@@ -87,9 +96,13 @@ func (s *ShadowStore) RecordExperience(ctx context.Context, e c.ExperienceEvent)
 				return errors.New("更正链无效")
 			}
 		}
-		return tx.Exec("INSERT INTO cog_experience ("+experienceFields+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+		var occurredAt any
+		if !e.OccurredAt.IsZero() {
+			occurredAt = e.OccurredAt.UTC().Truncate(time.Microsecond)
+		}
+		return tx.Exec("INSERT INTO cog_experience ("+experienceFields+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,COALESCE(?,now()))",
 			e.ID, e.SourceEventID, e.SourceSeq, e.Original.Channel, e.Original.ExternalUserID, e.PersonID, e.BindingVersion, e.Scope, e.OwnerPersonID, e.ThreadID, e.Channel,
-			e.EventAuthenticity, e.ClaimVeracity, e.SourceType, e.Status, e.ReceiptID, e.SupersedesID, e.Body).Error
+			e.EventAuthenticity, e.ClaimVeracity, e.SourceType, e.Status, e.ReceiptID, e.SupersedesID, e.Body, occurredAt).Error
 	})
 }
 
@@ -125,6 +138,17 @@ func (s *ShadowStore) ApplyTombstone(ctx context.Context, t c.RedactionTombstone
 		if err != nil {
 			return err
 		}
+		// 墓碑同步擦除衍生内容，多版本区间也不能残留正文。
+		if err := tx.Exec(`UPDATE cog_state_edge SET summary_text='',value_json='null'::jsonb,
+			status=CASE WHEN status='superseded' THEN status ELSE 'retracted' END,disputed_with=NULL
+			WHERE source_experience_id=?`, id).Error; err != nil {
+			return err
+		}
+		if err := tx.Exec(`UPDATE cog_commitment SET action_summary='',
+			status=CASE WHEN status IN ('active','proposed') THEN 'cancelled' ELSE status END
+			WHERE source_experience_id=?`, id).Error; err != nil {
+			return err
+		}
 		return invalidateLinks(tx, id)
 	})
 }
@@ -135,7 +159,7 @@ func invalidateLinks(tx *gorm.DB, id string) error {
 		IsUnit   bool
 		TargetID string
 	}
-	if err := tx.Raw("DELETE FROM cog_evidence_link WHERE experience_id=? RETURNING is_unit,target_id", id).Scan(&targets).Error; err != nil {
+	if err := tx.Raw(`WITH direct AS (DELETE FROM cog_evidence_link WHERE experience_id=? RETURNING is_unit,target_id), indirect AS (DELETE FROM cog_privacy_dependency WHERE experience_id=? RETURNING is_unit,target_id) SELECT * FROM direct UNION SELECT * FROM indirect`, id, id).Scan(&targets).Error; err != nil {
 		return err
 	}
 	const invalidate = `body='',summary=NULL,version=version+1,governed=true,
@@ -222,11 +246,21 @@ func (s *ShadowStore) Episode(ctx context.Context, id string, u p.Audience) (c.P
 	return c.ParentEpisode{Projection: v.Projection, Participants: v.People}, err
 }
 func (s *ShadowStore) Unit(ctx context.Context, id string, u p.Audience) (c.CognitionUnit, error) {
-	v, err := loadView(s.db.WithContext(ctx), c.Target{ID: id, IsUnit: true}, &u, false)
+	var v shadowView
+	err := s.withSystemTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted, ReadOnly: true}, func(tx *gorm.DB) error {
+		var err error
+		v, err = loadView(tx, c.Target{ID: id, IsUnit: true}, &u, false)
+		return err
+	})
 	return v.CognitionUnit, err
 }
 func (s *ShadowStore) ProjectionState(ctx context.Context, key c.Target) (c.Projection, error) {
-	v, err := loadView(s.db.WithContext(ctx), key, nil, true)
+	var v shadowView
+	err := s.withSystemTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted, ReadOnly: true}, func(tx *gorm.DB) error {
+		var err error
+		v, err = loadView(tx, key, nil, true)
+		return err
+	})
 	return v.Projection, err
 }
 
@@ -240,42 +274,43 @@ func (s *ShadowStore) UpsertUnit(ctx context.Context, u c.CognitionUnit) error {
 	return s.upsert(ctx, u)
 }
 func (s *ShadowStore) upsert(ctx context.Context, u c.CognitionUnit) error {
+	return s.write(ctx, func(tx *gorm.DB) error { return upsertShadow(tx, u) })
+}
+func upsertShadow(tx *gorm.DB, u c.CognitionUnit) error {
 	if u.ID == "" || u.Body == "" || u.Status != c.Active || !u.Access.Valid() {
 		return errors.New("派生条目无效")
 	}
-	return s.write(ctx, func(tx *gorm.DB) error {
-		key := c.Target{ID: u.ID, IsUnit: u.Kind != ""}
-		old, err := loadView(tx, key, nil, false)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	key := c.Target{ID: u.ID, IsUnit: u.Kind != ""}
+	old, err := loadView(tx, key, nil, false)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if u.Version != old.Version {
+		return fmt.Errorf("条目版本冲突: %w", c.ErrConflict)
+	}
+	if err == nil {
+		if old.Status != c.Active || old.Access != u.Access || old.Kind != u.Kind || old.SupersedesID != u.SupersedesID || old.governed && old.Body != u.Body {
+			return fmt.Errorf("非法覆盖派生条目: %w", c.ErrConflict)
+		}
+		for _, ref := range old.EvidenceIDs {
+			if !slices.Contains(u.EvidenceIDs, ref) {
+				return fmt.Errorf("禁止移除证据: %w", c.ErrConflict)
+			}
+		}
+	} else if u.SupersedesID != "" {
+		if err := shadowCAS(tx.Exec(`UPDATE cog_unit SET version=version+1,status='superseded',body='',embedding=NULL
+ WHERE id=? AND version=? AND governed=false AND status='active' AND scope=? AND owner_person_id=? AND thread_id=? AND channel=?`, u.SupersedesID, u.SupersedesVersion, u.Scope, u.OwnerPersonID, u.ThreadID, u.Channel)); err != nil {
 			return err
 		}
-		if u.Version != old.Version {
-			return errors.New("条目版本冲突")
-		}
-		if err == nil {
-			if old.Status != c.Active || old.Access != u.Access || old.Kind != u.Kind || old.SupersedesID != u.SupersedesID || old.governed && old.Body != u.Body {
-				return errors.New("非法覆盖派生条目")
-			}
-			for _, ref := range old.EvidenceIDs {
-				if !slices.Contains(u.EvidenceIDs, ref) {
-					return errors.New("禁止移除证据")
-				}
-			}
-		} else if u.SupersedesID != "" {
-			if err := shadowCAS(tx.Exec(`UPDATE cog_unit SET version=version+1,status='superseded',body='',embedding=NULL
- WHERE id=? AND status='active' AND scope=? AND owner_person_id=? AND thread_id=? AND channel=?`, u.SupersedesID, u.Scope, u.OwnerPersonID, u.ThreadID, u.Channel)); err != nil {
-				return err
-			}
-		}
-		events, err := shadowEvidence(tx, u.Projection)
-		if err != nil {
-			return err
-		}
-		if len(u.Kind.SupportingEvents(events)) == 0 {
-			return errors.New("缺少核验支撑")
-		}
-		return publishView(tx, u, events)
-	})
+	}
+	events, err := shadowEvidence(tx, u.Projection)
+	if err != nil {
+		return err
+	}
+	if len(u.Kind.SupportingEvents(events)) == 0 {
+		return errors.New("缺少核验支撑")
+	}
+	return publishView(tx, u, events)
 }
 
 func shadowEvidence(tx *gorm.DB, v c.Projection) ([]c.ExperienceEvent, error) {

@@ -1,6 +1,7 @@
 package contextproviders
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"strings"
@@ -46,7 +47,7 @@ func (p memoryProvider) Provide(ctx context.Context, req corecontext.Request) (c
 	}
 	brief, err := memory.BuildBrief(ctx, p.dep.Memory, nil, memory.Query{
 		Audience: req.Audience, ThreadID: req.ThreadID, OwnerID: req.Audience.ActorID,
-		Text: queryText, Embedding: queryVector, Limit: 8, Now: req.Now,
+		Text: queryText, Embedding: queryVector, Limit: 24, Now: req.Now,
 	}, 8)
 	if err != nil {
 		return corecontext.SectionData{}, err
@@ -56,14 +57,19 @@ func (p memoryProvider) Provide(ctx context.Context, req corecontext.Request) (c
 	}
 	lines := make([]string, 0, len(brief.Items)+1)
 	items := make([]corecontext.ItemRef, 0, len(brief.Items))
+	zone := time.FixedZone("UTC+8", 8*60*60)
 	for _, item := range brief.Items {
-		lines = append(lines, fmt.Sprintf("[%s] %s", item.Authority, item.Text))
+		stamp := "时间未知"
+		if !item.At.IsZero() {
+			stamp = item.At.In(zone).Format(time.RFC3339)
+		}
+		lines = append(lines, fmt.Sprintf("[%s][%s][主体=%s][来源=%s/%s] %s", item.Authority, stamp, cmp.Or(item.Subject, "未知"), item.Kind, item.SourceID, item.Text))
 		items = append(items, corecontext.ItemRef{Kind: item.Kind, ID: item.SourceID})
 	}
 	if brief.Degraded {
 		lines = append(lines, "记忆检索降级："+brief.DegradedReason)
 	}
 	return corecontext.SectionData{
-		Section: corecontext.SectionMemory, Text: strings.Join(lines, "\n"), Payload: brief, Items: items,
+		Section: corecontext.SectionMemory, Text: strings.Join(lines, "\n"), Payload: brief, Lines: lines, Items: items,
 	}, nil
 }

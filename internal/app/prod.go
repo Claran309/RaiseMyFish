@@ -37,6 +37,7 @@ import (
 	"RaiseMyFish/internal/operator"
 	"RaiseMyFish/internal/runtime/contextproviders"
 	"RaiseMyFish/internal/runtime/room"
+	"RaiseMyFish/internal/runtime/toolruntime"
 	"RaiseMyFish/internal/runtime/worker"
 	webv2 "RaiseMyFish/internal/web"
 	"RaiseMyFish/internal/webtools"
@@ -77,6 +78,7 @@ func New(ctx context.Context, cfg configv2.Config) (*App, error) {
 		Perception:   store.Perception,
 		ChannelModes: store.ChannelModes,
 		Continuity:   store.Continuity,
+		Experiences:  postgres.NewShadowStore(store.DB),
 	}, store.Close, store.Ping)
 }
 
@@ -152,6 +154,7 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 	if cfg.Action.DryRun {
 		guard := newDMSendGuard(dryrun.New(), stores.Events, stores.Actions, expectedDMSelfID, now)
 		guard.allowGlobal = allowGlobal
+		guard.experiences = stores.Experiences
 		guard.channelModes = channelModes
 		guard.continuity = stores.Continuity
 		guard.checkLiveProactive = checkLiveProactiveAct
@@ -165,6 +168,7 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 		}
 		router := newChannelRouterWithLedger(channels, stores.Events, stores.Actions, expectedDMSelfID, now)
 		router.guard.allowGlobal = allowGlobal
+		router.guard.experiences = stores.Experiences
 		router.guard.channelModes = channelModes
 		router.guard.continuity = stores.Continuity
 		router.guard.checkLiveProactive = checkLiveProactiveAct
@@ -246,7 +250,9 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 	if stores.Perception != nil {
 		stores.Perception = watchPerceptionReader{Store: stores.Perception, runtime: watchState}
 	}
-	providers := contextproviders.All(contextproviders.Deps{
+	source, _ := stores.Experiences.(contextproviders.TemporalSource)
+	temporal, _ := stores.Experiences.(toolruntime.TemporalRuntime)
+	providers := contextproviders.All(contextproviders.Deps{Temporal: source,
 		Persona: pack, SelfID: cfg.Identity.SelfID, Self: stores.Self, Memory: stores.Memory,
 		Embedder: embedder, Profiles: stores.Viewer, Perception: stores.Perception,
 		PerceptionTTL: time.Duration(cfg.Watch.ObservationTTLSeconds) * time.Second,
@@ -258,6 +264,7 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 		return nil, err
 	}
 	var model reasoner.Reasoner
+	var strongModel reasoner.Reasoner
 	if cfg.LLM.Enabled {
 		openai, err := llm.NewOpenAI(llm.OpenAIOptions{
 			BaseURL: cfg.LLM.BaseURL, APIKey: cfg.LLMKey(), Model: cfg.LLM.Model,
@@ -268,8 +275,22 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 			return nil, err
 		}
 		model = openai
+		if cfg.HasStrongLLM() {
+			sBaseURL, sModel, sAPIKey, sTimeout := cfg.EffectiveStrongLLM()
+			strongOpenAI, err := llm.NewOpenAI(llm.OpenAIOptions{
+				BaseURL: sBaseURL, APIKey: sAPIKey, Model: sModel, Timeout: sTimeout,
+			})
+			if err != nil {
+				_ = closer()
+				return nil, err
+			}
+			strongModel = strongOpenAI
+		} else {
+			strongModel = model
+		}
 	} else {
 		model = llm.NewFake(llm.RuleReplier(nil, "嗯，我在。"))
+		strongModel = model
 	}
 	webSearch, err := webtools.NewHTTP(webtools.Options{
 		URL: cfg.Tools.WebSearchURL, Fallbacks: cfg.Tools.WebSearchFallbacks,
@@ -285,20 +306,39 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 	if cfg.LLM.Enabled && strings.TrimSpace(cfg.LLM.Model) != "" {
 		defaultModel = strings.TrimSpace(cfg.LLM.Model)
 	}
+	strongModelName := defaultModel
+	strongBaseURL := cfg.LLM.BaseURL
+	if cfg.LLM.Enabled && cfg.HasStrongLLM() {
+		sBaseURL, sModel, _, _ := cfg.EffectiveStrongLLM()
+		if strings.TrimSpace(sModel) != "" {
+			strongModelName = strings.TrimSpace(sModel)
+		}
+		if strings.TrimSpace(sBaseURL) != "" {
+			strongBaseURL = strings.TrimSpace(sBaseURL)
+		}
+	}
 	llmProviderScope := reasonerProviderScope(model, cfg.LLM.BaseURL)
+	strongProviderScope := reasonerProviderScope(strongModel, strongBaseURL)
 	watchToolTimeout := time.Duration(cfg.Watch.Seconds+cfg.Watch.VisionTimeoutSeconds+
 		cfg.Watch.ASRTimeoutSeconds+15) * time.Second
-	toolLoop, err := buildToolLoop(toolDeps{
-		Model: model, Stores: stores, Knowledge: knowledgeProvider,
+	toolConfig := toolDeps{
+		Model: model, Stores: stores, Embedder: embedder, Knowledge: knowledgeProvider,
 		Watch: watchSource, WatchRuntime: watchState, WatchStreamID: watchStreamID(cfg),
 		WatchTimeout: watchToolTimeout, WebSearch: webSearch,
 		SelfID: cfg.Identity.SelfID, Now: now,
 		Usage: usageRecorder, DefaultModel: defaultModel, ProviderScope: llmProviderScope,
-	})
+	}
+	qqFastLoop, err := buildQQFastLoop(toolConfig)
+	if err != nil {
+		_ = closer()
+		return nil, fmt.Errorf("装配 QQ 检索工具：%w", err)
+	}
+	fastToolLoop, strongToolLoop, err := buildTieredToolLoops(toolConfig, strongModel, strongModelName, strongProviderScope)
 	if err != nil {
 		_ = closer()
 		return nil, fmt.Errorf("装配工具循环：%w", err)
 	}
+	toolLoop := strongToolLoop
 	sink := &lateSink{}
 	manager, err := room.NewManager(room.Deps{
 		Events: stores.Events, Scenes: stores.Scenes, Self: stores.Self, Memory: stores.Memory, State: stateService,
@@ -330,15 +370,20 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 		}
 	}
 	pool, err := worker.New(ctx, worker.Deps{
-		Persona: pack, Compiler: compiler, Contexts: stores.Contexts, Events: stores.Events,
+		Temporal: temporal, Persona: pack, Compiler: compiler, Contexts: stores.Contexts, Events: stores.Events,
 		Perception: stores.Perception, MessageImages: messageImages,
-		Attention: stores.Attention, Dispatcher: dispatcher, Ingest: ingestor, Reasoner: model,
+		Attention: stores.Attention, Dispatcher: dispatcher, Ingest: ingestor, Reasoner: model, StrongReasoner: strongModel,
 		SelfID: cfg.Identity.SelfID, SelfName: cfg.Identity.SelfName, OwnerIDs: cfg.Identity.OwnerIDs, Workers: cfg.Worker.Count,
 		Queue: cfg.Worker.Queue, MaxLiveRunes: cfg.Worker.FastMaxRunes,
 		MaxDeepRunes: cfg.Worker.DeepMaxRunes, Metrics: metrics, Usage: usageRecorder,
 		MaxReplyTokens: cfg.LLM.MaxTokens,
-		DefaultModel:   defaultModel, ProviderScope: llmProviderScope, Logger: workerLogger, Now: now,
+		DefaultModel:   defaultModel, ProviderScope: llmProviderScope,
+		StrongModel: strongModelName, StrongProviderScope: strongProviderScope,
+		Logger: workerLogger, Now: now,
 		ToolLoop:          toolLoop,
+		QQFastToolLoop:    qqFastLoop,
+		FastToolLoop:      fastToolLoop,
+		StrongToolLoop:    strongToolLoop,
 		AllowReply:        allowGlobal,
 		CheckChannelReply: channelModes.checkOpportunity,
 		AllowSelectedDM: func(ctx context.Context, source event.Event) bool {
@@ -378,6 +423,7 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 		Attention: stores.Attention, Dispatcher: dispatcher, Contexts: stores.Contexts,
 		Injections: stores.Injections, FactGuard: factGuard,
 		Audit: stores.Audit, Metrics: metrics, Now: now,
+		OnDeliveryFailure: func(ctx context.Context, act action.Action) error { return appRef.Load().closeFailedBinding(ctx, act) },
 		OnAcked: func(ctx context.Context, act action.Action) error {
 			appRef.Load().markInboundActionReplied(ctx, act)
 			return recordActionEvent(ctx, ingestor, cfg.Identity.SelfName, act)
@@ -424,11 +470,13 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 	}
 	a := &App{
 		Stores: stores, Persona: pack, State: stateService, Presence: presenceService,
-		Room: manager, Workers: pool, Dispatcher: dispatcher, Sender: sender, Reasoner: model,
+		Room: manager, Workers: pool, Dispatcher: dispatcher, Sender: sender, Reasoner: model, StrongReasoner: strongModel,
 		Operator: operatorService, Tools: tools, FactGuard: factGuard, Metrics: metrics, Usage: usageRecorder,
 		Config: cfg, Web: webServer, Ready: ready, Now: now, Channels: channels,
 		Embedder: embedder, LLMEnabled: cfg.LLM.Enabled,
 		ToolLoop:       toolLoop,
+		FastToolLoop:   fastToolLoop,
+		StrongToolLoop: strongToolLoop,
 		WatchSource:    watchSource,
 		watch:          watchState,
 		channelRuntime: channelRT,

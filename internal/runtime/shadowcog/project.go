@@ -79,7 +79,7 @@ func (w *Consumer) project(ctx context.Context, r Row) error {
 	if err != nil {
 		return err
 	}
-	x := c.ExperienceEvent{ID: e.ID, SourceEventID: e.ID, SourceSeq: e.Seq, Original: account, BindingVersion: who.Version, PersonID: who.PersonID,
+	x := c.ExperienceEvent{ID: e.ID, SourceEventID: e.ID, SourceSeq: e.Seq, OccurredAt: e.OccurredAt, Original: account, BindingVersion: who.Version, PersonID: who.PersonID,
 		Access: p.Access{Scope: e.Scope}, Status: c.Active, Body: e.Text, ClaimVeracity: c.UnverifiedClaim, EventAuthenticity: c.SystemObserved, SourceType: c.SystemObs}
 	if x.Body == "" {
 		x.Body = "[" + string(e.Kind) + "]"
@@ -111,7 +111,7 @@ func (w *Consumer) project(ctx context.Context, r Row) error {
 		var ref struct {
 			ID string `json:"action_id"`
 		}
-		if e.Scope == (action.Action{Proposal: action.Proposal{Channel: e.Channel}}).EventScope() && e.Source == "action_ledger" && json.Unmarshal(e.Payload, &ref) == nil && ref.ID != "" && e.DedupeKey == action.AckedEventKey(ref.ID) {
+		if e.Scope == (action.Action{Proposal: action.Proposal{Channel: e.Channel, ThreadID: e.ThreadID}}).EventScope() && e.Source == "action_ledger" && json.Unmarshal(e.Payload, &ref) == nil && ref.ID != "" && e.DedupeKey == action.AckedEventKey(ref.ID) {
 			ok, verifyErr := bounded(ctx, w.query, func(q context.Context) (bool, error) { return w.store.Verified(q, e, ref.ID) })
 			if verifyErr != nil {
 				return verifyErr

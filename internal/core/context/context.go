@@ -19,12 +19,15 @@ import (
 	"RaiseMyFish/internal/core/social"
 )
 
-// Section 是固定上下文槽位，顺序由 Priority 决定。
+// Section 是固定上下文槽位，渲染顺序由 renderOrder 决定。
 type Section string
 
 const (
 	SectionSafety       Section = "safety"
+	SectionConstitution Section = "constitution"
+	SectionToolSchemas  Section = "tool_schemas"
 	SectionPersona      Section = "persona"
+	SectionTemporal     Section = "temporal"
 	SectionSelf         Section = "self"
 	SectionScene        Section = "scene"
 	SectionInjection    Section = "temporary_injection"
@@ -41,13 +44,32 @@ const (
 	SectionPolicy       Section = "policy"
 )
 
-// Priority 是渲染/裁剪顺序；越小的段越不可裁。
+// Priority 是预算顺序，独立于模型看到的段落顺序。
 func Priority(s Section) int {
+	switch s {
+	case SectionPolicy:
+		return 47
+	case SectionTools:
+		return 48
+	case SectionKnowledge:
+		return 85
+	default:
+		return renderOrder(s)
+	}
+}
+
+func renderOrder(s Section) int {
 	switch s {
 	case SectionSafety:
 		return 0
+	case SectionConstitution:
+		return 5
+	case SectionToolSchemas:
+		return 15
 	case SectionPersona:
 		return 10
+	case SectionTemporal:
+		return 17
 	case SectionSelf:
 		return 20
 	case SectionScene:
@@ -84,7 +106,7 @@ func Priority(s Section) int {
 // Mandatory 表示预算再紧也不能丢的段。
 func Mandatory(s Section) bool {
 	switch s {
-	case SectionSafety, SectionPersona, SectionScene, SectionPinned, SectionTrigger:
+	case SectionSafety, SectionConstitution, SectionPersona, SectionScene, SectionPinned, SectionTrigger:
 		return true
 	default:
 		return false
@@ -93,6 +115,7 @@ func Mandatory(s Section) bool {
 
 // Request 是编译一次上下文所需的只读输入。
 type Request struct {
+	ToolSchemas   string
 	SnapshotID    string
 	ThreadID      string
 	EventSeq      int64
@@ -179,6 +202,7 @@ type ItemRef struct {
 
 // SectionData 是 provider 输出。
 type SectionData struct {
+	Lines     []string // 与 Items 一一对应的完整条目，允许按条裁剪
 	Section   Section
 	Text      string
 	Items     []ItemRef
@@ -365,6 +389,13 @@ func (c *Compiler) Compile(ctx context.Context, req Request) (Snapshot, error) {
 		}
 		datas = append(datas, data)
 	}
+	// 先保障所有必需段，再分配可选段。静态前缀的展示顺序由渲染器决定。
+	sort.SliceStable(datas, func(i, j int) bool {
+		if datas[i].Mandatory != datas[j].Mandatory {
+			return datas[i].Mandatory
+		}
+		return Priority(datas[i].Section) < Priority(datas[j].Section)
+	})
 	included := make([]SectionData, 0, len(datas))
 	used := 0
 	budgetLimit := c.maxTokens
@@ -374,6 +405,12 @@ func (c *Compiler) Compile(ctx context.Context, req Request) (Snapshot, error) {
 	budget := BudgetManifest{MaxTokens: c.maxTokens}
 	for _, data := range datas {
 		remaining := budgetLimit - used
+		if data.Section == SectionConstitution && (data.Truncated || (data.Text != "" && max(data.Tokens, EstimateTokens(data.Text)) > remaining)) {
+			return Snapshot{}, errors.New("上下文预算无法完整保留宪法")
+		}
+		if !data.Mandatory && data.Tokens > remaining {
+			data = trimEntries(data, remaining)
+		}
 		include := data.Mandatory || data.Tokens <= remaining
 		if include && data.Tokens > remaining {
 			data.Text = truncateToTokens(data.Text, remaining)

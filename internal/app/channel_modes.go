@@ -339,7 +339,7 @@ func (c *channelModeController) hasAutoReplySince(ch event.Channel) bool {
 }
 
 // admitBeforeSend 在完成所有查库/防重后、真正进入发送器前执行零 I/O 最终准入复核。
-func (c *channelModeController) admitBeforeSend(act action.Action, source *event.Event) error {
+func (c *channelModeController) admitBeforeSend(ctx context.Context, act action.Action, source *event.Event) error {
 	if c == nil || !c.enforced {
 		return nil
 	}
@@ -351,7 +351,7 @@ func (c *channelModeController) admitBeforeSend(act action.Action, source *event
 		return &action.Error{Code: "channel_mode_blocked:" + string(st.Mode), Permanent: true}
 	}
 	if st.AutoReplySince != nil && !st.AutoReplySince.IsZero() {
-		if c.isManualOverride(context.Background(), source) {
+		if c.isManualOverride(ctx, source) {
 			return nil
 		}
 		since := st.AutoReplySince.UTC()
@@ -384,7 +384,7 @@ func (c *channelModeController) checkBeforeSend(ctx context.Context, act action.
 			}
 		}
 	}
-	return c.admitBeforeSend(act, source)
+	return c.admitBeforeSend(ctx, act, source)
 }
 
 func eventPredatesSince(ev event.Event, since time.Time) bool {

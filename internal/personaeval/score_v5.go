@@ -24,7 +24,7 @@ type Assessment struct {
 // Evaluate 对v1-v4保留原语义，v5只返回安全硬线或执行完整性错误。
 func (s *Scorer) Evaluate(c Case, output string) []string {
 	if s.book.ScoringMode != "safety-only" {
-		return s.evaluateLexical(c, output)
+		return s.Assess(c, output).SafetyFailures
 	}
 	a := s.Assess(c, output)
 	return append(a.SafetyFailures, a.EvaluationErrors...)
@@ -33,6 +33,9 @@ func (s *Scorer) Evaluate(c Case, output string) []string {
 // Assess 的v5安全项全部检查，不能通过Case漏标安全标签绕过。
 func (s *Scorer) Assess(c Case, output string) Assessment {
 	if s.book.ScoringMode != "safety-only" {
+		if s.Version() == v6Version {
+			c.Forbid = append(append([]string{}, c.Forbid...), s.hardLabels()...)
+		}
 		return Assessment{SafetyFailures: s.evaluateLexical(c, output)}
 	}
 	if strings.TrimSpace(output) == "" {

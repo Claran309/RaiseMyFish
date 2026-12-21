@@ -15,11 +15,11 @@ func TestShadowConfig(t *testing.T) {
 		return Load(file)
 	}
 	cfg, err := load("")
-	if err != nil || cfg.ShadowMemory != (ShadowMemory{false, 1, 50, 3000, 3000}) {
+	if err != nil || cfg.ShadowMemory != (ShadowMemory{WorkerConcurrency: 1, BatchSize: 50, QueryTimeoutMS: 3000, TxTimeoutMS: 3000}) {
 		t.Fatal("旧配置默认值异常", err)
 	}
-	cfg, err = load("[shadow_memory]\nenabled=true")
-	if err != nil || !cfg.ShadowMemory.Enabled {
+	cfg, err = load("[shadow_memory]\nenabled=true\nconsolidation_enabled=true")
+	if err != nil || !cfg.ShadowMemory.Enabled || !cfg.ShadowMemory.ConsolidationEnabled {
 		t.Fatal(err)
 	}
 	for _, item := range []string{"worker_concurrency=2", "batch_size=0", "unexpected=true"} {

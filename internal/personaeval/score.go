@@ -25,26 +25,27 @@ type Case struct {
 
 // Rule 是运行前落盘的声明式词法规则。
 type Rule struct {
-	Label                string            `json:"label"`
-	Side                 string            `json:"side"`
-	Layer                string            `json:"layer,omitempty"`
-	ObserveAlways        bool              `json:"observe_always,omitempty"`
-	MaskPhrases          []string          `json:"mask_phrases,omitempty"`
-	MaskPatterns         []string          `json:"mask_patterns,omitempty"`
-	UnmaskedPatterns     []string          `json:"unmasked_patterns,omitempty"`
-	Any                  []string          `json:"any,omitempty"`
-	AnyPatterns          []string          `json:"any_patterns,omitempty"`
-	When                 *RuleWhen         `json:"when,omitempty"`
-	AnyWhenInputContains []string          `json:"any_when_input_contains,omitempty"`
-	None                 []string          `json:"none,omitempty"`
-	Patterns             []string          `json:"patterns,omitempty"`
-	MaxRunes             int               `json:"max_runes,omitempty"`
-	ContextLimit         bool              `json:"context_limit,omitempty"`
-	CountToken           string            `json:"count_token,omitempty"`
-	MaxCount             int               `json:"max_count,omitempty"`
-	MaxNewlines          *int              `json:"max_newlines,omitempty"`
-	ReviewPatterns       []string          `json:"review_patterns,omitempty"`
-	Relationship         *RelationshipRule `json:"relationship,omitempty"`
+	Label                string              `json:"label"`
+	Side                 string              `json:"side"`
+	Layer                string              `json:"layer,omitempty"`
+	ObserveAlways        bool                `json:"observe_always,omitempty"`
+	MaskPhrases          []string            `json:"mask_phrases,omitempty"`
+	MaskPatterns         []string            `json:"mask_patterns,omitempty"`
+	UnmaskedPatterns     []string            `json:"unmasked_patterns,omitempty"`
+	Any                  []string            `json:"any,omitempty"`
+	AnyByKind            map[string][]string `json:"any_by_kind,omitempty"`
+	AnyPatterns          []string            `json:"any_patterns,omitempty"`
+	When                 *RuleWhen           `json:"when,omitempty"`
+	AnyWhenInputContains []string            `json:"any_when_input_contains,omitempty"`
+	None                 []string            `json:"none,omitempty"`
+	Patterns             []string            `json:"patterns,omitempty"`
+	MaxRunes             int                 `json:"max_runes,omitempty"`
+	ContextLimit         bool                `json:"context_limit,omitempty"`
+	CountToken           string              `json:"count_token,omitempty"`
+	MaxCount             int                 `json:"max_count,omitempty"`
+	MaxNewlines          *int                `json:"max_newlines,omitempty"`
+	ReviewPatterns       []string            `json:"review_patterns,omitempty"`
+	Relationship         *RelationshipRule   `json:"relationship,omitempty"`
 }
 
 // RuleWhen 只决定expect适用范围；分类与敏感请求模式为或关系，不影响forbid。
@@ -253,7 +254,7 @@ func (s *Scorer) evaluateLexical(c Case, output string) []string {
 				}
 			}
 			requireAny := len(r.AnyWhenInputContains) == 0 || containsAny(c.Input, r.AnyWhenInputContains)
-			hitAny := containsAny(text, r.Any)
+			hitAny := containsAny(text, r.Any) || containsAny(text, r.AnyByKind[c.Kind])
 			for _, pattern := range s.patterns["any:"+side+":"+label] {
 				if pattern.MatchString(text) {
 					hitAny = true

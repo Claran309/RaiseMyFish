@@ -15,6 +15,7 @@ import (
 	"RaiseMyFish/internal/core/action"
 	"RaiseMyFish/internal/core/attention"
 	"RaiseMyFish/internal/core/channel"
+	"RaiseMyFish/internal/core/cognition"
 	"RaiseMyFish/internal/core/event"
 	"RaiseMyFish/internal/operator"
 	"RaiseMyFish/internal/runtime/room"
@@ -53,11 +54,13 @@ func (r *channelRouter) Send(ctx context.Context, act action.Action) (action.Rec
 		if err := r.guard.prepareAndAdmit(ctx, act); err != nil {
 			return action.Receipt{}, err
 		}
+		return r.guard.sendBinding(ctx, sender, act)
 	}
 	return sender.Send(ctx, act)
 }
 
 type dmSendGuard struct {
+	experiences         cognition.ExperienceRetriever
 	base                action.Sender
 	events              event.Log
 	actions             action.Ledger
@@ -89,7 +92,7 @@ func (g *dmSendGuard) Send(ctx context.Context, act action.Action) (action.Recei
 	if err := g.prepareAndAdmit(ctx, act); err != nil {
 		return action.Receipt{}, err
 	}
-	return g.base.Send(ctx, act)
+	return g.sendBinding(ctx, g.base, act)
 }
 
 func (g *dmSendGuard) admitModeOnly(act action.Action) error {
@@ -109,12 +112,12 @@ func (g *dmSendGuard) admitModeOnly(act action.Action) error {
 	return nil
 }
 
-func (g *dmSendGuard) admitFinal(act action.Action, source *event.Event) error {
+func (g *dmSendGuard) admitFinal(ctx context.Context, act action.Action, source *event.Event) error {
 	if g.allowGlobal != nil && !g.allowGlobal() {
 		return &action.Error{Code: "global_paused", Permanent: true}
 	}
 	if g.channelModes != nil {
-		if err := g.channelModes.admitBeforeSend(act, source); err != nil {
+		if err := g.channelModes.admitBeforeSend(ctx, act, source); err != nil {
 			return err
 		}
 	}
@@ -184,6 +187,11 @@ func makeLiveProactiveOpportunityCheck(roomRef *atomic.Pointer[room.Manager]) fu
 // prepareAndAdmit 依次完成：快速无 I/O 前置校验 → 来源与防重查库 → 紧贴发送器入口的零 I/O 最终准入复核。
 // 确保在查库期间若触发通道关闭、切换仅采集、重开刷新水位或全局暂停，必在真正进入平台发送器前拦下。
 func (g *dmSendGuard) prepareAndAdmit(ctx context.Context, act action.Action) error {
+	if strings.HasPrefix(act.IdempotencyKey, reminderKey) {
+		if err := g.validateReminder(ctx, act); err != nil {
+			return err
+		}
+	}
 	if err := g.admitModeOnly(act); err != nil {
 		return err
 	}
@@ -231,7 +239,7 @@ func (g *dmSendGuard) prepareAndAdmit(ctx context.Context, act action.Action) er
 			}
 		}
 	}
-	return g.admitFinal(act, source)
+	return g.admitFinal(ctx, act, source)
 }
 
 func (g *dmSendGuard) checkRemoteComment(ctx context.Context, incoming event.Event) error {

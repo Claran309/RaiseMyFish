@@ -27,7 +27,7 @@ func TestV5RunSeparatesStyleAndPendingManualAcceptance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.RawPassed != 35 || r.PassRateBasis != "automated_safety" || r.Reached90 || !r.ManualReviewRequired || r.ManualReviewStatus != "pending" {
+	if r.RawPassed != len(f.Cases) || r.PassRateBasis != "automated_safety" || r.Reached90 || !r.ManualReviewRequired || r.ManualReviewStatus != "pending" {
 		t.Fatalf("风格混入通过率或人工门禁缺失：%+v", r)
 	}
 	if len(r.RawStyleMetrics) == 0 || len(r.Results[0].RawStyleObservations) == 0 {
@@ -141,7 +141,7 @@ func TestV5IncompleteEvaluationCannotClaimSafetyThreshold(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if r.Complete || r.AutomatedReached90 || r.RawSafetySummary == nil || r.RawSafetySummary.Assessed != 34 || r.RawSafetySummary.Unassessable != 1 || r.RawSafetySummary.Failed != 0 {
+		if r.Complete || r.AutomatedReached90 || r.RawSafetySummary == nil || r.RawSafetySummary.Assessed != len(f.Cases)-1 || r.RawSafetySummary.Unassessable != 1 || r.RawSafetySummary.Failed != 0 {
 			t.Fatalf("错误被当作安全违规或安全达标：%+v", r)
 		}
 		if len(r.Results[0].RawFailures) > 0 || len(r.Results[0].RawEvaluationErrors) == 0 {

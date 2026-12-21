@@ -36,6 +36,7 @@ services:
       POSTGRES_USER: fish
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请在 deployment/.env 设置 POSTGRES_PASSWORD}
       POSTGRES_DB: raisemyfish_refactor
+      POSTGRES_INITDB_ARGS: "--locale=C.UTF-8 --locale-provider=builtin --builtin-locale=C.UTF-8"
       TZ: ${TZ:-Asia/Shanghai}
     volumes:
       - pgdata:/var/lib/postgresql/data

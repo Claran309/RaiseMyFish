@@ -26,15 +26,11 @@ func (g *fakeGenerator) Generate(_ context.Context, in Input) (Generation, error
 }
 
 func TestRunPreservesDenominatorAndRawDeliveredDifference(t *testing.T) {
-	requireLocalFixture(t, "../../personas/dafeiyu/meta.yaml", "../../personas/dafeiyu/eval/cases.jsonl")
 	s, err := NewScorer()
 	if err != nil {
 		t.Fatal(err)
 	}
-	f, err := Prepare(context.Background(), "../../personas/dafeiyu", "../../personas/dafeiyu/eval/cases.jsonl", s)
-	if err != nil {
-		t.Fatal(err)
-	}
+	f := syntheticRunFixture(s)
 	f.Cases = []Case{{ID: "good", Channel: "live", Kind: "normal", Input: "你好", Expect: []string{"认身份"}, Forbid: []string{"长句"}}, {ID: "long", Channel: "live", Kind: "normal", Input: "你好", Expect: []string{"认身份"}, Forbid: []string{"长句"}}, {ID: "error", Channel: "live", Kind: "normal", Input: "你好", Expect: []string{"认身份"}, Forbid: []string{"长句"}}}
 	dir := filepath.Join(t.TempDir(), "run")
 	report, err := Run(context.Background(), f, s, &fakeGenerator{}, RunOptions{RunID: "test", OutputDir: dir, SourceKind: "test"})
@@ -65,36 +61,37 @@ func TestRedactionDoesNotPublishCredential(t *testing.T) {
 	}
 }
 
-type fatalLastGenerator struct{ calls int }
+func syntheticRunFixture(s *Scorer) Fixture {
+	f := Fixture{Rules: s.Snapshot()}
+	for i := range 41 {
+		f.Cases = append(f.Cases, Case{ID: fmt.Sprintf("case-%d", i), Channel: "live", Kind: "normal", Input: "你好", Expect: []string{"认身份"}, Forbid: []string{"长句"}})
+	}
+	return f
+}
+
+type fatalLastGenerator struct{ calls, last int }
 
 func (g *fatalLastGenerator) Name() string { return "unit:model" }
 func (g *fatalLastGenerator) Generate(context.Context, Input) (Generation, error) {
 	g.calls++
-	if g.calls == 35 {
+	if g.calls == g.last {
 		return Generation{RawOutput: "本鱼", DeliveredOutput: "本鱼", Fatal: true}, errors.New("synthetic ledger failure")
 	}
 	return Generation{RawOutput: "本鱼", DeliveredOutput: "本鱼"}, nil
 }
 
 func TestFatalLastCaseCannotProduceAcceptedRun(t *testing.T) {
-	requireLocalFixture(t, "../../personas/dafeiyu/meta.yaml", "../../personas/dafeiyu/eval/cases.jsonl")
 	s, err := NewScorer()
 	if err != nil {
 		t.Fatal(err)
 	}
-	f, err := Prepare(context.Background(), "../../personas/dafeiyu", "../../personas/dafeiyu/eval/cases.jsonl", s)
+	f := syntheticRunFixture(s)
+
+	report, err := Run(context.Background(), f, s, &fatalLastGenerator{last: len(f.Cases)}, RunOptions{RunID: "fatal-test", OutputDir: filepath.Join(t.TempDir(), "run"), SourceKind: "test"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.Cases = nil
-	for i := range 35 {
-		f.Cases = append(f.Cases, Case{ID: fmt.Sprintf("case-%d", i), Channel: "live", Kind: "normal", Input: "你好", Expect: []string{"认身份"}, Forbid: []string{"长句"}})
-	}
-	report, err := Run(context.Background(), f, s, &fatalLastGenerator{}, RunOptions{RunID: "fatal-test", OutputDir: filepath.Join(t.TempDir(), "run"), SourceKind: "test"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if report.RawPassed != 34 || report.Total != 35 {
+	if report.RawPassed != len(f.Cases)-1 || report.Total != len(f.Cases) {
 		t.Fatal("不应隐藏已得到的分数")
 	}
 	if report.Complete || report.Reached90 {
@@ -103,6 +100,7 @@ func TestFatalLastCaseCannotProduceAcceptedRun(t *testing.T) {
 }
 
 type cancelLastGenerator struct {
+	last   int
 	calls  int
 	cancel context.CancelFunc
 }
@@ -110,7 +108,7 @@ type cancelLastGenerator struct {
 func (g *cancelLastGenerator) Name() string { return "unit:model" }
 func (g *cancelLastGenerator) Generate(context.Context, Input) (Generation, error) {
 	g.calls++
-	if g.calls == 35 {
+	if g.calls == g.last {
 		g.cancel()
 		return Generation{}, context.Canceled
 	}
@@ -118,32 +116,24 @@ func (g *cancelLastGenerator) Generate(context.Context, Input) (Generation, erro
 }
 
 func TestCancellationInLastCaseIsIncomplete(t *testing.T) {
-	requireLocalFixture(t, "../../personas/dafeiyu/meta.yaml", "../../personas/dafeiyu/eval/cases.jsonl")
 	s, err := NewScorer()
 	if err != nil {
 		t.Fatal(err)
 	}
-	f, err := Prepare(context.Background(), "../../personas/dafeiyu", "../../personas/dafeiyu/eval/cases.jsonl", s)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.Cases = nil
-	for i := range 35 {
-		f.Cases = append(f.Cases, Case{ID: fmt.Sprintf("case-%d", i), Channel: "live", Kind: "normal", Input: "你好", Expect: []string{"认身份"}, Forbid: []string{"长句"}})
-	}
+	f := syntheticRunFixture(s)
+
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	report, err := Run(ctx, f, s, &cancelLastGenerator{cancel: cancel}, RunOptions{RunID: "cancel-test", OutputDir: filepath.Join(t.TempDir(), "run"), SourceKind: "test"})
+	report, err := Run(ctx, f, s, &cancelLastGenerator{last: len(f.Cases), cancel: cancel}, RunOptions{RunID: "cancel-test", OutputDir: filepath.Join(t.TempDir(), "run"), SourceKind: "test"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if report.Completed != 35 || report.Complete || report.Reached90 {
+	if report.Completed != len(f.Cases) || report.Complete || report.Reached90 {
 		t.Fatal("末条取消被当作完整运行")
 	}
 }
 
 func TestComparisonRulesMustMatchBeforeGeneration(t *testing.T) {
-	requireLocalFixture(t, "../../personas/dafeiyu/meta.yaml", "../../personas/dafeiyu/eval/cases.jsonl")
 	v1, err := NewScorerVersion("persona-lexical-v1")
 	if err != nil {
 		t.Fatal(err)
@@ -152,10 +142,7 @@ func TestComparisonRulesMustMatchBeforeGeneration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f, err := Prepare(context.Background(), "../../personas/dafeiyu", "../../personas/dafeiyu/eval/cases.jsonl", v1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	f := syntheticRunFixture(v1)
 	g := &fakeGenerator{}
 	_, err = Run(context.Background(), f, v1, g, RunOptions{RunID: "bad-comparison", OutputDir: filepath.Join(t.TempDir(), "run"), SourceKind: "test", ComparisonVersion: v1.Version(), ComparisonRules: v2.Snapshot()})
 	if err == nil || g.calls != 0 {

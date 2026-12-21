@@ -16,6 +16,7 @@ import (
 	"RaiseMyFish/internal/core/action"
 	"RaiseMyFish/internal/core/attention"
 	"RaiseMyFish/internal/core/channel"
+	"RaiseMyFish/internal/core/cognition"
 	corecontext "RaiseMyFish/internal/core/context"
 	"RaiseMyFish/internal/core/event"
 	"RaiseMyFish/internal/core/memory"
@@ -55,6 +56,7 @@ type Stores struct {
 	Jobs         jobs.Store
 	ChannelModes channel.ModeStore
 	Continuity   channel.ContinuityStore
+	Experiences  cognition.ExperienceRetriever
 }
 
 // App 是模块化单体的运行装配。
@@ -68,11 +70,14 @@ type App struct {
 	Dispatcher         *action.Dispatcher
 	Sender             action.Sender
 	Reasoner           reasoner.Reasoner
+	StrongReasoner     reasoner.Reasoner
 	Operator           *operator.Service
 	Tools              *operator.ToolGateway
 	FactGuard          *operator.FactGuard
 	Jobs               *jobs.Runner
 	ToolLoop           *toolruntime.Loop
+	FastToolLoop       *toolruntime.Loop
+	StrongToolLoop     *toolruntime.Loop
 	WatchSource        perception.Source
 	watch              *watchRuntime
 	Embedder           memory.Embedder
@@ -139,6 +144,11 @@ func (a *App) DryRunStats() (dryrun.Stats, bool) {
 // 对私信/评论入站，严格按「事件落库 → 登记回复处理账本 → 投递场景与注意力」顺序执行，
 // 确保账本写入阻塞或失败时，事件不会提前暴露给注意力/生成/发送，进程恢复重采后可无缝接续。
 func (a *App) Ingest(ctx context.Context, e event.Event) (event.AppendResult, error) {
+	if e.Kind == event.KindMessage {
+		if result, handled, err := a.handleBinding(ctx, e); handled || err != nil {
+			return result, err
+		}
+	}
 	prepared, pendingRec := a.prepareInboundContinuity(ctx, e)
 	if pendingRec != nil && a.Stores.Continuity != nil && a.Stores.Events != nil {
 		prepared.Tags = append(slices.Clone(prepared.Tags), inboundLedgerRequiredTag)
@@ -288,6 +298,7 @@ func (a *App) Run(ctx context.Context, tick time.Duration) error {
 	if err := a.startShadow(runCtx); err != nil {
 		return err
 	}
+	a.startReminders(runCtx)
 	jobErr := make(chan error, 1)
 	if a.Jobs != nil {
 		a.background.Add(1)
@@ -474,6 +485,9 @@ func (a *App) startShadow(ctx context.Context) error {
 	}
 	if a.Web != nil {
 		a.Web.MountShadow(consumer)
+	}
+	if err := a.startConsolidation(ctx); err != nil {
+		return err
 	}
 	if consumer != nil {
 		a.background.Add(1)

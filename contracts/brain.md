@@ -44,7 +44,8 @@ Provide(context.Context, Request) (SectionData, error)
 
 - Provider 只通过端口聚合数据，不写 SQL。
 - `ContextCompiler` 只做排序、预算、渲染、manifest。
-- 固定段不可裁；动态段按优先级裁剪。
+- 同一通道配置和工具集的静态前缀按 Safety → Constitution（可选 L0 输入）→ Persona → Tool Schemas 渲染。工具定义来自实际启用的工具注册表。
+- 渲染位置与预算独立。必需段优先，其次保障策略与本轮工具证据，先舍弃知识、陈旧原文和低分记忆。
 - Persona 在直播段最多 3000 tokens，其它通道最多 6000 tokens。
 - `Request` 携带 `OwnerIDs`，通过 `Request.CanReadInternalPresence()` 强制系统级内部离线原因（`PresenceInterval.ReasonText` / `self.Gap.InternalText`）的受众隔离：仅授权控制面（`operator`）与已认证的主人私聊（`dm`/`qq` 且 `Private=true` 且 `ActorID` 严格命中 `OwnerIDs`）可见；公开通道、普通私聊与后台共享（含 `system` 或空通道）一律不可见。隔离同时在查询层（`self.ScopedPresenceReader` / `CurrentPresenceFor` / `ListPresenceFor`，PG SQL 使用 `CASE WHEN` 屏蔽 `reason_text`）、Provider、工具（`presence_history`）与 `Compiler`（写入 `Snapshot.SelfCard` 前兜底脱敏）四层闭合。
 
@@ -54,3 +55,7 @@ Provide(context.Context, Request) (SectionData, error)
 - 事实检测查 presence/action/event 账本。
 - 返回 supported/contradicted/unknown。
 - 不知道必须承认，不得编造离线经历。
+
+## V4-M0-2 宪法预算
+
+SectionConstitution 优先采用人格包宪法，缺省沿用静态输入。Safety 优先，完整宪法占总预算，不占 L1 局部预算。已截断或剩余预算不足时 Compile 返回错误。

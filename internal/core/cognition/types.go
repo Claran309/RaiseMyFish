@@ -49,6 +49,7 @@ const (
 type ExperienceEvent struct {
 	ID, SourceEventID string
 	SourceSeq         int64
+	OccurredAt        time.Time
 	Original          person.Account
 	PersonID          string
 	BindingVersion    uint64
@@ -84,6 +85,7 @@ type CognitionUnit struct {
 	SourceTypes            []SourceType
 	IndependentSourceCount int
 	SupersedesID           string
+	SupersedesVersion      uint64
 	ValidFrom, ValidUntil  time.Time
 }
 

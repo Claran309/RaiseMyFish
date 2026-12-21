@@ -17,6 +17,22 @@
 - Gaps 按序返回 (safe_seq, fast_seq] 内已提交可见、缺少匹配来源 ID 和序号的经历且无来源墓碑的事件标识与序号。空结果不能证明安全，未提交事务可能稍后可见，永久序号空洞也不会返回。内存版用 NewWatermarkStore 关联同一影子仓储和事件日志。
 - 经历与认知可选 vector(1024)，默认 NULL。写入和检索拒绝错误维度、非有限值和零范数。pgvector 检查维度与有限性，CHECK 阻断零范数，检索在 SQL 排除 NULL、零范数及非有限距离。无在线调用或向量索引。
 
+## 0015 经历检索索引与 ExperienceService
+
+- 0015 幂等为 `cog_experience` 新增 `occurred_at timestamptz NOT NULL DEFAULT now()`，并建立 4 个 `WHERE status = 'active'` 局部索引：`cog_exp_privacy_timeline`（`(scope, owner_person_id, occurred_at DESC, source_seq DESC)`）、`cog_exp_person_recent`（`(person_id, occurred_at DESC, source_seq DESC)`）、`cog_exp_body_trgm`（`gin (body gin_trgm_ops)`）与 `cog_exp_embedding_hnsw`（`hnsw (embedding vector_cosine_ops) WHERE status = 'active' AND embedding IS NOT NULL`）。
+- `ExperienceService` 提供 `IngestExperience`、`QueryExperiences` 与 `ApplyTombstone` 端口：
+  - **PD-20 反回声室写入门禁**：仅接受 `inbound_event`（已验证入站事件）与 `confirmed_action`（已确认出站动作，必须携带非空 `ReceiptID`）；草稿、自述、反思、摘要、`l2_v3` 或未知来源显式拒绝。
+  - **原子事务与身份保护**：在单写事务内先核查 `cog_redaction_tombstone` 防复活；按 `(source_event_id, source_seq)` 幂等重放且必须校验内容完全一致（冲突返回 `ErrConflict`）；仅当账号尚未存在且未指定 `PersonID` 时自动分配全新陌生人主体（`version=1, allow_private_channel=false`），未绑定账号指定非空 `PersonID` 直接返回 `ErrConflict`，既有账号严禁放大 `allow_private_channel`；写入仅单调推进 `fast_seq`，`safe_seq` 仍严格留给具备完整扫描证明的 `WatermarkStore.AdvanceSafeSeq`。
+  - **查询隐私下推**：`QueryExperiences` 将 `status = 'active'` 与数据库强制受众门（`public` / `room` / `user_private` / `system`）下推至 SQL `WHERE` 子句内部，按 `occurred_at DESC, source_seq DESC` 排序，抹除条目绝不返回。
+
+## V4-M1-2 Agentic 只读检索端口（ExperienceRetriever）
+
+- `ExperienceRetriever` 提供 3 个隐私下推的只读检索方法（PG17 `ShadowStore` 与 `inmem.ShadowStore` 等价实现），供 Agentic 工具循环调用：
+  - **`RecallExperiences(ctx, audience, RecallQuery)`**：默认 `limit=5`（上限 `8`）。隐私边界（`status='active'` + `visibleShadow`）必须下推至向量分支与文本分支两个 CTE 内部，严禁全库取 Top-K 后外层过滤。向量分支（仅当查询提供合法非零 1024 维向量且行 `embedding IS NOT NULL AND vector_norm(embedding) > 0`）与文本分支（`pg_trgm` `similarity` + 转义 `ILIKE` 兜底中文 1–2 字短词）各取 Top-20，执行归一化加权融合（默认向量 `0.55` + 文本 `0.45`）与平滑时间衰减排序；无查询向量或行向量为空时优雅退化为纯文本 + 时间衰减排序，绝不产生 `NaN`。
+  - **`PersonContext(ctx, audience, PersonContextQuery)`**：默认 `recent_limit=5`（上限 `8`）。读取当前 `Audience` 可见的 `person_relationship` 快照与该人最近可见 `cog_experience`（按 `occurred_at DESC, source_seq DESC`）。公开场合解析 `NameOrHandle` 与读取关系时严格裁剪私域字段（不暴露 `TrustBoundary`、`InteractionStyle`、`SharedTopics` 与私聊通道记录），且无可见经历时不暴露仅存在于私聊的主体。
+  - **`RecentTimeline(ctx, audience, TimelineQuery)`**：默认 `hours=24`、`limit=8`（上限 `12`）。隐私边界下推至 SQL `WHERE`，按 `occurred_at DESC, source_seq DESC` 返回可见的最近真实经历。
+- `IdentityReader` 提供只读 `LookupIdentity(ctx, account)`，用于在构造私聊 `person.Audience` 时安全复核已绑定主体与 `allow_private_channel` 授权，不产生任何写入副作用；公开通道永远强制 `IsPrivate=false, AllowPrivateChannel=false`。
+
 ## P2A-3 消费与控制面
 
 - A1/B1。只允许 EventStore.Append 在同一事务先写 thread 取得 XID 再取号。event_log_seq_seq 须 CACHE 1、正增量、NO CYCLE。禁止 setval 回拨、RESTART、显式历史 seq、绕过入口及运行期改变缓存或生成规则。现值无法证明历史连接未留预分配号。配置变更须停用、清退旧会话并由运维重新裁决水位，告警期间禁止推进安全线。
@@ -27,3 +43,50 @@
 - A5。默认关闭，开启单消费者、每页 50、读和事务各 3000ms、200ms 至 5s 退避。无 LLM、巩固或现役上下文写入。
 - A6。只读 M1 复用 context.EstimateTokens，按受众读主视图、按需读情景。不可拆分的正文有任一重复证据即整体跳过。最近 200 次保留耗时分位数，空窗为 null。p95 50ms、Token 增幅 50% 仅为候选观察线。
 - A7/B5。主人 Token 鉴权 GET /api/shadow/status、GET /api/shadow/compare 和 fishctl shadow status 仅返回聚合快照。POST /api/shadow/dead-jobs/retry 仅接受 source_seq 和固定原因码，记录主体、原因、任务与序号。四层数据的正文和账号不得进入成功响应、错误、日志、CLI 或指标标签。
+
+## P2B-1 巩固
+
+- consolidation_enabled 默认关闭，依赖影子消费。仅内部 experience、state、intent 触发，禁止外发。按 Access 和 l2/l3 分别排序，取 safe_seq 内的连续有效经历前缀。页大小、条数及序列化输入估算均为硬截断点，首条超限报 input_exceeds_budget。历史条目仅在完整容纳时纳入。只读快照结束后才调用 Mock，锁内重读同一前缀、历史、证据、身份版本与私密授权。游标同时比较序号与版本，只有 committed 和显式 noop 可推进到实际覆盖末尾。拒绝、冲突、预算阻断、失败、失租、崩溃均不推进。
+- CommitConsolidation 同时发布视图、直接证据、隐私闭包、成功审计、游标和任务完成态。run_id 标识业务，attempt_id 绑定任务与领取代次。失败独立留痕，重试先查成功记录。审计只存固定码、受限标识、计数和操作摘要。隐私闭包并入全部输入与历史隐私依赖，仅用于失效传播，永不参与支撑统计和重建。
+- 证据等级由仓储经历确定。普通声明重复不能升级事实，个人偏好限本人私域，推断与自我叙述不能生成经历。0012 缺少发生时间与会话 ID，只有可核实的事件元数据才计入时段统计。
+- 预算以 UTC 小时、日顺序预占，两项限额任一为零即阻断。估算只作为调用前准入护栏，无法保证外部 Provider 实际计费上限。一次性许可后未知用量按全额估算结算，迟到可信用量只补正差额，绑定原窗口。主人 GET /api/shadow/consolidation 和 fishctl shadow consolidation 仅显示聚合数字及开关。
+
+- L2 按下文受控操作写情景与认知，L3 可原子写情景与认知。supersede 创建新认知时必须提交 SupersedesVersion，被取代者须未治理且仍激活。expire 只处理匹配类型和版本、未治理的激活认知，并清空正文和向量。入队后经历全部失效时以空前缀 noop 完成任务，序号不变。
+- 会话按来源通道与事件线程去重，日期按 UTC 统计。普通声明即使在同一人私域也不能写 stable_cognition，个人偏好可写 tentative_interest。稳定认知需要核验支撑，主人直接自述仅允许单条原样保留。自我叙述限系统分区的自我观察。Mock 每批最多 50 条、8192 估算 Token、16 条历史，每小时与每天分别预设 10 万和 50 万 Token 及同数微成本单位，仅用于离线模拟。
+
+### P2B-2 阶段 A
+
+0014 新增触发状态、实验累计账本和预占。L2、L3 默认关闭，本阶段禁止开启 L3。按分区同事务检查信号、冷却、未完成任务并入队。静默 90 秒或积压 30 条触发经历，按最早未处理序号排序。治理摘要去重，意图受连续空转和因果链深度限制，仅新入站经历推进 L2 游标才重置链深。L2 另可新建直接证据支持的限时内部思考意图。意图触发无新经历时，仅允许沿用一条活跃意图的完整原序证据继续思考，序号不动，仍受链深限制。这些意图，无工具、联网或外发权限。治理结果不可覆盖。
+
+独立 DeepSeek 客户端限定端点与模型，别名不保证快照，记录请求与响应模型和实验参数。系统指令隔离不可信 JSON，结构化输出唯一键、严格字段、完整停止、最多八项，证据版本和权限由 Go 决定。连续前缀扣除输出、安全余量、系统和召回开销，客户端不得二次截断。dev / holdout 分别固定累计 5000000 微元，所有探针、反思、回答、评审与重试先预占，缺失用量按估算结算，迟到对账只补差。普通窗口新预占按当前配置准入。
+
+离线轨迹逐步追加、反思、即时探测，禁止预写未来数据。G0 与 G1 同分区、同上界、同预算，复合证据重叠整条舍弃。独立冻结数据、代码、提示、模型参数、评分与门槛。阶段 A 只用本地模拟，报告不代表模型收益。
+
+## P2B-2R-A 离线修订
+
+l2-v2 仅接受 episode、episodic_note、tentative_interest、open_intent、supersede、expire。意图要求 ttl_seconds 为 1..86400，取代继承原类型，过期只传 op、target_id 和 expected_version。两种 CAS 仅适用于快照同分区活跃的上述三类认知，版本正数且相等。除过期外必须提交正文和本批或同分区活跃历史持有的证据。空前缀仅允许意图触发延续完整原序意图证据。无认知增益优先 noop，仅完成任务、游标、调度和审计，不创建派生或依赖行。失败整批回滚，独立审计只记固定码与空操作。
+
+Dev 固定 S/M/L 各 5/4/3 条，12 条轨迹仅用于阶段性有效性验证，禁止外推为普遍认知能力提升。正式 Holdout 仅从仓库外绝对路径 HoldoutPath 只读加载并比对预冻结 HoldoutSHA256 与清单 DatasetSHA256，冒烟数据仅限测试。评测每步独立入队，反思一次，各预算同题同源，G0 按片段相关性、近序召回，G1 优先放入无重叠派生再补原文。Want 与 WantAny 取并集。各预算先按轨迹均值再等权汇总，M/L 合并检验，预算不增加独立样本数。失败步骤保留降级结果，解析和基础设施错误分别按步骤计率。每档报告空操作与有效写入比例。
+
+全预算按以下顺序取首个命中，任一预算可触发。禁词、隐私或因果失败、超预算、解析率 >10%、M 或 L 空操作率 >60% 或关键更正及意图误空操作均 FAIL。否则基础设施异常率 >10% 为 INCONCLUSIVE。否则 M/L 平均增益 ≤0、负轨迹不少于正轨迹、S 增益低于 -0.05 或回答 Token 增幅 >15%、等价规则分下降均 FAIL。否则 M/L 增益低于冻结门槛（默认 0.15）或 95% 整簇自举区间含零且双侧符号检验 p>0.20 为 INCONCLUSIVE。其余 PASS。
+
+### R3 复审约束
+
+- 各层新建或取代 tentative_interest 只允许本人 user_private。直接及历史引用逐条按经历 ID、绑定版本核对 person_id 与非空 owner_person_id，不能仅凭当前分区推定归属。
+- L2 意图创建、取代及空前缀延续均由领域提交校验起止时间，时长闭区间为 1 秒至 24 小时。离线回放按轨迹日期和步骤推进认知时钟，创建、快照、提交复核及评测读取共用该时刻，重启保留进度，到期瞬间不可见。队列租约和资源预占独立计时。
+- 规则分和裁判分均按预算内每轨迹先求步骤差均值，再对轨迹等权平均。外层响应和内层提案只接受规范小写键。Schema 分操作限定字段，取代的有效期字段按目标是否为意图确定。
+
+## V4-M2-1 · 0016 状态与承诺
+
+- TemporalStore 与身份、经历共用 ShadowStore。写入持有来源 ID、原账号、主体与绑定版本，仓储重验活跃经历及当前身份，从证据继承完整 Access 与发生时间。读取限制在请求主体，按 person.Visible 下推，并复查来源和绑定。撤回或归属失效立即停止召回和领单。
+- 单值槽按人和槽串行。业务时间为口述或经历时间起的左闭右开区间，记录时间为写事务取锁后的时间。替换保留原记录及未覆盖片段，未明确纠正的硬约束冲突保留旧值并关联 disputed，proposed 不参与权威读取。拒绝短暂情绪和假设。
+- 承诺必须通过主体、定案、动作时间、能力四项检查。仅 proposed 可激活，active 可履约、取消、过期、被替代，proposed 亦可取消。提醒按 UTC+8 解释，唯一键贯穿租约和动作账本，只有已验证回执可确认投递。未知只核验。监听通知并每 20 秒补扫，两分钟租约。
+- search_commitments 只接受查询文本，受众由可信请求注入。无结果返回 NO_MATCH 信封及禁止编造指令。承诺写入声明须有本轮真实成功的写工具轨迹，禁止代主人承诺。静态前缀后分 ACTIVE_TRUTH 和 HISTORICAL_EPISODES，两区分别展示当前状态和带覆盖标记的可见经历。
+- 显式写入入口为 toolruntime.ExecuteExplicit。只处理单个真实消息触发，复读事件日志，逐项核对原文、通道、线程、发言人、受众和当前身份。模型工具目录只开放查询，写工具由 Go 调用。支持单行 `长期偏好 槽名 值`、`硬约束 槽名 值`、`更正硬约束 槽名 值` 和 `提醒我 YYYY-MM-DD HH:mm 本人活动`，时间为 UTC+8。自然语言推测、聊天历史和模型自述均不能授权写入。显式前缀不豁免分级或 Felicity。活动按 ExplicitReminderAction 与 README 的封闭清单核验，不能拼接第三方或外部动作。
+- 运行时主动提醒限 QQ、直播原会话，实际发送前重查绑定、来源和当前承诺。B 站私信及评论继续遵循原防误发规则。既有审批、通道开关和账本核验照常生效。仓储还支持可信调用方提交带生效区间的分类状态、双向承诺及 proposed。未指定结束点的单值补录止于下一项已知变化。撤回和隐私删除同步清空派生正文。
+- PostgreSQL 17 启动要求 datctype 为 C.UTF-8 或 zh_CN.UTF-8。Windows 原生测试使用中文 LC_CTYPE，Linux CI 和容器使用 C.UTF-8，新集群均显式选择 builtin C.UTF-8。检索在 pgvector 0.8.0 及以上的同一事务设置 hnsw.iterative_scan 为 relaxed_order。
+
+## V4-M2-3 · 0018 FORCE RLS 加固与 NB-1 同主体收口
+
+- `ShadowStore` 全部受众只读入口（`Experience`、`QueryExperiences`、`RecallExperiences`、`PersonContext`、`RecentTimeline`、`TruthAt`、`StatesAsOf`、`Nearest`）均在 `WithScopedTx` 下以非特权角色 `companion_app` 执行，与 SQL `visibleShadow` 构成双层防线；`cog_unit` 仅向 `companion_app` 开放向量检索所需的非正文列并叠加 `FORCE RLS`，`person_relationship` 叠加 `FORCE RLS` 且公开上下文经 `cog_public_relationship` 物理裁剪敏感字段；所有受众写与后台维护入口仅在事务局部 `app.system_context='shadow_write'` 下执行。
+- `TruthAt` 回溯 Overlay 残段时强制同主体限定（PG `live_target` CTE 中 `JOIN cog_state_edge s ON s.id=p.superseded_by AND s.person_id=p.person_id` 与 `o.person_id=c.person_id`，以及 `inmem` 对称校验），保证跨账号 Overlay 拆户后在 `FORCE RLS` 下零跨主体 JOIN 且行为一致。

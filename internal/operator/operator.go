@@ -90,6 +90,9 @@ type Deps struct {
 	Metrics    *obs.Metrics
 	Now        func() time.Time
 	OnAcked    func(context.Context, action.Action) error
+
+	// OnDeliveryFailure 让入站账本在人工拒绝或批准后投递失败时收口。
+	OnDeliveryFailure func(context.Context, action.Action) error
 }
 
 // Service 是主人控制面。
@@ -285,6 +288,9 @@ func (s *Service) Approve(ctx context.Context, actionID, actor, reason string) (
 			return act, approval, errors.Join(dispatchErr, err)
 		}
 	}
+	if s.deps.OnDeliveryFailure != nil && (act.Status == action.StatusDead || act.Status == action.StatusRejected || act.Status == action.StatusUnknown) {
+		dispatchErr = errors.Join(dispatchErr, s.deps.OnDeliveryFailure(ctx, act))
+	}
 	return act, approval, errors.Join(dispatchErr, s.syncOpportunity(ctx, act, ""))
 }
 
@@ -303,7 +309,10 @@ func (s *Service) Reject(ctx context.Context, actionID, actor, reason string) (a
 		return action.Action{}, Approval{}, err
 	}
 	_ = s.audit(ctx, actor, "reject_action", actionID, "rejected")
-	return act, approval, s.syncOpportunity(ctx, act, attention.StatusRejected, reason)
+	if s.deps.OnDeliveryFailure != nil {
+		err = s.deps.OnDeliveryFailure(ctx, act)
+	}
+	return act, approval, errors.Join(err, s.syncOpportunity(ctx, act, attention.StatusRejected, reason))
 }
 
 func (s *Service) syncOpportunity(ctx context.Context, act action.Action, fallback attention.Status, reason ...string) error {

@@ -75,6 +75,27 @@ func (s *ShadowStore) Nearest(ctx context.Context, unit bool, u p.Audience, valu
 	}
 	args := append([]any{vector}, audienceArgs(u)...)
 	var matches []ShadowMatch
-	err = s.db.WithContext(ctx).Raw(query, append(args, limit)...).Scan(&matches).Error
+	err = s.withScopedVectorTx(ctx, u, true, func(tx *gorm.DB, _ ScopedContext) error {
+		return tx.Raw(query, append(args, limit)...).Scan(&matches).Error
+	})
 	return matches, err
+}
+
+// SET LOCAL 仅影响这次检索所在连接的事务。
+func vectorRead(db *gorm.DB, vector bool, run func(*gorm.DB) error) error {
+	if !vector {
+		return run(db)
+	}
+	return db.Transaction(func(tx *gorm.DB) error {
+		var supported bool
+		if err := tx.Raw("SELECT string_to_array(extversion,'.')::int[] >= ARRAY[0,8,0] FROM pg_extension WHERE extname='vector'").Row().Scan(&supported); err != nil {
+			return err
+		}
+		if supported {
+			if err := tx.Exec("SET LOCAL hnsw.iterative_scan = 'relaxed_order'").Error; err != nil {
+				return err
+			}
+		}
+		return run(tx)
+	})
 }

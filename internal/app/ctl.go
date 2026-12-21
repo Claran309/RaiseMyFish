@@ -13,6 +13,7 @@ import (
 	"time"
 
 	configv2 "RaiseMyFish/internal/config"
+	"RaiseMyFish/internal/core/cognition"
 	"RaiseMyFish/internal/runtime/shadowcog"
 )
 
@@ -50,7 +51,7 @@ func CtlMain(args []string, version string) int {
 		}
 	}
 	if len(clean) == 0 || clean[0] == "help" || clean[0] == "--help" {
-		fmt.Println("用法: fishctl [--url url] [--token token] status|shadow status|ask|pause|resume|approve|reject|explain|accounts|growth|growth-approve|growth-reject")
+		fmt.Println("用法: fishctl [--url url] [--token token] status|shadow status|shadow consolidation|ask|pause|resume|approve|reject|explain|accounts|growth|growth-approve|growth-reject")
 		return 0
 	}
 	if clean[0] == "version" || clean[0] == "--version" {
@@ -79,11 +80,14 @@ func CtlMain(args []string, version string) int {
 	var body any
 	switch clean[0] {
 	case "shadow":
-		if len(clean) != 2 || clean[1] != "status" || strings.TrimSpace(token) == "" {
-			fmt.Fprintln(os.Stderr, "fishctl: shadow status 需要主人鉴权")
+		if len(clean) != 2 || (clean[1] != "status" && clean[1] != "consolidation") || strings.TrimSpace(token) == "" {
+			fmt.Fprintln(os.Stderr, "fishctl: shadow 需要主人鉴权")
 			return 2
 		}
 		method, path = http.MethodGet, "/api/shadow/status"
+		if clean[1] == "consolidation" {
+			path = "/api/shadow/consolidation"
+		}
 		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	case "status":
 		method, path = http.MethodGet, "/api/overview"
@@ -146,8 +150,11 @@ func CtlMain(args []string, version string) int {
 		return 1
 	}
 	if clean[0] == "shadow" {
-		var snapshot shadowcog.Status
-		if json.Unmarshal(data, &snapshot) != nil {
+		var snapshot any = &shadowcog.Status{}
+		if clean[1] == "consolidation" {
+			snapshot = &cognition.ConsolidationStats{}
+		}
+		if json.Unmarshal(data, snapshot) != nil {
 			return 1
 		}
 		if json.NewEncoder(os.Stdout).Encode(snapshot) != nil {

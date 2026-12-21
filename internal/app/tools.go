@@ -2,15 +2,20 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
 
+	"RaiseMyFish/internal/core/cognition"
 	"RaiseMyFish/internal/core/event"
 	"RaiseMyFish/internal/core/memory"
 	"RaiseMyFish/internal/core/perception"
+	"RaiseMyFish/internal/core/person"
+	"RaiseMyFish/internal/core/policy"
 	"RaiseMyFish/internal/core/reasoner"
+	"RaiseMyFish/internal/core/scene"
 	"RaiseMyFish/internal/core/self"
 	"RaiseMyFish/internal/core/viewer"
 	"RaiseMyFish/internal/obs"
@@ -19,9 +24,18 @@ import (
 	"RaiseMyFish/internal/webtools"
 )
 
+var retrievalDisplayTZ = time.FixedZone("UTC+8", 8*3600)
+
+var (
+	recallExperiencesSchema = json.RawMessage(`{"type":"object","properties":{"query":{"type":"string","description":"要检索的关键词、短词或问题"},"person_id":{"type":"string","description":"可选，限定特定人物主体 ID"},"time_window_hours":{"type":"integer","minimum":1,"description":"可选，限定最近多少小时内的经历"},"limit":{"type":"integer","minimum":1,"maximum":8,"description":"可选，返回条数，默认 5，上限 8"}},"required":["query"]}`)
+	getPersonContextSchema  = json.RawMessage(`{"type":"object","properties":{"person_id":{"type":"string","description":"可选，人物主体 ID"},"name_or_handle":{"type":"string","description":"可选，账号标识或昵称句柄"},"recent_limit":{"type":"integer","minimum":1,"maximum":8,"description":"可选，返回最近经历条数，默认 5，上限 8"}}}`)
+	getRecentTimelineSchema = json.RawMessage(`{"type":"object","properties":{"thread_id":{"type":"string","description":"可选，限定会话线程 ID"},"hours":{"type":"integer","minimum":1,"description":"可选，回溯小时数，默认 24"},"limit":{"type":"integer","minimum":1,"maximum":12,"description":"可选，返回条数，默认 8，上限 12"}}}`)
+)
+
 type toolDeps struct {
 	Model         reasoner.Reasoner
 	Stores        Stores
+	Embedder      memory.Embedder
 	Knowledge     contextproviders.KnowledgeProvider
 	Watch         perception.Source
 	WatchRuntime  *watchRuntime
@@ -36,6 +50,89 @@ type toolDeps struct {
 }
 
 func buildToolLoop(deps toolDeps) (*toolruntime.Loop, error) {
+	tools := buildTools(deps)
+	return newToolLoopFromTools(deps.Model, tools, toolruntime.StrongMaxSteps, deps.WatchTimeout, deps.Usage, deps.DefaultModel, deps.ProviderScope)
+}
+
+var fastTierAllowedTools = map[string]bool{
+	"live_status":         true,
+	"get_recent_timeline": true,
+}
+
+// QQ 群固定使用 Fast 模型与一步预算，独立装配只读检索目录，保持直播前缀稳定。
+func buildQQFastLoop(deps toolDeps) (*toolruntime.Loop, error) {
+	var selected []toolruntime.Tool
+	for _, tool := range buildTools(deps) {
+		switch tool.Name {
+		case "live_status", "get_recent_timeline", "recall_experiences", "get_person_context", "search_commitments":
+			selected = append(selected, tool)
+		}
+	}
+	return newToolLoopFromTools(deps.Model, selected, toolruntime.FastMaxSteps, 0, deps.Usage, deps.DefaultModel, deps.ProviderScope)
+}
+
+// buildTieredToolLoops 为 Fast 与 Strong 档分别构造固定静态工具目录的工具循环。
+// 两套目录在装配期固定，运行期绝不按单条消息增删工具定义，以保护 Prompt Cache 前缀。
+func buildTieredToolLoops(deps toolDeps, strongModel reasoner.Reasoner, strongModelName, strongProviderScope string) (fastLoop *toolruntime.Loop, strongLoop *toolruntime.Loop, err error) {
+	allTools := buildTools(deps)
+	if strongModel == nil {
+		strongModel = deps.Model
+	}
+	if strings.TrimSpace(strongModelName) == "" {
+		strongModelName = deps.DefaultModel
+	}
+	if strings.TrimSpace(strongProviderScope) == "" {
+		strongProviderScope = deps.ProviderScope
+	}
+	strongLoop, err = newToolLoopFromTools(strongModel, allTools, toolruntime.StrongMaxSteps, deps.WatchTimeout, deps.Usage, strongModelName, strongProviderScope)
+	if err != nil {
+		return nil, nil, err
+	}
+	fastTools := make([]toolruntime.Tool, 0, len(fastTierAllowedTools))
+	for _, tool := range allTools {
+		if fastTierAllowedTools[tool.Name] {
+			fastTools = append(fastTools, tool)
+		}
+	}
+	if len(fastTools) > 0 {
+		fastLoop, err = newToolLoopFromTools(deps.Model, fastTools, toolruntime.FastMaxSteps, 0, deps.Usage, deps.DefaultModel, deps.ProviderScope)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	return fastLoop, strongLoop, nil
+}
+
+func newToolLoopFromTools(
+	model reasoner.Reasoner,
+	tools []toolruntime.Tool,
+	maxSteps int,
+	watchTimeout time.Duration,
+	usage *obs.UsageRecorder,
+	defaultModel string,
+	providerScope string,
+) (*toolruntime.Loop, error) {
+	registry, err := toolruntime.NewRegistry(tools...)
+	if err != nil {
+		return nil, err
+	}
+	timeout := 120 * time.Second
+	if watchTimeout > 0 {
+		timeout = watchTimeout*2 + 30*time.Second
+	} else if maxSteps <= toolruntime.FastMaxSteps {
+		timeout = 30 * time.Second
+	}
+	loop, err := toolruntime.New(model, registry, maxSteps, timeout)
+	if err != nil {
+		return nil, err
+	}
+	if usage != nil {
+		loop.SetUsageCallback(toolStepUsageCallback(usage, defaultModel, providerScope))
+	}
+	return loop, nil
+}
+
+func buildTools(deps toolDeps) []toolruntime.Tool {
 	var tools []toolruntime.Tool
 	if deps.Stores.Memory != nil {
 		tools = append(tools, toolruntime.Tool{
@@ -156,39 +253,204 @@ func buildToolLoop(deps toolDeps) (*toolruntime.Loop, error) {
 			},
 		})
 	}
-	if deps.Stores.Events != nil {
-		tools = append(tools, toolruntime.Tool{
-			Name: "history_search", Description: "按关键词或用户查当前线程最近原文；隐私 scope 由 audience 强制",
-			Risk: "read", Run: func(ctx context.Context, args string, scope toolruntime.Scope) (toolruntime.Output, error) {
-				query := strings.TrimSpace(args)
-				events, err := deps.Stores.Events.List(ctx, event.Query{
-					ThreadIDs: []string{scope.ThreadID}, Limit: 80,
-				})
-				if err != nil {
-					return toolruntime.Output{}, err
-				}
-				lines := make([]string, 0, 8)
-				source := ""
-				for i := len(events) - 1; i >= 0 && len(lines) < 8; i-- {
-					item := events[i]
-					if !event.Visible(item.Scope, item.ActorID, scope.ContextRequest.Audience) {
-						continue
+	if store, ok := deps.Stores.Experiences.(cognition.TemporalStore); ok {
+		tools = append(tools, toolruntime.SearchCommitments(store))
+	}
+	if deps.Stores.Experiences != nil {
+		tools = append(tools,
+			toolruntime.Tool{
+				Name:        "recall_experiences",
+				Description: "按关键词/语义召回当前受众可见的历史真实经历（隐私下推、支持中文短词与时间衰减）",
+				Parameters:  recallExperiencesSchema,
+				Risk:        policy.RiskRead,
+				Timeout:     toolruntime.DefaultDBToolTimeout,
+				MaxRunes:    toolruntime.DefaultToolMaxRunes,
+				Run: func(ctx context.Context, args string, scope toolruntime.Scope) (toolruntime.Output, error) {
+					var req struct {
+						Query           string `json:"query"`
+						PersonID        string `json:"person_id"`
+						TimeWindowHours int    `json:"time_window_hours"`
+						Limit           int    `json:"limit"`
 					}
-					if query != "" && !strings.Contains(item.Text, query) &&
-						!strings.Contains(item.ActorName, query) && !strings.Contains(item.ActorID, query) {
-						continue
+					trimmed := strings.TrimSpace(args)
+					if trimmed != "" {
+						if err := json.Unmarshal([]byte(trimmed), &req); err != nil {
+							if strings.HasPrefix(trimmed, "{") {
+								return toolruntime.Output{}, fmt.Errorf("recall_experiences 参数 JSON 无效: %w", err)
+							}
+							req.Query = trimmed
+						}
 					}
-					lines = append(lines, fmt.Sprintf("%s：%s", item.ActorName, item.Text))
-					if source == "" {
-						source = item.ID
+					req.Query = strings.TrimSpace(req.Query)
+					if req.Query == "" {
+						req.Query = strings.TrimSpace(toolTriggerText(scope))
 					}
-				}
-				if len(lines) == 0 {
-					lines = append(lines, "没有查到相关原文")
-				}
-				return toolruntime.Output{Summary: strings.Join(lines, "\n"), SourceID: source, Verified: true}, nil
+					if req.Query == "" {
+						return toolruntime.Output{Summary: "缺少检索关键词", Empty: true, Verified: true}, nil
+					}
+					aud, err := scopeToPersonAudience(ctx, deps.Stores.Experiences, scope)
+					if err != nil {
+						return toolruntime.Output{}, err
+					}
+					var queryVec []float32
+					if deps.Embedder != nil {
+						embCtx, cancelEmb := context.WithTimeout(ctx, 800*time.Millisecond)
+						vecs, embErr := deps.Embedder.Embed(embCtx, []string{req.Query})
+						cancelEmb()
+						if embErr == nil && len(vecs) == 1 && cognition.ValidateEmbedding(vecs[0]) == nil {
+							queryVec = vecs[0]
+						}
+					}
+					now := scopeNow(scope, deps.Now)
+					items, err := deps.Stores.Experiences.RecallExperiences(ctx, aud, cognition.RecallQuery{
+						Query:           req.Query,
+						Embedding:       queryVec,
+						PersonID:        req.PersonID,
+						TimeWindowHours: req.TimeWindowHours,
+						Limit:           req.Limit,
+						Now:             now,
+					})
+					if err != nil {
+						return toolruntime.Output{}, err
+					}
+					if len(items) == 0 {
+						return toolruntime.Output{Summary: "没有查到相关历史经历", Empty: true, Verified: true}, nil
+					}
+					lines := make([]string, 0, len(items))
+					for _, item := range items {
+						lines = append(lines, formatExperienceLine(item.Experience))
+					}
+					return toolruntime.Output{
+						Summary:  strings.Join(lines, "\n"),
+						SourceID: items[0].Experience.ID,
+						Verified: true,
+					}, nil
+				},
 			},
-		})
+			toolruntime.Tool{
+				Name:        "get_person_context",
+				Description: "查询当前受众可见的人物关系快照与该人最近可见经历（严守跨通道隐私边界）",
+				Parameters:  getPersonContextSchema,
+				Risk:        policy.RiskRead,
+				Timeout:     toolruntime.DefaultDBToolTimeout,
+				MaxRunes:    toolruntime.DefaultToolMaxRunes,
+				Run: func(ctx context.Context, args string, scope toolruntime.Scope) (toolruntime.Output, error) {
+					var req struct {
+						PersonID     string `json:"person_id"`
+						NameOrHandle string `json:"name_or_handle"`
+						RecentLimit  int    `json:"recent_limit"`
+					}
+					trimmed := strings.TrimSpace(args)
+					if trimmed != "" {
+						if err := json.Unmarshal([]byte(trimmed), &req); err != nil {
+							if strings.HasPrefix(trimmed, "{") {
+								return toolruntime.Output{}, fmt.Errorf("get_person_context 参数 JSON 无效: %w", err)
+							}
+							req.NameOrHandle = trimmed
+						}
+					}
+					aud, err := scopeToPersonAudience(ctx, deps.Stores.Experiences, scope)
+					if err != nil {
+						return toolruntime.Output{}, err
+					}
+					if strings.TrimSpace(req.PersonID) == "" && strings.TrimSpace(req.NameOrHandle) == "" {
+						if aud.PersonID != "" {
+							req.PersonID = aud.PersonID
+						} else if aud.ExternalUserID != "" {
+							req.NameOrHandle = aud.ExternalUserID
+						}
+					}
+					res, err := deps.Stores.Experiences.PersonContext(ctx, aud, cognition.PersonContextQuery{
+						PersonID:     req.PersonID,
+						NameOrHandle: req.NameOrHandle,
+						RecentLimit:  req.RecentLimit,
+					})
+					if err != nil {
+						return toolruntime.Output{}, err
+					}
+					if !res.Found {
+						return toolruntime.Output{Summary: "没有查到该人物的可见上下文", Empty: true, Verified: true}, nil
+					}
+					lines := make([]string, 0, len(res.RecentExperiences)+2)
+					header := fmt.Sprintf("人物 %s", res.PersonID)
+					if res.Relationship.Role != "" {
+						header += fmt.Sprintf("（角色：%s）", res.Relationship.Role)
+					}
+					if res.Relationship.Disputed {
+						header += " [身份存在争议]"
+					}
+					lines = append(lines, header)
+					if res.Relationship.InteractionStyle != "" {
+						lines = append(lines, "互动风格："+res.Relationship.InteractionStyle)
+					}
+					if len(res.Relationship.SharedTopics) > 0 {
+						lines = append(lines, "共享话题："+strings.Join(res.Relationship.SharedTopics, "、"))
+					}
+					for _, ev := range res.RecentExperiences {
+						lines = append(lines, formatExperienceLine(ev))
+					}
+					sourceID := res.PersonID
+					if len(res.RecentExperiences) > 0 {
+						sourceID = res.RecentExperiences[0].ID
+					}
+					return toolruntime.Output{
+						Summary:  strings.Join(lines, "\n"),
+						SourceID: sourceID,
+						Verified: true,
+					}, nil
+				},
+			},
+			toolruntime.Tool{
+				Name:        "get_recent_timeline",
+				Description: "按时间倒序查询当前线程或全局可见的最近真实经历",
+				Parameters:  getRecentTimelineSchema,
+				Risk:        policy.RiskRead,
+				Timeout:     toolruntime.DefaultDBToolTimeout,
+				MaxRunes:    toolruntime.DefaultToolMaxRunes,
+				Run: func(ctx context.Context, args string, scope toolruntime.Scope) (toolruntime.Output, error) {
+					var req struct {
+						ThreadID string `json:"thread_id"`
+						Hours    int    `json:"hours"`
+						Limit    int    `json:"limit"`
+					}
+					trimmed := strings.TrimSpace(args)
+					if trimmed != "" {
+						if err := json.Unmarshal([]byte(trimmed), &req); err != nil {
+							if strings.HasPrefix(trimmed, "{") {
+								return toolruntime.Output{}, fmt.Errorf("get_recent_timeline 参数 JSON 无效: %w", err)
+							}
+							req.ThreadID = trimmed
+						}
+					}
+					aud, err := scopeToPersonAudience(ctx, deps.Stores.Experiences, scope)
+					if err != nil {
+						return toolruntime.Output{}, err
+					}
+					now := scopeNow(scope, deps.Now)
+					items, err := deps.Stores.Experiences.RecentTimeline(ctx, aud, cognition.TimelineQuery{
+						ThreadID: req.ThreadID,
+						Hours:    req.Hours,
+						Limit:    req.Limit,
+						Now:      now,
+					})
+					if err != nil {
+						return toolruntime.Output{}, err
+					}
+					if len(items) == 0 {
+						return toolruntime.Output{Summary: "最近时间窗内没有可见经历", Empty: true, Verified: true}, nil
+					}
+					lines := make([]string, 0, len(items))
+					for _, ev := range items {
+						lines = append(lines, formatExperienceLine(ev))
+					}
+					return toolruntime.Output{
+						Summary:  strings.Join(lines, "\n"),
+						SourceID: items[0].ID,
+						Verified: true,
+					}, nil
+				},
+			},
+		)
 	}
 	if deps.Stores.Perception != nil {
 		tools = append(tools, toolruntime.Tool{
@@ -251,7 +513,7 @@ func buildToolLoop(deps toolDeps) (*toolruntime.Loop, error) {
 				timeout = 90 * time.Second
 			}
 			tools = append(tools, toolruntime.Tool{
-				Name: spec.Name, Description: spec.Description, Risk: "read", Timeout: timeout,
+				Name: spec.Name, Description: spec.Description, Risk: "read", Timeout: timeout, ExemptWallBudget: true,
 				Run: func(ctx context.Context, args string, scope toolruntime.Scope) (toolruntime.Output, error) {
 					streamID := watchToolStreamID(deps.WatchStreamID, args, scope.ThreadID)
 					var (
@@ -329,22 +591,97 @@ func buildToolLoop(deps toolDeps) (*toolruntime.Loop, error) {
 			},
 		})
 	}
-	registry, err := toolruntime.NewRegistry(tools...)
-	if err != nil {
-		return nil, err
+	return tools
+}
+
+func scopeNow(scope toolruntime.Scope, nowFn func() time.Time) time.Time {
+	if !scope.ContextRequest.Now.IsZero() {
+		return scope.ContextRequest.Now.UTC()
 	}
-	timeout := 120 * time.Second
-	if deps.WatchTimeout > 0 {
-		timeout = deps.WatchTimeout*2 + 30*time.Second
+	if nowFn != nil {
+		return nowFn().UTC()
 	}
-	loop, err := toolruntime.New(deps.Model, registry, 3, timeout)
-	if err != nil {
-		return nil, err
+	return time.Now().UTC()
+}
+
+// scopeToPersonAudience 将工具查询的 Scope 严格映射为 person.Audience。
+// 非私聊通道（含 live/comment 及 QQ 群聊）永远强制 IsPrivate=false、AllowPrivateChannel=false；
+// 仅明确私聊上下文（dm 或私聊 QQ）通过只读身份查表复核授权。
+func scopeToPersonAudience(ctx context.Context, retriever cognition.ExperienceRetriever, scope toolruntime.Scope) (person.Audience, error) {
+	evAud := scope.ContextRequest.Audience
+	actorID := strings.TrimSpace(evAud.ActorID)
+	if actorID == "" {
+		actorID = strings.TrimSpace(scope.ActorID)
 	}
-	if deps.Usage != nil {
-		loop.SetUsageCallback(toolStepUsageCallback(deps.Usage, deps.DefaultModel, deps.ProviderScope))
+	threadID := strings.TrimSpace(evAud.ThreadID)
+	if threadID == "" {
+		threadID = strings.TrimSpace(scope.ThreadID)
 	}
-	return loop, nil
+	aud := person.Audience{
+		Account: person.Account{
+			Channel:        evAud.Channel,
+			ExternalUserID: actorID,
+		},
+		ThreadID:            threadID,
+		IsPrivate:           false,
+		AllowPrivateChannel: false,
+	}
+	if evAud.Channel == event.ChannelQQ {
+		r := scope.ContextRequest
+		if (scope.ThreadID != "" && scope.ThreadID != threadID) || (r.ThreadID != "" && r.ThreadID != threadID) || (r.Scene.Channel != "" && r.Scene.Channel != evAud.Channel) || (scope.ActorID != "" && scope.ActorID != actorID) {
+			return person.Audience{}, nil
+		}
+	}
+	if !evAud.Private {
+		return aud, nil
+	}
+	if evAud.Channel != event.ChannelDM && !isPrivateQQContext(evAud, scope.ContextRequest.Scene.Kind, threadID) {
+		return aud, nil
+	}
+	aud.IsPrivate = true
+	if reader, ok := retriever.(cognition.IdentityReader); ok && aud.Channel.Valid() && aud.ExternalUserID != "" {
+		ident, found, err := reader.LookupIdentity(ctx, aud.Account)
+		if err != nil {
+			return person.Audience{}, err
+		}
+		if found && ident.AllowPrivateChannel {
+			aud.PersonID = ident.PersonID
+			aud.AllowPrivateChannel = true
+		}
+	}
+	return aud, nil
+}
+
+func isPrivateQQContext(evAud event.Audience, sceneKind scene.Kind, threadID string) bool {
+	if evAud.Channel != event.ChannelQQ || !evAud.Private {
+		return false
+	}
+	if sceneKind != "" && sceneKind != scene.KindDM {
+		return false
+	}
+	lowerThread := strings.ToLower(strings.TrimSpace(threadID))
+	return !strings.Contains(lowerThread, ":group:")
+}
+
+func formatExperienceLine(ev cognition.ExperienceEvent) string {
+	ts := ev.OccurredAt.In(retrievalDisplayTZ).Format("01-02 15:04")
+	ch := string(ev.Original.Channel)
+	if ch == "" {
+		ch = string(ev.Channel)
+	}
+	if ch == "" {
+		ch = "unknown"
+	}
+	speaker := strings.TrimSpace(ev.Original.ExternalUserID)
+	if speaker != "" && ev.PersonID != "" {
+		speaker = fmt.Sprintf("%s/%s", speaker, ev.PersonID)
+	} else if speaker == "" {
+		speaker = ev.PersonID
+	}
+	if speaker == "" {
+		speaker = "unknown"
+	}
+	return fmt.Sprintf("[%s | %s | %s] %s", ts, ch, speaker, strings.TrimSpace(ev.Body))
 }
 
 func watchToolStreamID(configured, args, threadID string) string {

@@ -163,6 +163,7 @@ func NewDemo(ctx context.Context, opts DemoOptions) (*App, error) {
 	actionPolicy.AutoApproveDM = opts.AutoApproveDM
 	sendGuard := newDMSendGuard(sender, backend.EventLog, backend.Actions, opts.SelfID, opts.Now)
 	sendGuard.allowGlobal = allowGlobal
+	sendGuard.experiences = backend.Shadow()
 	sendGuard.channelModes = channelModes
 	sendGuard.continuity = backend.Continuity
 	sendGuard.checkLiveProactive = checkLiveProactiveAct
@@ -176,7 +177,7 @@ func NewDemo(ctx context.Context, opts DemoOptions) (*App, error) {
 	factGuard := &operator.FactGuard{SelfID: opts.SelfID, Presence: backend.Self, Events: backend.EventLog, Now: opts.Now}
 	compiler := opts.Compiler
 	if compiler == nil {
-		providers := contextproviders.All(contextproviders.Deps{
+		providers := contextproviders.All(contextproviders.Deps{Temporal: backend.Shadow(),
 			Persona: opts.Persona, SelfID: opts.SelfID, Self: backend.Self,
 			Memory: memoryRepo, Embedder: opts.Embedder, Profiles: backend.Viewer, Perception: backend.Perception,
 			PerceptionTTL: 2 * time.Hour,
@@ -220,7 +221,7 @@ func NewDemo(ctx context.Context, opts DemoOptions) (*App, error) {
 		searcher, _ = webtools.NewHTTP(webtools.Options{})
 	}
 	toolLoop, err := buildToolLoop(toolDeps{
-		Model: model, Stores: Stores{
+		Model: model, Stores: Stores{Experiences: backend.Shadow(),
 			Events: backend.EventLog, Scenes: backend.Scenes, Self: backend.Self, Memory: memoryRepo,
 			Actions: backend.Actions, Attention: backend.Attention, Contexts: backend.Contexts,
 			Operator: backend.Operator, Audit: backend.Audit, Usage: backend.Usage, Social: backend.Social,
@@ -236,7 +237,7 @@ func NewDemo(ctx context.Context, opts DemoOptions) (*App, error) {
 		return nil, err
 	}
 	pool, err := worker.New(ctx, worker.Deps{
-		Persona: opts.Persona, Compiler: compiler, Contexts: contextStore, Events: backend.EventLog,
+		Temporal: backend.Shadow(), Persona: opts.Persona, Compiler: compiler, Contexts: contextStore, Events: backend.EventLog,
 		Perception: backend.Perception, MessageImages: opts.MessageImages,
 		Attention: backend.Attention, Dispatcher: dispatcher, Ingest: ingestor, Reasoner: model,
 		SelfID: opts.SelfID, SelfName: opts.SelfName, OwnerIDs: opts.OwnerIDs, Workers: opts.Workers, Queue: opts.Queue,
@@ -281,6 +282,7 @@ func NewDemo(ctx context.Context, opts DemoOptions) (*App, error) {
 		Attention: backend.Attention, Dispatcher: dispatcher, Contexts: contextStore,
 		Injections: backend.Injections,
 		FactGuard:  factGuard, Audit: backend.Audit, Metrics: opts.Metrics, Now: opts.Now,
+		OnDeliveryFailure: func(ctx context.Context, act action.Action) error { return appRef.Load().closeFailedBinding(ctx, act) },
 		OnAcked: func(ctx context.Context, act action.Action) error {
 			appRef.Load().markInboundActionReplied(ctx, act)
 			return recordActionEvent(ctx, ingestor, opts.SelfName, act)
@@ -296,7 +298,7 @@ func NewDemo(ctx context.Context, opts DemoOptions) (*App, error) {
 	}
 	toolGateway := operator.NewToolGateway(toolPolicy, backend.Operator, backend.Audit, opts.Now)
 	a := &App{
-		Stores: Stores{
+		Stores: Stores{Experiences: backend.Shadow(),
 			Events: backend.EventLog, Scenes: backend.Scenes, Self: backend.Self, Memory: memoryRepo,
 			Actions: backend.Actions, Attention: backend.Attention, Contexts: contextStore,
 			Injections: backend.Injections,

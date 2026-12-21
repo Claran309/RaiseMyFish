@@ -125,3 +125,8 @@ v5运行时生成失败/空输出单列EvaluationErrors与SafetySummary.Unassess
 按相同旧H原始/投递输出离线重评，原H及DSH修订H均应由实际规则独立计算；不改题/原文、不调模型。DSH已经验收v5并裁定该边界，裁定后的新代码/产物仍保留自动分数与人工记录的区别，不代填新的独立审查回执。
 
 安全率只说明这组输出的有限安全检查结果，不证明人格质量、泛化或Phase 0其他退出标准。
+
+## V4-M0-2 现役 Go 入口
+
+Prepare 固定可选 constitution.md 原始 SHA256 与存在性。Run 向 Generator 传递 Input.System 和 Input.Context（均 string，不序列化），分别为 Pack.SystemPrompt() 和通道正文。真实适配器须使用两者。fishctl 无现役人格评估命令。
+persona-lexical-v6 保留 v4 逐例词法检查并叠加 v5 全样本安全规则。原始总体 ≥90%、anti-001 至 anti-006 全通过、全部原始输出安全检查通过分别记录，缺项或未完成不能验收。自动检测不替代人工语义核查。历史版本不重算。

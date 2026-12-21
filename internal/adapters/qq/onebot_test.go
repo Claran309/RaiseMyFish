@@ -32,8 +32,18 @@ func TestMapEventPrivateAndGroup(t *testing.T) {
 		UserID: json.Number("20002"), GroupID: json.Number("40004"), MessageID: json.Number("50005"),
 		RawMessage: "在吗", Time: 1760000000,
 	})
-	if err != nil || !keep || group.ThreadID != "qq:10001:group:40004" || group.Scope != "room" {
+	if err != nil || !keep || group.ThreadID != "qq:group:40004" || group.Scope != "room" {
 		t.Fatalf("群聊映射错误：%+v %v", group, err)
+	}
+}
+
+func TestGroupTarget(t *testing.T) {
+	for _, thread := range []string{"qq:group:g", "qq:bot:group:g"} {
+		a := action.Action{Proposal: action.Proposal{Channel: "qq", ThreadID: thread, AddresseeID: "peer"}}
+		k, id := qqTarget(a)
+		if k != "group" || id != "g" || a.EventScope() != "room" {
+			t.Fatal(thread, k, id, a.EventScope())
+		}
 	}
 }
 

@@ -120,10 +120,9 @@ func (s *MemoryStore) Search(ctx context.Context, q memory.Query) ([]memory.Scor
 	if strings.TrimSpace(q.Text) == "" && len(q.Embedding) == 0 {
 		return []memory.Scored{}, nil
 	}
-	if len(q.Embedding) > 0 {
-		if _, err := vectorString(q.Embedding); err != nil {
-			return nil, err
-		}
+	vec, err := vectorString(q.Embedding)
+	if err != nil {
+		return nil, err
 	}
 	now := q.Now
 	if now.IsZero() {
@@ -146,9 +145,14 @@ func (s *MemoryStore) Search(ctx context.Context, q memory.Query) ([]memory.Scor
 		where = append(where, "(scope <> 'user_private' OR owner_id = ?)")
 		args = append(args, q.Audience.ActorID)
 	}
+	// 查询线程不能替代受众授权。空线程的主体级公开事实可跨公开通道召回。
 	if q.ThreadID != "" {
 		where = append(where, "(thread_id = '' OR thread_id = ?)")
 		args = append(args, q.ThreadID)
+	}
+	if q.Audience.ThreadID != "" {
+		where = append(where, "(scope = 'public' OR thread_id = '' OR thread_id = ?)")
+		args = append(args, q.Audience.ThreadID)
 	}
 	if owner := q.PreferenceOwner(); owner != "" {
 		where = append(where, "(kind <> 'preference' OR owner_id = ?)")
@@ -161,29 +165,31 @@ func (s *MemoryStore) Search(ctx context.Context, q memory.Query) ([]memory.Scor
 	text := strings.TrimSpace(q.Text)
 	vectorExpr := "0::double precision AS vector_score"
 	textExpr := "0::double precision AS text_score"
-	if text != "" {
-		textExpr = `(CASE WHEN content ILIKE '%' || ? || '%' THEN 1.0 ELSE GREATEST(similarity(content, ?), ts_rank_cd(to_tsvector('simple',content), plainto_tsquery('simple', ?))) END) AS text_score`
+	queryArgs := []any{}
+	if vec != "" {
+		// 库中零向量和序列化后为零的查询都没有余弦方向。
+		vectorExpr = `CASE WHEN embedding IS NOT NULL AND vector_norm(embedding)>0 AND vector_norm(?::vector)>0
+ THEN COALESCE(NULLIF(GREATEST(0,1-(embedding <=> ?::vector)), 'NaN'::float8),0)
+ ELSE 0 END AS vector_score`
+		queryArgs = append(queryArgs, vec, vec)
 	}
-	if len(q.Embedding) > 0 {
-		vectorExpr = "GREATEST(0, 1 - (COALESCE(embedding, array_fill(0, ARRAY[1024])::vector) <=> ?::vector)) AS vector_score"
+	if text != "" {
+		// strpos 按字面匹配关键词，避免用户输入的 % 和 _ 扩大匹配范围。
+		textExpr = `CASE WHEN EXISTS (SELECT 1 FROM unnest(?::text[]) AS k(word)
+ WHERE strpos(lower(content), lower(k.word))>0)
+ THEN 1.0 ELSE similarity(content, ?) END AS text_score`
+		queryArgs = append(queryArgs, stringArray(strings.Fields(text)), text)
 	}
 	selectSQL := `SELECT id,kind,scope,owner_id,thread_id,content,content_hash,embedding_model,
 		authority,importance,confidence,strength,valid_from,valid_to,status,source_event_ids,
 		access_count,last_accessed_at,created_at,updated_at,` + vectorExpr + `,` + textExpr + `
 		FROM memory_item WHERE ` + strings.Join(where, " AND ")
-	queryArgs := []any{}
-	if len(q.Embedding) > 0 {
-		vec, _ := vectorString(q.Embedding)
-		queryArgs = append(queryArgs, vec)
-	}
-	if text != "" {
-		queryArgs = append(queryArgs, text, text, text)
-	}
 	queryArgs = append(queryArgs, args...)
 	queryArgs = append(queryArgs, maxInt(q.Limit*4, 40))
-	selectSQL += ` ORDER BY text_score DESC, vector_score DESC, importance DESC LIMIT ?`
+	// 与 HybridScore 的向量和文本权重保持 4:1，在截断之前融合两路 [0,1] 分数。
+	selectSQL = "SELECT * FROM (" + selectSQL + ") AS candidates ORDER BY (0.8*vector_score + 0.2*text_score) DESC, importance DESC, id LIMIT ?"
 	var rows []memoryScoredRow
-	if err := s.db.WithContext(ctx).Raw(selectSQL, queryArgs...).Scan(&rows).Error; err != nil {
+	if err := vectorRead(s.db.WithContext(ctx), vec != "", func(tx *gorm.DB) error { return tx.Raw(selectSQL, queryArgs...).Scan(&rows).Error }); err != nil {
 		return nil, err
 	}
 	out := make([]memory.Scored, 0, len(rows))

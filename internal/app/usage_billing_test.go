@@ -59,7 +59,11 @@ func runUsageAndBillingScenario(t *testing.T, backend string) {
 				Role    string `json:"role"`
 				Content string `json:"content"`
 			} `json:"messages"`
-			Tools []any `json:"tools"`
+			Tools []struct {
+				Function struct {
+					Name string `json:"name"`
+				} `json:"function"`
+			} `json:"tools"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "bad json", http.StatusBadRequest)
@@ -71,12 +75,19 @@ func runUsageAndBillingScenario(t *testing.T, backend string) {
 			joined.WriteByte('\n')
 		}
 		allText := joined.String()
+		// Fast 直答也有固定工具目录，只有完整目录才演练多步记忆检索。
+		hasMemorySearch := false
+		for _, tool := range req.Tools {
+			if tool.Function.Name == "memory_search" {
+				hasMemorySearch = true
+			}
+		}
 		w.Header().Set("Content-Type", "application/json")
 
 		mu.Lock()
 		defer mu.Unlock()
 		switch {
-		case len(req.Tools) > 0:
+		case hasMemorySearch:
 			toolStep++
 			if toolStep == 1 {
 				_, _ = fmt.Fprintf(w, `{"id":"tool-step-1-%s","model":%q,"choices":[{"message":{"role":"assistant","content":"","tool_calls":[{"id":"call-1","type":"function","function":{"name":"memory_search","arguments":"{\"query\":\"猫\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":200,"completion_tokens":30,"prompt_tokens_details":{"cached_tokens":50}}}`, suffix, chatModel)
