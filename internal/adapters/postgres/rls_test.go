@@ -45,12 +45,10 @@ func openSingleConnIsolatedPGForRLS(t *testing.T) (*pg.Store, *pg.ShadowStore) {
 		_ = admin.DB.WithContext(cleanCtx).Exec("DROP SCHEMA " + schema + " CASCADE").Error
 	})
 
-	sep := " "
 	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
+		sep := "?"
 		if strings.Contains(dsn, "?") {
 			sep = "&"
-		} else {
-			sep = "?"
 		}
 		dsn = dsn + sep + "search_path=" + schema + ",public"
 	} else {
@@ -73,13 +71,13 @@ func openSingleConnIsolatedPGForRLS(t *testing.T) (*pg.Store, *pg.ShadowStore) {
 	return store, pg.NewShadowStore(store.DB)
 }
 
-func openRawIsolatedSchema(t *testing.T, prefix string) *pg.Store {
+func openRawIsolatedSchema(ctx context.Context, t *testing.T, prefix string) *pg.Store {
 	t.Helper()
 	dsn := os.Getenv("FISH_REFACTOR_DSN")
 	if dsn == "" {
 		t.Skip("未设置 FISH_REFACTOR_DSN，跳过原生 PG17 FORCE RLS 集成测试")
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	t.Cleanup(cancel)
 
 	admin, err := pg.Open(ctx, dsn, 5*time.Second, pg.PoolOptions{})
@@ -98,12 +96,10 @@ func openRawIsolatedSchema(t *testing.T, prefix string) *pg.Store {
 		_ = admin.DB.WithContext(cleanCtx).Exec("DROP SCHEMA " + schema + " CASCADE").Error
 	})
 
-	sep := " "
 	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
+		sep := "?"
 		if strings.Contains(dsn, "?") {
 			sep = "&"
-		} else {
-			sep = "?"
 		}
 		dsn = dsn + sep + "search_path=" + schema + ",public"
 	} else {
@@ -125,7 +121,7 @@ func TestPG17ForceRLSRejectsUnsafeExistingCompanionRole(t *testing.T) {
 
 	runInRolledBackTx := func(t *testing.T, prefix, mutateSQL, wantErrSubstr string) {
 		t.Helper()
-		store := openRawIsolatedSchema(t, prefix)
+		store := openRawIsolatedSchema(ctx, t, prefix)
 		var dbName string
 		if err := store.DB.WithContext(ctx).Raw("SELECT current_database()").Row().Scan(&dbName); err != nil {
 			t.Fatalf("确认当前数据库名失败: %v", err)
@@ -814,6 +810,9 @@ func TestPG17ForceRLSExplainAnalyzeIndexPreservation(t *testing.T) {
 				t.Fatalf("读取计划行失败: %v", err)
 			}
 			lines = append(lines, line)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatalf("遍历计划行失败: %v", err)
 		}
 		return strings.Join(lines, "\n")
 	}

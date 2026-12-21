@@ -117,7 +117,7 @@ func (g *dmSendGuard) admitFinal(act action.Action, source *event.Event) error {
 		return &action.Error{Code: "global_paused", Permanent: true}
 	}
 	if g.channelModes != nil {
-		if err := g.channelModes.admitBeforeSend(act, source); err != nil {
+		if err := g.channelModes.admitBeforeSend(context.Background(), act, source); err != nil {
 			return err
 		}
 	}

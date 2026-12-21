@@ -126,15 +126,16 @@ func (a *App) handleBinding(ctx context.Context, e event.Event) (event.AppendRes
 		proposal.IdempotencyKey = key
 	}
 	if a.channelModes != nil {
-		if err := a.channelModes.admitBeforeSend(action.Action{Proposal: proposal}, &e); err != nil {
+		if err := a.channelModes.admitBeforeSend(ctx, action.Action{Proposal: proposal}, &e); err != nil {
 			return res, true, nil
 		}
 	}
-	if leaked {
+	switch {
+	case leaked:
 		proposal.Text = "绑定码已泄露并作废，请重新在私聊发起绑定。"
-	} else if private && cmd == "/bind" && len(parts) != 2 {
+	case private && cmd == "/bind" && len(parts) != 2:
 		proposal.Text = bindRefused
-	} else if private && len(parts) == 2 {
+	case private && len(parts) == 2:
 		switch cmd {
 		case "/bind":
 			proposal.Text = bindRefused

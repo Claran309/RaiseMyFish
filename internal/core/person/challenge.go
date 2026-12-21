@@ -64,12 +64,17 @@ type ChallengeTx interface {
 	Merge(Challenge, time.Time) error
 }
 
+func validHex(s string) bool {
+	_, err := hex.DecodeString(s)
+	return err == nil
+}
+
 // Advance 不接收明文。拒绝是业务结果，错误计数不得因事务回滚而丢失。
 func Advance(tx ChallengeTx, r ChallengeRequest, now time.Time) (string, error) {
 	if !r.PrivateSession() || (r.Channel != event.ChannelDM && r.Channel != event.ChannelQQ) || r.ExternalUserID == "" || (r.Command != "check" && len(r.Hash) != 64) {
 		return Denied, nil
 	}
-	if _, err := hex.DecodeString(r.Hash); err != nil {
+	if !validHex(r.Hash) {
 		return Denied, nil
 	}
 	x, err := tx.Find(r.Account)

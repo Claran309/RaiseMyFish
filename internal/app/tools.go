@@ -660,10 +660,7 @@ func isPrivateQQContext(evAud event.Audience, sceneKind scene.Kind, threadID str
 		return false
 	}
 	lowerThread := strings.ToLower(strings.TrimSpace(threadID))
-	if strings.Contains(lowerThread, ":group:") {
-		return false
-	}
-	return true
+	return !strings.Contains(lowerThread, ":group:")
 }
 
 func formatExperienceLine(ev cognition.ExperienceEvent) string {

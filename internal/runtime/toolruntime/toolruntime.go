@@ -601,7 +601,7 @@ func (l *Loop) runNative(ctx context.Context, req Request, native reasoner.ToolR
 				return l.fallback(ctx, req, result, "tool_wall_budget"), true
 			}
 			content := ""
-			emptyOrErr := false
+			var emptyOrErr bool
 			if toolErr != nil {
 				emptyOrErr = true
 				content = "工具执行失败：" + toolErr.Error()

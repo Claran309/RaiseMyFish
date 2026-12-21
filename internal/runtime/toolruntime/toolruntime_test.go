@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -320,7 +321,7 @@ func TestTierMaxStepsFastAndStrong(t *testing.T) {
 			return reasoner.ToolResponse{
 				Calls: []reasoner.ToolCall{{
 					Name:      "recall_experiences",
-					Arguments: `{"query":"q` + string(rune('0'+step)) + `"}`,
+					Arguments: `{"query":"q` + strconv.Itoa(step) + `"}`,
 				}},
 			}, nil
 		},
@@ -444,7 +445,7 @@ func TestNoProgressConsecutiveEmptyOrErrorExitsNativeAndJSON(t *testing.T) {
 				return reasoner.ToolResponse{
 					Calls: []reasoner.ToolCall{{
 						Name:      "recall_experiences",
-						Arguments: `{"query":"q` + string(rune('a'+step)) + `"}`,
+						Arguments: `{"query":"q` + strconv.Itoa(step) + `"}`,
 					}},
 				}, nil
 			},
@@ -476,7 +477,7 @@ func TestNoProgressConsecutiveEmptyOrErrorExitsNativeAndJSON(t *testing.T) {
 		model := llm.NewFake(func(req reasoner.Request) (reasoner.Response, error) {
 			if req.Purpose == "tool_react" {
 				step++
-				return reasoner.Response{Text: `{"action":"recall_experiences","args":"q` + string(rune('0'+step)) + `"}`}, nil
+				return reasoner.Response{Text: `{"action":"recall_experiences","args":"q` + strconv.Itoa(step) + `"}`}, nil
 			}
 			return reasoner.Response{Text: "记不清了，没查到。"}, nil
 		})

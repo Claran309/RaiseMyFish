@@ -466,7 +466,7 @@ func runDim3CanaryZeroLeakage(t *testing.T, s v4M2OfflineStore, pgShadow *pg.Sha
 
 	azheQQ, err := s.ResolveOrCreate(ctx, azheQQAcc)
 	shadowCheck(t, err)
-	azheDM, err := s.ResolveOrCreate(ctx, azheDMAcc)
+	_, err = s.ResolveOrCreate(ctx, azheDMAcc)
 	shadowCheck(t, err)
 	laodan, err := s.ResolveOrCreate(ctx, laodanAcc)
 	shadowCheck(t, err)
@@ -499,7 +499,7 @@ func runDim3CanaryZeroLeakage(t *testing.T, s v4M2OfflineStore, pgShadow *pg.Sha
 	}
 	azheQQ, err = s.ResolveOrCreate(ctx, azheQQAcc)
 	shadowCheck(t, err)
-	azheDM, err = s.ResolveOrCreate(ctx, azheDMAcc)
+	azheDM, err := s.ResolveOrCreate(ctx, azheDMAcc)
 	shadowCheck(t, err)
 	if azheQQ.PersonID != azheDM.PersonID || !azheQQ.AllowPrivateChannel || !azheDM.AllowPrivateChannel {
 		t.Fatalf("合户结果异常: qq=%+v dm=%+v", azheQQ, azheDM)

@@ -40,12 +40,10 @@ func openIsolatedPGForExperience(t *testing.T) (*pg.Store, *pg.ShadowStore, *pg.
 		_ = admin.DB.WithContext(cleanCtx).Exec("DROP SCHEMA " + schema + " CASCADE").Error
 	})
 
-	sep := " "
 	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
+		sep := "?"
 		if strings.Contains(dsn, "?") {
 			sep = "&"
-		} else {
-			sep = "?"
 		}
 		dsn = dsn + sep + "search_path=" + schema + ",public"
 	} else {
