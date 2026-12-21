@@ -6,8 +6,11 @@ import (
 	"RaiseMyFish/internal/core/memory"
 )
 
-// trimEntries 只保留完整条目。记忆从高分端保留，最近消息从最新端保留。
+// trimEntries 只保留完整条目。记忆从高分端保留，最近消息从最新端保留，程序性经验按整条保留并维护边界标签。
 func trimEntries(d SectionData, remaining int) SectionData {
+	if d.Section == SectionProceduralLessons {
+		return trimProceduralLessons(d, remaining)
+	}
 	n := len(d.Lines)
 	if remaining <= 0 || n < 2 || n != len(d.Items) {
 		return d
@@ -50,5 +53,31 @@ func trimEntries(d SectionData, remaining int) SectionData {
 		d.Text, d.Tokens, d.Truncated = text, tokens, true
 		break
 	}
+	return d
+}
+
+// trimProceduralLessons 按整条教训裁剪，确保边界标签与 L0 优先声明永不被截断半截。
+func trimProceduralLessons(d SectionData, remaining int) SectionData {
+	n := len(d.Lines)
+	views, hasViews := d.Payload.([]ProceduralLessonView)
+	if remaining <= 0 || n == 0 || n != len(d.Items) {
+		d.Text, d.Lines, d.Items, d.Payload, d.Tokens, d.Truncated = "", nil, nil, nil, 0, true
+		return d
+	}
+	for keep := n - 1; keep > 0; keep-- {
+		wrapped := wrapProceduralLessonsBlock(d.Lines[:keep])
+		tokens := EstimateTokens(wrapped)
+		if tokens > remaining {
+			continue
+		}
+		d.Lines = d.Lines[:keep]
+		d.Items = d.Items[:keep]
+		if hasViews && len(views) == n {
+			d.Payload = views[:keep]
+		}
+		d.Text, d.Tokens, d.Truncated = wrapped, tokens, true
+		return d
+	}
+	d.Text, d.Lines, d.Items, d.Payload, d.Tokens, d.Truncated = "", nil, nil, nil, 0, true
 	return d
 }

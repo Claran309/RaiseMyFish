@@ -15,6 +15,7 @@ import (
 	"RaiseMyFish/internal/core/action"
 	"RaiseMyFish/internal/core/attention"
 	"RaiseMyFish/internal/core/channel"
+	"RaiseMyFish/internal/core/cognition"
 	corecontext "RaiseMyFish/internal/core/context"
 	"RaiseMyFish/internal/core/event"
 	"RaiseMyFish/internal/core/id"
@@ -175,9 +176,12 @@ func NewDemo(ctx context.Context, opts DemoOptions) (*App, error) {
 		return nil, err
 	}
 	factGuard := &operator.FactGuard{SelfID: opts.SelfID, Presence: backend.Self, Events: backend.EventLog, Now: opts.Now}
+	shadow := backend.Shadow()
+	shadow.SetLessonGovernance(cognition.LessonGovernanceOptions{Constitution: opts.Persona.Constitution})
 	compiler := opts.Compiler
 	if compiler == nil {
-		providers := contextproviders.All(contextproviders.Deps{Temporal: backend.Shadow(),
+		providers := contextproviders.All(contextproviders.Deps{
+			Temporal: shadow, Lessons: shadow, LessonIdentity: shadow,
 			Persona: opts.Persona, SelfID: opts.SelfID, Self: backend.Self,
 			Memory: memoryRepo, Embedder: opts.Embedder, Profiles: backend.Viewer, Perception: backend.Perception,
 			PerceptionTTL: 2 * time.Hour,
