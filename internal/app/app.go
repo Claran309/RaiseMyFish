@@ -32,6 +32,7 @@ import (
 	"RaiseMyFish/internal/runtime/jobs"
 	"RaiseMyFish/internal/runtime/room"
 	"RaiseMyFish/internal/runtime/shadowcog"
+	gatesilence "RaiseMyFish/internal/runtime/silence"
 	"RaiseMyFish/internal/runtime/toolruntime"
 	"RaiseMyFish/internal/runtime/worker"
 	webv2 "RaiseMyFish/internal/web"
@@ -96,6 +97,10 @@ type App struct {
 	ChannelRetryMin    time.Duration
 	ChannelRetryMax    time.Duration
 	ChannelHealthEvery time.Duration
+	SilenceSubmit      func(context.Context, event.Delivery, gatesilence.Result) error
+	silenceMu          sync.RWMutex
+	silenceEnqueue     func(context.Context, string, event.Event) error
+	silenceAudit       silenceAuditReader
 	closeOnce          sync.Once
 	closeErr           error
 	closers            []func() error
@@ -170,9 +175,14 @@ func (a *App) Ingest(ctx context.Context, e event.Event) (event.AppendResult, er
 		} else if a.Metrics != nil {
 			a.Metrics.IncDeduped()
 		}
+		a.enqueueSilenceShadow(ctx, res)
 		return res, nil
 	}
-	return a.Room.Ingest(ctx, prepared)
+	res, err := a.Room.Ingest(ctx, prepared)
+	if err == nil {
+		a.enqueueSilenceShadow(ctx, res)
+	}
+	return res, err
 }
 
 // Tick 执行一次注意力评估并等待本轮生成完成；生产循环可只调用 Evaluate。
@@ -487,6 +497,9 @@ func (a *App) startShadow(ctx context.Context) error {
 		a.Web.MountShadow(consumer)
 	}
 	if err := a.startConsolidation(ctx); err != nil {
+		return err
+	}
+	if err := a.startSilenceGate(ctx); err != nil {
 		return err
 	}
 	if consumer != nil {

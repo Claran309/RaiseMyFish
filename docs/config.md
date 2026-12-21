@@ -75,6 +75,10 @@ auto_approve_live = true
 auto_approve_comment = false
 auto_approve_dm = false
 
+[silence_gate]
+enabled = false
+shadow_mode = true # 默认 true：完整执行事件折叠、三级门控与 gate_decision_log(shadow_mode=true) 落库，不改变既有 V2 发送行为
+
 [billing]
 currency = "CNY"
 # 可选：配置各模型每百万 token 单价以启用面板估算金额；不配置时显示「未配置报价」。
