@@ -75,16 +75,22 @@ func (s *ShadowStore) ResolveOrCreate(ctx context.Context, a p.Account) (p.Chann
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		v = p.ChannelIdentity{Account: a, PersonID: "person:" + id.New("p"), Version: 1}
-		if err := createPerson(tx, v.PersonID, "stranger"); err != nil {
-			return err
-		}
-		return tx.Exec("INSERT INTO person_channel_identity(channel,external_user_id,person_id,version) VALUES (?,?,?,1)", a.Channel, a.ExternalUserID, v.PersonID).Error
+		v, err = createIdentity(tx, a)
+		return err
 	})
 	if err != nil {
 		return p.ChannelIdentity{}, err
 	}
 	return v, nil
+}
+
+func createIdentity(tx *gorm.DB, a p.Account) (p.ChannelIdentity, error) {
+	v := p.ChannelIdentity{Account: a, PersonID: "person:" + id.New("p"), Version: 1}
+	if err := createPerson(tx, v.PersonID, "stranger"); err != nil {
+		return p.ChannelIdentity{}, err
+	}
+	err := tx.Exec("INSERT INTO person_channel_identity(channel,external_user_id,person_id,version) VALUES (?,?,?,1)", a.Channel, a.ExternalUserID, v.PersonID).Error
+	return v, err
 }
 
 func (s *ShadowStore) Bind(ctx context.Context, x p.Change, to string, trust bool) (p.ChannelIdentity, error) {
@@ -100,65 +106,72 @@ func (s *ShadowStore) SplitMerged(ctx context.Context, x p.Change) (p.ChannelIde
 func (s *ShadowStore) change(ctx context.Context, x p.Change, op p.Operation, to string, trust bool) (p.ChannelIdentity, error) {
 	var next p.ChannelIdentity
 	err := s.write(ctx, func(tx *gorm.DB) error {
-		v, err := identity(tx, x.Account)
-		if err != nil {
-			return err
-		}
-		if v.Version != x.Version || x.Operator == "" || x.At.IsZero() || x.Reason == "" {
-			return errors.New("身份变更无效或版本过期")
-		}
-		switch op {
-		case p.Unbind:
-			to = "person:" + id.New("p")
-			if err := createPerson(tx, to, "stranger"); err != nil {
-				return err
-			}
-		case p.Split:
-			log, err := mergeHistory(tx, x.Account)
-			if err != nil {
-				return err
-			}
-			to = p.SplitTarget(log)
-			if to == "" {
-				return errors.New("无可拆分的绑定")
-			}
-		case p.Bind:
-			if to == v.PersonID && trust == v.AllowPrivateChannel {
-				return errors.New("重复绑定")
-			}
-		}
-		for _, key := range slices.Compact([]string{v.PersonID, to}) {
-			r, err := relationship(tx, key)
-			if err != nil {
-				return err
-			}
-			r.Disputed = true
-			r.SharedTopics = nil
-			r.LastSeenByChannel = nil
-			r.InteractionStyle = ""
-			r.TrustBoundary = ""
-			if err := saveRelation(tx, r); err != nil {
-				return err
-			}
-		}
-		next = p.ChannelIdentity{Account: x.Account, Version: v.Version + 1, PersonID: to, AllowPrivateChannel: trust}
-		if err := shadowCAS(tx.Exec(`UPDATE person_channel_identity SET person_id=?,version=version+1,allow_private_channel=?
- WHERE channel=? AND external_user_id=? AND version=?`, to, trust, x.Channel, x.ExternalUserID, x.Version)); err != nil {
-			return err
-		}
-		data, err := json.Marshal(p.MergeLogEntry{Change: x, Operation: op, FromPersonID: v.PersonID, ToPersonID: to, AllowPrivateChannel: trust})
-		if err != nil {
-			return err
-		}
-		if err := tx.Exec("INSERT INTO person_identity_merge_log(channel,external_user_id,version,entry) VALUES (?,?,?,?)", x.Channel, x.ExternalUserID, x.Version, string(data)).Error; err != nil {
-			return err
-		}
-		return reassign(tx, next)
+		return changeIdentity(tx, x, op, to, trust, &next)
 	})
 	if err != nil {
 		return p.ChannelIdentity{}, err
 	}
 	return next, nil
+}
+func changeIdentity(tx *gorm.DB, x p.Change, op p.Operation, to string, trust bool, result *p.ChannelIdentity) error {
+	v, err := identity(tx, x.Account)
+	if err != nil {
+		return err
+	}
+	if v.Version != x.Version || x.Operator == "" || x.At.IsZero() || x.Reason == "" {
+		return errors.New("身份变更无效或版本过期")
+	}
+	switch op {
+	case p.Unbind:
+		to = "person:" + id.New("p")
+		if err := createPerson(tx, to, "stranger"); err != nil {
+			return err
+		}
+	case p.Split:
+		log, err := mergeHistory(tx, x.Account)
+		if err != nil {
+			return err
+		}
+		to = p.SplitTarget(log)
+		if to == "" {
+			return errors.New("无可拆分的绑定")
+		}
+	case p.Bind:
+		if to == v.PersonID && trust == v.AllowPrivateChannel {
+			return errors.New("重复绑定")
+		}
+	}
+	for _, key := range slices.Compact([]string{v.PersonID, to}) {
+		r, err := relationship(tx, key)
+		if err != nil {
+			return err
+		}
+		r.Disputed = true
+		r.SharedTopics = nil
+		r.LastSeenByChannel = nil
+		r.InteractionStyle = ""
+		r.TrustBoundary = ""
+		if err := saveRelation(tx, r); err != nil {
+			return err
+		}
+	}
+	next := p.ChannelIdentity{Account: x.Account, Version: v.Version + 1, PersonID: to, AllowPrivateChannel: trust}
+	if err := shadowCAS(tx.Exec(`UPDATE person_channel_identity SET person_id=?,version=version+1,allow_private_channel=?
+ WHERE channel=? AND external_user_id=? AND version=?`, to, trust, x.Channel, x.ExternalUserID, x.Version)); err != nil {
+		return err
+	}
+	data, err := json.Marshal(p.MergeLogEntry{Change: x, Operation: op, FromPersonID: v.PersonID, ToPersonID: to, AllowPrivateChannel: trust})
+	if err != nil {
+		return err
+	}
+	if err := tx.Exec("INSERT INTO person_identity_merge_log(channel,external_user_id,version,entry) VALUES (?,?,?,?)", x.Channel, x.ExternalUserID, x.Version, string(data)).Error; err != nil {
+		return err
+	}
+	*result = next
+	if err := reassign(tx, next); err != nil {
+		return err
+	}
+	return reassignTemporal(tx, next, v.PersonID != to)
 }
 
 // 只读取重归属所需元数据，不拷贝正文或改变既有撤回状态。

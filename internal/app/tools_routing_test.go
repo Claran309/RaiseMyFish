@@ -51,6 +51,15 @@ func TestBuildTieredToolLoopsStaticPrefixByteIdentity(t *testing.T) {
 		t.Fatal("fastLoop 与 strongLoop 均不应为 nil")
 	}
 
+	qq, err := buildQQFastLoop(toolDeps{Model: fastModel, Stores: Stores{Experiences: backend.Shadow()}, Now: time.Now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"recall_experiences", "get_person_context", "get_recent_timeline", "search_commitments"} {
+		if !qq.HasTool(name) {
+			t.Fatalf("QQ Fast 缺少 %s", name)
+		}
+	}
 	// Fast 档仅包含精简固定工具目录
 	if !fastLoop.HasTool("live_status") || !fastLoop.HasTool("get_recent_timeline") {
 		t.Fatal("Fast 档应包含 live_status 与 get_recent_timeline")

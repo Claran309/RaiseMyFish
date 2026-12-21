@@ -39,8 +39,8 @@ type StateInput struct {
 }
 type StateEdge struct {
 	StateInput
-	ID, Status, DisputedWith, SupersededBy string
-	ValidFrom, RecordedAt, SupersededAt    time.Time
+	ID, Status, DisputedWith, SupersededBy, SupersededReason string
+	ValidFrom, RecordedAt, SupersededAt                      time.Time
 }
 type CommitmentInput struct {
 	Origin
@@ -50,9 +50,9 @@ type CommitmentInput struct {
 }
 type Commitment struct {
 	CommitmentInput
-	ID, Status       string
-	SourceEventID    string
-	LeaseLockedUntil time.Time
+	ID, Status, SupersededReason string
+	SourceEventID                string
+	LeaseLockedUntil             time.Time
 }
 type Truth struct {
 	Edges       []StateEdge

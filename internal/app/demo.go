@@ -282,6 +282,7 @@ func NewDemo(ctx context.Context, opts DemoOptions) (*App, error) {
 		Attention: backend.Attention, Dispatcher: dispatcher, Contexts: contextStore,
 		Injections: backend.Injections,
 		FactGuard:  factGuard, Audit: backend.Audit, Metrics: opts.Metrics, Now: opts.Now,
+		OnDeliveryFailure: func(ctx context.Context, act action.Action) error { return appRef.Load().closeFailedBinding(ctx, act) },
 		OnAcked: func(ctx context.Context, act action.Action) error {
 			appRef.Load().markInboundActionReplied(ctx, act)
 			return recordActionEvent(ctx, ingestor, opts.SelfName, act)

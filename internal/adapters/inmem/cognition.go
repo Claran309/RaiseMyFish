@@ -474,7 +474,7 @@ func (s *ShadowStore) RecentTimeline(ctx context.Context, audience person.Audien
 }
 
 func (s *ShadowStore) isVerifiedPrivateAudienceLocked(u person.Audience) bool {
-	if !u.IsPrivate || !u.AllowPrivateChannel || strings.TrimSpace(u.PersonID) == "" {
+	if !u.PrivateSession() || !u.AllowPrivateChannel || strings.TrimSpace(u.PersonID) == "" {
 		return false
 	}
 	v, ok := s.accounts[u.Account]

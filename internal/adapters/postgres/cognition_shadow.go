@@ -26,7 +26,7 @@ const visibleShadow = ` AND d.status='active' AND (
 const currentUnit = ` AND d.valid_from<=statement_timestamp() AND (d.valid_until IS NULL OR d.valid_until>statement_timestamp())`
 
 func audienceArgs(u p.Audience) []any {
-	return []any{u.Channel, u.ThreadID, u.PersonID, u.IsPrivate, u.AllowPrivateChannel, u.Channel, u.ExternalUserID}
+	return []any{u.Channel, u.ThreadID, u.PersonID, u.PrivateSession(), u.AllowPrivateChannel, u.Channel, u.ExternalUserID}
 }
 
 const experienceFields = `id,source_event_id,source_seq,original_channel,external_user_id,person_id,binding_version,

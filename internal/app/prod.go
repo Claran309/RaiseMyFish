@@ -321,13 +321,19 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 	strongProviderScope := reasonerProviderScope(strongModel, strongBaseURL)
 	watchToolTimeout := time.Duration(cfg.Watch.Seconds+cfg.Watch.VisionTimeoutSeconds+
 		cfg.Watch.ASRTimeoutSeconds+15) * time.Second
-	fastToolLoop, strongToolLoop, err := buildTieredToolLoops(toolDeps{
+	toolConfig := toolDeps{
 		Model: model, Stores: stores, Embedder: embedder, Knowledge: knowledgeProvider,
 		Watch: watchSource, WatchRuntime: watchState, WatchStreamID: watchStreamID(cfg),
 		WatchTimeout: watchToolTimeout, WebSearch: webSearch,
 		SelfID: cfg.Identity.SelfID, Now: now,
 		Usage: usageRecorder, DefaultModel: defaultModel, ProviderScope: llmProviderScope,
-	}, strongModel, strongModelName, strongProviderScope)
+	}
+	qqFastLoop, err := buildQQFastLoop(toolConfig)
+	if err != nil {
+		_ = closer()
+		return nil, fmt.Errorf("装配 QQ 检索工具：%w", err)
+	}
+	fastToolLoop, strongToolLoop, err := buildTieredToolLoops(toolConfig, strongModel, strongModelName, strongProviderScope)
 	if err != nil {
 		_ = closer()
 		return nil, fmt.Errorf("装配工具循环：%w", err)
@@ -375,6 +381,7 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 		StrongModel: strongModelName, StrongProviderScope: strongProviderScope,
 		Logger: workerLogger, Now: now,
 		ToolLoop:          toolLoop,
+		QQFastToolLoop:    qqFastLoop,
 		FastToolLoop:      fastToolLoop,
 		StrongToolLoop:    strongToolLoop,
 		AllowReply:        allowGlobal,
@@ -416,6 +423,7 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 		Attention: stores.Attention, Dispatcher: dispatcher, Contexts: stores.Contexts,
 		Injections: stores.Injections, FactGuard: factGuard,
 		Audit: stores.Audit, Metrics: metrics, Now: now,
+		OnDeliveryFailure: func(ctx context.Context, act action.Action) error { return appRef.Load().closeFailedBinding(ctx, act) },
 		OnAcked: func(ctx context.Context, act action.Action) error {
 			appRef.Load().markInboundActionReplied(ctx, act)
 			return recordActionEvent(ctx, ingestor, cfg.Identity.SelfName, act)

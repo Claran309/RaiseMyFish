@@ -17,6 +17,7 @@ type ShadowStore struct {
 	mu *sync.RWMutex
 	db *database
 	consolidationState
+	challenges  map[string]person.Challenge
 	edges       map[string]c.StateEdge
 	promises    map[string]c.Commitment
 	wake        chan struct{}
@@ -44,7 +45,7 @@ func (b *Backend) Shadow() *ShadowStore {
 		return b.DB.shadow
 	}
 	b.DB.shadow = &ShadowStore{mu: &b.DB.mu, db: b.DB, consolidationState: newConsolidationState(),
-		edges: make(map[string]c.StateEdge), promises: make(map[string]c.Commitment), wake: make(chan struct{}, 1),
+		challenges: make(map[string]person.Challenge), edges: make(map[string]c.StateEdge), promises: make(map[string]c.Commitment), wake: make(chan struct{}, 1),
 		accounts:    make(map[person.Account]person.ChannelIdentity),
 		history:     make(map[person.Account][]person.MergeLogEntry),
 		relations:   map[string]person.Relationship{person.OwnerID: {PersonID: person.OwnerID, Role: "owner"}},
@@ -73,12 +74,15 @@ func (s *ShadowStore) ResolveOrCreate(ctx context.Context, a person.Account) (pe
 	if !a.Channel.Valid() || a.ExternalUserID == "" {
 		return person.ChannelIdentity{}, errors.New("账号无效")
 	}
+	return s.ensureIdentity(a), nil
+}
+func (s *ShadowStore) ensureIdentity(a person.Account) person.ChannelIdentity {
 	if v, ok := s.accounts[a]; ok {
-		return v, nil
+		return v
 	}
 	v := person.ChannelIdentity{Account: a, PersonID: s.newPerson(), Version: 1}
 	s.accounts[a] = v
-	return v, nil
+	return v
 }
 
 func (s *ShadowStore) Bind(ctx context.Context, x person.Change, to string, trust bool) (person.ChannelIdentity, error) {
@@ -94,6 +98,9 @@ func (s *ShadowStore) SplitMerged(ctx context.Context, x person.Change) (person.
 func (s *ShadowStore) change(ctx context.Context, x person.Change, op person.Operation, to string, trust bool) (person.ChannelIdentity, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.changeLocked(ctx, x, op, to, trust)
+}
+func (s *ShadowStore) changeLocked(ctx context.Context, x person.Change, op person.Operation, to string, trust bool) (person.ChannelIdentity, error) {
 	var zero person.ChannelIdentity
 	if err := ctx.Err(); err != nil {
 		return zero, err
@@ -128,6 +135,7 @@ func (s *ShadowStore) change(ctx context.Context, x person.Change, op person.Ope
 		r.TrustBoundary = ""
 		s.relations[p] = r
 	}
+	moved := v.PersonID != to
 	v.PersonID = to
 	v.Version++
 	v.AllowPrivateChannel = trust
@@ -140,6 +148,7 @@ func (s *ShadowStore) change(ctx context.Context, x person.Change, op person.Ope
 		s.experiences[key] = e.Reassign(v)
 		s.invalidate(key)
 	}
+	s.reassignTemporal(v, moved)
 	return v, nil
 }
 

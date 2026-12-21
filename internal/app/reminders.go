@@ -131,6 +131,9 @@ func (g *dmSendGuard) validateReminder(ctx context.Context, act action.Action) e
 	private := e.Scope == event.ScopeUserPrivate
 	if e.Channel == event.ChannelQQ {
 		parts := strings.Split(e.ThreadID, ":")
+		if !private && len(parts) == 3 && parts[0] == "qq" && parts[1] == "group" {
+			parts = []string{"qq", "", "group", parts[2]}
+		}
 		if len(parts) != 4 || parts[0] != "qq" || parts[3] == "" || private && (parts[2] != "private" || parts[3] != e.ActorID) || !private && parts[2] != "group" || len(act.Metadata) > 0 && string(act.Metadata) != "{}" && string(act.Metadata) != "null" {
 			return denied
 		}

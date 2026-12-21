@@ -54,6 +54,7 @@ func (r *channelRouter) Send(ctx context.Context, act action.Action) (action.Rec
 		if err := r.guard.prepareAndAdmit(ctx, act); err != nil {
 			return action.Receipt{}, err
 		}
+		return r.guard.sendBinding(ctx, sender, act)
 	}
 	return sender.Send(ctx, act)
 }
@@ -91,7 +92,7 @@ func (g *dmSendGuard) Send(ctx context.Context, act action.Action) (action.Recei
 	if err := g.prepareAndAdmit(ctx, act); err != nil {
 		return action.Receipt{}, err
 	}
-	return g.base.Send(ctx, act)
+	return g.sendBinding(ctx, g.base, act)
 }
 
 func (g *dmSendGuard) admitModeOnly(act action.Action) error {

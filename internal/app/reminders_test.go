@@ -29,7 +29,11 @@ func TestCommitmentTraceAndDelivery(t *testing.T) {
 		}
 		s := backend.Shadow()
 		now := time.Now().UTC().Add(-time.Hour)
-		ev := event.Event{ID: "synthetic-request", Channel: event.ChannelQQ, ThreadID: "qq:test:group:g", ActorID: "synthetic", Text: "提醒我 " + now.Add(time.Minute).In(c.UTC8()).Format("2006-01-02 15:04") + " 喝水", Scope: event.ScopeRoom, Kind: event.KindMessage, OccurredAt: now}
+		thread := "qq:group:g"
+		if unknown {
+			thread = "qq:test:group:g"
+		}
+		ev := event.Event{ID: "synthetic-request", Channel: event.ChannelQQ, ThreadID: thread, ActorID: "synthetic", Text: "提醒我 " + now.Add(time.Minute).In(c.UTC8()).Format("2006-01-02 15:04") + " 喝水", Scope: event.ScopeRoom, Kind: event.KindMessage, OccurredAt: now}
 		if _, err := backend.EventLog.Append(ctx, ev); err != nil {
 			t.Fatal(err)
 		}

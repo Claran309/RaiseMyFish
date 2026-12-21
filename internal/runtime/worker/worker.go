@@ -60,6 +60,7 @@ type Deps struct {
 	Logger              *zap.Logger
 	Now                 func() time.Time
 	ToolLoop            *toolruntime.Loop
+	QQFastToolLoop      *toolruntime.Loop
 	FastToolLoop        *toolruntime.Loop
 	StrongToolLoop      *toolruntime.Loop
 	AllowReply          func() bool
@@ -365,6 +366,9 @@ func (p *Pool) process(ctx context.Context, j job) {
 	}
 	route := SelectRouteTier(j.opportunity, sc.Kind, audience.Private)
 	activeRT := p.runtimeForTier(route.Tier)
+	if j.opportunity.Channel == event.ChannelQQ && route.Tier == toolruntime.TierFast && p.deps.QQFastToolLoop != nil {
+		activeRT.toolLoop = p.deps.QQFastToolLoop
+	}
 	req := corecontext.Request{
 		SnapshotID: snapshotID, ThreadID: j.opportunity.ThreadID, EventSeq: sc.LastSeq,
 		Scene: sc, Audience: audience, SelfID: p.deps.SelfID, SelfNames: []string{p.deps.SelfName},
@@ -384,6 +388,10 @@ func (p *Pool) process(ctx context.Context, j job) {
 	}
 	req.MessageImages = p.describeBoundImages(ctx, boundSource, audience, j.opportunity.ID)
 	compileCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	// 路由取真实场景，历史读取另外核验账号。旧记忆与档案提供者也必须默认拒绝。
+	if req.Audience.Channel == event.ChannelQQ && req.Audience.Private {
+		req.Audience.Private = qqHistoryAllowed(compileCtx, p.deps.Temporal, req)
+	}
 	if j.opportunity.Kind == attention.KindLiveRoom {
 		var evidence []perception.Observation
 		var err error

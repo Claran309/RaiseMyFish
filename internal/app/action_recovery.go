@@ -66,6 +66,11 @@ func (a *App) reconcileAcked(ctx context.Context) error {
 }
 
 func (a *App) restoreAction(ctx context.Context, act action.Action) error {
+	if act.Status == action.StatusDead || act.Status == action.StatusRejected {
+		if err := a.closeFailedBinding(ctx, act); err != nil {
+			return err
+		}
+	}
 	status := attention.StatusClaimed
 	switch act.Status {
 	case action.StatusAcked:
