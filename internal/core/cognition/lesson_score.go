@@ -117,26 +117,64 @@ func DedupeEvidenceRefs(refs []LessonEvidenceRef) []LessonEvidenceRef {
 	return out
 }
 
-// DistinctSessionCount 先按稳定 EventID/ReceiptID 去重，再统计非空独立会话数。
+// DedupeToolEvidenceRefs 仅按 ReceiptID（及无 ReceiptID 时的完整元组）去重，
+// 绝不按 EventID 合并不同回执，确保同 EventID 下夹杂的成功回执可正常打断连续失败计数。
+func DedupeToolEvidenceRefs(refs []LessonEvidenceRef) []LessonEvidenceRef {
+	if len(refs) == 0 {
+		return []LessonEvidenceRef{}
+	}
+	seenReceipt := make(map[string]struct{}, len(refs))
+	seenTuple := make(map[string]struct{}, len(refs))
+	out := make([]LessonEvidenceRef, 0, len(refs))
+	for _, ref := range refs {
+		ref.SessionID = strings.TrimSpace(ref.SessionID)
+		ref.EventID = strings.TrimSpace(ref.EventID)
+		ref.ReceiptID = strings.TrimSpace(ref.ReceiptID)
+		ref.ToolName = strings.TrimSpace(ref.ToolName)
+		ref.ErrorCode = strings.TrimSpace(ref.ErrorCode)
+		ref.Description = strings.TrimSpace(ref.Description)
+		if ref.ReceiptID != "" {
+			if _, dup := seenReceipt[ref.ReceiptID]; dup {
+				continue
+			}
+			seenReceipt[ref.ReceiptID] = struct{}{}
+			out = append(out, ref)
+			continue
+		}
+		tupleKey := fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%t\x00%d",
+			ref.SessionID, ref.EventID, ref.ToolName, ref.ErrorCode, ref.Succeeded, ref.RecordedAt.UTC().UnixNano())
+		if _, dup := seenTuple[tupleKey]; dup {
+			continue
+		}
+		seenTuple[tupleKey] = struct{}{}
+		out = append(out, ref)
+	}
+	return out
+}
+
+// DistinctSessionCount 先按稳定 EventID/ReceiptID 去重，再统计具备稳定证据标识的非空独立会话数。
+// 同时缺失 EventID 与 ReceiptID 的证据不计入有效独立会话数，防止无稳定 ID 伪造多会话刷票。
 func DistinctSessionCount(refs []LessonEvidenceRef) int {
 	deduped := DedupeEvidenceRefs(refs)
 	seen := make(map[string]struct{}, len(deduped))
 	for _, ref := range deduped {
 		sid := strings.TrimSpace(ref.SessionID)
-		if sid != "" {
-			seen[sid] = struct{}{}
+		if sid == "" || (ref.EventID == "" && ref.ReceiptID == "") {
+			continue
 		}
+		seen[sid] = struct{}{}
 	}
 	return len(seen)
 }
 
-// HasRepeatedToolFailure 按可信单调时间顺序校验相邻连续 2 次同类结构化工具失败回执。
-// 中间夹杂不同工具/不同错误码、成功回执、缺失或乱序时间戳，或重复回执 ID 均不计入连续失败。
+// HasRepeatedToolFailure 按可信单调时间顺序完整扫描全部回执，校验相邻连续 2 次同类结构化工具失败回执。
+// 任一回执缺失时间戳或任意尾段出现乱序均整体返回 false；中间夹杂不同工具/不同错误码、成功回执或重复回执 ID 均打断连续计数。
 func HasRepeatedToolFailure(refs []LessonEvidenceRef) bool {
 	var lastKey string
 	var lastReceipt string
 	var lastTime time.Time
 	streak := 0
+	matched := false
 	seenReceipt := make(map[string]struct{}, len(refs))
 
 	for _, ref := range refs {
@@ -148,7 +186,7 @@ func HasRepeatedToolFailure(refs []LessonEvidenceRef) bool {
 		}
 		curTime := ref.RecordedAt.UTC()
 		if !lastTime.IsZero() && curTime.Before(lastTime) {
-			// 乱序回执拒绝作为连续失败证明。
+			// 完整序列中任意位置出现乱序回执，整体拒绝作为连续失败证明。
 			return false
 		}
 		lastTime = curTime
@@ -173,7 +211,7 @@ func HasRepeatedToolFailure(refs []LessonEvidenceRef) bool {
 			streak++
 			lastReceipt = receipt
 			if streak >= MinToolFailureRepeats {
-				return true
+				matched = true
 			}
 			continue
 		}
@@ -181,7 +219,7 @@ func HasRepeatedToolFailure(refs []LessonEvidenceRef) bool {
 		lastReceipt = receipt
 		streak = 1
 	}
-	return false
+	return matched
 }
 
 // AppendRecentOutcome 将最新命中反馈推入容量为 5 的滑动窗口。

@@ -21,9 +21,9 @@ const (
 type PromptTier string
 
 const (
-	// PromptTier0Static 表示缓存断点 1 前的完全静态全局层（工具定义 + L0 宪法 + 通用规则 + 静态核心）。
+	// PromptTier0Static 表示缓存断点 1 前严格渠道/档位无关的完全静态全局层（硬约束 + L0 宪法 + 静态人格核心）。
 	PromptTier0Static PromptTier = "tier0_static"
-	// PromptTier1Channel 表示缓存断点 2 前的渠道/房间低频稳定层（渠道格式契约 + 房间固定规则）。
+	// PromptTier1Channel 表示缓存断点 2 前的渠道与路由档位固定层（渠道/档位工具目录 + 渠道格式契约与房间固定规则）。
 	PromptTier1Channel PromptTier = "tier1_channel_static"
 	// PromptTier2Dynamic 表示静态断点之后的动态尾部层（当轮程序性经验 + M2 状态 + 动态场景与对话）。
 	PromptTier2Dynamic PromptTier = "tier2_dynamic"
@@ -32,9 +32,9 @@ const (
 // SectionTier 返回指定上下文段所属的 Prompt Cache 分层。
 func SectionTier(s Section) PromptTier {
 	switch s {
-	case SectionSafety, SectionConstitution, SectionPersona, SectionToolSchemas:
+	case SectionSafety, SectionConstitution, SectionPersona:
 		return PromptTier0Static
-	case SectionChannelRules:
+	case SectionToolSchemas, SectionChannelRules:
 		return PromptTier1Channel
 	default:
 		return PromptTier2Dynamic

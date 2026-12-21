@@ -390,17 +390,24 @@ func TestConsecutiveToolFailureAndSoftDedupeAndAnchorAndCircuitBreaker(t *testin
 		t.Fatalf("交错失败 A->B->A 不得判定为连续 2 次同类失败")
 	}
 	if HasRepeatedToolFailure([]LessonEvidenceRef{
-		{ToolName: "bili_send", ErrorCode: "429", ReceiptID: "r1", RecordedAt: t0},
-		{ToolName: "bili_send", ErrorCode: "", ReceiptID: "r2", Succeeded: true, RecordedAt: t0.Add(time.Second)},
-		{ToolName: "bili_send", ErrorCode: "429", ReceiptID: "r3", RecordedAt: t0.Add(2 * time.Second)},
+		{EventID: "E1", ToolName: "bili_send", ErrorCode: "429", ReceiptID: "r1", RecordedAt: t0},
+		{EventID: "E1", ToolName: "bili_send", ErrorCode: "", ReceiptID: "r2", Succeeded: true, RecordedAt: t0.Add(time.Second)},
+		{EventID: "E2", ToolName: "bili_send", ErrorCode: "429", ReceiptID: "r3", RecordedAt: t0.Add(2 * time.Second)},
 	}) {
-		t.Fatalf("中间夹杂成功回执必须打断连续失败计数")
+		t.Fatalf("同 EventID 下夹杂成功回执必须打断连续失败计数")
 	}
 	if HasRepeatedToolFailure([]LessonEvidenceRef{
 		{ToolName: "bili_send", ErrorCode: "429", ReceiptID: "r2", RecordedAt: t0.Add(2 * time.Second)},
 		{ToolName: "bili_send", ErrorCode: "429", ReceiptID: "r1", RecordedAt: t0},
 	}) {
 		t.Fatalf("乱序回执不得判定为连续失败")
+	}
+	if HasRepeatedToolFailure([]LessonEvidenceRef{
+		{ToolName: "bili_send", ErrorCode: "429", ReceiptID: "r1", RecordedAt: t0},
+		{ToolName: "bili_send", ErrorCode: "429", ReceiptID: "r2", RecordedAt: t0.Add(2 * time.Second)},
+		{ToolName: "web_search", ErrorCode: "500", ReceiptID: "r3", RecordedAt: t0.Add(time.Second)},
+	}) {
+		t.Fatalf("尾段出现乱序时间戳时必须整体拒绝连续失败判定")
 	}
 	if !HasRepeatedToolFailure([]LessonEvidenceRef{
 		{ToolName: "bili_send", ErrorCode: "429", ReceiptID: "r1", RecordedAt: t0},
@@ -409,18 +416,23 @@ func TestConsecutiveToolFailureAndSoftDedupeAndAnchorAndCircuitBreaker(t *testin
 		t.Fatalf("相邻连续 2 次同类单调失败回执应通过")
 	}
 
-	// P1-01: 同一 EventID/ReceiptID 更换伪造 SessionID 不得刷出 >=2 独立会话
+	// P1-01: 同一 EventID/ReceiptID 更换伪造 SessionID 不得刷出 >=2 独立会话；缺失稳定 ID 不计入有效会话
 	forgedSessions := []LessonEvidenceRef{
 		{SessionID: "sess-1", EventID: "ev-same"},
 		{SessionID: "sess-2", EventID: "ev-same"},
 		{SessionID: "sess-3", ReceiptID: "rcpt-same"},
 		{SessionID: "sess-4", ReceiptID: "rcpt-same"},
+		{SessionID: "sess-no-id-1"},
+		{SessionID: "sess-no-id-2"},
 	}
 	if got := DistinctSessionCount(forgedSessions[:2]); got != 1 {
 		t.Fatalf("相同 EventID 跨伪造 SessionID 应去重为 1，实际 %d", got)
 	}
-	if got := DistinctSessionCount(forgedSessions[2:]); got != 1 {
+	if got := DistinctSessionCount(forgedSessions[2:4]); got != 1 {
 		t.Fatalf("相同 ReceiptID 跨伪造 SessionID 应去重为 1，实际 %d", got)
+	}
+	if got := DistinctSessionCount(forgedSessions[4:]); got != 0 {
+		t.Fatalf("同时缺失 EventID 与 ReceiptID 的证据不得计入有效独立会话数，实际 %d", got)
 	}
 
 	// Anchor 验证与近 5 次滑窗熔断

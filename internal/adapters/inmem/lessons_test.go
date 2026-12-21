@@ -260,6 +260,53 @@ func TestInmemProceduralLessonsFullContract(t *testing.T) {
 		t.Fatalf("乱序回执不得直入 active: res=%+v err=%v", outOfOrder, err)
 	}
 
+	// P1-01 仓储级反例：同 EventID 夹杂成功回执、尾段乱序时间戳均不得直入 active
+	sameEventSuccess, err := shadow.ProposeLesson(ctx, c.LessonProposal{
+		RuleKey: "tool.same_ev_ok", SessionAudience: liveAud, RequestedScope: event.ScopeRoom,
+		SourceKind: c.LessonSourceToolFailureRepeat, Title: "同事件夹杂成功", AppliesWhen: "限流时",
+		DoesNotApplyWhen: "非限流时", Guidance: "放慢发送",
+		EvidenceRefs: []c.LessonEvidenceRef{
+			{SessionID: "s1", EventID: "E1", ToolName: "bili_send", ErrorCode: "429", ReceiptID: "R1", RecordedAt: now},
+			{SessionID: "s1", EventID: "E1", ToolName: "bili_send", ReceiptID: "R2", Succeeded: true, RecordedAt: now.Add(time.Second)},
+			{SessionID: "s2", EventID: "E2", ToolName: "bili_send", ErrorCode: "429", ReceiptID: "R3", RecordedAt: now.Add(2 * time.Second)},
+		},
+		Now: now,
+	})
+	if err != nil || sameEventSuccess.Lesson.Status != c.LessonStatusCandidate {
+		t.Fatalf("同 EventID 夹杂成功回执必须打断连续计数且不得直入 active: %+v err=%v", sameEventSuccess, err)
+	}
+	tailOOO, err := shadow.ProposeLesson(ctx, c.LessonProposal{
+		RuleKey: "tool.tail_ooo", SessionAudience: liveAud, RequestedScope: event.ScopeRoom,
+		SourceKind: c.LessonSourceToolFailureRepeat, Title: "尾段乱序时间戳", AppliesWhen: "限流时",
+		DoesNotApplyWhen: "非限流时", Guidance: "放慢发送",
+		EvidenceRefs: []c.LessonEvidenceRef{
+			{SessionID: "s1", ToolName: "bili_send", ErrorCode: "429", ReceiptID: "to-1", RecordedAt: now},
+			{SessionID: "s2", ToolName: "bili_send", ErrorCode: "429", ReceiptID: "to-2", RecordedAt: now.Add(2 * time.Second)},
+			{SessionID: "s3", ToolName: "web_search", ErrorCode: "500", ReceiptID: "to-3", RecordedAt: now.Add(time.Second)},
+		},
+		Now: now,
+	})
+	if err != nil || tailOOO.Lesson.Status != c.LessonStatusCandidate {
+		t.Fatalf("尾段乱序时间戳不得直入 active: %+v err=%v", tailOOO, err)
+	}
+
+	// P1-01 仓储级反例：无稳定 EventID/ReceiptID 伪造多会话不得晋升
+	noStableIDCand, err := shadow.ProposeLesson(ctx, c.LessonProposal{
+		RuleKey: "study.no_stable_id", SessionAudience: azheAud, SourceKind: c.LessonSourceSoftFeedback,
+		Title: "无稳定证据ID候选", AppliesWhen: "私聊时", DoesNotApplyWhen: "公屏时", Guidance: "温和鼓励",
+		EvidenceRefs: []c.LessonEvidenceRef{{SessionID: "fake-s1"}, {SessionID: "fake-s2"}}, Now: now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := shadow.PromoteCandidate(ctx, c.PromoteLessonInput{
+		LessonID: noStableIDCand.Lesson.ID,
+		Anchor:   c.AnchorValidation{Cases: []c.AnchorCase{{CaseID: "a", BaselineScore: 0.4, InjectedScore: 0.8}}},
+		Now:      now,
+	}); !errors.Is(err, c.ErrInsufficientEvidence) {
+		t.Fatalf("无稳定 EventID/ReceiptID 伪造多会话不得晋升，实际: %v", err)
+	}
+
 	// 高确信直入（主人纠正 L1_owner & 连续 2 次同类单调工具失败 L2_verified）
 	v1Res, err := shadow.ProposeLesson(ctx, c.LessonProposal{
 		RuleKey: "tool.search", SessionAudience: ownerAud, RequestedScope: event.ScopePublic,
@@ -382,6 +429,55 @@ func TestInmemProceduralLessonsFullContract(t *testing.T) {
 	}
 	if foundToolSearch != 1 {
 		t.Fatalf("仲裁后 tool.search 应仅返回 1 条最高信任胜出者，实际 %d", foundToolSearch)
+	}
+
+	// P1-04 反例：公开 L1_owner (tags=["general"]) 与私聊 L2_verified (tags=["study"]) 同 rule_key，
+	// 以 Tags=["study"] 召回时必须先在完整活跃集内仲裁，绝不得绕过高信任压制返回 L2_verified
+	pubTagL1, err := shadow.ProposeLesson(ctx, c.LessonProposal{
+		RuleKey: "shared.tag_arb", SessionAudience: ownerAud, RequestedScope: event.ScopePublic,
+		SourceKind: c.LessonSourceOwnerCorrection, Title: "公开高信任标签规则", AppliesWhen: "讨论学习时",
+		DoesNotApplyWhen: "纯闲聊玩梗时", Guidance: "保持轻松不施压", Tags: []string{"general"}, Now: now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	privTagCand, err := shadow.ProposeLesson(ctx, c.LessonProposal{
+		RuleKey: "shared.tag_arb", SessionAudience: azheAud, SourceKind: c.LessonSourceSoftFeedback,
+		Title: "私聊低信任标签规则", AppliesWhen: "讨论学习时", DoesNotApplyWhen: "纯闲聊玩梗时",
+		Guidance: "直接给严厉计划表", Tags: []string{"study"},
+		EvidenceRefs: []c.LessonEvidenceRef{{SessionID: "ta1", EventID: "tae1"}, {SessionID: "ta2", EventID: "tae2"}}, Now: now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := shadow.PromoteCandidate(ctx, c.PromoteLessonInput{
+		LessonID: privTagCand.Lesson.ID,
+		Anchor:   c.AnchorValidation{Cases: []c.AnchorCase{{CaseID: "a", BaselineScore: 0.4, InjectedScore: 0.8}}},
+		Now:      now.Add(5 * time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	studyTagRet, err := shadow.RetrieveLessons(ctx, azheAud, c.LessonQuery{Tags: []string{"study"}, Limit: 5, Now: now.Add(6 * time.Minute)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, hit := range studyTagRet.Lessons {
+		if hit.Lesson.RuleKey == "shared.tag_arb" {
+			t.Fatalf("Tags=['study'] 不得绕过 L1_owner 压制返回低信任 L2_verified: %+v", hit.Lesson)
+		}
+	}
+	generalTagRet, err := shadow.RetrieveLessons(ctx, azheAud, c.LessonQuery{Tags: []string{"general"}, Limit: 5, Now: now.Add(6 * time.Minute)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	matchedL1 := false
+	for _, hit := range generalTagRet.Lessons {
+		if hit.Lesson.ID == pubTagL1.Lesson.ID {
+			matchedL1 = true
+		}
+	}
+	if !matchedL1 {
+		t.Fatalf("Tags=['general'] 应正常命中胜出的 L1_owner: %+v", generalTagRet.Lessons)
 	}
 
 	// 烤冷面私域隔离 + 短返回告警

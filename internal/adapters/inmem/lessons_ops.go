@@ -232,9 +232,6 @@ func (s *ShadowStore) RetrieveLessons(ctx context.Context, audience person.Audie
 			continue
 		}
 		candidatePool++
-		if len(tagFilter) > 0 && !inmemLessonHasTag(l.Tags, tagFilter) {
-			continue
-		}
 		var cosineSim float64
 		hasCosine := false
 		if len(queryEmb) > 0 && len(l.Embedding) == 1024 {
@@ -250,7 +247,17 @@ func (s *ShadowStore) RetrieveLessons(ctx context.Context, audience person.Audie
 	privateVerified := s.verifyPrivateSessionLocked(audience)
 	s.mu.RUnlock()
 
+	// 先在完整可见有效活跃集内按 rule_key 执行严格信任仲裁，再对胜出者执行 tag 过滤与截断。
 	scored = c.ArbitrateRetrievedLessons(scored)
+	if len(tagFilter) > 0 {
+		filtered := make([]c.RetrievedLesson, 0, len(scored))
+		for _, item := range scored {
+			if inmemLessonHasTag(item.Lesson.Tags, tagFilter) {
+				filtered = append(filtered, item)
+			}
+		}
+		scored = filtered
+	}
 	if len(scored) > limit {
 		scored = scored[:limit]
 	}

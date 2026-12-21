@@ -116,18 +116,18 @@ func TestLessonProviderTierSeparationCrossChannelAndEmbedder(t *testing.T) {
 		ThreadID:    liveScene.ThreadID,
 		Scene:       liveScene,
 		Audience:    event.Audience{Channel: event.ChannelLive, ThreadID: liveScene.ThreadID, ActorID: "路过吃瓜小陈"},
-		ToolSchemas: "- recall_experiences: 检索可见经历",
+		ToolSchemas: "- live_status: 查看直播间状态",
 		Now:         now.Add(5 * time.Minute),
 	}
 	dmReq := corecontext.Request{
 		ThreadID:    dmScene.ThreadID,
 		Scene:       dmScene,
 		Audience:    event.Audience{Channel: event.ChannelDM, ThreadID: dmScene.ThreadID, ActorID: "晚风吹过南岸", Private: true},
-		ToolSchemas: "- recall_experiences: 检索可见经历",
+		ToolSchemas: "- recall_experiences: 检索可见经历\n- search_commitments: 查询承诺",
 		Now:         now.Add(5 * time.Minute),
 	}
 
-	// P1-06: 跨渠道（live vs dm）Tier 0（截止于 "## 渠道与房间固定规则" 之前）必须字节级 100% 一致
+	// P1-06: 跨渠道（live vs dm，即使工具目录与渠道口径均不同）Tier 0（截止于 "## 工具定义" 之前）必须字节级 100% 一致
 	snapLiveBefore, err := compiler.Compile(ctx, liveReq)
 	if err != nil {
 		t.Fatal(err)
@@ -136,10 +136,10 @@ func TestLessonProviderTierSeparationCrossChannelAndEmbedder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tier0Live, tier1And2Live, okLive := strings.Cut(snapLiveBefore.Rendered, "\n\n## 渠道与房间固定规则")
-	tier0DM, tier1And2DM, okDM := strings.Cut(snapDM.Rendered, "\n\n## 渠道与房间固定规则")
+	tier0Live, tier1And2Live, okLive := strings.Cut(snapLiveBefore.Rendered, "\n\n## 工具定义")
+	tier0DM, tier1And2DM, okDM := strings.Cut(snapDM.Rendered, "\n\n## 工具定义")
 	if !okLive || !okDM {
-		t.Fatalf("缺少 Tier 1 渠道规则段: live=%q dm=%q", snapLiveBefore.Rendered, snapDM.Rendered)
+		t.Fatalf("缺少 Tier 1 工具定义分界: live=%q dm=%q", snapLiveBefore.Rendered, snapDM.Rendered)
 	}
 	if !bytes.Equal([]byte(tier0Live), []byte(tier0DM)) {
 		t.Fatalf("跨渠道 Tier 0 静态前缀必须字节级完全一致!\nlive:\n%s\ndm:\n%s", tier0Live, tier0DM)

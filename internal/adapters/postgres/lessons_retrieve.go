@@ -194,7 +194,6 @@ func (s *ShadowStore) RetrieveLessons(ctx context.Context, audience p.Audience, 
 
 		queryText := strings.TrimSpace(q.QueryText)
 		hasText := queryText != ""
-		tagFilter := cleanLowerTagSet(q.Tags)
 
 		for rows.Next() {
 			var l c.ProceduralLesson
@@ -236,10 +235,6 @@ func (s *ShadowStore) RetrieveLessons(ctx context.Context, audience p.Audience, 
 			l.UpdatedAt = l.UpdatedAt.UTC()
 			candidatePool++
 
-			if len(tagFilter) > 0 && !lessonHasAnyTag(l.Tags, tagFilter) {
-				continue
-			}
-
 			var cosineSim float64
 			hasCosine := false
 			if vectorLiteral != "" && cosineDist.Valid && !math.IsNaN(cosineDist.Float64) && !math.IsInf(cosineDist.Float64, 0) &&
@@ -265,8 +260,18 @@ func (s *ShadowStore) RetrieveLessons(ctx context.Context, audience p.Audience, 
 		return c.LessonRetrievalResult{}, err
 	}
 
-	// 跨可见作用域同 rule_key 严格按信任优先级仲裁（L1_owner > L2_verified > L3_candidate），再按综合得分截断。
+	// 先在完整可见有效活跃集内按 rule_key 执行严格信任仲裁（L1_owner > L2_verified > L3_candidate），
+	// 再对胜出者集合执行 q.Tags 过滤与 Limit 截断，杜绝用低信任教训的 tag 绕过高信任压制。
 	scored = c.ArbitrateRetrievedLessons(scored)
+	if tagFilter := cleanLowerTagSet(q.Tags); len(tagFilter) > 0 {
+		filtered := make([]c.RetrievedLesson, 0, len(scored))
+		for _, item := range scored {
+			if lessonHasAnyTag(item.Lesson.Tags, tagFilter) {
+				filtered = append(filtered, item)
+			}
+		}
+		scored = filtered
+	}
 	if len(scored) > limit {
 		scored = scored[:limit]
 	}

@@ -170,7 +170,14 @@ func (s *ShadowStore) ProposeLesson(ctx context.Context, proposal c.LessonPropos
 			return err
 		}
 
-		refs := c.DedupeEvidenceRefs(proposal.EvidenceRefs)
+		// 工具失败直入按原始回执序列做连续性判定（仅按 ReceiptID 去重，绝不按 EventID 合并不同回执）；
+		// 软反馈与其他来源按稳定 EventID/ReceiptID 去重。
+		var refs []c.LessonEvidenceRef
+		if proposal.SourceKind == c.LessonSourceToolFailureRepeat {
+			refs = c.DedupeToolEvidenceRefs(proposal.EvidenceRefs)
+		} else {
+			refs = c.DedupeEvidenceRefs(proposal.EvidenceRefs)
+		}
 		poison := c.DetectLessonPoisoning(proposal)
 
 		var trustTier c.LessonTrustTier
@@ -186,7 +193,7 @@ func (s *ShadowStore) ProposeLesson(ctx context.Context, proposal c.LessonPropos
 				Description: poison.Reason,
 			})
 		} else {
-			trustTier, status, err = determineAdmission(proposal, privateVerified, operatorVerified, refs)
+			trustTier, status, err = determineAdmission(proposal, privateVerified, operatorVerified, proposal.EvidenceRefs)
 			if err != nil {
 				return err
 			}
