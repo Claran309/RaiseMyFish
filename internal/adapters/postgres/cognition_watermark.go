@@ -42,6 +42,7 @@ func (s *ShadowStore) Gaps(ctx context.Context) ([]c.Gap, error) {
 		return tx.Raw(`SELECT e.id AS source_event_id,e.seq AS source_seq
  FROM event_log e CROSS JOIN cog_shadow_watermark w
  WHERE e.seq>w.safe_seq AND e.seq<=w.fast_seq
+ AND NOT EXISTS(SELECT 1 FROM event_metadata m WHERE m.event_id=e.id AND m.domain<>'conversation')
  AND NOT EXISTS(SELECT 1 FROM cog_experience x WHERE x.source_event_id=e.id AND x.source_seq=e.seq)
  AND NOT EXISTS(SELECT 1 FROM cog_redaction_tombstone t WHERE t.source_event_id=e.id)
  ORDER BY e.seq`).Scan(&gaps).Error

@@ -8,6 +8,7 @@ import (
 
 	c "RaiseMyFish/internal/core/cognition"
 	cc "RaiseMyFish/internal/core/context"
+	"RaiseMyFish/internal/core/self"
 	"RaiseMyFish/internal/runtime/toolruntime"
 )
 
@@ -15,37 +16,79 @@ type TemporalSource interface {
 	c.TemporalStore
 	c.ExperienceRetriever
 }
-type temporalProvider struct{ source TemporalSource }
+type temporalProvider struct {
+	source     TemporalSource
+	perception self.RuntimePerceptionReader
+}
 
 func (temporalProvider) Section() cc.Section { return cc.SectionTemporal }
 
 func (p temporalProvider) Provide(ctx context.Context, r cc.Request) (cc.SectionData, error) {
 	d := cc.SectionData{Section: cc.SectionTemporal}
-	if p.source == nil {
-		return d, nil
-	}
-	u, err := toolruntime.TemporalAudience(ctx, p.source, r)
-	if err != nil || u.PersonID == "" {
-		return d, err
-	}
-	t, err := p.source.TruthAt(ctx, u, r.Now)
-	if err != nil {
-		return d, err
-	}
-	var history []c.ExperienceEvent
-	if r.Opportunity != nil && len(r.Opportunity.Triggers) > 0 {
-		tr := r.Opportunity.Triggers[len(r.Opportunity.Triggers)-1]
-		hits, err := p.source.RecallExperiences(ctx, u, c.RecallQuery{PersonID: u.PersonID, Query: tr.Text, Now: r.Now})
+	if p.source != nil {
+		u, err := toolruntime.TemporalAudience(ctx, p.source, r)
 		if err != nil {
 			return d, err
 		}
-		for _, hit := range hits {
-			if hit.Experience.SourceEventID != tr.EventID {
-				history = append(history, hit.Experience)
+		if u.PersonID != "" {
+			t, err := p.source.TruthAt(ctx, u, r.Now)
+			if err != nil {
+				return d, err
 			}
+			var history []c.ExperienceEvent
+			if r.Opportunity != nil && len(r.Opportunity.Triggers) > 0 {
+				tr := r.Opportunity.Triggers[len(r.Opportunity.Triggers)-1]
+				hits, err := p.source.RecallExperiences(ctx, u, c.RecallQuery{PersonID: u.PersonID, Query: tr.Text, Now: r.Now})
+				if err != nil {
+					return d, err
+				}
+				for _, hit := range hits {
+					if hit.Experience.SourceEventID != tr.EventID {
+						history = append(history, hit.Experience)
+					}
+				}
+			}
+			d = renderTruth(t, history)
 		}
 	}
-	return renderTruth(t, history), nil
+	if p.perception != nil {
+		view := p.perception.RuntimeView(ctx, self.RuntimePerceptionQuery{
+			Now:              r.Now,
+			Channel:          r.Audience.Channel,
+			ThreadID:         r.ThreadID,
+			AllowOwnerSystem: r.CanReadInternalPresence(),
+		})
+		appendRuntimeTimeRhythm(&d, view)
+	}
+	return d, nil
+}
+
+func appendRuntimeTimeRhythm(d *cc.SectionData, view self.RuntimePerceptionView) {
+	var rhythmLines []string
+	if view.LocalDate != "" || view.TimeSegment != "" {
+		line := "当前时间节律："
+		if view.LocalDate != "" {
+			line += view.LocalDate
+		}
+		if view.TimeSegment != "" {
+			if view.LocalDate != "" {
+				line += " "
+			}
+			line += view.TimeSegment
+		}
+		rhythmLines = append(rhythmLines, line)
+	}
+	if note := strings.TrimSpace(view.ThreadIdleNote); note != "" {
+		rhythmLines = append(rhythmLines, "当前会话静默提示："+note+"（仅作背景参考，不主动打扰）")
+	}
+	if len(rhythmLines) == 0 {
+		return
+	}
+	d.Lines = append(d.Lines, "[RUNTIME_TIME | 运行时时间节律]")
+	d.Items = append(d.Items, cc.ItemRef{Kind: "section", ID: "runtime_time"})
+	d.Lines = append(d.Lines, rhythmLines...)
+	d.Items = append(d.Items, cc.ItemRef{Kind: "time_rhythm", ID: view.LocalDate + ":" + view.TimeSegmentKey})
+	d.Text = strings.Join(d.Lines, "\n")
 }
 func renderTruth(t c.Truth, history []c.ExperienceEvent) cc.SectionData {
 	d := cc.SectionData{Section: cc.SectionTemporal}

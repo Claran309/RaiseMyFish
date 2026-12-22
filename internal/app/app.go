@@ -31,6 +31,7 @@ import (
 	"RaiseMyFish/internal/operator"
 	"RaiseMyFish/internal/runtime/jobs"
 	"RaiseMyFish/internal/runtime/room"
+	"RaiseMyFish/internal/runtime/selfperception"
 	"RaiseMyFish/internal/runtime/shadowcog"
 	gatesilence "RaiseMyFish/internal/runtime/silence"
 	"RaiseMyFish/internal/runtime/toolruntime"
@@ -98,6 +99,8 @@ type App struct {
 	ChannelRetryMax        time.Duration
 	ChannelHealthEvery     time.Duration
 	SilenceSubmit          func(context.Context, event.Delivery, gatesilence.Result) error
+	SelfPerception         *selfperception.Service
+	selfPerceptionTick     time.Duration
 	silenceMu              sync.RWMutex
 	silenceEnqueueCh       chan silenceEnqueueItem
 	silenceAudit           silenceAuditReader
@@ -179,11 +182,13 @@ func (a *App) Ingest(ctx context.Context, e event.Event) (event.AppendResult, er
 			a.Metrics.IncDeduped()
 		}
 		a.enqueueSilenceShadow(res)
+		a.recordSelfPerceptionInteraction(ctx, res)
 		return res, nil
 	}
 	res, err := a.Room.Ingest(ctx, prepared)
 	if err == nil {
 		a.enqueueSilenceShadow(res)
+		a.recordSelfPerceptionInteraction(ctx, res)
 	}
 	return res, err
 }
@@ -503,6 +508,9 @@ func (a *App) startShadow(ctx context.Context) error {
 		return err
 	}
 	if err := a.startSilenceGate(ctx); err != nil {
+		return err
+	}
+	if err := a.startSelfPerception(ctx); err != nil {
 		return err
 	}
 	if consumer != nil {

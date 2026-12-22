@@ -137,6 +137,9 @@ func (g *Gate) Evaluate(ctx context.Context, d event.Delivery) (Result, error) {
 		out.Action, out.Reason = "stay_silent", reason
 		return out, nil
 	}
+	if event.IsContextOnlySelfKind(e.Kind) {
+		return stop("context_only")
+	}
 	if e.Severity == 1 && !e.Private() {
 		return stop("low_severity")
 	}

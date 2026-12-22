@@ -63,12 +63,14 @@ func (s *ShadowStore) XMin(ctx context.Context) (uint64, error) {
 
 func pageRows(tx *gorm.DB, after, through int64, limit int) ([]shadowcog.Row, error) {
 	const query = `WITH page AS MATERIALIZED (
- SELECT id,seq FROM event_log WHERE seq>? AND seq<=? ORDER BY seq LIMIT ?
+ SELECT e.id,e.seq,coalesce(m.domain,'conversation') AS domain
+ FROM event_log e LEFT JOIN event_metadata m ON m.event_id=e.id
+ WHERE e.seq>? AND e.seq<=? ORDER BY e.seq LIMIT ?
  ), blockers AS (
  SELECT payload->>'source_event_id' AS source_id,bool_or(status='dead') AS dead,
  bool_or(status IN ('ready','running')) AS pending FROM job
  WHERE kind=? AND status IN ('ready','running','dead') GROUP BY 1)
- SELECT e.id,e.seq,x.id IS NOT NULL AS projected,t.source_event_id IS NOT NULL AS tombstone,
+ SELECT e.id,e.seq,(x.id IS NOT NULL OR e.domain<>'conversation') AS projected,t.source_event_id IS NOT NULL AS tombstone,
  coalesce(b.pending,false) AS pending,coalesce(b.dead,false) AS dead
  FROM page e LEFT JOIN cog_experience x ON x.source_event_id=e.id AND x.source_seq=e.seq
  LEFT JOIN cog_redaction_tombstone t ON t.source_event_id=e.id
@@ -93,11 +95,15 @@ func (s *ShadowStore) Source(ctx context.Context, id string) (event.Event, error
 }
 
 func (s *ShadowStore) Covered(ctx context.Context, e event.Event) (bool, error) {
+	if e.Domain != "" && e.Domain != event.Conversation {
+		return true, nil
+	}
 	const query = `SELECT EXISTS(SELECT 1 FROM cog_experience WHERE source_event_id=? AND source_seq=?)
- OR EXISTS(SELECT 1 FROM cog_redaction_tombstone WHERE source_event_id=?)`
+ OR EXISTS(SELECT 1 FROM cog_redaction_tombstone WHERE source_event_id=?)
+ OR EXISTS(SELECT 1 FROM event_metadata WHERE event_id=? AND domain<>'conversation')`
 	var done bool
 	err := s.withSystemTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted, ReadOnly: true}, func(tx *gorm.DB) error {
-		return tx.Raw(query, e.ID, e.Seq, e.ID).Row().Scan(&done)
+		return tx.Raw(query, e.ID, e.Seq, e.ID, e.ID).Row().Scan(&done)
 	})
 	return done, err
 }
@@ -155,6 +161,7 @@ func (s *ShadowStore) Schedule(ctx context.Context, r shadowcog.Row) error {
 	const query = `INSERT INTO job(id,kind,payload,status,attempts,run_at,created_at,updated_at)
  SELECT ?,?,jsonb_build_object('source_event_id',e.id,'source_seq',e.seq),'ready',0,?,?,?
  FROM event_log e WHERE e.id=? AND e.seq=?
+ AND NOT EXISTS(SELECT 1 FROM event_metadata m WHERE m.event_id=e.id AND m.domain<>'conversation')
  AND NOT EXISTS(SELECT 1 FROM job WHERE kind=? AND payload->>'source_event_id'=e.id AND status IN ('ready','running','dead'))
  AND NOT EXISTS(SELECT 1 FROM cog_experience WHERE source_event_id=e.id AND source_seq=e.seq)
  AND NOT EXISTS(SELECT 1 FROM cog_redaction_tombstone WHERE source_event_id=e.id)`

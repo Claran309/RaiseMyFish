@@ -19,6 +19,23 @@ type Queue interface {
 	Finish(context.Context, Delivery, time.Time) error
 }
 
+// DomainQueue 支持按指定事件域集合认领与查询到期时间，避免多域消费者互相抢占。
+type DomainQueue interface {
+	Queue
+	ClaimDomains(context.Context, ...Domain) (Delivery, error)
+	NextDueDomains(context.Context, ...Domain) (time.Time, error)
+}
+
+// SelfQueue 是 M3.5 SelfExperienceIngestor 专用的非对话域（system/account/environment）独立消费端口，
+// 独立维护消费状态与租约，绝不抢占或干扰 silence.Gate 对 conversation 事件的消费。
+type SelfQueue interface {
+	Enqueue(context.Context, string, Event) error
+	ClaimSelf(context.Context) (Delivery, error)
+	FinishSelf(context.Context, Delivery) error
+	Listen(context.Context, chan<- struct{}) error
+	NextDueSelf(context.Context) (time.Time, error)
+}
+
 type QueuedLog interface {
 	Log
 	AppendQueued(context.Context, string, Event) (AppendResult, error)

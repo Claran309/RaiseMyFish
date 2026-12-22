@@ -21,7 +21,7 @@ func TestTemporalZones(t *testing.T) {
 		t.Fatal(err)
 	}
 	req := cc.Request{Now: now, ThreadID: "room", Audience: event.Audience{Channel: a.Channel, ThreadID: "room", ActorID: a.ExternalUserID}, Opportunity: &cc.Opportunity{Triggers: []cc.Trigger{{EventID: "query", Text: "茶"}}}}
-	p := temporalProvider{s}
+	p := temporalProvider{source: s}
 	render := func() string {
 		d, err := p.Provide(ctx, req)
 		if err != nil {

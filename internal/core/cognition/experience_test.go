@@ -48,6 +48,29 @@ func TestExperienceIngestInputValidate(t *testing.T) {
 		}
 	})
 
+	t.Run("合法系统观测自身经历与越权拦截", func(t *testing.T) {
+		in := validInboundInput()
+		in.Original = person.Account{Channel: event.ChannelSystem, ExternalUserID: "system:self"}
+		in.IngestSource = IngestSystemObserved
+		got, err := in.Validate()
+		if err != nil {
+			t.Fatalf("合法 system_observed 期望通过，实际失败: %v", err)
+		}
+		if got.EventAuthenticity != SystemObserved || got.SourceType != SystemObs || got.ClaimVeracity != VerifiedFact {
+			t.Fatalf("system_observed 默认值不符: %+v", got)
+		}
+		badChannel := in
+		badChannel.Original.Channel = event.ChannelLive
+		if _, err := badChannel.Validate(); !errors.Is(err, ErrRejectedIngestSource) {
+			t.Fatalf("非 system 通道伪造 system_observed 应拒绝，实际: %v", err)
+		}
+		badReceipt := in
+		badReceipt.ReceiptID = "rcpt-1"
+		if _, err := badReceipt.Validate(); !errors.Is(err, ErrRejectedIngestSource) {
+			t.Fatalf("system_observed 携带 ReceiptID 应拒绝，实际: %v", err)
+		}
+	})
+
 	t.Run("反回声室拒写非法来源", func(t *testing.T) {
 		rejectedSources := []ExperienceIngestSource{
 			"",

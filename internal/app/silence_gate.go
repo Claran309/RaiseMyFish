@@ -54,6 +54,17 @@ func (a *App) buildSilenceGateDeps(ctx context.Context) silenceGateDeps {
 			enqueue: shadow.Enqueue,
 		}
 	}
+	if shared, ok := a.Stores.Experiences.(*inmem.ShadowStore); ok {
+		memAudit := newInmemSilenceAudit()
+		return silenceGateDeps{
+			source:  shared,
+			store:   inmem.NewCooldowns(),
+			audit:   memAudit,
+			closeFn: memAudit.Close,
+			enqueue: shared.Enqueue,
+			reader:  memAudit,
+		}
+	}
 	q := newInmemSilenceQueue(a.Now)
 	memAudit := newInmemSilenceAudit()
 	return silenceGateDeps{
