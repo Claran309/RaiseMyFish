@@ -1,5 +1,7 @@
 # RaiseMyFish · Global Planner 双模式运行宪章与跨会话交接手册（Roadmap V4.0）
 
+> **接班后调研与验收必查** · [M4 及后续愿景锚点](../docs/research/2026-12-22-rmf-vision-calibration-and-backlog.md) · [四条防线与 BL-01–BL-05 索引](idea-backlog.md#愿景校准与待办索引)
+>
 > **权威层级**：`L2 Active Ledger`（控制面运行与交接真相）
 > **更新日期** 2026-12-22 · **当前开发基线** `stage4/phase2b-integration` · M3 已由 PR #16 合入，M3.5 已集成，里程碑 PR 待主人审阅。CI 触发后本周停工，不合并、不启动 M4。
 > **政策继承声明**：本手册严格继承既有 L0 工程宪法（[AGENTS.md](../AGENTS.md)、[harness-playbook.md](../docs/governance/harness-playbook.md)、`.agents/skills/rmf-*/SKILL.md`），不擅自修改既定模型白名单、个人算力预留、R0–R3 审查收敛或生产/开发隔离红线（如涉及 L0 修订，必须先形成草案获主人明确批准）。

@@ -1,5 +1,7 @@
 # RaiseMyFish · 全局路线图 Roadmap V4.0（Roadmap Rebaseline）
 
+> **M4 及后续设计与验收** · [愿景锚点](../docs/research/2026-12-22-rmf-vision-calibration-and-backlog.md) · [四条防线与 BL-01–BL-05 索引](idea-backlog.md#愿景校准与待办索引)
+>
 > **权威层级**：`L2 Active Roadmap`（2026-12-19 主人正式批准结束 Stage 4 研究周期并重构为 **Roadmap V4.0**；依据 `PD-17`～`PD-23`）
 > **更新日期** 2026-12-22 · **当前开发基线** `stage4/phase2b-integration` · M3 已由 PR #16 合入，M3.5 已集成，里程碑 PR 待主人审阅。CI 触发后本周停工，不合并、不启动 M4。
 > **上层产品真源（必先阅读）**：[产品愿景与原则](../docs/product/vision-and-principles.md) · [产品决策与开放问题](../docs/product/decisions-and-open-questions.md)
