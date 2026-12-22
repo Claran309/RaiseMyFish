@@ -162,15 +162,17 @@ type Deps struct {
 // Service 统一编排 system / environment 生产者与 SelfExperienceIngestor 闭环，
 // 同时作为 self.RuntimePerceptionReader 供 contextproviders 注入 Tier 2 动态上下文。
 type Service struct {
-	opts         Options
-	loc          *time.Location
-	Heartbeat    *HeartbeatMonitor
-	Channels     *ChannelMonitor
-	Routing      *RoutingMonitor
-	Capabilities *CapabilityDetector
-	TimeRhythm   *TimeRhythmProducer
-	Idle         *IdleMilestoneTracker
-	Ingestor     *Ingestor
+	accountStore     self.StateSnapshotStore
+	accountPublisher Publisher
+	opts             Options
+	loc              *time.Location
+	Heartbeat        *HeartbeatMonitor
+	Channels         *ChannelMonitor
+	Routing          *RoutingMonitor
+	Capabilities     *CapabilityDetector
+	TimeRhythm       *TimeRhythmProducer
+	Idle             *IdleMilestoneTracker
+	Ingestor         *Ingestor
 }
 
 var _ self.RuntimePerceptionReader = (*Service)(nil)
@@ -203,6 +205,7 @@ func NewService(d Deps) (*Service, error) {
 		return nil, err
 	}
 	return &Service{
+		accountStore: d.Snapshots, accountPublisher: pub,
 		opts:         opts,
 		loc:          loc,
 		Heartbeat:    NewHeartbeatMonitor(d.Snapshots, pub, opts),

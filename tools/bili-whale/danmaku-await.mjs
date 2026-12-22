@@ -200,6 +200,10 @@ export function connectSession(options, session, deps = {}) {
               emit({ protocol: 1, type: 'heartbeat' })
             } else if (frame.op === 5) {
               if (!ready) throw failure('protocol')
+              if (frame.data?.cmd === 'LIVE' || frame.data?.cmd === 'PREPARING') {
+                emit({ protocol: 1, type: frame.data.cmd === 'LIVE' ? 'live_started' : 'live_ended' })
+                continue
+              }
               let message
               try { message = normalizeMessage(frame.data, session.room, session.selfId) }
               catch (error) {

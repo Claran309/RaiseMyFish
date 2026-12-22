@@ -12,6 +12,7 @@ import (
 	"RaiseMyFish/internal/adapters/dryrun"
 	"RaiseMyFish/internal/adapters/inmem"
 	configv2 "RaiseMyFish/internal/config"
+	"RaiseMyFish/internal/core/account"
 	"RaiseMyFish/internal/core/cognition"
 	corecontext "RaiseMyFish/internal/core/context"
 	"RaiseMyFish/internal/core/event"
@@ -129,6 +130,48 @@ func TestV4M35SelfPerceptionEndToEndPG17(t *testing.T) {
 	})
 }
 
+type m35Source struct {
+	face, sign string
+	code       int
+}
+
+func (s *m35Source) ReloadChanged() bool { return false }
+func (s *m35Source) Read(_ context.Context, k account.Part) (account.Observation, error) {
+	v := account.Observation{Code: s.code}
+	switch k {
+	case account.Nav:
+		v.Face = s.face
+		v.Uname = "name"
+	case account.Member:
+		v.Sign = s.sign
+		v.Uname = "name"
+	}
+	return v, nil
+}
+
+// 用相同仓储、全新的生产者模拟进程重启，避免依赖内存中的历史值。
+func exerciseAccountRestart(t *testing.T, ctx context.Context, events event.Log, store m35EnvStore, now time.Time) {
+	t.Helper()
+	at := now.Add(-3 * time.Minute)
+	src := &m35Source{face: "a", sign: "b"}
+	restart := func() *selfperception.SelfPoller {
+		svc, err := selfperception.NewService(selfperception.Deps{Events: events, Queue: store, Snapshots: store, Experiences: store, Options: selfperception.Options{Now: func() time.Time { return at }}})
+		shadowCheck(t, err)
+		return svc.NewSelfPoller(src, "8", "", nil)
+	}
+	for range 2 {
+		p := restart()
+		shadowCheck(t, p.Tick(ctx))
+		at = at.Add(30 * time.Second)
+		shadowCheck(t, p.Tick(ctx))
+		at = at.Add(time.Second)
+		src.face = "c"
+		src.sign = "d"
+	}
+	src.code = -352
+	shadowCheck(t, restart().Tick(ctx))
+}
+
 func runV4M35AppEndToEnd(t *testing.T, ctx context.Context, a *App, events event.Log, store m35EnvStore, totalSpoken func() int) {
 	t.Helper()
 	if a.SelfPerception == nil {
@@ -184,41 +227,22 @@ func runV4M35AppEndToEnd(t *testing.T, ctx context.Context, a *App, events event
 		t.Fatal("等待 App.Started 超时")
 	}
 
-	// 追加一条预留 account.risk_control_triggered (Severity=3) 与 account.profile_changed (Severity=2)
-	qlog, ok := events.(event.QueuedLog)
-	if !ok {
-		t.Fatal("EventLog 应实现 event.QueuedLog")
-	}
-	if _, err := qlog.AppendQueued(runCtx, person.OwnerID, event.Event{
-		ID: "m35-e2e-prof", DedupeKey: "m35-e2e-prof", Domain: event.Account, Kind: event.KindAccountProfileChanged,
-		Scope: event.ScopeSystem, Channel: event.ChannelSystem, ThreadID: "account:bilibili:self",
-		Severity: 2, Tags: []string{"face"}, OccurredAt: now,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := qlog.AppendQueued(runCtx, person.OwnerID, event.Event{
-		ID: "m35-e2e-risk", DedupeKey: "m35-e2e-risk", Domain: event.Account, Kind: event.KindAccountRiskControlTriggered,
-		Scope: event.ScopeSystem, Channel: event.ChannelSystem, ThreadID: "account:bilibili:self",
-		Severity: 3, RawPayload: []byte(`{"code":-352,"cookie":"SESSDATA=secret"}`), OccurredAt: now,
-	}); err != nil {
-		t.Fatal(err)
-	}
-
+	exerciseAccountRestart(t, runCtx, events, store, now)
 	ownerAud := person.Audience{
 		Account: ownerAcc, PersonID: person.OwnerID, ThreadID: "dm:fish:owner-uid",
 		IsPrivate: true, AllowPrivateChannel: true,
 	}
 
-	// 等待 SelfExperienceIngestor 将全部 4 条高价值事件（3 条 public + 1 条 scope=system 告警）落入 cog_experience
+	// 等待 SelfExperienceIngestor 将全部 5 条高价值事件（4 条 public + 1 条 scope=system 告警）落入 cog_experience
 	waitFor(t, 8*time.Second, func() bool {
 		exps, err := store.QueryExperiences(ctx, cognition.ExperienceQuery{Audience: ownerAud, Limit: 20})
-		return err == nil && len(exps) >= 4
+		return err == nil && len(exps) >= 5
 	})
 
 	// 1. 验证高价值事件已幂等写入 cog_experience，且时间段事件未污染 cog_experience
 	pubExps, err := store.QueryExperiences(ctx, cognition.ExperienceQuery{Audience: person.Audience{}, Limit: 50})
 	shadowCheck(t, err)
-	sawRestart, sawCap, sawProfile := false, false, false
+	sawRestart, sawCap, sawProfile, sawSign := false, false, false, false
 	for _, exp := range pubExps {
 		if strings.Contains(exp.Body, "现在到了") || strings.Contains(exp.Body, "新的一天") || strings.Contains(exp.Body, "安静了") {
 			t.Fatalf("Write Filter 失效：节律事件写入了 cog_experience: %+v", exp)
@@ -232,12 +256,15 @@ func runV4M35AppEndToEnd(t *testing.T, ctx context.Context, a *App, events event
 		if strings.Contains(exp.Body, "能力") {
 			sawCap = true
 		}
+		if strings.Contains(exp.Body, "签名") {
+			sawSign = true
+		}
 		if strings.Contains(exp.Body, "头像") {
 			sawProfile = true
 		}
 	}
-	if !sawRestart || !sawCap || !sawProfile {
-		t.Fatalf("公开高价值自身经历不完整: restart=%v cap=%v profile=%v exps=%+v", sawRestart, sawCap, sawProfile, pubExps)
+	if !sawRestart || !sawCap || !sawProfile || !sawSign {
+		t.Fatalf("公开高价值自身经历不完整: restart=%v cap=%v profile=%v sign=%v exps=%+v", sawRestart, sawCap, sawProfile, sawSign, pubExps)
 	}
 
 	// 2. 已验证主人可查询到 Severity=3 的 scope='system' 告警经历

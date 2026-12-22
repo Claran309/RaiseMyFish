@@ -127,6 +127,9 @@ func defaultString(value, fallback string) string {
 	return strings.TrimSpace(value)
 }
 
+func (c *Live) WSConnected() bool       { return c.collector.Health().OK }
+func (c *Live) LiveUpdates() <-chan int { return c.collector.LiveUpdates() }
+
 // Name 返回通道名。
 func (c *Live) Name() event.Channel { return event.ChannelLive }
 
