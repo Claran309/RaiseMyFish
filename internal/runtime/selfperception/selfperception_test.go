@@ -980,3 +980,183 @@ func TestIdleMilestonePaginationMultiTierConcurrentResetAndNoWarmResurrection(t 
 		t.Fatalf("P1-07 违约：迟到旧静默事件复燃了静默提示: %q", view.ThreadIdleNote)
 	}
 }
+
+// TestIdleMilestoneOpaqueIDAndPublishTimeoutRetry (P1-R2-01 & P1-R2-04 回归):
+// 1. 静默事件 ID 必须为不透明短摘要（绝不编码私聊 ThreadID/账号/UID），且保持 006h < 024h < 072h 升序；
+// 2. 发布超时/失败时快照绝不提前推进，下轮重试自然恢复；
+// 3. 发布后、CAS 前并发新互动重置时，新互动不被覆写且迟到旧事件被 Ingestor 忽略。
+func TestIdleMilestoneOpaqueIDAndPublishTimeoutRetry(t *testing.T) {
+	ctx := t.Context()
+	clk := &fakeClock{t: time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC)}
+	backend := inmem.New()
+	backend.DB.SetNow(clk.Now)
+	shadow := backend.Shadow()
+
+	flaky := &flakySelfQueue{SelfQueue: shadow, failEnqueue: true}
+	svc, err := selfperception.NewService(selfperception.Deps{
+		Events:      nil, // 走 flaky.Enqueue 直接注入发布超时
+		Queue:       flaky,
+		Snapshots:   shadow,
+		Experiences: shadow,
+		Options:     selfperception.Options{Now: clk.Now},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const privateThread = "dm:fish:synth-alice-uid99"
+	if err := svc.RecordInteraction(ctx, event.ChannelDM, privateThread, clk.Now()); err != nil {
+		t.Fatal(err)
+	}
+	clk.Advance(7 * time.Hour)
+
+	// 1. 发布失败/超时：必须报错且快照 LastMilestoneHours 保持 0（绝不提前推进导致漏发）
+	if err := svc.Idle.Check(ctx); err == nil {
+		t.Fatal("发布失败时 Idle.Check 应返回错误")
+	}
+	snapFail, err := shadow.GetSnapshot(ctx, "env:idle:dm:"+privateThread)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stFail struct {
+		LastMilestoneHours int `json:"last_milestone_hours"`
+	}
+	if err := json.Unmarshal(snapFail.StateJSON, &stFail); err != nil {
+		t.Fatal(err)
+	}
+	if stFail.LastMilestoneHours != 0 {
+		t.Fatalf("P1-R2-04 违约：发布失败后快照不得推进，实际 LastMilestoneHours=%d", stFail.LastMilestoneHours)
+	}
+
+	// 2. 故障恢复后下轮重试成功，且事件 ID 严格不透明（不含私聊 ThreadID/账号/UID）
+	flaky.failEnqueue = false
+	if err := svc.Idle.Check(ctx); err != nil {
+		t.Fatalf("故障恢复后重试 Idle.Check 应成功: %v", err)
+	}
+	outs := drainSelfQueue(t, ctx, svc.Ingestor)
+	if len(outs) != 1 || !strings.Contains(outs[0].PublicSummary, "6 小时") {
+		t.Fatalf("重试后应成功发出 6h 静默事件: %+v", outs)
+	}
+	idStr := outs[0].EventID
+	if !strings.HasPrefix(idStr, "evt:idle:") || !strings.HasSuffix(idStr, ":006h") {
+		t.Fatalf("静默事件 ID 应为不透明短摘要格式 evt:idle:<hex>:006h，实际: %q", idStr)
+	}
+	for _, forbidden := range []string{"dm:fish", "synth-alice", "uid99", privateThread} {
+		if strings.Contains(idStr, forbidden) {
+			t.Fatalf("P1-R2-01 违约：静默事件 ID 泄露私聊线程/账号 %q: %q", forbidden, idStr)
+		}
+	}
+
+	// 3. 发布成功与 CAS 推进之间并发发生 RecordInteraction：新互动不被覆写且滞留旧事件被 Ingestor 忽略
+	b2 := inmem.New()
+	b2.DB.SetNow(clk.Now)
+	sh2 := b2.Shadow()
+	baseT := clk.Now()
+	resetT := baseT.Add(7 * time.Hour)
+	intercept := &casInterceptSnapshotStore{
+		StateSnapshotStore: sh2,
+		targetKey:          "env:idle:dm:" + privateThread,
+	}
+	svcRace, err := selfperception.NewService(selfperception.Deps{
+		Events:      b2.EventLog,
+		Queue:       sh2,
+		Snapshots:   intercept,
+		Experiences: sh2,
+		Options:     selfperception.Options{Now: clk.Now},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svcRace.RecordInteraction(ctx, event.ChannelDM, privateThread, baseT); err != nil {
+		t.Fatal(err)
+	}
+	intercept.onCAS = func(cbCtx context.Context) {
+		_ = svcRace.RecordInteraction(cbCtx, event.ChannelDM, privateThread, resetT)
+	}
+	clk.Advance(7 * time.Hour)
+	if err := svcRace.Idle.Check(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// 消费刚发布在 outbox 中的旧周期静默事件：Ingestor 须按新互动周期忽略，不污染 RuntimeView
+	_ = drainSelfQueue(t, ctx, svcRace.Ingestor)
+	if view := svcRace.RuntimeView(ctx, self.RuntimePerceptionQuery{
+		Now: clk.Now(), Channel: event.ChannelDM, ThreadID: privateThread,
+	}); view.ThreadIdleNote != "" {
+		t.Fatalf("P1-R2-04 违约：并发新互动后滞留旧静默事件不应污染 RuntimeView: %q", view.ThreadIdleNote)
+	}
+}
+
+// TestChannelDisconnectSurvivesEightDaysAndMergesToOne (P1-R2-02 回归):
+// 验证未恢复（Resolved=false）的断连周期在超过 7 天 TTL（8 天）并触发清理与 Warm 后仍保留映射，
+// 最终恢复到达及重复投递后 cog_experience 中活跃经历严格 == 1 条。
+func TestChannelDisconnectSurvivesEightDaysAndMergesToOne(t *testing.T) {
+	ctx := t.Context()
+	clk := &fakeClock{t: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}
+	backend := inmem.New()
+	backend.DB.SetNow(clk.Now)
+	shadow := backend.Shadow()
+
+	svc, err := selfperception.NewService(selfperception.Deps{
+		Events:      backend.EventLog,
+		Queue:       shadow,
+		Snapshots:   shadow,
+		Experiences: shadow,
+		Options:     selfperception.Options{Now: clk.Now},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Day 0：持续断连 >= 60s 并先被消费落库（Resolved=false）
+	if err := svc.OnChannelDisconnected(ctx, event.ChannelLive, "long outage"); err != nil {
+		t.Fatal(err)
+	}
+	clk.Advance(65 * time.Second)
+	if err := svc.Channels.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	clk.Advance(65 * time.Second)
+	_ = drainSelfQueue(t, ctx, svc.Ingestor)
+
+	expsMid, err := shadow.QueryExperiences(ctx, cognition.ExperienceQuery{Audience: person.Audience{}, Limit: 20})
+	if err != nil || len(expsMid) != 1 || !strings.Contains(expsMid[0].Body, "断开") {
+		t.Fatalf("持续断连中期应恰好 1 条断连经历: %+v err=%v", expsMid, err)
+	}
+
+	// 推进 8 天（> 7 天 TTL），并触发其他事件清理与 Warm
+	clk.Advance(8 * 24 * time.Hour)
+	if err := svc.TimeRhythm.Check(ctx); err != nil {
+		t.Fatal(err)
+	}
+	_ = drainSelfQueue(t, ctx, svc.Ingestor)
+	if err := svc.Ingestor.Warm(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// Day 8：通道恢复 -> 必须仍能找到未恢复周期记录并合并撤回旧断连经历，最终严格 == 1 条
+	if err := svc.OnChannelReconnected(ctx, event.ChannelLive); err != nil {
+		t.Fatal(err)
+	}
+	clk.Advance(65 * time.Second)
+	_ = drainSelfQueue(t, ctx, svc.Ingestor)
+
+	expsFinal, err := shadow.QueryExperiences(ctx, cognition.ExperienceQuery{Audience: person.Audience{}, Limit: 20})
+	if err != nil || len(expsFinal) != 1 || !strings.Contains(expsFinal[0].Body, "重新连上") {
+		t.Fatalf("P1-R2-02 违约：8 天超长断连恢复后活跃经历必须严格 == 1 条，实际 %d: %+v err=%v", len(expsFinal), expsFinal, err)
+	}
+
+	// 重复投递旧断连与恢复事件，活跃经历仍严格 == 1 条
+	evs, err := backend.EventLog.List(ctx, event.Query{Kinds: []event.Kind{event.KindSystemChannelDisconnected, event.KindSystemChannelReconnected}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ev := range evs {
+		if _, err := svc.Ingestor.ProcessDelivery(ctx, event.Delivery{Event: ev, Owner: person.OwnerID}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	expsReplay, err := shadow.QueryExperiences(ctx, cognition.ExperienceQuery{Audience: person.Audience{}, Limit: 20})
+	if err != nil || len(expsReplay) != 1 {
+		t.Fatalf("8 天恢复后重复投递活跃经历仍须严格 == 1 条，实际 %d: %+v", len(expsReplay), expsReplay)
+	}
+}

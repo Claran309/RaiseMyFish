@@ -700,7 +700,8 @@ func (in *Ingestor) pruneLocked(now time.Time) {
 	}
 	incCutoff := now.Add(-incidentRetentionWindow)
 	for k, v := range in.state.ChannelIncidents {
-		if !v.UpdatedAt.IsZero() && v.UpdatedAt.Before(incCutoff) {
+		// 仅对已恢复（Resolved == true）的断连周期应用 7 天 TTL；未恢复周期保留至完成合并。
+		if v.Resolved && !v.UpdatedAt.IsZero() && v.UpdatedAt.Before(incCutoff) {
 			delete(in.state.ChannelIncidents, k)
 		}
 	}

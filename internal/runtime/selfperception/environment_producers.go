@@ -2,6 +2,8 @@ package selfperception
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -282,6 +284,13 @@ func (t *IdleMilestoneTracker) Check(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
+func opaqueIdleEventID(ch event.Channel, threadID string, lastInteractionAt time.Time, milestoneHours int) string {
+	// 按 contracts/event.md 严禁把原始私聊 ThreadID/账号编码进事件 ID 与 pg_notify 通知；
+	// 仅使用不透明短十六进制摘要 + 固定宽度阶梯后缀（006h < 024h < 072h）以保持同刻多档升序。
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s\x00%d", ch, strings.TrimSpace(threadID), lastInteractionAt.UTC().Unix())))
+	return fmt.Sprintf("evt:idle:%s:%03dh", hex.EncodeToString(sum[:8]), milestoneHours)
+}
+
 func (t *IdleMilestoneTracker) checkOne(ctx context.Context, snap self.StateSnapshot, now time.Time) error {
 	var st channelIdleSnapshot
 	if err := json.Unmarshal(snap.StateJSON, &st); err != nil {
@@ -303,8 +312,28 @@ func (t *IdleMilestoneTracker) checkOne(ctx context.Context, snap self.StateSnap
 	}
 
 	curHash := snap.StateHash
-	curSnap := snap
 	for _, m := range crossed {
+		// 1. 先基于确定性幂等 DedupeKey + 不透明 evID 发布事件；若发布超时/失败，快照未推进，下轮自然重试。
+		ev := event.Event{
+			ID:          opaqueIdleEventID(st.Channel, st.ThreadID, st.LastInteractionAt, m),
+			Domain:      event.Environment,
+			Kind:        event.KindEnvChannelIdleMilestone,
+			Scope:       event.ScopeSystem,
+			Channel:     st.Channel,
+			ThreadID:    st.ThreadID,
+			Severity:    1,
+			Delta:       int64(m),
+			DedupeKey:   fmt.Sprintf("env:idle:%s:%s:%d:%dh", st.Channel, st.ThreadID, st.LastInteractionAt.Unix(), m),
+			CoalesceKey: fmt.Sprintf("env:idle:%s:%s:%dh", st.Channel, st.ThreadID, m),
+			OccurredAt:  now,
+			ReceivedAt:  now,
+		}
+		if _, _, pubErr := t.pub.Publish(ctx, ev); pubErr != nil {
+			return pubErr
+		}
+
+		// 2. 发布成功后再经 CAS 推进阶梯快照；若期间并发 RecordInteraction 致 swapped=false，
+		//    新互动已重置且 Ingestor 会按互动周期校验忽略旧静默事件。
 		nextState := st
 		nextState.LastMilestoneHours = m
 		payload, err := json.Marshal(nextState)
@@ -327,38 +356,10 @@ func (t *IdleMilestoneTracker) checkOne(ctx context.Context, snap self.StateSnap
 			return err
 		}
 		if !swapped {
-			// 并发发生了新互动或他处推进，绝不覆写，立即停止本线程旧周期推送。
 			return nil
-		}
-
-		// 保持 scope='system' 避免私聊线程静默事件跨线程泄露至公开上下文；
-		// 确定性零补齐阶梯 ID（006h < 024h < 072h）确保同刻跨多档入队时 PG/inmem 均按升序消费。
-		evID := fmt.Sprintf("evt:idle:%s:%s:%d:%03dh", st.Channel, st.ThreadID, st.LastInteractionAt.Unix(), m)
-		if len(evID) > 120 {
-			evID = ""
-		}
-		ev := event.Event{
-			ID:          evID,
-			Domain:      event.Environment,
-			Kind:        event.KindEnvChannelIdleMilestone,
-			Scope:       event.ScopeSystem,
-			Channel:     st.Channel,
-			ThreadID:    st.ThreadID,
-			Severity:    1,
-			Delta:       int64(m),
-			DedupeKey:   fmt.Sprintf("env:idle:%s:%s:%d:%dh", st.Channel, st.ThreadID, st.LastInteractionAt.Unix(), m),
-			CoalesceKey: fmt.Sprintf("env:idle:%s:%s:%dh", st.Channel, st.ThreadID, m),
-			OccurredAt:  now,
-			ReceivedAt:  now,
-		}
-		if _, _, pubErr := t.pub.Publish(ctx, ev); pubErr != nil {
-			// 发布失败时按 CAS 尝试回滚至推进前状态（若并发已发生新互动则 CAS 失败，绝不覆写新互动）。
-			_, _, _ = t.snapshots.CompareAndSwapSnapshot(ctx, res.Snapshot.StateHash, curSnap)
-			return pubErr
 		}
 		st = nextState
 		curHash = res.Snapshot.StateHash
-		curSnap = res.Snapshot
 	}
 	return nil
 }

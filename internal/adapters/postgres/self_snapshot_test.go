@@ -1,18 +1,24 @@
 package postgres_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/stdlib"
 	"gorm.io/gorm"
 
 	"RaiseMyFish/internal/core/event"
 	p "RaiseMyFish/internal/core/person"
 	"RaiseMyFish/internal/core/self"
+	"RaiseMyFish/internal/runtime/selfperception"
 )
 
 // TestPG17SelfStateSnapshotMigrationAndForceRLS 验证 Review Focus #1：
@@ -442,5 +448,146 @@ func TestPG17IdleMilestoneDoesNotOverwritePrivateDMThread(t *testing.T) {
 	}
 	if row.Kind != "dm" || row.Channel != "dm" || row.PeerID != "alice-p103" || !row.Private {
 		t.Fatalf("P1-03 违约：私聊线程属性被静默事件覆写: %+v", row)
+	}
+}
+
+// TestPG17CompareAndSwapConcurrentFirstCreate (P1-R2-03 回归):
+// 多连接并发对不存在的 snapshot_key 执行 expectedHash=="" 的首次 CAS 创建时，
+// 必须严格只有 1 个调用方返回 swapped=true，且数据库落盘值与胜出者一致、不被并发覆写。
+func TestPG17CompareAndSwapConcurrentFirstCreate(t *testing.T) {
+	store, shadow := openSingleConnIsolatedPGForRLS(t)
+	pool, err := store.DB.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool.SetMaxOpenConns(8)
+	ctx := t.Context()
+	now := time.Now().UTC()
+
+	const key = "env:idle:dm:dm:fish:concurrent-create"
+	const workers = 16
+	start := make(chan struct{})
+	var wins atomic.Int32
+	var winWorker atomic.Int64
+	var winHash atomic.Value
+	var wg sync.WaitGroup
+
+	for i := range workers {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			body := fmt.Sprintf(`{"worker":%d}`, idx)
+			res, swapped, cerr := shadow.CompareAndSwapSnapshot(ctx, "", self.StateSnapshot{
+				SnapshotKey:   key,
+				Domain:        event.Environment,
+				Scope:         event.ScopeSystem,
+				OwnerPersonID: p.OwnerID,
+				Channel:       event.ChannelDM,
+				ThreadID:      "dm:fish:concurrent-create",
+				StateJSON:     json.RawMessage(body),
+				ObservedAt:    now,
+				UpdatedAt:     now,
+			})
+			if cerr != nil {
+				t.Errorf("worker %d CAS 异常: %v", idx, cerr)
+				return
+			}
+			if swapped {
+				wins.Add(1)
+				winWorker.Store(int64(idx))
+				winHash.Store(res.Snapshot.StateHash)
+			}
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	if wins.Load() != 1 {
+		t.Fatalf("P1-R2-03 违约：并发首次 CAS 创建只允许恰好 1 次成功，实际成功 %d 次", wins.Load())
+	}
+	stored, err := shadow.GetSnapshot(ctx, key)
+	if err != nil {
+		t.Fatalf("读取胜出快照失败: %v", err)
+	}
+	wantHash, _ := winHash.Load().(string)
+	if stored.StateHash != wantHash {
+		t.Fatalf("P1-R2-03 违约：胜出快照哈希被并发覆写: stored=%s winner=%s", stored.StateHash, wantHash)
+	}
+	var gotBody struct {
+		Worker int64 `json:"worker"`
+	}
+	if err := json.Unmarshal(stored.StateJSON, &gotBody); err != nil {
+		t.Fatalf("解析落盘快照 JSON 失败: %v (raw=%s)", err, string(stored.StateJSON))
+	}
+	if gotBody.Worker != winWorker.Load() {
+		t.Fatalf("P1-R2-03 违约：胜出快照内容被并发覆写: stored.worker=%d winner=%d", gotBody.Worker, winWorker.Load())
+	}
+}
+
+// TestPG17IdleMilestoneNotifyOpaqueID (P1-R2-01 回归):
+// 验证私聊线程静默阶梯事件写入 PG17 event_outbox 触发 pg_notify('moyu_events', e.ID) 时，
+// 通知载荷为不透明短 ID，绝不包含原始私聊 ThreadID、合成账号或 UID。
+func TestPG17IdleMilestoneNotifyOpaqueID(t *testing.T) {
+	store, shadow := openSingleConnIsolatedPGForRLS(t)
+	pool, err := store.DB.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool.SetMaxOpenConns(4)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+
+	const privateThread = "dm:fish:synth-bob-uid7788"
+	curTime := time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC)
+	svc, err := selfperception.NewService(selfperception.Deps{
+		Events:      store.Events,
+		Queue:       shadow,
+		Snapshots:   shadow,
+		Experiences: shadow,
+		Options:     selfperception.Options{Now: func() time.Time { return curTime }},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.RecordInteraction(ctx, event.ChannelDM, privateThread, curTime); err != nil {
+		t.Fatal(err)
+	}
+	curTime = curTime.Add(7 * time.Hour)
+
+	conn, err := pool.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	var notifyPayload string
+	if err := conn.Raw(func(raw any) error {
+		pgConn := raw.(*stdlib.Conn).Conn()
+		if _, err := pgConn.Exec(ctx, "LISTEN moyu_events"); err != nil {
+			return err
+		}
+		defer func() { _, _ = pgConn.Exec(ctx, "UNLISTEN moyu_events") }()
+		if err := svc.Idle.Check(ctx); err != nil {
+			return err
+		}
+		msg, err := pgConn.WaitForNotification(ctx)
+		if err != nil {
+			return err
+		}
+		notifyPayload = msg.Payload
+		return nil
+	}); err != nil {
+		t.Fatalf("监听 pg_notify 失败: %v", err)
+	}
+
+	if !strings.HasPrefix(notifyPayload, "evt:idle:") || !strings.HasSuffix(notifyPayload, ":006h") {
+		t.Fatalf("pg_notify 载荷应为不透明短 ID evt:idle:<hex>:006h，实际: %q", notifyPayload)
+	}
+	for _, forbidden := range []string{"dm:fish", "synth-bob", "uid7788", privateThread} {
+		if strings.Contains(notifyPayload, forbidden) {
+			t.Fatalf("P1-R2-01 违约：pg_notify 载荷泄露私聊线程/账号 %q: %q", forbidden, notifyPayload)
+		}
 	}
 }
