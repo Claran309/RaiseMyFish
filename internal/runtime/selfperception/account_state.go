@@ -9,14 +9,15 @@ import (
 
 	"RaiseMyFish/internal/core/account"
 	"RaiseMyFish/internal/core/event"
-	"RaiseMyFish/internal/core/person"
+
 	"RaiseMyFish/internal/core/self"
 )
 
 type accountState struct {
-	RelativeReported                  bool   `json:",omitempty"`
-	Day                               string `json:",omitempty"`
-	MinorDelta                        int64  `json:",omitempty"`
+	Pending                           *accountPending `json:",omitempty"`
+	RelativeReported                  bool            `json:",omitempty"`
+	Day                               string          `json:",omitempty"`
+	MinorDelta                        int64           `json:",omitempty"`
 	Revision                          int64
 	Face, Uname, Sign                 string     `json:",omitempty"`
 	Follower, Following, Base, Window int64      `json:",omitempty"`
@@ -27,6 +28,9 @@ type accountState struct {
 }
 
 func (p *SelfPoller) observe(ctx context.Context, part account.Part, v account.Observation, now time.Time) error {
+	if err := p.recoverPending(ctx); err != nil {
+		return err
+	}
 	suffix := "profile"
 	switch part {
 	case account.Statistics, account.Relation:
@@ -69,16 +73,17 @@ func (p *SelfPoller) observe(ctx context.Context, part account.Part, v account.O
 		if part != account.LiveRoom {
 			e.DedupeKey += ":" + hash[:16]
 		}
-		if _, _, err = p.svc.accountPublisher.Publish(ctx, e); err != nil {
-			return err
-		}
-		raw, err = json.Marshal(st)
-		if err != nil {
-			return err
-		}
+		st.Pending = &accountPending{Kind: e.Kind, At: e.OccurredAt, Severity: e.Severity, Delta: e.Delta, Key: e.DedupeKey, Fields: e.Tags, Payload: e.RawPayload}
+		p.recovered = false
 	}
-	_, err = p.svc.accountStore.UpsertSnapshot(ctx, self.StateSnapshot{SnapshotKey: key, Domain: event.Account, Scope: event.ScopeSystem, Channel: event.ChannelSystem, OwnerPersonID: person.OwnerID, StateJSON: raw, ObservedAt: now, UpdatedAt: now})
-	return err
+	if err = p.save(ctx, key, st, now); err != nil {
+		return err
+	}
+	if err = p.flushPending(ctx, key, &st); err != nil {
+		return err
+	}
+	p.recovered = true
+	return nil
 }
 
 func (s *accountState) profile(v account.Observation, now time.Time) event.Event {

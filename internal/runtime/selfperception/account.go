@@ -25,6 +25,7 @@ type SelfPoller struct {
 	level                        int
 	due                          [5]time.Time
 	alert                        *event.Event
+	loaded, dirty, recovered     bool
 }
 
 func (s *Service) NewSelfPoller(source account.SelfAccountSource, mid, room string, feed account.LiveFeed) *SelfPoller {
@@ -42,7 +43,7 @@ func (p *SelfPoller) Run(ctx context.Context, onError func()) {
 	defer ticker.Stop()
 	for ctx.Err() == nil {
 		var err error
-		if p.feed != nil && p.verified && !p.expired {
+		if p.feed != nil && p.verified && !p.expired && p.recovered {
 			updates = p.feed.LiveUpdates()
 		} else {
 			updates = nil
@@ -70,6 +71,24 @@ func (p *SelfPoller) Run(ctx context.Context, onError func()) {
 }
 
 func (p *SelfPoller) Tick(ctx context.Context) error {
+	if !p.loaded || p.dirty || !p.recovered {
+		op, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		if !p.loaded {
+			if err := p.restoreBreaker(op); err != nil {
+				return err
+			}
+			p.loaded = true
+		}
+		if p.dirty {
+			if err := p.syncBreaker(op); err != nil {
+				return err
+			}
+		}
+		if err := p.recoverPending(op); err != nil {
+			return err
+		}
+	}
 	now := p.svc.opts.Now().UTC()
 	if p.alert != nil {
 		return p.flushAlert(ctx)
@@ -88,6 +107,9 @@ func (p *SelfPoller) Tick(ctx context.Context) error {
 		p.due = [5]time.Time{}
 	}
 	if p.level > 0 {
+		if !p.verified {
+			return p.fetch(ctx, account.Nav)
+		}
 		return p.fetch(ctx, p.probe)
 	}
 	if !now.Before(p.due[account.Nav]) {
@@ -124,8 +146,13 @@ func riskDelay(level int) time.Duration {
 	return [...]time.Duration{0, 5 * time.Minute, 15 * time.Minute, 45 * time.Minute, 2 * time.Hour}[level]
 }
 
+const accountReadTimeout = 9 * time.Second
+
 func (p *SelfPoller) fetch(ctx context.Context, part account.Part) error {
-	readCtx, cancel := context.WithTimeout(ctx, 9*time.Second)
+	if err := p.reserve(ctx, part); err != nil {
+		return err
+	}
+	readCtx, cancel := context.WithTimeout(ctx, accountReadTimeout)
 	v, err := p.source.Read(readCtx, part)
 	cancel()
 	now := p.svc.opts.Now().UTC()
@@ -135,6 +162,7 @@ func (p *SelfPoller) fetch(ctx context.Context, part account.Part) error {
 		if v.Code == -101 {
 			kind = event.KindAccountAuthExpired
 			p.expired = true
+			p.level = 0
 			p.retryAt = now.Add(30 * time.Second)
 		} else {
 			p.probe = part
@@ -146,7 +174,7 @@ func (p *SelfPoller) fetch(ctx context.Context, part account.Part) error {
 		e.CoalesceKey = e.DedupeKey
 		e.RawPayload = json.RawMessage(fmt.Sprintf(`{"code":%d}`, v.Code))
 		p.alert = &e
-		return p.flushAlert(ctx)
+		return errors.Join(p.syncBreaker(ctx), p.flushAlert(ctx))
 	}
 	if err != nil || v.Code != 0 {
 		if part == account.Statistics && p.level == 0 && ctx.Err() == nil {
@@ -157,13 +185,17 @@ func (p *SelfPoller) fetch(ctx context.Context, part account.Part) error {
 		} else {
 			p.schedule(part, now, false)
 		}
-		return errors.New("自身账号观测暂不可用")
+		return errors.Join(errors.New("自身账号观测暂不可用"), p.syncBreaker(ctx))
 	}
-	p.level = 0
+	if part == p.probe {
+		p.level = 0
+		p.retryAt = time.Time{}
+	}
+	breakerErr := p.syncBreaker(ctx)
 	p.schedule(part, now, true)
 	op, stop := context.WithTimeout(ctx, 5*time.Second)
 	defer stop()
-	return p.observe(op, part, v, now)
+	return errors.Join(breakerErr, p.observe(op, part, v, now))
 }
 
 func (p *SelfPoller) schedule(part account.Part, now time.Time, success bool) {
