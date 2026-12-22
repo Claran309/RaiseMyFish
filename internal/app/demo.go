@@ -73,6 +73,7 @@ type DemoOptions struct {
 	LiveDirectOnly     bool
 	LiveRoomProactive  bool
 	SilenceGate        *configv2.SilenceGate
+	SelfPerception     *configv2.SelfPerception
 }
 
 // NewDemo 构造一个完全内存、无真实外呼的运行实例。
@@ -143,6 +144,9 @@ func NewDemo(ctx context.Context, opts DemoOptions) (*App, error) {
 	if opts.SilenceGate != nil {
 		cfg.SilenceGate = *opts.SilenceGate
 	}
+	if opts.SelfPerception != nil {
+		cfg.SelfPerception = *opts.SelfPerception
+	}
 	cfg.Web.Enabled = false
 	channelModes, err := newChannelModeController(ctx, cfg, opts.Channels, backend.ChannelModes, opts.Now, true)
 	if err != nil {
@@ -182,11 +186,39 @@ func NewDemo(ctx context.Context, opts DemoOptions) (*App, error) {
 	factGuard := &operator.FactGuard{SelfID: opts.SelfID, Presence: backend.Self, Events: backend.EventLog, Now: opts.Now}
 	shadow := backend.Shadow()
 	shadow.SetLessonGovernance(cognition.LessonGovernanceOptions{Constitution: opts.Persona.Constitution})
+	demoStores := Stores{
+		Experiences:  shadow,
+		Events:       backend.EventLog,
+		Scenes:       backend.Scenes,
+		Self:         backend.Self,
+		Memory:       memoryRepo,
+		Actions:      backend.Actions,
+		Attention:    backend.Attention,
+		Contexts:     contextStore,
+		Injections:   backend.Injections,
+		Operator:     backend.Operator,
+		Audit:        backend.Audit,
+		Usage:        backend.Usage,
+		Social:       backend.Social,
+		Jobs:         backend.Jobs,
+		Viewer:       backend.Viewer,
+		Perception:   backend.Perception,
+		ChannelModes: backend.ChannelModes,
+		Continuity:   backend.Continuity,
+	}
+	selfPerceptionSvc, err := buildSelfPerceptionService(cfg, demoStores, opts.Now)
+	if err != nil {
+		return nil, err
+	}
+	var selfPerceptionReader self.RuntimePerceptionReader
+	if selfPerceptionSvc != nil {
+		selfPerceptionReader = selfPerceptionSvc
+	}
 	compiler := opts.Compiler
 	if compiler == nil {
 		providers := contextproviders.All(contextproviders.Deps{
 			Temporal: shadow, Lessons: shadow, LessonIdentity: shadow,
-			Persona: opts.Persona, SelfID: opts.SelfID, Self: backend.Self,
+			Persona: opts.Persona, SelfID: opts.SelfID, Self: backend.Self, SelfPerception: selfPerceptionReader,
 			Memory: memoryRepo, Embedder: opts.Embedder, Profiles: backend.Viewer, Perception: backend.Perception,
 			PerceptionTTL: 2 * time.Hour,
 			Knowledge:     opts.Knowledge, Injections: backend.Injections, ToolEvidence: opts.ToolEvidence,
@@ -318,7 +350,8 @@ func NewDemo(ctx context.Context, opts DemoOptions) (*App, error) {
 		},
 		Persona: opts.Persona, State: stateService, Presence: presenceService, Room: manager,
 		Workers: pool, Dispatcher: dispatcher, Sender: sender, Reasoner: model,
-		Operator: operatorService, Tools: toolGateway, FactGuard: factGuard,
+		SelfPerception: selfPerceptionSvc,
+		Operator:       operatorService, Tools: toolGateway, FactGuard: factGuard,
 		Metrics: opts.Metrics, Usage: usageRecorder, Config: cfg, Now: opts.Now,
 		Channels:       opts.Channels,
 		channelRuntime: newChannelRuntime(opts.Channels),

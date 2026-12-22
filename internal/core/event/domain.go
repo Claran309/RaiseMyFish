@@ -39,6 +39,9 @@ func summary(k Kind, delta int64) (Domain, string) {
 
 func (e Event) project() (Event, error) {
 	d, s := summary(e.Kind, e.Delta)
+	if d == "" {
+		d, s = projectSelfSummary(e)
+	}
 	if e.Domain == "" {
 		e.Domain = Conversation
 	}
@@ -118,16 +121,26 @@ func (b Batch) Merge(next Batch) (Batch, bool) {
 			b.Due = end
 		}
 	}
-	if a.Kind == KindFollowerDelta {
+	switch {
+	case a.Kind == KindFollowerDelta || a.Kind == KindAccountFollowerDeltaSummary:
 		n.Delta += a.Delta
 		var err error
 		if n, err = n.project(); err != nil {
 			return b, false
 		}
-	} else if a.Private() && a.Kind == KindMessage && a.Domain == Conversation {
+	case a.Kind == KindSystemChannelDisconnected || a.Kind == KindSystemChannelReconnected ||
+		a.Kind == KindSystemRoutingDegraded || a.Kind == KindSystemRoutingRecovered || a.Kind == KindSystemRestartRecovered:
+		if a.Delta > n.Delta {
+			n.Delta = a.Delta
+		}
+		var err error
+		if n, err = n.project(); err != nil {
+			return b, false
+		}
+	case a.Private() && a.Kind == KindMessage && a.Domain == Conversation:
 		n.Text = a.Text + "\n" + n.Text
 	}
-	n.ID, n.DedupeKey = a.ID, a.DedupeKey
+	n.ID, n.DedupeKey, n.Seq = a.ID, a.DedupeKey, a.Seq
 	n.Severity = max(a.Severity, n.Severity)
 	b.Event = n
 	return b, true

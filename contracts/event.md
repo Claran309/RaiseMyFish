@@ -89,3 +89,13 @@ PostgreSQL 的 QueuedLog.AppendQueued 在同一事务中追加事实并对新事
 - Domain 为 conversation（兼容空值）、account、system、environment。Severity 取 1–3，对话默认 2，其他默认 1。Kind 保持独立。CoalesceKey、WindowSeconds、AfterSeconds 描述折叠。RawPayload 只允许 system 后台审计，事件日志只保留投影，PublicSummary 由 Kind 和有界整数 Delta 重新生成。未知非对话类型拒绝公开。原始载荷不参与 JSON 序列化。
 - V4 显式入口 Enqueue 按 DedupeKey 幂等。房间、主人、可见范围、域、类型、聚合键和参数共同隔离窗口。以入队时间对齐固定窗，防抖最长一分钟，私聊消息最长十秒。Claim 租约到期可接管，Finish 必须匹配租约令牌。消费至少一次，后续提案沿用稳定事件键去重。
 - 后台队列、冷却和审计均不授予 companion_app 直接访问权。受众读取仍走 WithScopedTx。通知只携带短事件 ID，禁止把原文、账号或凭据编码进 ID。
+
+## V4-M3.5 自身与时间感知一等公民事件与双游标隔离
+
+- 新增 15 类一等公民事件类型（与既有 M3 事件类型并存、100% 向后兼容）：
+  - `system`：`system.restart_recovered`、`system.channel_disconnected`、`system.channel_reconnected`、`system.routing_degraded`、`system.routing_recovered`、`system.capability_changed`；
+  - `environment`：`environment.time_segment_changed`、`environment.new_day_started`、`environment.channel_idle_milestone`；
+  - `account`（M3.5-2）：`account.profile_changed`、`account.follower_delta_summary`、`account.live_started`、`account.live_ended`、`account.risk_control_triggered`、`account.auth_expired`。
+- **Sanitized Projector 闭集白名单**：全部 M3.5 事件经 `Event.Normalize` 重新生成 `PublicSummary` 并清空 `RawPayload`/`Payload`/`Tags`；`system.capability_changed` 与 `account.profile_changed` 仅允许封闭白名单标签，任意内部 Go 包名/路由/供应商名/URL/HTTP 码/USD 成本/堆栈/Cookie/Token 一律丢弃并受 `ValidatePublicSummary` 二次阻断；重复 `Normalize`（如 Outbox Claim 复验）保持幂等且不可伪造。
+- **默认 Context-Only 红线**：`IsContextOnlySelfKind` 标记的 M3.5 事件在 `event_outbox` 中初始 `status='done'` 且在 `silence.Gate.Evaluate` 中强制命中 `stay_silent(context_only)`，绝不绕过沉默门控主动向公屏或私聊发言。
+- **Outbox 多域双游标隔离（`SelfQueue` / `DomainQueue`）**：`0021` 在 `event_outbox` 上增设 `self_status` / `self_lease_token` / `self_lease_until` 独立游标列（升级时对存量 `conversation` 及 `done`/`dead` 行回填 `self_status='skipped'`）；`conversation` 初始 `self_status='skipped'`，`SelfExperienceIngestor` 通过 `ClaimSelf` / `FinishSelf` / `NextDueSelf` 仅消费 `Domain IN ('system','account','environment')`，与 `silence.Gate` 的 `status` 游标物理隔离，互不抢占、互不干扰且不丢消息。`Batch.Merge` 合并时完整保留首事件 `(ID, DedupeKey, Seq)` 身份对齐 `event_log`；非对话事件追加时不得覆盖既有会话 `thread.private` / `kind` / `peer_id` 属性。

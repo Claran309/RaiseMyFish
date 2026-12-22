@@ -60,6 +60,11 @@ func (w *Consumer) project(ctx context.Context, r Row) error {
 	if e.ID != r.ID || e.Seq != r.Seq {
 		return errors.New("来源不匹配")
 	}
+	// 非 conversation 域事件（system/account/environment）由 SelfExperienceIngestor 独占并经 Write Filter 处理，
+	// 既有影子消费者绝不绕过 Write Filter 抢写 cog_experience。
+	if e.Domain != "" && e.Domain != event.Conversation {
+		return nil
+	}
 	covered, err := bounded(ctx, w.query, func(q context.Context) (bool, error) { return w.store.Covered(q, e) })
 	if err != nil || covered {
 		return err

@@ -27,7 +27,7 @@ func New(o Options, log *zap.Logger) (*Collector, error) {
 	}
 	o.RoomID = room
 	o.SelfID = self
-	c := &Collector{options: o, log: log}
+	c := &Collector{updates: make(chan int, 16), options: o, log: log}
 	c.command = c.buildCommand
 	c.pause = func(ctx context.Context, d time.Duration) error {
 		timer := time.NewTimer(d)
@@ -228,6 +228,19 @@ func (c *Collector) once(parent context.Context, out chan<- event.Event, errc ch
 				c.mu.Unlock()
 			case <-ctx.Done():
 			}
+		case "live_started", "live_ended":
+			if room == "" {
+				c.report(errc, &Error{Kind: KindProtocol})
+				continue
+			}
+			status := 0
+			if f.Type == "live_started" {
+				status = 1
+			}
+			select {
+			case c.updates <- status:
+			default:
+			} // 拥塞时由低频 HTTP 校正。
 		case "heartbeat":
 			if room != "" {
 				reset()

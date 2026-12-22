@@ -80,15 +80,27 @@ func (s *EventStore) Append(ctx context.Context, e event.Event) (event.AppendRes
 		if kind == scene.KindDM {
 			peerID = e.ActorID
 		}
-		if err := tx.Exec(`
-			INSERT INTO thread(id,kind,channel,room_id,peer_id,title,private,created_at,updated_at)
-			VALUES (?,?,?,?,?,?,?,?,?)
-			ON CONFLICT (id) DO UPDATE SET
-				channel=EXCLUDED.channel,
-				private=EXCLUDED.private,
-				updated_at=GREATEST(thread.updated_at, EXCLUDED.updated_at)
-		`, e.ThreadID, string(kind), string(e.Channel), roomID, peerID, "", e.Private(), e.ReceivedAt, e.ReceivedAt).Error; err != nil {
-			return err
+		if e.Domain != "" && e.Domain != event.Conversation {
+			// 非对话/系统观测事件只推进时间戳，绝不覆盖既有会话线程的 channel/kind/peer_id/private 标志。
+			if err := tx.Exec(`
+				INSERT INTO thread(id,kind,channel,room_id,peer_id,title,private,created_at,updated_at)
+				VALUES (?,?,?,?,?,?,?,?,?)
+				ON CONFLICT (id) DO UPDATE SET
+					updated_at=GREATEST(thread.updated_at, EXCLUDED.updated_at)
+			`, e.ThreadID, string(kind), string(e.Channel), roomID, peerID, "", e.Private() || e.Channel == event.ChannelDM, e.ReceivedAt, e.ReceivedAt).Error; err != nil {
+				return err
+			}
+		} else {
+			if err := tx.Exec(`
+				INSERT INTO thread(id,kind,channel,room_id,peer_id,title,private,created_at,updated_at)
+				VALUES (?,?,?,?,?,?,?,?,?)
+				ON CONFLICT (id) DO UPDATE SET
+					channel=EXCLUDED.channel,
+					private=EXCLUDED.private,
+					updated_at=GREATEST(thread.updated_at, EXCLUDED.updated_at)
+			`, e.ThreadID, string(kind), string(e.Channel), roomID, peerID, "", e.Private(), e.ReceivedAt, e.ReceivedAt).Error; err != nil {
+				return err
+			}
 		}
 		result := tx.Exec(`
 			INSERT INTO event_log(

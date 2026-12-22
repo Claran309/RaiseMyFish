@@ -70,6 +70,7 @@ func DefaultOptions() Options {
 
 // Collector只有一个Start拥有子进程，Health并发安全。
 type Collector struct {
+	updates chan int
 	options Options
 	log     *zap.Logger
 	mu      sync.RWMutex
@@ -78,6 +79,9 @@ type Collector struct {
 	command func(context.Context) *exec.Cmd
 	pause   func(context.Context, time.Duration) error
 }
+
+// LiveUpdates 仅用于自身感知，消费者缺席时不阻塞采集。
+func (c *Collector) LiveUpdates() <-chan int { return c.updates }
 
 // Name返回固定组件名，不携带昵称或凭据。
 func (c *Collector) Name() string { return "bili-live" }
