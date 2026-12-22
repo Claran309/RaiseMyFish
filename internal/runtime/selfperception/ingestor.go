@@ -495,8 +495,13 @@ func (in *Ingestor) isStaleIdleEvent(ctx context.Context, e event.Event, observe
 	if uerr := json.Unmarshal(snap.StateJSON, &st); uerr != nil {
 		return false
 	}
-	if st.LastMilestoneHours == 0 || st.LastInteractionAt.After(observed) {
-		return true
+	if !st.LastInteractionAt.IsZero() {
+		if st.LastInteractionAt.After(observed) {
+			return true
+		}
+		if e.Delta > 0 && observed.Sub(st.LastInteractionAt) < time.Duration(e.Delta)*time.Hour {
+			return true
+		}
 	}
 	if evEpoch, ok := parseIdleEventInteractionUnix(e.DedupeKey); ok && evEpoch < st.LastInteractionAt.Unix() {
 		return true

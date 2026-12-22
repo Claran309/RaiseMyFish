@@ -1086,6 +1086,133 @@ func TestIdleMilestoneOpaqueIDAndPublishTimeoutRetry(t *testing.T) {
 	}
 }
 
+// TestIdleMilestoneInterleavedConsumeBeforeCASNotDropped (P1-R3-01 回归):
+// 验证先 Publish 后 CAS 交错窗口内：
+//  1. 无新互动时，Ingestor 抢在 CAS 推进 LastMilestoneHours 前调用 Step 消费，绝不误判为过期丢弃，
+//     必须返回 UpdatedRuntime=true 且 RuntimeView.ThreadIdleNote 包含 6 小时提示；
+//  2. 同窗口内若并发发生了新互动 RecordInteraction，则旧周期事件仍被精确忽略（UpdatedRuntime=false）。
+func TestIdleMilestoneInterleavedConsumeBeforeCASNotDropped(t *testing.T) {
+	ctx := t.Context()
+	clk := &fakeClock{t: time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC)}
+	const privateThread = "dm:fish:interleave-cas"
+	const snapKey = "env:idle:dm:" + privateThread
+
+	// 场景 1：Publish 成功、CAS 执行前 Ingestor 提前 Step（无新互动）
+	b1 := inmem.New()
+	b1.DB.SetNow(clk.Now)
+	sh1 := b1.Shadow()
+	intercept1 := &casInterceptSnapshotStore{
+		StateSnapshotStore: sh1,
+		targetKey:          snapKey,
+	}
+	svc1, err := selfperception.NewService(selfperception.Deps{
+		Events:      b1.EventLog,
+		Queue:       sh1,
+		Snapshots:   intercept1,
+		Experiences: sh1,
+		Options:     selfperception.Options{Now: clk.Now},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc1.RecordInteraction(ctx, event.ChannelDM, privateThread, clk.Now()); err != nil {
+		t.Fatal(err)
+	}
+	clk.Advance(7 * time.Hour)
+
+	var (
+		interleavedRan   bool
+		preCASMilestone  int
+		interleavedOut   selfperception.IngestOutcome
+		interleavedErr   error
+		viewDuringPreCAS self.RuntimePerceptionView
+	)
+	intercept1.onCAS = func(cbCtx context.Context) {
+		interleavedRan = true
+		snap, serr := sh1.GetSnapshot(cbCtx, snapKey)
+		if serr == nil {
+			var st struct {
+				LastMilestoneHours int `json:"last_milestone_hours"`
+			}
+			_ = json.Unmarshal(snap.StateJSON, &st)
+			preCASMilestone = st.LastMilestoneHours
+		}
+		interleavedOut, interleavedErr = svc1.Ingestor.Step(cbCtx)
+		viewDuringPreCAS = svc1.RuntimeView(cbCtx, self.RuntimePerceptionQuery{
+			Now: clk.Now(), Channel: event.ChannelDM, ThreadID: privateThread,
+		})
+	}
+	if err := svc1.Idle.Check(ctx); err != nil {
+		t.Fatalf("交错场景 Idle.Check 失败: %v", err)
+	}
+	if !interleavedRan {
+		t.Fatal("测试夹具未触发 Publish 后 / CAS 前交错拦截")
+	}
+	if preCASMilestone != 0 {
+		t.Fatalf("交错拦截时 CAS 尚未执行，预期 LastMilestoneHours=0，实际=%d", preCASMilestone)
+	}
+	if interleavedErr != nil {
+		t.Fatalf("P1-R3-01 交错 Step 应成功消费刚发布的 6h 事件: err=%v", interleavedErr)
+	}
+	if !interleavedOut.UpdatedRuntime {
+		t.Fatalf("P1-R3-01 违约：CAS 前提前消费有效 6h 静默事件不得被误判过期丢弃: %+v", interleavedOut)
+	}
+	if !strings.Contains(viewDuringPreCAS.ThreadIdleNote, "6 小时") {
+		t.Fatalf("P1-R3-01 违约：交错消费后 RuntimeView.ThreadIdleNote 应包含 6 小时提示，实际: %q", viewDuringPreCAS.ThreadIdleNote)
+	}
+	if viewAfter := svc1.RuntimeView(ctx, self.RuntimePerceptionQuery{
+		Now: clk.Now(), Channel: event.ChannelDM, ThreadID: privateThread,
+	}); !strings.Contains(viewAfter.ThreadIdleNote, "6 小时") {
+		t.Fatalf("Check 完成后 RuntimeView.ThreadIdleNote 应保持包含 6 小时提示，实际: %q", viewAfter.ThreadIdleNote)
+	}
+
+	// 场景 2：Publish 后、CAS 前发生并发新互动，再立即 Step 消费旧事件 -> 必须忽略
+	b2 := inmem.New()
+	b2.DB.SetNow(clk.Now)
+	sh2 := b2.Shadow()
+	intercept2 := &casInterceptSnapshotStore{
+		StateSnapshotStore: sh2,
+		targetKey:          snapKey,
+	}
+	svc2, err := selfperception.NewService(selfperception.Deps{
+		Events:      b2.EventLog,
+		Queue:       sh2,
+		Snapshots:   intercept2,
+		Experiences: sh2,
+		Options:     selfperception.Options{Now: clk.Now},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc2.RecordInteraction(ctx, event.ChannelDM, privateThread, clk.Now()); err != nil {
+		t.Fatal(err)
+	}
+	clk.Advance(7 * time.Hour)
+
+	var (
+		resetOut selfperception.IngestOutcome
+		resetErr error
+	)
+	intercept2.onCAS = func(cbCtx context.Context) {
+		_ = svc2.RecordInteraction(cbCtx, event.ChannelDM, privateThread, clk.Now())
+		resetOut, resetErr = svc2.Ingestor.Step(cbCtx)
+	}
+	if err := svc2.Idle.Check(ctx); err != nil {
+		t.Fatalf("并发重置交错场景 Idle.Check 失败: %v", err)
+	}
+	if resetErr != nil {
+		t.Fatalf("并发重置交错 Step 应认领滞留旧事件: err=%v", resetErr)
+	}
+	if resetOut.UpdatedRuntime {
+		t.Fatalf("并发新互动后旧周期静默事件必须被精确忽略 (UpdatedRuntime=false): %+v", resetOut)
+	}
+	if view := svc2.RuntimeView(ctx, self.RuntimePerceptionQuery{
+		Now: clk.Now(), Channel: event.ChannelDM, ThreadID: privateThread,
+	}); view.ThreadIdleNote != "" {
+		t.Fatalf("并发新互动后 RuntimeView.ThreadIdleNote 必须为空，实际: %q", view.ThreadIdleNote)
+	}
+}
+
 // TestChannelDisconnectSurvivesEightDaysAndMergesToOne (P1-R2-02 回归):
 // 验证未恢复（Resolved=false）的断连周期在超过 7 天 TTL（8 天）并触发清理与 Warm 后仍保留映射，
 // 最终恢复到达及重复投递后 cog_experience 中活跃经历严格 == 1 条。
