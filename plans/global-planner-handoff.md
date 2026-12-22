@@ -1,7 +1,7 @@
 # RaiseMyFish · Global Planner 双模式运行宪章与跨会话交接手册（Roadmap V4.0）
 
 > **权威层级**：`L2 Active Ledger`（控制面运行与交接真相）
-> **更新日期**：2026-12-21 · **当前开发基线**：`stage4/phase2b-integration`（已合并 `V4-M0-0` PR #14 与 `docs/v4-detailed-spec`；生产运行 `v2.0.3 LIVE`，按 `PD-22` 暂缓变更）
+> **更新日期** 2026-12-22 · **当前开发基线** `stage4/phase2b-integration` · M3 已由 PR #16 合入，M3.5 已集成，里程碑 PR 待主人审阅。CI 触发后本周停工，不合并、不启动 M4。
 > **政策继承声明**：本手册严格继承既有 L0 工程宪法（[AGENTS.md](../AGENTS.md)、[harness-playbook.md](../docs/governance/harness-playbook.md)、`.agents/skills/rmf-*/SKILL.md`），不擅自修改既定模型白名单、个人算力预留、R0–R3 审查收敛或生产/开发隔离红线（如涉及 L0 修订，必须先形成草案获主人明确批准）。
 
 ---
@@ -143,11 +143,11 @@ GP 会话固定驻留于本项目的 Paseo 本地主工作区（`isolation=local
 
 ---
 
-## 五、当前交接检查点（2026-12-22，UTC+8 · GP8 执掌，`V4-M3.5-1` 已集成待 `V4-M3.5-2` 授权）
+## 五、当前交接检查点（2026-12-22，UTC+8 · M3.5 待审）
 
 - **当前控制面状态**：
-  - **本地控制者**：GP8（Antigravity `Gemini 4 Neon Medium`，`bb3d521e-e503-44dc-871b-da3bc597ab32`），已正式接替 GP7（`165fadac-4608-481b-a3a1-7b080ec01b87`，已归档 `closed`）并完成 **`V4-M3.5-1`** 全部实现、跨模型审查收敛、本地 `--no-ff` 集成与原生 PG17 全量回归；停在 `V4-M3.5-1` 收口点待命。
-  - **主干与开发基线**：`master @ 67d51a2df0d93983db9205b9e8bcbfa1358e97a1`（PR #16 `--merge` 合入，PR CI Run `50857527218` 与合并后 `master` CI Run `50858057842` 均一次性 **4/4 `SUCCESS`**）；开发集成分支 `stage4/phase2b-integration` 已合入 `V4-M3.5-1`（集成 Commit `fb805c954448260e18488033a22064fc1fdf0a10`，21 份迁移 `0001..0021`，原生 PG17 **248 PASS / 0 SKIP**，增量 `golangci-lint v2.15.0` **`0 issues`**）。
+  - **本地控制者** GP8（Codex，`bb3d521e-e503-44dc-871b-da3bc597ab32`），本批仅使用 Codex。
+  - **主干与开发基线** `origin/master @ 67d51a2df0d93983db9205b9e8bcbfa1358e97a1` → `stage4/phase2b-integration`。
   - **本地主工作区与唯一集成树**：`D:/CodeStudy/RaiseMyFish`（`isolation=local`，`workspaceId: wks_8585228304138c2c`，名称 `Global Planner 8`，分支 `stage4/phase2b-integration`）。
   - **云端人机交互层**：Gemini + 远程 GitHub MCP（已提交 M3.5 规格书 `docs/research/2026-12-22-v4-m3-5-self-and-time-perception-spec.md` 与 `plans/idea-backlog.md`）。
 - **最新代码基线与历史收官锚点**：
@@ -169,4 +169,7 @@ GP 会话固定驻留于本项目的 Paseo 本地主工作区（`isolation=local
 - **V4-M3-2 集成（2026-12-21，UTC+8）**：按 [M3 规格 §2](../docs/research/2026-12-21-v4-m3-silence-gate-and-procedural-lessons-spec.md) 新增纯 LF 迁移 `0020_procedural_lessons.sql`（`FORCE RLS` + `WithScopedTx` + `uq_lesson_scope_key_ver` 防存在性推断 + `idx_lessons_active_lookup` 无 HNSW），完成 `procedural_lessons` 两阶段准入/防投毒/三级冲突仲裁/私聊 fail-closed/近 5 次滑窗熔断/单条与批次单事务不可变版本链回滚，以及精确余弦检索与 Tier 0/1/2 Prompt Cache 动静分离（`SectionToolSchemas` 归入 Tier 1，真实 `app/tools.go` 跨渠道 Tier 0 字节 100% 一致）。Antigravity `Gemini 4 Neon High` 实现经异构 Codex `GPT-6.3 Astra Medium` 首审抓 2 P0 + 6 P1，两轮前向修复后按授权升档 `Codex GPT-6.3 Astra High` 终审确认 8 项全关闭并签发 **`APPROVE WITH NOTES @ 46fc4674447eb90aba2dd998f899a42ba0818db1`**（含 `MaxOpen=8` 真实多连接 PG17 并发发布/反馈/检索/回滚验证）→ `--no-ff` 集成 `42a9043830085e1bb99c6f7ee2e604523d51a1f1`，原生 PG17 **231 PASS / 0 SKIP**（详见 [状态页](../docs/status.md)），隔离任务树已按四道门回收，无在途 Worker。
 - **V4-M3-3 集成与 PR #16 正式合入 `master`（2026-12-22，UTC+8 · M3 正式交付收口）**：按 [M3 规格 §3](../docs/research/2026-12-21-v4-m3-silence-gate-and-procedural-lessons-spec.md) 接通 `[silence_gate]` `shadow_mode` 配置与异步有界旁路/退避重启/真实 `PeerResolved`，并补齐零外部依赖、全中文网名、`inmem` + 原生 PG17 双跑的五维离线回归套件。Antigravity `Gemini 4 Neon Medium` 实现经异构 Codex `GPT-6.3 Astra Medium` 首审抓 4 条 P1（F1–F4），两轮前向修复后终审签发 **`APPROVE @ b2d0e21c3bec18e9dde66d8a29e9e3a6da27ecec`** → `--no-ff` 集成 `a4ea19cf3076fcc82cf9eb3700dbbaab447f2eed` + 全 M3 `golangci-lint` 清零 `20910bd8e0bb496f69f5ea81d8756ce7459f43b4`，原生 PG17 **239 PASS / 0 SKIP**（详见 [状态页](../docs/status.md)）。经 Owner 授权以 `--merge` 合入 `master @ 67d51a2df0d93983db9205b9e8bcbfa1358e97a1`（PR #16 HEAD `801bab8635a4c3aee2395396bf4be5c3fd538dad`），PR CI Run `50857527218` 与合并后 `master` CI Run `50858057842` 均一次性 **4/4 `SUCCESS`**；保留 `stage4/phase2b-integration` 分支，隔离任务树已按四道门回收，无在途 Worker。
 - **V4-M3.5-1 集成（2026-12-22，UTC+8 · GP8 首单收口）**：按 [M3.5 规格书](../docs/research/2026-12-22-v4-m3-5-self-and-time-perception-spec.md) 新增纯 LF 迁移 `0021_self_perception_snapshots.sql`（`self_state_snapshot` 独立侧表 + `FORCE RLS`/`WithScopedTx` + `event_outbox` 双游标与存量回填），落地 `system` 四大生产者（心跳停机、渠道断连防抖与单周期合并、路由降级脱敏折叠、能力清单递增 Revision Diff）、`environment` 域时区 4 时段/跨日与不透明 ID 静默阶梯，以及 `SelfExperienceIngestor` 闭环（Write Filter / `shadowcog` 所有权隔离 / PD-20 / Tier 2 注入且 Tier 0/1 字节 100% 不变 / 零绕过 `stay_silent`）。Antigravity `Gemini 4 Neon High` 实现经异构 Codex `GPT-6.3 Astra Medium` 三轮严格只读复审收敛（关闭首审 7 P1 + 二审 4 P1 + 三审 1 交错竞态 P1）并签发 **`APPROVE @ 8746f06362f0c06d2b7ce6bffa4c3028b484caa8`** → `--no-ff` 集成 `fb805c954448260e18488033a22064fc1fdf0a10`，原生 PG17 **248 PASS / 0 SKIP**，增量 `golangci-lint v2.15.0` **`0 issues`**；隔离任务树 `wks_545160c5909d256a` 已按四道门回收，无在途 Worker。
-  - **诚实边界与停止边界**：**工程正确性已验证 / 行为正确性与长期稳定性待真实环境与 Shadow Mode 验证**；停在 **`V4-M3.5-1` 收口点待命**，等待 Owner 确认后再启动 `V4-M3.5-2`；继续遵守不解冻 Holdout、不碰 `v2.0.3 LIVE`、继续冻结 `l2-v3`、绝不将 `personas/dafeiyu/` 或 `plans/reports/` 提交至主仓、各池双窗口 `≥ 1%` 硬底线、最多 2 并发 Worker、统一使用 `UTC+8`。
+- **V4-M3.5-2**（基线 7330d29dc92dee905a117bf7714c7bcfd6db91d3）Codex GPT-6.3 Astra Medium 实施及独立只读复核。首审发现重启绕过退避、发布与快照分离导致漏报。修复后 `APPROVE` 绑定 `25d4694de0cf502683280a7f715f924e7be3bd88`，按完整 SHA 以 `--no-ff` 集成至 `02791812f9fb3f71143192109350c3f86132579e`。
+  - 合并后原生 PG17 共 249 通过、0 跳过（postgres 51、app 147、bilibili 6、inmem 45），含离线连续性端到端。Node 52 通过、0 跳过。gofmt、vet、全仓单测、core/runtime/trace 竞态、构建、架构与迁移检查通过。隐私 904 文件零命中。验证进程的 lint 步骤按里程碑口径运行 v2.15.0 `--new-from-rev=origin/master ./...`，0 issues。全仓历史 lint 债另计。
+  - 请求前预存保守冷却，意外退出可能延长等待。既有直播采集器的 bootstrap 请求独立于 SelfPoller，限频仅适用于后者。生产配置选择、LiveFeed 注入与后台启动组合尚缺直接集成测试。
+  - M3.5 PR 触发 CI 后本周停工，等主人审阅授权。禁止自动合并或启动 M4，保持生产与冻结资产隔离。

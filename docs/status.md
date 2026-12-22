@@ -3,9 +3,9 @@
 > **状态**：`Active Ledger` · 最后更新：2026-12-22
 > **当前分支与基线**：
 > - 远端主干：`origin/master @ 67d51a2df0d93983db9205b9e8bcbfa1358e97a1`（**Roadmap V4.0 M3 已通过 PR #16 以 `--merge` 正式合入 `master`**，PR CI Run `50857527218` 与合并后 `master` CI Run `50858057842` 均一次性 **4/4 `SUCCESS`**；生产独立运行 **`v2.0.3 LIVE`**，按 `PD-22` 当前暂缓生产部署与迁移）
-> - 开发集成分支：`stage4/phase2b-integration`（保留，已基于 `31fc5fc96c6968778372b8624ef9bfa7e5b54196` 完成 **`V4-M3.5-1` `--no-ff` 集成 `fb805c954448260e18488033a22064fc1fdf0a10`**，21 份 SQL 迁移 `0001..0021`，本地原生 PG17 **248 PASS / 0 SKIP**，增量 `golangci-lint v2.15.0` **`0 issues`**）
-> - `V4-M0-0` 已通过 PR #14 合入；`M0`、`M1`、`M2` 已通过 PR #15 合入 `master`；`M3` 已通过 PR #16 合入 `master`；**`V4-M3.5-1` 已完成跨模型独立审查并集成至开发分支**。
-> **当前工程阶段**：**`V4-M3.5-1` 收口待命**（GP8 · Antigravity `Gemini 4 Neon Medium`，`bb3d521e-e503-44dc-871b-da3bc597ab32` 执掌控制面；停在 `V4-M3.5-1` 收口点，待 Owner 确认后再启动 `V4-M3.5-2`；口径边界：**工程正确性已验证 / 行为正确性与长期稳定性待真实环境与 Shadow Mode 验证**）。
+> - 开发集成分支 `stage4/phase2b-integration` 已集成 M3.5 两批任务。
+> - M0–M2 已经 PR #14、#15 合入。M3.5 未合入主干，未部署。
+> **当前工程阶段** M3.5 里程碑 PR 待审，CI 触发后本周停工。未经主人授权不合并，不启动 M4。
 
 ---
 
@@ -119,6 +119,12 @@
 - **异构跨模型独立复核与收敛**：Antigravity `Gemini 4 Neon High` 在独立 Worktree（`task/v4-m3-5-1`）实现初版 `e183725b` 后，经异构 **Codex `GPT-6.3 Astra Medium`** 严格只读审查三轮收敛：首审抓出 7 条高含金量 P1（双开 `shadowcog` 冲突、`Batch.Merge` `Seq` 错配、私聊 `thread.private` 被覆写、午夜误占 23:00 键、持续断连落 2 条、能力往返去重与发布失败丢事件、静默 500 条截断与并发重置），前向修复 `d72e34a6` 关闭 5 条；二审精准收口 4 条边界 P1（`pg_notify` 不透明 ID、超 7 天未恢复断连周期保留、PG 首次并发 CAS `DO NOTHING`、先发后 CAS），前向修复 `e8a84c24` 关闭 3 条；三审抓出先发后 CAS 交错消费唯一竞态 `P1-R3-01`；原 Worker 前向提交 `8746f06362f0c06d2b7ce6bffa4c3028b484caa8` 关闭后，Codex `GPT-6.3 Astra Medium` 终审签发 **`APPROVE`**。按已审 40 位 SHA `--no-ff` 集成至 `stage4/phase2b-integration @ fb805c954448260e18488033a22064fc1fdf0a10`。
 - **合并后全量原生 PG17 门禁与未验证边界**：集成后 `scripts/harness/verify.ps1 -WithPG -PgBackend local -BaseRef 31fc5fc96c6968778372b8624ef9bfa7e5b54196` 退出码 `0`（`ALL VERIFICATION GATES PASSED`）：原生 PG17 四包 **248 PASS / 0 SKIP**（`adapters/postgres 51/0`、`internal/app 147/0` 含 `TestOfflineContinuityPostgresEndToEnd=PASS`、`adapters/bilibili 5/0`、`adapters/inmem 45/0`）、Node `52/0`、全仓单测与脚本内 `-race`、构建、架构边界与迁移 `0001..0021` 单调全绿、隐私扫描 `895 / 0 命中`、增量 `golangci-lint v2.15.0` **`0 issues`**。未验证边界：本任务未实现 B 站 `account` 轮询（归属 `V4-M3.5-2`），未验证 Docker 后端、远端 CI 与真实环境长期运行。隔离任务树已按四道门回收。
 
+### V4-M3.5-2（2026-12-22 · B 站账号自感知）
+
+- Codex GPT-6.3 Astra Medium 实施及独立只读复核。首审发现重启绕过退避、发布与快照分离导致漏报。修复后 `APPROVE` 绑定 `25d4694de0cf502683280a7f715f924e7be3bd88`，按完整 SHA 以 `--no-ff` 集成至 `02791812f9fb3f71143192109350c3f86132579e`。
+- [账号观测契约](../contracts/self-account.md) 覆盖免 WBI 错峰轮询、鉴权暂停、风控单探针恢复、资料差分、粉丝窗口汇总及直播 WS 与 HTTP 兜底。快照保存脱敏待发事件，重启幂等补发。账号事件只更新被动上下文，不授权主动发言。
+- 合并后原生 PG17 共 249 通过、0 跳过（postgres 51、app 147、bilibili 6、inmem 45），含离线连续性端到端。Node 52 通过、0 跳过。gofmt、vet、全仓单测、core/runtime/trace 竞态、构建、架构与迁移检查通过。隐私 904 文件零命中。验证进程的 lint 步骤按里程碑口径运行 v2.15.0 `--new-from-rev=origin/master ./...`，0 issues。全仓历史 lint 债另计。
+- 离线回归覆盖跨重启恢复、投影脱敏与跨渠道 Tier 0、同渠道 Tier 0+1 字节稳定。未验证真实平台、长期运行或 Docker 后端。
 ## 二、已验证 vs 未验证边界（严格区分口径，禁止跨版本外推）
 
 ### 2.1 历史治理与里程碑审查台账
