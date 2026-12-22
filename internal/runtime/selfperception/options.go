@@ -255,10 +255,19 @@ func (s *Service) RuntimeView(ctx context.Context, q self.RuntimePerceptionQuery
 	return s.Ingestor.RuntimeView(ctx, q)
 }
 
-// RecordInteraction 记录房间或私聊新互动，立即重置静默阶梯并清除该线程过期的静默被动提示。
+// RecordInteraction 记录房间或私聊新互动，立即重置静默阶梯并在该线程已有历史记录时持久化清除静默提示。
 func (s *Service) RecordInteraction(ctx context.Context, ch event.Channel, threadID string, at time.Time) error {
-	s.Ingestor.ClearThreadIdle(ch, threadID)
-	return s.Idle.RecordInteraction(ctx, ch, threadID, at)
+	if at.IsZero() {
+		at = s.opts.Now().UTC()
+	} else {
+		at = at.UTC()
+	}
+	hadPrev, errIdle := s.Idle.recordInteraction(ctx, ch, threadID, at)
+	var errClear error
+	if hadPrev || s.Ingestor.HasThreadIdle(ch, threadID) {
+		errClear = s.Ingestor.ClearThreadIdle(ctx, ch, threadID, at)
+	}
+	return errors.Join(errIdle, errClear)
 }
 
 // OnChannelDisconnected 转发通道断连信号给 ChannelMonitor。

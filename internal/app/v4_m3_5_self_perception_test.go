@@ -21,6 +21,7 @@ import (
 	"RaiseMyFish/internal/core/self"
 	"RaiseMyFish/internal/runtime/contextproviders"
 	"RaiseMyFish/internal/runtime/selfperception"
+	"RaiseMyFish/internal/runtime/shadowcog"
 	gatesilence "RaiseMyFish/internal/runtime/silence"
 )
 
@@ -309,5 +310,136 @@ func runV4M35AppEndToEnd(t *testing.T, ctx context.Context, a *App, events event
 	cancel()
 	if err := <-runErr; err != nil && !errors.Is(err, context.Canceled) {
 		t.Fatalf("App.Run 退出报错: %v", err)
+	}
+}
+
+// TestV4M35ShadowMemoryAndSelfPerceptionCoexistPG17 (P1-01 回归):
+// 同时开启 shadow_memory 与 self_perception，在两种消费顺序下验证：
+// 1. 例行时段/跨日/静默/短重启事件绝不绕过 Write Filter 写入 cog_experience；
+// 2. 高价值自身事件与既有 shadowcog 无冲突，各自精准沉淀；
+// 3. shadowcog 的 safe_seq 正常推进至 fast_seq，Gaps 为 0，绝不卡死安全水位。
+func TestV4M35ShadowMemoryAndSelfPerceptionCoexistPG17(t *testing.T) {
+	ctx, pgStore, shadow := shadowDB(t)
+	now := time.Now().UTC()
+
+	svc, err := selfperception.NewService(selfperception.Deps{
+		Events:      pgStore.Events,
+		Queue:       shadow,
+		Snapshots:   shadow,
+		Experiences: shadow,
+		Options:     selfperception.Options{Now: func() time.Time { return now }, TimeZone: "Asia/Shanghai"},
+	})
+	shadowCheck(t, err)
+
+	consumer := shadowcog.New(shadow, configv2.ShadowMemory{
+		Enabled:           true,
+		WorkerConcurrency: 1,
+		BatchSize:         50,
+		QueryTimeoutMS:    3000,
+		TxTimeoutMS:       3000,
+	}, nil, nil)
+
+	drainSelf := func() {
+		t.Helper()
+		for {
+			_, err := svc.Ingestor.Step(ctx)
+			if errors.Is(err, event.ErrNotFound) {
+				return
+			}
+			shadowCheck(t, err)
+		}
+	}
+	stepShadowTwice := func() {
+		t.Helper()
+		// 两次 Step：首次推进 fast_seq 并立栅栏，二次确认 xmin >= fence 并推进 safe_seq
+		shadowCheck(t, consumer.Step(ctx))
+		shadowCheck(t, consumer.Step(ctx))
+	}
+
+	// 批次 A：先跑 shadowcog.Step，再跑 SelfExperienceIngestor
+	_, err = pgStore.Events.Append(ctx, event.Event{
+		ID: "coexist-conv-1", DedupeKey: "coexist-conv-1", Domain: event.Conversation, Kind: event.KindMessage,
+		Scope: event.ScopePublic, Channel: event.ChannelLive, ThreadID: "live:room:coexist",
+		ActorID: "viewer-coexist", ActorName: "观众", Text: "晚上好呀", OccurredAt: now, ReceivedAt: now,
+	})
+	shadowCheck(t, err)
+	for _, ev := range []event.Event{
+		{
+			ID: "coexist-env-seg", DedupeKey: "coexist-env-seg", Domain: event.Environment, Kind: event.KindEnvTimeSegmentChanged,
+			Scope: event.ScopePublic, Channel: event.ChannelSystem, ThreadID: "environment:clock",
+			Severity: 1, Delta: event.TimeSegmentNoon, OccurredAt: now,
+		},
+		{
+			ID: "coexist-env-day", DedupeKey: "coexist-env-day", Domain: event.Environment, Kind: event.KindEnvNewDayStarted,
+			Scope: event.ScopePublic, Channel: event.ChannelSystem, ThreadID: "environment:clock",
+			Severity: 1, OccurredAt: now,
+		},
+		{
+			ID: "coexist-short-restart", DedupeKey: "coexist-short-restart", Domain: event.System, Kind: event.KindSystemRestartRecovered,
+			Scope: event.ScopeSystem, Channel: event.ChannelSystem, ThreadID: "system:self",
+			Severity: 1, Delta: 60, OccurredAt: now,
+		},
+		{
+			ID: "coexist-cap-1", DedupeKey: "coexist-cap-1", Domain: event.System, Kind: event.KindSystemCapabilityChanged,
+			Scope: event.ScopeSystem, Channel: event.ChannelSystem, ThreadID: "system:self",
+			Severity: 2, Tags: []string{"+tool:web_search"}, OccurredAt: now,
+		},
+	} {
+		_, err = pgStore.Events.AppendQueued(ctx, person.OwnerID, ev)
+		shadowCheck(t, err)
+	}
+
+	stepShadowTwice()
+	drainSelf()
+
+	// 批次 B：反序——先跑 SelfExperienceIngestor，再跑 shadowcog.Step
+	_, err = pgStore.Events.Append(ctx, event.Event{
+		ID: "coexist-conv-2", DedupeKey: "coexist-conv-2", Domain: event.Conversation, Kind: event.KindMessage,
+		Scope: event.ScopePublic, Channel: event.ChannelLive, ThreadID: "live:room:coexist",
+		ActorID: "viewer-coexist", ActorName: "观众", Text: "第二条弹幕", OccurredAt: now.Add(time.Second), ReceivedAt: now.Add(time.Second),
+	})
+	shadowCheck(t, err)
+	for _, ev := range []event.Event{
+		{
+			ID: "coexist-idle-1", DedupeKey: "coexist-idle-1", Domain: event.Environment, Kind: event.KindEnvChannelIdleMilestone,
+			Scope: event.ScopeSystem, Channel: event.ChannelLive, ThreadID: "live:room:coexist",
+			Severity: 1, Delta: 6, OccurredAt: now.Add(time.Second),
+		},
+		{
+			ID: "coexist-long-restart", DedupeKey: "coexist-long-restart", Domain: event.System, Kind: event.KindSystemRestartRecovered,
+			Scope: event.ScopeSystem, Channel: event.ChannelSystem, ThreadID: "system:self",
+			Severity: 2, Delta: 600, OccurredAt: now.Add(time.Second),
+		},
+	} {
+		_, err = pgStore.Events.AppendQueued(ctx, person.OwnerID, ev)
+		shadowCheck(t, err)
+	}
+
+	drainSelf()
+	stepShadowTwice()
+
+	// 断言 1：cog_experience 中仅包含 2 条对话 + 2 条高价值自身事件，绝不包含任何例行节律/短重启事件
+	exps, err := shadow.QueryExperiences(ctx, cognition.ExperienceQuery{Audience: person.Audience{}, Limit: 50})
+	shadowCheck(t, err)
+	if len(exps) != 4 {
+		t.Fatalf("P1-01 违约：共存模式下 cog_experience 应精确为 4 条（2 对话 + 2 高价值自身事件），实际 %d: %+v", len(exps), exps)
+	}
+	for _, exp := range exps {
+		if strings.Contains(exp.Body, "现在到了") || strings.Contains(exp.Body, "新的一天") ||
+			strings.Contains(exp.Body, "安静了") || strings.Contains(exp.Body, "短暂重启") {
+			t.Fatalf("P1-01 违约：例行/短重启事件绕过 Write Filter 进入了 cog_experience: %+v", exp)
+		}
+	}
+
+	// 断言 2：安全水位推进至 fast_seq 且 Gaps == 0，未因例行事件未落 cog_experience 而卡死
+	wm, err := shadow.Watermark(ctx)
+	shadowCheck(t, err)
+	if wm.FastSeq == 0 || wm.SafeSeq != wm.FastSeq {
+		t.Fatalf("P1-01 违约：安全水位未推进至 fast_seq: %+v", wm)
+	}
+	gaps, err := shadow.Gaps(ctx)
+	shadowCheck(t, err)
+	if len(gaps) != 0 {
+		t.Fatalf("P1-01 违约：非对话域事件不应产生假缺口 Gaps: %+v", gaps)
 	}
 }

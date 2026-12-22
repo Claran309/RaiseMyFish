@@ -77,6 +77,41 @@ func (s *ShadowStore) UpsertSnapshot(ctx context.Context, snap self.StateSnapsho
 	}, nil
 }
 
+// CompareAndSwapSnapshot 仅在当前快照 state_hash 与 expectedHash 一致时原子更新，防止并发覆盖。
+func (s *ShadowStore) CompareAndSwapSnapshot(ctx context.Context, expectedHash string, snap self.StateSnapshot) (self.SnapshotSaveResult, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return self.SnapshotSaveResult{}, false, err
+	}
+	norm, err := snap.Normalize(s.outboxNow())
+	if err != nil {
+		return self.SnapshotSaveResult{}, false, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	prev, exists := s.selfSnapshots[norm.SnapshotKey]
+	if !exists {
+		if expectedHash != "" {
+			return self.SnapshotSaveResult{}, false, nil
+		}
+		s.selfSnapshots[norm.SnapshotKey] = cloneSnapshot(norm)
+		return self.SnapshotSaveResult{Snapshot: cloneSnapshot(norm), Changed: true}, true, nil
+	}
+	prevCopy := cloneSnapshot(prev)
+	if prev.StateHash != expectedHash {
+		return self.SnapshotSaveResult{Snapshot: prevCopy, Changed: false, Previous: &prevCopy}, false, nil
+	}
+	if prev.StateHash == norm.StateHash &&
+		prev.Domain == norm.Domain &&
+		prev.Scope == norm.Scope &&
+		prev.OwnerPersonID == norm.OwnerPersonID &&
+		prev.Channel == norm.Channel &&
+		prev.ThreadID == norm.ThreadID {
+		return self.SnapshotSaveResult{Snapshot: prevCopy, Changed: false, Previous: &prevCopy}, true, nil
+	}
+	s.selfSnapshots[norm.SnapshotKey] = cloneSnapshot(norm)
+	return self.SnapshotSaveResult{Snapshot: cloneSnapshot(norm), Changed: true, Previous: &prevCopy}, true, nil
+}
+
 // ListSnapshotsByDomain 供受控后台按域列举快照（按 updated_at DESC）。
 func (s *ShadowStore) ListSnapshotsByDomain(ctx context.Context, domain event.Domain, limit int) ([]self.StateSnapshot, error) {
 	if err := ctx.Err(); err != nil {
@@ -95,6 +130,35 @@ func (s *ShadowStore) ListSnapshotsByDomain(ctx context.Context, domain event.Do
 		out = append(out, cloneSnapshot(snap))
 	}
 	sortSnapshotsDesc(out)
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+// ListSnapshotsByPrefix 按 snapshot_key 升序分页扫描指定前缀快照，确保旧键永不被截断饿死。
+func (s *ShadowStore) ListSnapshotsByPrefix(ctx context.Context, domain event.Domain, prefix, afterKey string, limit int) ([]self.StateSnapshot, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if limit <= 0 || limit > 500 {
+		limit = 200
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]self.StateSnapshot, 0)
+	for _, snap := range s.selfSnapshots {
+		if domain != "" && snap.Domain != domain {
+			continue
+		}
+		if !strings.HasPrefix(snap.SnapshotKey, prefix) || snap.SnapshotKey <= afterKey {
+			continue
+		}
+		out = append(out, cloneSnapshot(snap))
+	}
+	slices.SortFunc(out, func(a, b self.StateSnapshot) int {
+		return strings.Compare(a.SnapshotKey, b.SnapshotKey)
+	})
 	if len(out) > limit {
 		out = out[:limit]
 	}

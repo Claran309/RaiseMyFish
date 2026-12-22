@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -20,6 +21,7 @@ import (
 const (
 	SnapshotKeyRuntimeContext = "self:runtime_context"
 	selfSystemExternalUserID  = "system:self"
+	incidentRetentionWindow   = 7 * 24 * time.Hour
 )
 
 // IngestorDeps 配置 SelfExperienceIngestor 所需依赖。
@@ -51,19 +53,28 @@ type runtimeIdleEntry struct {
 	ObservedAt time.Time     `json:"observed_at"`
 }
 
+type channelIncidentRecord struct {
+	EventID       string    `json:"event_id"`
+	SourceEventID string    `json:"source_event_id"`
+	Resolved      bool      `json:"resolved"`
+	UpdatedAt     time.Time `json:"updated_at"`
+}
+
 type runtimeContextState struct {
-	LocalDate      string                      `json:"local_date,omitempty"`
-	TimeSegmentKey string                      `json:"time_segment_key,omitempty"`
-	TimeSegment    string                      `json:"time_segment,omitempty"`
-	TimeZone       string                      `json:"timezone,omitempty"`
-	Notes          []self.RuntimeSelfNote      `json:"notes,omitempty"`
-	ThreadIdle     map[string]runtimeIdleEntry `json:"thread_idle,omitempty"`
+	LocalDate        string                           `json:"local_date,omitempty"`
+	TimeSegmentKey   string                           `json:"time_segment_key,omitempty"`
+	TimeSegment      string                           `json:"time_segment,omitempty"`
+	TimeZone         string                           `json:"timezone,omitempty"`
+	Notes            []self.RuntimeSelfNote           `json:"notes,omitempty"`
+	ThreadIdle       map[string]runtimeIdleEntry      `json:"thread_idle,omitempty"`
+	ThreadResetAt    map[string]time.Time             `json:"thread_reset_at,omitempty"`
+	ChannelIncidents map[string]channelIncidentRecord `json:"channel_incidents,omitempty"`
 }
 
 // Ingestor 是 V4-M3.5 的 SelfExperienceIngestor：
 // 1. 仅消费 event_outbox 中 Domain IN ('system','account','environment') 的独立游标，绝不干扰 silence.Gate 与 conversation；
 // 2. 强制经过 M3 Sanitized Projector 与敏感模式二次校验；
-// 3. 执行 Write Filter（防记忆膨胀），仅高价值跃迁幂等写入 cog_experience；
+// 3. 执行 Write Filter（防记忆膨胀），仅高价值跃迁幂等写入 cog_experience（含单次断连周期合并）；
 // 4. 维护最近 24h 精简脱敏运行时自身/时间状态，专供 Tier 2 动态上下文注入。
 type Ingestor struct {
 	queue       event.SelfQueue
@@ -95,45 +106,81 @@ func NewIngestor(d IngestorDeps) (*Ingestor, error) {
 		opts:        opts,
 		loc:         loc,
 		state: runtimeContextState{
-			TimeZone:   opts.TimeZone,
-			ThreadIdle: make(map[string]runtimeIdleEntry),
+			TimeZone:         opts.TimeZone,
+			ThreadIdle:       make(map[string]runtimeIdleEntry),
+			ThreadResetAt:    make(map[string]time.Time),
+			ChannelIncidents: make(map[string]channelIncidentRecord),
 		},
 	}, nil
 }
 
-// Warm 从持久化快照恢复最近 24h 运行时自身与时间上下文（跨重启连续性）。
+// Warm 从持久化快照恢复最近 24h 运行时自身与时间上下文，并核对互动重置状态防止已清空的静默提示复燃。
 func (in *Ingestor) Warm(ctx context.Context) error {
 	if in.snapshots == nil {
 		return nil
 	}
 	now := in.opts.Now().UTC()
-	in.mu.Lock()
-	defer in.mu.Unlock()
 
+	var loaded runtimeContextState
+	hasLoaded := false
 	if snap, err := in.snapshots.GetSnapshot(ctx, SnapshotKeyRuntimeContext); err == nil {
-		var loaded runtimeContextState
 		if uerr := json.Unmarshal(snap.StateJSON, &loaded); uerr == nil {
-			if loaded.ThreadIdle == nil {
-				loaded.ThreadIdle = make(map[string]runtimeIdleEntry)
-			}
-			in.state = loaded
+			hasLoaded = true
 		}
 	} else if !errors.Is(err, self.ErrNotFound) {
 		return err
 	}
 
+	var ts timeSegmentSnapshot
+	hasTS := false
 	if snap, err := in.snapshots.GetSnapshot(ctx, SnapshotKeyTimeLastSegment); err == nil {
-		var ts timeSegmentSnapshot
 		if uerr := json.Unmarshal(snap.StateJSON, &ts); uerr == nil && ts.Segment != "" {
-			in.state.LocalDate = ts.Date
-			in.state.TimeSegmentKey = ts.Segment
-			in.state.TimeSegment = event.TimeSegmentLabel(event.TimeSegmentCode(ts.Segment))
-			if ts.TimeZone != "" {
-				in.state.TimeZone = ts.TimeZone
-			}
+			hasTS = true
 		}
 	} else if !errors.Is(err, self.ErrNotFound) {
 		return err
+	}
+
+	// 核对每个恢复的 ThreadIdle 是否已被最新互动快照重置，杜绝 Warm 复燃。
+	if hasLoaded && len(loaded.ThreadIdle) > 0 {
+		for key, entry := range loaded.ThreadIdle {
+			if resetAt, ok := loaded.ThreadResetAt[key]; ok && !entry.ObservedAt.After(resetAt) {
+				delete(loaded.ThreadIdle, key)
+				continue
+			}
+			idleKey := idleSnapshotKey(entry.Channel, entry.ThreadID)
+			if snap, err := in.snapshots.GetSnapshot(ctx, idleKey); err == nil {
+				var st channelIdleSnapshot
+				if uerr := json.Unmarshal(snap.StateJSON, &st); uerr == nil {
+					if st.LastMilestoneHours == 0 || st.LastInteractionAt.After(entry.ObservedAt) {
+						delete(loaded.ThreadIdle, key)
+					}
+				}
+			}
+		}
+	}
+
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	if hasLoaded {
+		if loaded.ThreadIdle == nil {
+			loaded.ThreadIdle = make(map[string]runtimeIdleEntry)
+		}
+		if loaded.ThreadResetAt == nil {
+			loaded.ThreadResetAt = make(map[string]time.Time)
+		}
+		if loaded.ChannelIncidents == nil {
+			loaded.ChannelIncidents = make(map[string]channelIncidentRecord)
+		}
+		in.state = loaded
+	}
+	if hasTS {
+		in.state.LocalDate = ts.Date
+		in.state.TimeSegmentKey = ts.Segment
+		in.state.TimeSegment = event.TimeSegmentLabel(event.TimeSegmentCode(ts.Segment))
+		if ts.TimeZone != "" {
+			in.state.TimeZone = ts.TimeZone
+		}
 	}
 	in.pruneLocked(now)
 	return nil
@@ -236,10 +283,11 @@ func (in *Ingestor) ProcessDelivery(ctx context.Context, d event.Delivery) (Inge
 	}
 
 	// 2. 更新 24h 精简脱敏运行时上下文（仅注入 PromptTier2Dynamic）。
-	if err := in.updateRuntimeContext(ctx, e, now); err != nil {
+	updated, err := in.updateRuntimeContext(ctx, e, now)
+	if err != nil {
 		return out, err
 	}
-	out.UpdatedRuntime = true
+	out.UpdatedRuntime = updated
 
 	// 3. 执行 Write Filter（防记忆膨胀）：仅高价值跃迁幂等写入 cog_experience。
 	persist, reason := in.shouldPersistExperience(e)
@@ -252,16 +300,19 @@ func (in *Ingestor) ProcessDelivery(ctx context.Context, d event.Delivery) (Inge
 		return out, nil
 	}
 
-	inserted, err := in.persistExperience(ctx, e)
+	persisted, inserted, filterReason, err := in.persistExperience(ctx, e, now)
 	if err != nil {
 		return out, err
 	}
-	out.PersistedExperience = true
+	out.PersistedExperience = persisted
 	out.ExperienceInserted = inserted
+	if filterReason != "" {
+		out.FilteredReason = filterReason
+	}
 	return out, nil
 }
 
-// ShouldPersistExperience 判定事件是否通过 M3.5 Write Filter 准入 cog_experience。
+// shouldPersistExperience 判定事件是否通过 M3.5 Write Filter 准入 cog_experience。
 func (in *Ingestor) shouldPersistExperience(e event.Event) (bool, string) {
 	switch e.Kind {
 	// 高频/例行节律信号绝不写入 cog_experience（防记忆膨胀）
@@ -321,16 +372,54 @@ func (in *Ingestor) shouldPersistExperience(e event.Event) (bool, string) {
 	return false, "unrecognized_kind_filtered"
 }
 
-func (in *Ingestor) persistExperience(ctx context.Context, e event.Event) (bool, error) {
+func (in *Ingestor) persistExperience(ctx context.Context, e event.Event, now time.Time) (persisted, inserted bool, filterReason string, err error) {
+	// 单次通道断连周期合并：同一断连周期（sys:ch:<ch>:inc:<unix>）在 cog_experience 中最终仅保留 1 条活跃经历。
+	incidentKey := ""
+	if e.Kind == event.KindSystemChannelDisconnected || e.Kind == event.KindSystemChannelReconnected {
+		incidentKey = strings.TrimSpace(e.CoalesceKey)
+	}
+	if incidentKey != "" {
+		in.mu.RLock()
+		inc, exists := in.state.ChannelIncidents[incidentKey]
+		in.mu.RUnlock()
+		if exists {
+			switch e.Kind {
+			case event.KindSystemChannelDisconnected:
+				if inc.Resolved {
+					return false, false, "channel_incident_already_resolved", nil
+				}
+				if inc.EventID != "" && inc.EventID != e.ID {
+					return false, false, "channel_incident_already_recorded", nil
+				}
+			case event.KindSystemChannelReconnected:
+				if inc.Resolved && inc.EventID != "" && inc.EventID != e.ID {
+					return false, false, "channel_incident_already_resolved", nil
+				}
+				if !inc.Resolved && inc.SourceEventID != "" && inc.SourceEventID != normalizeOpaqueSourceID(e.ID) {
+					// 已有持续断连中期记录，恢复到达时撤回旧中间记录再写入最终恢复记录，确保活跃经历恰好 1 条。
+					if terr := in.experiences.ApplyTombstone(ctx, cognition.RedactionTombstone{
+						SourceEventID: inc.SourceEventID,
+						OperatorID:    cognition.OperatorSystem,
+						Operation:     cognition.Retract,
+						Reason:        cognition.Correction,
+						At:            now,
+					}); terr != nil {
+						return false, false, "", fmt.Errorf("合并撤回旧断连经历失败: %w", terr)
+					}
+				}
+			}
+		}
+	}
+
 	sourceID := e.ID
 	sourceSeq := e.Seq
 	if sourceSeq <= 0 {
 		if in.events == nil {
-			return false, errors.New("写入 cog_experience 缺少正整数 source_seq 与事件日志")
+			return false, false, "", errors.New("写入 cog_experience 缺少正整数 source_seq 与事件日志")
 		}
-		res, err := in.events.Append(ctx, e)
-		if err != nil {
-			return false, fmt.Errorf("补录自身感知事件日志失败: %w", err)
+		res, aerr := in.events.Append(ctx, e)
+		if aerr != nil {
+			return false, false, "", fmt.Errorf("补录自身感知事件日志失败: %w", aerr)
 		}
 		sourceID = res.Event.ID
 		sourceSeq = res.Event.Seq
@@ -362,12 +451,76 @@ func (in *Ingestor) persistExperience(ctx context.Context, e event.Event) (bool,
 		Body:              e.PublicSummary,
 	})
 	if err != nil {
-		return false, fmt.Errorf("沉淀自身感知经历失败: %w", err)
+		return false, false, "", fmt.Errorf("沉淀自身感知经历失败: %w", err)
 	}
-	return res.Inserted, nil
+
+	if incidentKey != "" {
+		resolved := e.Kind == event.KindSystemChannelReconnected
+		in.mu.Lock()
+		if in.state.ChannelIncidents == nil {
+			in.state.ChannelIncidents = make(map[string]channelIncidentRecord)
+		}
+		in.state.ChannelIncidents[incidentKey] = channelIncidentRecord{
+			EventID:       e.ID,
+			SourceEventID: opaqueSrc,
+			Resolved:      resolved,
+			UpdatedAt:     now,
+		}
+		in.pruneLocked(now)
+		snapshotCopy := in.cloneStateLocked()
+		in.mu.Unlock()
+		if perr := in.saveRuntimeSnapshot(ctx, snapshotCopy, now); perr != nil {
+			return true, res.Inserted, "", perr
+		}
+	}
+	return true, res.Inserted, "", nil
 }
 
-func (in *Ingestor) updateRuntimeContext(ctx context.Context, e event.Event, now time.Time) error {
+func (in *Ingestor) isStaleIdleEvent(ctx context.Context, e event.Event, observed time.Time) bool {
+	key := string(e.Channel) + ":" + e.ThreadID
+	in.mu.RLock()
+	resetAt, hasReset := in.state.ThreadResetAt[key]
+	in.mu.RUnlock()
+	if hasReset && !observed.After(resetAt) {
+		return true
+	}
+	if in.snapshots == nil {
+		return false
+	}
+	snap, err := in.snapshots.GetSnapshot(ctx, idleSnapshotKey(e.Channel, e.ThreadID))
+	if err != nil {
+		return false
+	}
+	var st channelIdleSnapshot
+	if uerr := json.Unmarshal(snap.StateJSON, &st); uerr != nil {
+		return false
+	}
+	if st.LastMilestoneHours == 0 || st.LastInteractionAt.After(observed) {
+		return true
+	}
+	if evEpoch, ok := parseIdleEventInteractionUnix(e.DedupeKey); ok && evEpoch < st.LastInteractionAt.Unix() {
+		return true
+	}
+	return false
+}
+
+// parseIdleEventInteractionUnix 解析 env:idle:<ch>:<thread>:<unix>:<m>h 中的互动时间戳。
+func parseIdleEventInteractionUnix(dedupeKey string) (int64, bool) {
+	if !strings.HasPrefix(dedupeKey, SnapshotPrefixChannelIdle) {
+		return 0, false
+	}
+	parts := strings.Split(dedupeKey, ":")
+	if len(parts) < 5 {
+		return 0, false
+	}
+	ts, err := strconv.ParseInt(parts[len(parts)-2], 10, 64)
+	if err != nil || ts <= 0 {
+		return 0, false
+	}
+	return ts, true
+}
+
+func (in *Ingestor) updateRuntimeContext(ctx context.Context, e event.Event, now time.Time) (bool, error) {
 	observed := e.OccurredAt
 	if observed.IsZero() {
 		observed = now
@@ -375,10 +528,21 @@ func (in *Ingestor) updateRuntimeContext(ctx context.Context, e event.Event, now
 		observed = observed.UTC()
 	}
 
+	if e.Kind == event.KindEnvChannelIdleMilestone && in.isStaleIdleEvent(ctx, e, observed) {
+		return false, nil
+	}
+
 	in.mu.Lock()
 	if in.state.ThreadIdle == nil {
 		in.state.ThreadIdle = make(map[string]runtimeIdleEntry)
 	}
+	if in.state.ThreadResetAt == nil {
+		in.state.ThreadResetAt = make(map[string]time.Time)
+	}
+	if in.state.ChannelIncidents == nil {
+		in.state.ChannelIncidents = make(map[string]channelIncidentRecord)
+	}
+
 	local := observed.In(in.loc)
 	switch e.Kind {
 	case event.KindEnvTimeSegmentChanged:
@@ -391,6 +555,14 @@ func (in *Ingestor) updateRuntimeContext(ctx context.Context, e event.Event, now
 		in.state.TimeZone = in.opts.TimeZone
 	case event.KindEnvChannelIdleMilestone:
 		key := string(e.Channel) + ":" + e.ThreadID
+		if resetAt, ok := in.state.ThreadResetAt[key]; ok && !observed.After(resetAt) {
+			in.mu.Unlock()
+			return false, nil
+		}
+		if prev, ok := in.state.ThreadIdle[key]; ok && prev.Hours > e.Delta && !observed.After(prev.ObservedAt.Add(time.Minute)) {
+			in.mu.Unlock()
+			return false, nil
+		}
 		in.state.ThreadIdle[key] = runtimeIdleEntry{
 			Channel:    e.Channel,
 			ThreadID:   e.ThreadID,
@@ -399,6 +571,12 @@ func (in *Ingestor) updateRuntimeContext(ctx context.Context, e event.Event, now
 			ObservedAt: observed,
 		}
 	default:
+		if e.Kind == event.KindSystemChannelDisconnected && e.CoalesceKey != "" {
+			if inc, ok := in.state.ChannelIncidents[e.CoalesceKey]; ok && inc.Resolved {
+				in.mu.Unlock()
+				return false, nil
+			}
+		}
 		noteScope := event.ScopePublic
 		if e.Severity >= 3 || e.Kind == event.KindAccountRiskControlTriggered || e.Kind == event.KindAccountAuthExpired {
 			noteScope = event.ScopeSystem
@@ -412,10 +590,16 @@ func (in *Ingestor) updateRuntimeContext(ctx context.Context, e event.Event, now
 			Summary:    e.PublicSummary,
 			ObservedAt: observed,
 		}
-		// 按 EventID 幂等去重更新，防止重放膨胀。
+		// 若通道恢复命中同一断连周期的旧断连提示，原地替换为最新恢复提示。
+		replaceTargetID := ""
+		if e.Kind == event.KindSystemChannelReconnected && e.CoalesceKey != "" {
+			if inc, ok := in.state.ChannelIncidents[e.CoalesceKey]; ok && !inc.Resolved {
+				replaceTargetID = inc.EventID
+			}
+		}
 		replaced := false
 		for i := range in.state.Notes {
-			if in.state.Notes[i].EventID == note.EventID {
+			if in.state.Notes[i].EventID == note.EventID || (replaceTargetID != "" && in.state.Notes[i].EventID == replaceTargetID) {
 				in.state.Notes[i] = note
 				replaced = true
 				break
@@ -429,6 +613,13 @@ func (in *Ingestor) updateRuntimeContext(ctx context.Context, e event.Event, now
 	snapshotCopy := in.cloneStateLocked()
 	in.mu.Unlock()
 
+	if err := in.saveRuntimeSnapshot(ctx, snapshotCopy, now); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (in *Ingestor) saveRuntimeSnapshot(ctx context.Context, snapshotCopy runtimeContextState, now time.Time) error {
 	if in.snapshots == nil {
 		return nil
 	}
@@ -450,11 +641,42 @@ func (in *Ingestor) updateRuntimeContext(ctx context.Context, e event.Event, now
 	return err
 }
 
-func (in *Ingestor) ClearThreadIdle(ch event.Channel, threadID string) {
+// HasThreadIdle 判断内存中是否存在指定线程的静默提示。
+func (in *Ingestor) HasThreadIdle(ch event.Channel, threadID string) bool {
 	key := string(ch) + ":" + strings.TrimSpace(threadID)
+	in.mu.RLock()
+	_, ok := in.state.ThreadIdle[key]
+	in.mu.RUnlock()
+	return ok
+}
+
+// ClearThreadIdle 清除内存中的线程静默提示并持久化重置时间戳，防止进程重启 Warm 或迟到旧事件复燃。
+func (in *Ingestor) ClearThreadIdle(ctx context.Context, ch event.Channel, threadID string, resetAt time.Time) error {
+	threadID = strings.TrimSpace(threadID)
+	if !ch.Valid() || threadID == "" {
+		return nil
+	}
+	now := in.opts.Now().UTC()
+	if resetAt.IsZero() {
+		resetAt = now
+	} else {
+		resetAt = resetAt.UTC()
+	}
+	key := string(ch) + ":" + threadID
+
 	in.mu.Lock()
+	if in.state.ThreadResetAt == nil {
+		in.state.ThreadResetAt = make(map[string]time.Time)
+	}
+	if prev, ok := in.state.ThreadResetAt[key]; !ok || resetAt.After(prev) {
+		in.state.ThreadResetAt[key] = resetAt
+	}
 	delete(in.state.ThreadIdle, key)
+	in.pruneLocked(now)
+	snapshotCopy := in.cloneStateLocked()
 	in.mu.Unlock()
+
+	return in.saveRuntimeSnapshot(ctx, snapshotCopy, now)
 }
 
 func (in *Ingestor) pruneLocked(now time.Time) {
@@ -476,6 +698,18 @@ func (in *Ingestor) pruneLocked(now time.Time) {
 			delete(in.state.ThreadIdle, k)
 		}
 	}
+	incCutoff := now.Add(-incidentRetentionWindow)
+	for k, v := range in.state.ChannelIncidents {
+		if !v.UpdatedAt.IsZero() && v.UpdatedAt.Before(incCutoff) {
+			delete(in.state.ChannelIncidents, k)
+		}
+	}
+	resetCutoff := now.Add(-incidentRetentionWindow)
+	for k, ts := range in.state.ThreadResetAt {
+		if ts.Before(resetCutoff) {
+			delete(in.state.ThreadResetAt, k)
+		}
+	}
 }
 
 func (in *Ingestor) cloneStateLocked() runtimeContextState {
@@ -484,6 +718,14 @@ func (in *Ingestor) cloneStateLocked() runtimeContextState {
 	out.ThreadIdle = make(map[string]runtimeIdleEntry, len(in.state.ThreadIdle))
 	for k, v := range in.state.ThreadIdle {
 		out.ThreadIdle[k] = v
+	}
+	out.ThreadResetAt = make(map[string]time.Time, len(in.state.ThreadResetAt))
+	for k, v := range in.state.ThreadResetAt {
+		out.ThreadResetAt[k] = v
+	}
+	out.ChannelIncidents = make(map[string]channelIncidentRecord, len(in.state.ChannelIncidents))
+	for k, v := range in.state.ChannelIncidents {
+		out.ChannelIncidents[k] = v
 	}
 	return out
 }
@@ -519,7 +761,9 @@ func (in *Ingestor) RuntimeView(_ context.Context, q self.RuntimePerceptionQuery
 	if q.Channel.Valid() && strings.TrimSpace(q.ThreadID) != "" {
 		key := string(q.Channel) + ":" + strings.TrimSpace(q.ThreadID)
 		if entry, ok := in.state.ThreadIdle[key]; ok && !entry.ObservedAt.Before(cutoff) {
-			view.ThreadIdleNote = entry.Summary
+			if resetAt, hasReset := in.state.ThreadResetAt[key]; !hasReset || entry.ObservedAt.After(resetAt) {
+				view.ThreadIdleNote = entry.Summary
+			}
 		}
 	}
 

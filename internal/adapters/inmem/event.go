@@ -34,8 +34,12 @@ func (s *EventStore) Append(ctx context.Context, e event.Event) (event.AppendRes
 	s.db.eventsByDedupe[e.DedupeKey] = e
 	if _, ok := s.db.threads[e.ThreadID]; !ok {
 		kind := sceneKind(e)
+		isPrivate := e.Private()
+		if e.Domain != "" && e.Domain != event.Conversation && e.Channel == event.ChannelDM {
+			isPrivate = true
+		}
 		s.db.threads[e.ThreadID] = scene.Thread{
-			ID: e.ThreadID, Kind: kind, Channel: e.Channel, Private: e.Private(),
+			ID: e.ThreadID, Kind: kind, Channel: e.Channel, Private: isPrivate,
 			CreatedAt: e.ReceivedAt, UpdatedAt: e.ReceivedAt,
 		}
 	} else if t := s.db.threads[e.ThreadID]; e.ReceivedAt.After(t.UpdatedAt) {

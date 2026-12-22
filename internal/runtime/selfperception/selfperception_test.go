@@ -166,7 +166,8 @@ func TestChannelDisconnectDebounceAndSustainedOutage(t *testing.T) {
 		t.Fatalf("瞬时闪断后 cog_experience 应为 0，实际: %d", len(exps))
 	}
 
-	// 2. 持续断连 >= 60s + 最终恢复：合并沉淀至 cog_experience
+	// 2. 持续断连 >= 60s（先消费断连）+ 最终恢复（后消费恢复）+ 重复投递：
+	// P1-05 严格断言：单次断连周期在 cog_experience 中最终恰好 1 条活跃经历。
 	if err := svc.OnChannelDisconnected(ctx, event.ChannelLive, "network timeout https://live.internal/ws"); err != nil {
 		t.Fatal(err)
 	}
@@ -174,23 +175,46 @@ func TestChannelDisconnectDebounceAndSustainedOutage(t *testing.T) {
 	if err := svc.Channels.Tick(ctx); err != nil {
 		t.Fatal(err)
 	}
-	clk.Advance(35 * time.Second) // 超过 debounce 到期，持续断连出队
+	// 先让持续断连事件到期并被消费，确认中期断连产生 1 条活跃经历
+	clk.Advance(65 * time.Second)
+	downOuts := drainSelfQueue(t, ctx, svc.Ingestor)
+	if len(downOuts) == 0 {
+		t.Fatal("持续断连事件未被消费")
+	}
+	expsMid, err := shadow.QueryExperiences(ctx, cognition.ExperienceQuery{Audience: person.Audience{}, Limit: 20})
+	if err != nil || len(expsMid) != 1 || !strings.Contains(expsMid[0].Body, "断开") {
+		t.Fatalf("持续断连中期 cog_experience 应恰好 1 条断连记录，实际: %+v err=%v", expsMid, err)
+	}
+
+	// 再触发重连恢复并消费：旧中期断连经历须被合并撤回，最终活跃经历严格 == 1 条（恢复摘要）
 	if err := svc.OnChannelReconnected(ctx, event.ChannelLive); err != nil {
 		t.Fatal(err)
 	}
 	clk.Advance(65 * time.Second)
-	outs = drainSelfQueue(t, ctx, svc.Ingestor)
-	persisted := 0
-	for _, o := range outs {
-		if o.PersistedExperience {
-			persisted++
-		}
+	upOuts := drainSelfQueue(t, ctx, svc.Ingestor)
+	for _, o := range append(downOuts, upOuts...) {
 		if strings.Contains(o.PublicSummary, "https://") || strings.Contains(o.PublicSummary, "timeout") {
 			t.Fatalf("断连摘要泄露原始故障详情: %q", o.PublicSummary)
 		}
 	}
-	if persisted < 1 {
-		t.Fatalf("持续断连/恢复应写入 cog_experience，实际 outs=%+v", outs)
+	expsAfter, err := shadow.QueryExperiences(ctx, cognition.ExperienceQuery{Audience: person.Audience{}, Limit: 20})
+	if err != nil || len(expsAfter) != 1 || !strings.Contains(expsAfter[0].Body, "重新连上") {
+		t.Fatalf("P1-05 违约：单次断连+恢复后 cog_experience 必须恰好 1 条恢复经历，实际 %d 条: %+v err=%v", len(expsAfter), expsAfter, err)
+	}
+
+	// 重复投递旧断连事件与恢复事件，活跃经历仍严格 == 1 条
+	allChEvs, err := backend.EventLog.List(ctx, event.Query{Kinds: []event.Kind{event.KindSystemChannelDisconnected, event.KindSystemChannelReconnected}})
+	if err != nil || len(allChEvs) == 0 {
+		t.Fatalf("读取通道事件日志失败: %+v err=%v", allChEvs, err)
+	}
+	for _, ev := range allChEvs {
+		if _, err := svc.Ingestor.ProcessDelivery(ctx, event.Delivery{Event: ev, Owner: person.OwnerID}); err != nil {
+			t.Fatalf("重复投递通道事件 %s 失败: %v", ev.Kind, err)
+		}
+	}
+	expsReplay, err := shadow.QueryExperiences(ctx, cognition.ExperienceQuery{Audience: person.Audience{}, Limit: 20})
+	if err != nil || len(expsReplay) != 1 {
+		t.Fatalf("P1-05 重复投递后 cog_experience 仍必须严格 == 1 条，实际: %d %+v", len(expsReplay), expsReplay)
 	}
 }
 
@@ -592,5 +616,367 @@ func TestOutboxMultiDomainIsolationAndContextOnlyRedLine(t *testing.T) {
 	pubExps, err := shadow.QueryExperiences(ctx, cognition.ExperienceQuery{Audience: person.Audience{}, Limit: 20})
 	if err != nil || len(pubExps) != 1 || !strings.Contains(pubExps[0].Body, "头像") {
 		t.Fatalf("公开查询 cog_experience 不得见 Severity=3 scope=system 告警: %+v err=%v", pubExps, err)
+	}
+}
+
+// TestTimeRhythmTwoDayTimelineAndMidnightRestart (P1-04 回归):
+// 验证连续两天完整时间线（Day1 18:00/23:00 → Day2 00:00 仅发 new_day_started → 午夜重启 0 重复 →
+// Day2 06/12/18/23:00 真实切换不被吞）。
+func TestTimeRhythmTwoDayTimelineAndMidnightRestart(t *testing.T) {
+	ctx := t.Context()
+	loc, err := selfperception.LoadLocation("Asia/Shanghai")
+	if err != nil {
+		t.Fatal(err)
+	}
+	clk := &fakeClock{t: time.Date(2026, 12, 22, 18, 5, 0, 0, loc).UTC()}
+	backend := inmem.New()
+	backend.DB.SetNow(clk.Now)
+	shadow := backend.Shadow()
+
+	newSvc := func() *selfperception.Service {
+		svc, err := selfperception.NewService(selfperception.Deps{
+			Events:      backend.EventLog,
+			Queue:       shadow,
+			Snapshots:   shadow,
+			Experiences: shadow,
+			Options:     selfperception.Options{Now: clk.Now, TimeZone: "Asia/Shanghai"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return svc
+	}
+
+	svc := newSvc()
+	stepAt := func(s *selfperception.Service, local time.Time) []selfperception.IngestOutcome {
+		t.Helper()
+		clk.Set(local)
+		if err := s.TimeRhythm.Check(ctx); err != nil {
+			t.Fatalf("TimeRhythm.Check(%v) 失败: %v", local, err)
+		}
+		return drainSelfQueue(t, ctx, s.Ingestor)
+	}
+
+	// Day1 18:05 -> evening
+	if outs := stepAt(svc, time.Date(2026, 12, 22, 18, 5, 0, 0, loc)); len(outs) != 1 || outs[0].PublicSummary != "现在到了傍晚" {
+		t.Fatalf("Day1 18:05 应触发 evening: %+v", outs)
+	}
+	// Day1 23:05 -> late_night
+	if outs := stepAt(svc, time.Date(2026, 12, 22, 23, 5, 0, 0, loc)); len(outs) != 1 || outs[0].PublicSummary != "现在到了深夜" {
+		t.Fatalf("Day1 23:05 应触发 late_night: %+v", outs)
+	}
+	// Day2 00:05 -> 仅触发 new_day_started，绝不重复发 late_night
+	outsMidnight := stepAt(svc, time.Date(2026, 12, 23, 0, 5, 0, 0, loc))
+	if len(outsMidnight) != 1 || outsMidnight[0].Kind != event.KindEnvNewDayStarted {
+		t.Fatalf("P1-04 违约：Day2 00:05 仅应发 new_day_started，不应重复发 late_night: %+v", outsMidnight)
+	}
+	// Day2 00:30 模拟午夜重启 -> 0 新事件
+	restarted := newSvc()
+	if outs := stepAt(restarted, time.Date(2026, 12, 23, 0, 30, 0, 0, loc)); len(outs) != 0 {
+		t.Fatalf("P1-04 午夜重启不应重复发任何时间事件: %+v", outs)
+	}
+	// Day2 06/12/18/23:00 四个时段全部完整触发，特别是 23:05 的 late_night 绝不被去重吞掉
+	want := []struct {
+		hour int
+		sub  string
+	}{
+		{6, "现在到了早上"},
+		{12, "现在到了中午"},
+		{18, "现在到了傍晚"},
+		{23, "现在到了深夜"},
+	}
+	for _, w := range want {
+		outs := stepAt(restarted, time.Date(2026, 12, 23, w.hour, 5, 0, 0, loc))
+		if len(outs) != 1 || outs[0].Kind != event.KindEnvTimeSegmentChanged || outs[0].PublicSummary != w.sub {
+			t.Fatalf("Day2 %02d:05 期望 %q，实际: %+v", w.hour, w.sub, outs)
+		}
+	}
+}
+
+type flakySelfQueue struct {
+	event.SelfQueue
+	failEnqueue bool
+}
+
+func (f *flakySelfQueue) Enqueue(ctx context.Context, owner string, ev event.Event) error {
+	if f.failEnqueue {
+		return errors.New("模拟 outbox 瞬时写入失败")
+	}
+	return f.SelfQueue.Enqueue(ctx, owner, ev)
+}
+
+// TestCapabilityRoundTripABABAndPublishFailureRecovery (P1-06 回归):
+// 验证 A→B→A→B 往返能力变更均不被永久去重，且发布瞬时失败时不提前推进快照、重启可恢复。
+func TestCapabilityRoundTripABABAndPublishFailureRecovery(t *testing.T) {
+	ctx := t.Context()
+	clk := &fakeClock{t: time.Date(2026, 12, 22, 6, 0, 0, 0, time.UTC)}
+	backend := inmem.New()
+	backend.DB.SetNow(clk.Now)
+	shadow := backend.Shadow()
+
+	svc, err := selfperception.NewService(selfperception.Deps{
+		Events:      backend.EventLog,
+		Queue:       shadow,
+		Snapshots:   shadow,
+		Experiences: shadow,
+		Options:     selfperception.Options{Now: clk.Now},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	capA := selfperception.CapabilityManifest{Tools: []string{"memory_search"}}
+	capB := selfperception.CapabilityManifest{Tools: []string{"memory_search", "web_search"}}
+	capC := selfperception.CapabilityManifest{Tools: []string{"memory_search", "web_search", "live_status"}}
+
+	// 基线 A -> A→B (#1) -> B→A (#2) -> A→B (#3)
+	if _, _, err := svc.Capabilities.Check(ctx, capA); err != nil {
+		t.Fatal(err)
+	}
+	for i, target := range []selfperception.CapabilityManifest{capB, capA, capB} {
+		clk.Advance(time.Minute)
+		added, removed, err := svc.Capabilities.Check(ctx, target)
+		if err != nil || (len(added) == 0 && len(removed) == 0) {
+			t.Fatalf("往返步骤 %d 失败: added=%v removed=%v err=%v", i+1, added, removed, err)
+		}
+		outs := drainSelfQueue(t, ctx, svc.Ingestor)
+		if len(outs) != 1 || !outs[0].PersistedExperience || !outs[0].ExperienceInserted {
+			t.Fatalf("P1-06 往返步骤 %d 应独立沉淀新经历（不被永久去重）: %+v", i+1, outs)
+		}
+	}
+	exps, err := shadow.QueryExperiences(ctx, cognition.ExperienceQuery{Audience: person.Audience{}, Limit: 20})
+	if err != nil || len(exps) != 3 {
+		t.Fatalf("A→B→A→B 往返应产生 3 条独立经历，实际 %d: %+v err=%v", len(exps), exps, err)
+	}
+
+	// 注入发布瞬时失败（B→C）：必须返回错误且快照留在 B；故障恢复后重启再次 Check(C) 成功发布并落库 #4
+	flaky := &flakySelfQueue{SelfQueue: shadow, failEnqueue: true}
+	flakySvc, err := selfperception.NewService(selfperception.Deps{
+		Events:      nil, // 走 flaky.Enqueue 直接测试发布失败分支
+		Queue:       flaky,
+		Snapshots:   shadow,
+		Experiences: shadow,
+		Options:     selfperception.Options{Now: clk.Now},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clk.Advance(time.Minute)
+	if _, _, err := flakySvc.Capabilities.Check(ctx, capC); err == nil {
+		t.Fatal("发布失败时 Check 应返回错误")
+	}
+	// 恢复发布通道并模拟重启后再次 Check(C)
+	flaky.failEnqueue = false
+	recoveredSvc, err := selfperception.NewService(selfperception.Deps{
+		Events:      backend.EventLog,
+		Queue:       shadow,
+		Snapshots:   shadow,
+		Experiences: shadow,
+		Options:     selfperception.Options{Now: clk.Now},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	added, _, err := recoveredSvc.Capabilities.Check(ctx, capC)
+	if err != nil || len(added) != 1 {
+		t.Fatalf("发布失败后重启应可恢复检测 B→C: added=%v err=%v", added, err)
+	}
+	outs := drainSelfQueue(t, ctx, recoveredSvc.Ingestor)
+	if len(outs) != 1 || !outs[0].ExperienceInserted {
+		t.Fatalf("恢复后 B→C 应成功落库: %+v", outs)
+	}
+	exps, err = shadow.QueryExperiences(ctx, cognition.ExperienceQuery{Audience: person.Audience{}, Limit: 20})
+	if err != nil || len(exps) != 4 {
+		t.Fatalf("发布失败恢复后应累计 4 条能力变更经历，实际 %d: %+v", len(exps), exps)
+	}
+}
+
+type casInterceptSnapshotStore struct {
+	self.StateSnapshotStore
+	targetKey string
+	onCAS     func(ctx context.Context)
+	triggered bool
+}
+
+func (c *casInterceptSnapshotStore) CompareAndSwapSnapshot(ctx context.Context, expectedHash string, snap self.StateSnapshot) (self.SnapshotSaveResult, bool, error) {
+	if !c.triggered && snap.SnapshotKey == c.targetKey && c.onCAS != nil {
+		c.triggered = true
+		c.onCAS(ctx)
+	}
+	return c.StateSnapshotStore.CompareAndSwapSnapshot(ctx, expectedHash, snap)
+}
+
+// TestIdleMilestonePaginationMultiTierConcurrentResetAndNoWarmResurrection (P1-07 回归):
+// 1. 超过 500 个线程时分页扫描不饿死最老静默线程；
+// 2. 从 0h 跃迁至 80h 时按序推进 6h / 24h / 72h 全部三档不漏发；
+// 3. Check 期间并发发生新互动 RecordInteraction 时 CAS 拒绝旧写覆写；
+// 4. 新互动清空后重启 Warm 与迟到旧事件均绝不复燃静默提示。
+func TestIdleMilestonePaginationMultiTierConcurrentResetAndNoWarmResurrection(t *testing.T) {
+	ctx := t.Context()
+	clk := &fakeClock{t: time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC)}
+	backend := inmem.New()
+	backend.DB.SetNow(clk.Now)
+	shadow := backend.Shadow()
+
+	svc, err := selfperception.NewService(selfperception.Deps{
+		Events:      backend.EventLog,
+		Queue:       shadow,
+		Snapshots:   shadow,
+		Experiences: shadow,
+		Options:     selfperception.Options{Now: clk.Now},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 超过 500 个线程：最早互动的 room-0001（比后续 519 个更早更新），推进 7h 后必须被扫描触发
+	if err := svc.RecordInteraction(ctx, event.ChannelLive, "live:room:0001", clk.Now()); err != nil {
+		t.Fatal(err)
+	}
+	clk.Advance(2 * time.Hour)
+	for i := 2; i <= 520; i++ {
+		tid := "live:room:" + string(rune('0'+(i/1000)%10)) + string(rune('0'+(i/100)%10)) + string(rune('0'+(i/10)%10)) + string(rune('0'+i%10))
+		if err := svc.RecordInteraction(ctx, event.ChannelLive, tid, clk.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clk.Advance(5 * time.Hour) // room-0001 满 7h，其余 519 个仅 5h
+	if err := svc.Idle.Check(ctx); err != nil {
+		t.Fatal(err)
+	}
+	outs520 := drainSelfQueue(t, ctx, svc.Ingestor)
+	if len(outs520) != 1 || !strings.Contains(outs520[0].PublicSummary, "6 小时") {
+		t.Fatalf("P1-07 超过 500 线程时最老线程应被分页扫到并触发 6h: %+v", outs520)
+	}
+
+	// 2. 跨多阶梯不漏发：单一线程从 0h 直接跃迁至 80h，按序触发 6h / 24h / 72h 全部三档
+	if err := svc.RecordInteraction(ctx, event.ChannelDM, "dm:fish:multi", clk.Now()); err != nil {
+		t.Fatal(err)
+	}
+	clk.Advance(80 * time.Hour)
+	if err := svc.Idle.Check(ctx); err != nil {
+		t.Fatal(err)
+	}
+	outsMulti := drainSelfQueue(t, ctx, svc.Ingestor)
+	var multiHours []string
+	for _, o := range outsMulti {
+		if o.Kind == event.KindEnvChannelIdleMilestone && strings.Contains(o.PublicSummary, "私信已经安静了") {
+			multiHours = append(multiHours, o.PublicSummary)
+		}
+	}
+	if len(multiHours) != 3 ||
+		!strings.Contains(multiHours[0], "6 小时") ||
+		!strings.Contains(multiHours[1], "24 小时") ||
+		!strings.Contains(multiHours[2], "72 小时") {
+		t.Fatalf("P1-07 跨 80h 应按序产出 6h/24h/72h 三档，实际: %v", multiHours)
+	}
+
+	// 3. 并发新互动重置 CAS 保护：Check 写回前一瞬间插入新互动，旧 Check 不得覆写新互动时间
+	b2 := inmem.New()
+	b2.DB.SetNow(clk.Now)
+	sh2 := b2.Shadow()
+	baseTime := clk.Now()
+	newInteractTime := baseTime.Add(7 * time.Hour)
+	intercept := &casInterceptSnapshotStore{
+		StateSnapshotStore: sh2,
+		targetKey:          "env:idle:live:live:race",
+	}
+	svcRace, err := selfperception.NewService(selfperception.Deps{
+		Events:      b2.EventLog,
+		Queue:       sh2,
+		Snapshots:   intercept,
+		Experiences: sh2,
+		Options:     selfperception.Options{Now: clk.Now},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svcRace.RecordInteraction(ctx, event.ChannelLive, "live:race", baseTime); err != nil {
+		t.Fatal(err)
+	}
+	intercept.onCAS = func(cbCtx context.Context) {
+		_ = svcRace.RecordInteraction(cbCtx, event.ChannelLive, "live:race", newInteractTime)
+	}
+	clk.Advance(7 * time.Hour)
+	if err := svcRace.Idle.Check(ctx); err != nil {
+		t.Fatal(err)
+	}
+	snapAfter, err := sh2.GetSnapshot(ctx, "env:idle:live:live:race")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stAfter struct {
+		LastInteractionAt  time.Time `json:"last_interaction_at"`
+		LastMilestoneHours int       `json:"last_milestone_hours"`
+	}
+	if err := json.Unmarshal(snapAfter.StateJSON, &stAfter); err != nil {
+		t.Fatal(err)
+	}
+	if !stAfter.LastInteractionAt.Equal(newInteractTime.Truncate(time.Microsecond)) || stAfter.LastMilestoneHours != 0 {
+		t.Fatalf("P1-07 并发 Check 不得覆写新互动重置态: got=%+v wantTime=%v", stAfter, newInteractTime)
+	}
+
+	// 4. 重启 Warm 与迟到旧事件均绝不复燃静默提示
+	b3 := inmem.New()
+	b3.DB.SetNow(clk.Now)
+	sh3 := b3.Shadow()
+	svcWarm, err := selfperception.NewService(selfperception.Deps{
+		Events:      b3.EventLog,
+		Queue:       sh3,
+		Snapshots:   sh3,
+		Experiences: sh3,
+		Options:     selfperception.Options{Now: clk.Now},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tStart := clk.Now()
+	if err := svcWarm.RecordInteraction(ctx, event.ChannelLive, "live:warm", tStart); err != nil {
+		t.Fatal(err)
+	}
+	clk.Advance(7 * time.Hour)
+	if err := svcWarm.Idle.Check(ctx); err != nil {
+		t.Fatal(err)
+	}
+	staleEvs := drainSelfQueue(t, ctx, svcWarm.Ingestor)
+	if len(staleEvs) != 1 {
+		t.Fatalf("预期触发 1 条 6h 静默事件: %+v", staleEvs)
+	}
+	// 新互动清空并持久化重置态
+	clk.Advance(10 * time.Minute)
+	if err := svcWarm.RecordInteraction(ctx, event.ChannelLive, "live:warm", clk.Now()); err != nil {
+		t.Fatal(err)
+	}
+	// 模拟进程重启并 Warm
+	restartedWarm, err := selfperception.NewService(selfperception.Deps{
+		Events:      b3.EventLog,
+		Queue:       sh3,
+		Snapshots:   sh3,
+		Experiences: sh3,
+		Options:     selfperception.Options{Now: clk.Now},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := restartedWarm.Ingestor.Warm(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if view := restartedWarm.RuntimeView(ctx, self.RuntimePerceptionQuery{
+		Now: clk.Now(), Channel: event.ChannelLive, ThreadID: "live:warm",
+	}); view.ThreadIdleNote != "" {
+		t.Fatalf("P1-07 违约：重启 Warm 复燃了已清空的静默提示: %q", view.ThreadIdleNote)
+	}
+	// 迟到旧静默事件再次投递到 Ingestor，也绝不可复燃
+	oldList, err := b3.EventLog.List(ctx, event.Query{Kinds: []event.Kind{event.KindEnvChannelIdleMilestone}})
+	if err != nil || len(oldList) == 0 {
+		t.Fatalf("缺少历史静默事件: %+v err=%v", oldList, err)
+	}
+	if _, err := restartedWarm.Ingestor.ProcessDelivery(ctx, event.Delivery{Event: oldList[0], Owner: person.OwnerID}); err != nil {
+		t.Fatal(err)
+	}
+	if view := restartedWarm.RuntimeView(ctx, self.RuntimePerceptionQuery{
+		Now: clk.Now(), Channel: event.ChannelLive, ThreadID: "live:warm",
+	}); view.ThreadIdleNote != "" {
+		t.Fatalf("P1-07 违约：迟到旧静默事件复燃了静默提示: %q", view.ThreadIdleNote)
 	}
 }

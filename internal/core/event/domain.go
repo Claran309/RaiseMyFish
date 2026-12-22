@@ -140,7 +140,7 @@ func (b Batch) Merge(next Batch) (Batch, bool) {
 	case a.Private() && a.Kind == KindMessage && a.Domain == Conversation:
 		n.Text = a.Text + "\n" + n.Text
 	}
-	n.ID, n.DedupeKey = a.ID, a.DedupeKey
+	n.ID, n.DedupeKey, n.Seq = a.ID, a.DedupeKey, a.Seq
 	n.Severity = max(a.Severity, n.Severity)
 	b.Event = n
 	return b, true

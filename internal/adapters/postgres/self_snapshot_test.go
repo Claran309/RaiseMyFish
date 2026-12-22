@@ -343,3 +343,104 @@ func TestPG17OutboxMultiDomainIsolation(t *testing.T) {
 		t.Fatalf("companion_app 读取 event_outbox 必须被 42501 阻断，实际: %v", err)
 	}
 }
+
+// TestPG17FoldedEventPreservesIdentityAndSeqAlignment (P1-02 回归):
+// 验证折叠后的 outbox 投递保留首事件完整身份 (ID, DedupeKey, Seq)，与 event_log / cog_experience / Covered 严格一致。
+func TestPG17FoldedEventPreservesIdentityAndSeqAlignment(t *testing.T) {
+	store, shadow := openSingleConnIsolatedPGForRLS(t)
+	ctx := t.Context()
+	now := time.Now().UTC()
+
+	res1, err := store.Events.AppendQueued(ctx, p.OwnerID, event.Event{
+		ID: "pg-fold-1", DedupeKey: "pg-fold-1", Domain: event.System, Kind: event.KindSystemRoutingDegraded,
+		Scope: event.ScopeSystem, Channel: event.ChannelSystem, ThreadID: "system:routing",
+		Severity: 1, Delta: 30, CoalesceKey: "sys:route:strong", WindowSeconds: 300, OccurredAt: now,
+	})
+	if err != nil || !res1.Inserted {
+		t.Fatalf("入队首事件失败: res=%+v err=%v", res1, err)
+	}
+	res2, err := store.Events.AppendQueued(ctx, p.OwnerID, event.Event{
+		ID: "pg-fold-2", DedupeKey: "pg-fold-2", Domain: event.System, Kind: event.KindSystemRoutingDegraded,
+		Scope: event.ScopeSystem, Channel: event.ChannelSystem, ThreadID: "system:routing",
+		Severity: 2, Delta: 150, CoalesceKey: "sys:route:strong", WindowSeconds: 300, OccurredAt: now.Add(time.Second),
+	})
+	if err != nil || !res2.Inserted || res2.Event.Seq <= res1.Event.Seq {
+		t.Fatalf("入队次事件失败: res=%+v err=%v", res2, err)
+	}
+
+	// 将固定窗推进至到期
+	if err := store.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec("SELECT set_config('app.system_context','shadow_write',true)").Error; err != nil {
+			return err
+		}
+		return tx.Exec("UPDATE event_outbox SET available_at=now()-interval '1 second' WHERE id=?", res1.Event.ID).Error
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	d, err := shadow.ClaimSelf(ctx)
+	if err != nil {
+		t.Fatalf("ClaimSelf 失败: %v", err)
+	}
+	if d.Event.ID != res1.Event.ID || d.Event.Seq != res1.Event.Seq || d.Event.Severity != 2 || d.Event.Delta != 150 {
+		t.Fatalf("P1-02 违约：折叠事件身份与 Seq 错配: got=(id=%s seq=%d sev=%d delta=%d) want=(id=%s seq=%d)",
+			d.Event.ID, d.Event.Seq, d.Event.Severity, d.Event.Delta, res1.Event.ID, res1.Event.Seq)
+	}
+	if err := shadow.FinishSelf(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := shadow.ClaimSelf(ctx); !errors.Is(err, event.ErrNotFound) {
+		t.Fatalf("被折叠的次事件不应再次出队: err=%v", err)
+	}
+
+	// 核验 event_log 中真实存在 (d.Event.ID, d.Event.Seq)，且 Covered(ev1) 为 true
+	logged, err := store.Events.Get(ctx, d.Event.ID)
+	if err != nil || logged.Seq != d.Event.Seq {
+		t.Fatalf("折叠投递 (ID, Seq) 与 event_log 不一致: logged=%+v d=%+v err=%v", logged, d.Event, err)
+	}
+	covered, err := shadow.Covered(ctx, logged)
+	if err != nil || !covered {
+		t.Fatalf("非对话域事件 Covered 应返回 true 避免旧 shadowcog 重复覆盖: covered=%v err=%v", covered, err)
+	}
+}
+
+// TestPG17IdleMilestoneDoesNotOverwritePrivateDMThread (P1-03 回归):
+// 验证真实私聊线程经历 6h/24h/72h 静默阶梯事件后，thread.private / kind / peer_id 保持完好不被覆写。
+func TestPG17IdleMilestoneDoesNotOverwritePrivateDMThread(t *testing.T) {
+	store, _ := openSingleConnIsolatedPGForRLS(t)
+	ctx := t.Context()
+	now := time.Now().UTC()
+
+	const dmThread = "dm:fish:alice-p103"
+	if _, err := store.Events.Append(ctx, event.Event{
+		ID: "dm-real-1", DedupeKey: "dm-real-1", Domain: event.Conversation, Kind: event.KindMessage,
+		Scope: event.ScopeUserPrivate, Channel: event.ChannelDM, ThreadID: dmThread,
+		ActorID: "alice-p103", ActorName: "Alice", Text: "晚上好", OccurredAt: now, ReceivedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, hours := range []int64{6, 24, 72} {
+		if _, err := store.Events.AppendQueued(ctx, p.OwnerID, event.Event{
+			ID: "idle-dm-" + string(rune('a'+hours%26)), DedupeKey: "env:idle:dm:" + dmThread + ":" + string(rune('a'+hours%26)),
+			Domain: event.Environment, Kind: event.KindEnvChannelIdleMilestone,
+			Scope: event.ScopeSystem, Channel: event.ChannelDM, ThreadID: dmThread,
+			Severity: 1, Delta: hours, OccurredAt: now.Add(time.Duration(hours) * time.Hour),
+		}); err != nil {
+			t.Fatalf("写入 %dh 静默事件失败: %v", hours, err)
+		}
+	}
+
+	var row struct {
+		Kind    string
+		Channel string
+		PeerID  string
+		Private bool
+	}
+	if err := store.DB.WithContext(ctx).Raw("SELECT kind,channel,peer_id,private FROM thread WHERE id=?", dmThread).Scan(&row).Error; err != nil {
+		t.Fatal(err)
+	}
+	if row.Kind != "dm" || row.Channel != "dm" || row.PeerID != "alice-p103" || !row.Private {
+		t.Fatalf("P1-03 违约：私聊线程属性被静默事件覆写: %+v", row)
+	}
+}

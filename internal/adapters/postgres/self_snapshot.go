@@ -123,6 +123,71 @@ func (s *ShadowStore) UpsertSnapshot(ctx context.Context, snap self.StateSnapsho
 	return res, err
 }
 
+// CompareAndSwapSnapshot 仅在当前快照 state_hash 与 expectedHash 一致时原子更新，防止并发覆盖。
+func (s *ShadowStore) CompareAndSwapSnapshot(ctx context.Context, expectedHash string, snap self.StateSnapshot) (self.SnapshotSaveResult, bool, error) {
+	norm, err := snap.Normalize(time.Now().UTC())
+	if err != nil {
+		return self.SnapshotSaveResult{}, false, err
+	}
+	var res self.SnapshotSaveResult
+	var swapped bool
+	err = s.withSystemTx(ctx, nil, func(tx *gorm.DB) error {
+		var prevRow selfSnapshotRow
+		if err := tx.Raw(selfSnapshotSelect+" WHERE snapshot_key=? FOR UPDATE", norm.SnapshotKey).Scan(&prevRow).Error; err != nil {
+			return fmt.Errorf("锁定自身状态快照失败: %w", err)
+		}
+		if prevRow.SnapshotKey == "" {
+			if expectedHash != "" {
+				swapped = false
+				return nil
+			}
+		} else {
+			prev := prevRow.toDomain()
+			res.Previous = &prev
+			if prev.StateHash != expectedHash {
+				res.Snapshot = prev
+				swapped = false
+				return nil
+			}
+			if prev.StateHash == norm.StateHash &&
+				prev.Domain == norm.Domain &&
+				prev.Scope == norm.Scope &&
+				prev.OwnerPersonID == norm.OwnerPersonID &&
+				prev.Channel == norm.Channel &&
+				prev.ThreadID == norm.ThreadID {
+				res.Snapshot = prev
+				res.Changed = false
+				swapped = true
+				return nil
+			}
+		}
+		if err := tx.Exec(`INSERT INTO self_state_snapshot(
+			snapshot_key,domain,scope,owner_person_id,channel,thread_id,state_hash,state_json,observed_at,updated_at
+		) VALUES (?,?,?,?,?,?,?,?::jsonb,?,?)
+		ON CONFLICT (snapshot_key) DO UPDATE SET
+			domain=EXCLUDED.domain,
+			scope=EXCLUDED.scope,
+			owner_person_id=EXCLUDED.owner_person_id,
+			channel=EXCLUDED.channel,
+			thread_id=EXCLUDED.thread_id,
+			state_hash=EXCLUDED.state_hash,
+			state_json=EXCLUDED.state_json,
+			observed_at=EXCLUDED.observed_at,
+			updated_at=EXCLUDED.updated_at`,
+			norm.SnapshotKey, string(norm.Domain), string(norm.Scope), norm.OwnerPersonID,
+			string(norm.Channel), norm.ThreadID, norm.StateHash, []byte(norm.StateJSON),
+			norm.ObservedAt, norm.UpdatedAt,
+		).Error; err != nil {
+			return fmt.Errorf("CAS 保存自身状态快照失败: %w", err)
+		}
+		res.Snapshot = norm
+		res.Changed = true
+		swapped = true
+		return nil
+	})
+	return res, swapped, err
+}
+
 // ListSnapshotsByDomain 供受控后台按域列举快照（按 updated_at DESC）。
 func (s *ShadowStore) ListSnapshotsByDomain(ctx context.Context, domain event.Domain, limit int) ([]self.StateSnapshot, error) {
 	if limit <= 0 || limit > 500 {
@@ -139,6 +204,35 @@ func (s *ShadowStore) ListSnapshotsByDomain(ctx context.Context, domain event.Do
 		}
 		if err != nil {
 			return fmt.Errorf("列举自身状态快照失败: %w", err)
+		}
+		out = make([]self.StateSnapshot, 0, len(rows))
+		for _, r := range rows {
+			out = append(out, r.toDomain())
+		}
+		return nil
+	})
+	return out, err
+}
+
+// ListSnapshotsByPrefix 按 snapshot_key 升序分页扫描指定前缀快照，确保旧键永不被截断饿死。
+func (s *ShadowStore) ListSnapshotsByPrefix(ctx context.Context, domain event.Domain, prefix, afterKey string, limit int) ([]self.StateSnapshot, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 200
+	}
+	pattern := escapeLikePattern(prefix) + "%"
+	var out []self.StateSnapshot
+	err := s.withSystemTx(ctx, nil, func(tx *gorm.DB) error {
+		var rows []selfSnapshotRow
+		var err error
+		if domain == "" {
+			err = tx.Raw(selfSnapshotSelect+` WHERE snapshot_key LIKE ? ESCAPE '\' AND snapshot_key > ? ORDER BY snapshot_key ASC LIMIT ?`,
+				pattern, afterKey, limit).Scan(&rows).Error
+		} else {
+			err = tx.Raw(selfSnapshotSelect+` WHERE domain=? AND snapshot_key LIKE ? ESCAPE '\' AND snapshot_key > ? ORDER BY snapshot_key ASC LIMIT ?`,
+				string(domain), pattern, afterKey, limit).Scan(&rows).Error
+		}
+		if err != nil {
+			return fmt.Errorf("按前缀分页扫描自身状态快照失败: %w", err)
 		}
 		out = make([]self.StateSnapshot, 0, len(rows))
 		for _, r := range rows {

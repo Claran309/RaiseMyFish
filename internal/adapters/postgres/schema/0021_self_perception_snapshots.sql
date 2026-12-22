@@ -90,6 +90,19 @@ ALTER TABLE event_outbox
     ADD COLUMN IF NOT EXISTS self_lease_token text,
     ADD COLUMN IF NOT EXISTS self_lease_until timestamptz;
 
+-- 升级已有 event_outbox 存量行时，将历史对话域及已完成/死信行回填为 skipped，避免重放历史已完成项。
+DO $$
+DECLARE
+    prev_ctx text := current_setting('app.system_context', true);
+BEGIN
+    PERFORM set_config('app.system_context', 'shadow_write', true);
+    UPDATE event_outbox
+       SET self_status = 'skipped'
+     WHERE self_status = 'pending'
+       AND (domain = 'conversation' OR status IN ('done', 'dead'));
+    PERFORM set_config('app.system_context', COALESCE(prev_ctx, ''), true);
+END $$;
+
 CREATE INDEX IF NOT EXISTS idx_event_outbox_self_pending
     ON event_outbox (available_at, id)
     WHERE domain IN ('system', 'account', 'environment')

@@ -231,9 +231,9 @@ func TestValidatePublicSummaryBlocksAllLeakPatterns(t *testing.T) {
 func TestM35BatchMergeWindowsAndMaxWait(t *testing.T) {
 	now := time.Unix(600, 0)
 
-	// 1. 通道断连 Debounce (window=30s, max_wait=60s) 折叠并保留最大持续秒数与最高 Severity
+	// 1. 通道断连 Debounce (window=30s, max_wait=60s) 折叠并保留首事件 ID/DedupeKey/Seq 与最高 Severity
 	ev1, err := (Event{
-		ID: "ch-1", DedupeKey: "ch-1", Domain: System, Kind: KindSystemChannelDisconnected,
+		ID: "ch-1", Seq: 101, DedupeKey: "ch-1", Domain: System, Kind: KindSystemChannelDisconnected,
 		Scope: ScopeSystem, Channel: ChannelLive, ThreadID: "system:channel:live",
 		Severity: 1, Delta: 5, CoalesceKey: "sys:ch:live", AfterSeconds: 30, OccurredAt: now,
 	}).Normalize(now)
@@ -242,7 +242,7 @@ func TestM35BatchMergeWindowsAndMaxWait(t *testing.T) {
 	}
 	b := NewBatch(ev1, now)
 	ev2, err := (Event{
-		ID: "ch-2", DedupeKey: "ch-2", Domain: System, Kind: KindSystemChannelDisconnected,
+		ID: "ch-2", Seq: 102, DedupeKey: "ch-2", Domain: System, Kind: KindSystemChannelDisconnected,
 		Scope: ScopeSystem, Channel: ChannelLive, ThreadID: "system:channel:live",
 		Severity: 2, Delta: 45, CoalesceKey: "sys:ch:live", AfterSeconds: 30, OccurredAt: now.Add(25 * time.Second),
 	}).Normalize(now.Add(25 * time.Second))
@@ -250,8 +250,8 @@ func TestM35BatchMergeWindowsAndMaxWait(t *testing.T) {
 		t.Fatal(err)
 	}
 	merged, ok := b.Merge(NewBatch(ev2, now.Add(25*time.Second)))
-	if !ok || merged.Event.Severity != 2 || merged.Event.Delta != 45 || merged.Event.ID != "ch-1" {
-		t.Fatalf("通道断连折叠异常: ok=%v merged=%+v", ok, merged)
+	if !ok || merged.Event.Severity != 2 || merged.Event.Delta != 45 || merged.Event.ID != "ch-1" || merged.Event.Seq != 101 {
+		t.Fatalf("通道断连折叠异常（须保留首事件 ID/Seq）: ok=%v merged=%+v", ok, merged)
 	}
 	// 再次在 50s 处推进，Due 必须封顶在 60s（max_wait=60s）
 	merged2, ok := merged.Merge(NewBatch(ev2, now.Add(50*time.Second)))

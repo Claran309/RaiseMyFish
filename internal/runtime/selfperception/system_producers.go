@@ -132,6 +132,10 @@ func NewChannelMonitor(snapshots self.StateSnapshotStore, pub Publisher, opts Op
 	}
 }
 
+func channelIncidentKey(ch event.Channel, since time.Time) string {
+	return fmt.Sprintf("sys:ch:%s:inc:%d", ch, since.UTC().Unix())
+}
+
 // OnDisconnected 记录通道断连并经 M3 Debounce 发出 system.channel_disconnected。
 // 持续时长未达 ChannelSustainedMin(60s) 时为 Severity=1（不膨胀 cog_experience），达到或超过后提升为 Severity=2。
 func (m *ChannelMonitor) OnDisconnected(ctx context.Context, ch event.Channel, rawDetail string) error {
@@ -177,7 +181,7 @@ func (m *ChannelMonitor) OnDisconnected(ctx context.Context, ch event.Channel, r
 		Severity:     severity,
 		Delta:        elapsedSec,
 		DedupeKey:    dedupeKey,
-		CoalesceKey:  "sys:ch:" + string(ch),
+		CoalesceKey:  channelIncidentKey(ch, since),
 		AfterSeconds: afterSec,
 		RawPayload:   raw,
 		OccurredAt:   now,
@@ -188,7 +192,7 @@ func (m *ChannelMonitor) OnDisconnected(ctx context.Context, ch event.Channel, r
 }
 
 // OnReconnected 记录通道恢复；短于防抖窗口的瞬时闪断仅以 Severity=1 刷新轻量上下文而不写入 cog_experience，
-// 有效断连后的最终恢复以 Severity=2 合并沉淀。
+// 有效断连后的最终恢复以 Severity=2 沿同一周期 CoalesceKey 合并沉淀。
 func (m *ChannelMonitor) OnReconnected(ctx context.Context, ch event.Channel) error {
 	if !ch.Valid() {
 		return fmt.Errorf("无效通道: %q", ch)
@@ -228,7 +232,7 @@ func (m *ChannelMonitor) OnReconnected(ctx context.Context, ch event.Channel) er
 		Severity:     severity,
 		Delta:        elapsedSec,
 		DedupeKey:    fmt.Sprintf("sys:ch:%s:up:%d", ch, st.since.Unix()),
-		CoalesceKey:  "sys:ch:" + string(ch),
+		CoalesceKey:  channelIncidentKey(ch, st.since),
 		AfterSeconds: afterSec,
 		RawPayload:   raw,
 		OccurredAt:   now,
@@ -281,7 +285,7 @@ func (m *ChannelMonitor) Tick(ctx context.Context) error {
 			Severity:     2,
 			Delta:        item.elapsedSec,
 			DedupeKey:    fmt.Sprintf("sys:ch:%s:down:%d:sustained", item.ch, item.since.Unix()),
-			CoalesceKey:  "sys:ch:" + string(item.ch),
+			CoalesceKey:  channelIncidentKey(item.ch, item.since),
 			AfterSeconds: afterSec,
 			RawPayload:   raw,
 			OccurredAt:   now,
@@ -593,52 +597,111 @@ func NewCapabilityDetector(snapshots self.StateSnapshotStore, pub Publisher, opt
 	return &CapabilityDetector{snapshots: snapshots, pub: pub, opts: opts}
 }
 
-// Check 对比当前能力清单与持久化快照；首次初始化仅建基线，零变更经 state_hash 短路，非空 Diff 发布 system.capability_changed。
+type capabilitySnapshotState struct {
+	Revision int64              `json:"revision"`
+	Manifest CapabilityManifest `json:"manifest"`
+}
+
+func decodeCapabilitySnapshot(raw json.RawMessage) (capabilitySnapshotState, error) {
+	var envelope struct {
+		Revision int64               `json:"revision"`
+		Manifest *CapabilityManifest `json:"manifest"`
+		Tools    []string            `json:"tools"`
+		Channels []string            `json:"channels"`
+		Features []string            `json:"features"`
+	}
+	if err := json.Unmarshal(raw, &envelope); err != nil {
+		return capabilitySnapshotState{}, err
+	}
+	rev := envelope.Revision
+	if rev < 1 {
+		rev = 1
+	}
+	if envelope.Manifest != nil {
+		return capabilitySnapshotState{Revision: rev, Manifest: envelope.Manifest.Normalized()}, nil
+	}
+	return capabilitySnapshotState{
+		Revision: rev,
+		Manifest: (CapabilityManifest{
+			Tools:    envelope.Tools,
+			Channels: envelope.Channels,
+			Features: envelope.Features,
+		}).Normalized(),
+	}, nil
+}
+
+// Check 对比当前能力清单与持久化快照：
+//  1. 首次初始化仅落基线快照（Revision=1）；
+//  2. 零变更直接短路不发事件；
+//  3. 非空 Diff 携带单调递增 Revision 纳入幂等键（支持 A→B→A→B 往返变更），
+//     先发布事件成功再推进快照，确保发布瞬时失败后重启可幂等恢复。
 func (d *CapabilityDetector) Check(ctx context.Context, manifest CapabilityManifest) (added, removed []string, err error) {
 	now := d.opts.Now().UTC()
 	norm := manifest.Normalized()
-	payload, err := json.Marshal(norm)
+
+	prevSnap, err := d.snapshots.GetSnapshot(ctx, SnapshotKeyCapabilityManifest)
 	if err != nil {
-		return nil, nil, err
+		if !errors.Is(err, self.ErrNotFound) {
+			return nil, nil, err
+		}
+		payload, merr := json.Marshal(capabilitySnapshotState{Revision: 1, Manifest: norm})
+		if merr != nil {
+			return nil, nil, merr
+		}
+		_, uerr := d.snapshots.UpsertSnapshot(ctx, self.StateSnapshot{
+			SnapshotKey:   SnapshotKeyCapabilityManifest,
+			Domain:        event.System,
+			Scope:         event.ScopeSystem,
+			OwnerPersonID: person.OwnerID,
+			Channel:       event.ChannelSystem,
+			ThreadID:      "",
+			StateJSON:     payload,
+			ObservedAt:    now,
+			UpdatedAt:     now,
+		})
+		return nil, nil, uerr
 	}
-	res, err := d.snapshots.UpsertSnapshot(ctx, self.StateSnapshot{
-		SnapshotKey:   SnapshotKeyCapabilityManifest,
-		Domain:        event.System,
-		Scope:         event.ScopeSystem,
-		OwnerPersonID: person.OwnerID,
-		Channel:       event.ChannelSystem,
-		ThreadID:      "",
-		StateJSON:     payload,
-		ObservedAt:    now,
-		UpdatedAt:     now,
-	})
+
+	prevState, err := decodeCapabilitySnapshot(prevSnap.StateJSON)
 	if err != nil {
-		return nil, nil, err
-	}
-	if res.Previous == nil || !res.Changed {
-		return nil, nil, nil
-	}
-	var prev CapabilityManifest
-	if err := json.Unmarshal(res.Previous.StateJSON, &prev); err != nil {
 		return nil, nil, fmt.Errorf("解析历史能力清单快照失败: %w", err)
 	}
-	added, removed = diffStringSets(prev.allCodes(), norm.allCodes())
+	added, removed = diffStringSets(prevState.Manifest.allCodes(), norm.allCodes())
 	if len(added) == 0 && len(removed) == 0 {
 		return nil, nil, nil
 	}
-	safeTags := event.BuildCapabilityTags(added, removed)
-	raw, _ := json.Marshal(map[string]any{
-		"added":   added,
-		"removed": removed,
-	})
-	prevPrefix := res.Previous.StateHash
+
+	prevRaw, err := json.Marshal(prevState.Manifest)
+	if err != nil {
+		return nil, nil, err
+	}
+	_, prevHash, err := self.CanonicalStateHash(prevRaw)
+	if err != nil {
+		return nil, nil, err
+	}
+	currRaw, err := json.Marshal(norm)
+	if err != nil {
+		return nil, nil, err
+	}
+	_, currHash, err := self.CanonicalStateHash(currRaw)
+	if err != nil {
+		return nil, nil, err
+	}
+	nextRev := prevState.Revision + 1
+	prevPrefix := prevHash
 	if len(prevPrefix) > 12 {
 		prevPrefix = prevPrefix[:12]
 	}
-	currPrefix := res.Snapshot.StateHash
+	currPrefix := currHash
 	if len(currPrefix) > 12 {
 		currPrefix = currPrefix[:12]
 	}
+	safeTags := event.BuildCapabilityTags(added, removed)
+	raw, _ := json.Marshal(map[string]any{
+		"revision": nextRev,
+		"added":    added,
+		"removed":  removed,
+	})
 	ev := event.Event{
 		Domain:      event.System,
 		Kind:        event.KindSystemCapabilityChanged,
@@ -647,13 +710,31 @@ func (d *CapabilityDetector) Check(ctx context.Context, manifest CapabilityManif
 		ThreadID:    "system:self",
 		Severity:    2,
 		Tags:        safeTags,
-		DedupeKey:   fmt.Sprintf("sys:cap:%s:%s", prevPrefix, currPrefix),
+		DedupeKey:   fmt.Sprintf("sys:cap:v%d:%s:%s", nextRev, prevPrefix, currPrefix),
 		CoalesceKey: "sys:cap",
 		RawPayload:  raw,
 		OccurredAt:  now,
 		ReceivedAt:  now,
 	}
+	// 先发布成功再推进快照：若发布瞬时失败，快照维持旧 Revision，下次重启可按同一键重试恢复。
 	if _, _, err := d.pub.Publish(ctx, ev); err != nil {
+		return nil, nil, err
+	}
+	nextPayload, err := json.Marshal(capabilitySnapshotState{Revision: nextRev, Manifest: norm})
+	if err != nil {
+		return nil, nil, err
+	}
+	if _, err := d.snapshots.UpsertSnapshot(ctx, self.StateSnapshot{
+		SnapshotKey:   SnapshotKeyCapabilityManifest,
+		Domain:        event.System,
+		Scope:         event.ScopeSystem,
+		OwnerPersonID: person.OwnerID,
+		Channel:       event.ChannelSystem,
+		ThreadID:      "",
+		StateJSON:     nextPayload,
+		ObservedAt:    now,
+		UpdatedAt:     now,
+	}); err != nil {
 		return nil, nil, err
 	}
 	return added, removed, nil

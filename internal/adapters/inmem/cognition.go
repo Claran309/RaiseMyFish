@@ -898,6 +898,9 @@ func (w *WatermarkStore) Gaps(ctx context.Context) ([]c.Gap, error) {
 		if e.Seq <= w.shadow.watermark.SafeSeq || e.Seq > w.shadow.watermark.FastSeq {
 			continue
 		}
+		if e.Domain != "" && e.Domain != event.Conversation {
+			continue
+		}
 		if _, ok := s.tombstones[e.ID]; !ok && s.experiences[s.bySource[e.ID]].SourceSeq != e.Seq {
 			gaps = append(gaps, c.Gap{SourceEventID: e.ID, SourceSeq: e.Seq})
 		}

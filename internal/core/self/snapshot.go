@@ -45,8 +45,13 @@ type StateSnapshotStore interface {
 	GetSnapshot(ctx context.Context, key string) (StateSnapshot, error)
 	// UpsertSnapshot 写入快照并在 state_hash 及元数据未变化时零变更短路返回 Changed=false。
 	UpsertSnapshot(ctx context.Context, snap StateSnapshot) (SnapshotSaveResult, error)
+	// CompareAndSwapSnapshot 仅在当前快照 state_hash 与 expectedHash 一致时原子更新；
+	// expectedHash 为空时仅当键不存在时插入；不一致时返回 swapped=false 且不覆盖并发写入的新快照。
+	CompareAndSwapSnapshot(ctx context.Context, expectedHash string, snap StateSnapshot) (SnapshotSaveResult, bool, error)
 	// ListSnapshotsByDomain 供受控后台按域列举快照（按 updated_at DESC）。
 	ListSnapshotsByDomain(ctx context.Context, domain event.Domain, limit int) ([]StateSnapshot, error)
+	// ListSnapshotsByPrefix 按 snapshot_key 升序分页扫描指定前缀快照（afterKey 排他下界），防止大数据集饿死旧键。
+	ListSnapshotsByPrefix(ctx context.Context, domain event.Domain, prefix, afterKey string, limit int) ([]StateSnapshot, error)
 	// GetVisibleSnapshot 在受众 RLS 边界下读取快照（PG 走 WithScopedTx + companion_app）。
 	GetVisibleSnapshot(ctx context.Context, audience person.Audience, key string) (StateSnapshot, error)
 	// ListVisibleSnapshots 在受众 RLS 边界下列举快照（PG 走 WithScopedTx + companion_app）。
