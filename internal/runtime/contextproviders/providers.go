@@ -38,6 +38,7 @@ type Deps struct {
 	Persona        persona.Pack
 	SelfID         string
 	Self           self.Repository
+	SelfPerception self.RuntimePerceptionReader
 	Memory         memory.Repository
 	Embedder       memory.Embedder
 	Profiles       viewer.Store
@@ -68,7 +69,7 @@ func All(d Deps) []corecontext.Provider {
 		}},
 		channelRulesProvider{dep: d},
 		personaProvider{pack: d.Persona},
-		temporalProvider{d.Temporal},
+		temporalProvider{source: d.Temporal, perception: d.SelfPerception},
 		selfProvider{dep: d},
 		sceneProvider{},
 		injectionProvider{dep: d},

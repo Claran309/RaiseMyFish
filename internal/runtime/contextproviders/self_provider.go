@@ -90,6 +90,26 @@ func (p selfProvider) Provide(ctx context.Context, req corecontext.Request) (cor
 	if narrative.ID != "" {
 		items = append(items, corecontext.ItemRef{Kind: "narrative", ID: narrative.ID})
 	}
+	if p.dep.SelfPerception != nil {
+		view := p.dep.SelfPerception.RuntimeView(ctx, self.RuntimePerceptionQuery{
+			Now:              now,
+			Channel:          req.Audience.Channel,
+			ThreadID:         req.ThreadID,
+			AllowOwnerSystem: allowInternal,
+		})
+		if len(view.RecentSelf) > 0 {
+			notes := make([]string, 0, len(view.RecentSelf))
+			for _, note := range view.RecentSelf {
+				if summary := truncateRunes(note.Summary, 64); summary != "" {
+					notes = append(notes, summary)
+					items = append(items, corecontext.ItemRef{Kind: "self_perception", ID: note.EventID})
+				}
+			}
+			if len(notes) > 0 {
+				lines = append(lines, "近期自身感知："+strings.Join(notes, "；"))
+			}
+		}
+	}
 	return corecontext.SectionData{
 		Section: corecontext.SectionSelf, Text: strings.Join(lines, "\n"), Payload: card, Items: items,
 	}, nil

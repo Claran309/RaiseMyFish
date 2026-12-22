@@ -20,6 +20,8 @@ const (
 	IngestInboundEvent ExperienceIngestSource = "inbound_event"
 	// IngestConfirmedAction 平台回执已确认的出站动作（必须携带非空 ReceiptID）。
 	IngestConfirmedAction ExperienceIngestSource = "confirmed_action"
+	// IngestSystemObserved 已过 Sanitized Projector 与 Write Filter 的可信自身/账号/系统观测事件。
+	IngestSystemObserved ExperienceIngestSource = "system_observed"
 )
 
 const (
@@ -192,6 +194,31 @@ func (in ExperienceIngestInput) Validate() (ExperienceIngestInput, error) {
 		}
 		if out.ClaimVeracity == "" {
 			out.ClaimVeracity = VerifiedFact
+		}
+	case IngestSystemObserved:
+		if out.ReceiptID != "" {
+			return ExperienceIngestInput{}, fmt.Errorf("%w: system_observed 不允许携带 ReceiptID", ErrRejectedIngestSource)
+		}
+		if out.Original.Channel != event.ChannelSystem {
+			return ExperienceIngestInput{}, fmt.Errorf("%w: system_observed 仅允许 system 通道来源", ErrRejectedIngestSource)
+		}
+		if out.EventAuthenticity == "" {
+			out.EventAuthenticity = SystemObserved
+		}
+		if out.EventAuthenticity != SystemObserved {
+			return ExperienceIngestInput{}, fmt.Errorf("%w: system_observed 真实性必须为 system_observed", ErrRejectedIngestSource)
+		}
+		if out.SourceType == "" {
+			out.SourceType = SystemObs
+		}
+		if out.SourceType != SystemObs {
+			return ExperienceIngestInput{}, fmt.Errorf("%w: system_observed 来源类型必须为 system_obs", ErrRejectedIngestSource)
+		}
+		if out.ClaimVeracity == "" {
+			out.ClaimVeracity = VerifiedFact
+		}
+		if out.ClaimVeracity != VerifiedFact {
+			return ExperienceIngestInput{}, fmt.Errorf("%w: system_observed 可信度必须为 verified_fact", ErrRejectedIngestSource)
 		}
 	default:
 		return ExperienceIngestInput{}, fmt.Errorf("%w: %q", ErrRejectedIngestSource, out.IngestSource)

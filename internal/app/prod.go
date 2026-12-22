@@ -259,9 +259,18 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 		lessonGov.SetLessonGovernance(cognition.LessonGovernanceOptions{Constitution: pack.Constitution})
 	}
 	temporal, _ := stores.Experiences.(toolruntime.TemporalRuntime)
+	selfPerceptionSvc, err := buildSelfPerceptionService(cfg, stores, now)
+	if err != nil {
+		_ = closer()
+		return nil, fmt.Errorf("装配自身与时间感知服务：%w", err)
+	}
+	var selfPerceptionReader self.RuntimePerceptionReader
+	if selfPerceptionSvc != nil {
+		selfPerceptionReader = selfPerceptionSvc
+	}
 	providers := contextproviders.All(contextproviders.Deps{
 		Temporal: source, Lessons: lessonSource, LessonIdentity: source,
-		Persona: pack, SelfID: cfg.Identity.SelfID, Self: stores.Self, Memory: stores.Memory,
+		Persona: pack, SelfID: cfg.Identity.SelfID, Self: stores.Self, SelfPerception: selfPerceptionReader, Memory: stores.Memory,
 		Embedder: embedder, Profiles: stores.Viewer, Perception: stores.Perception,
 		PerceptionTTL: time.Duration(cfg.Watch.ObservationTTLSeconds) * time.Second,
 		Knowledge:     knowledgeProvider, Injections: stores.Injections, FactGuard: factGuard, Now: now,
@@ -300,6 +309,7 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 		model = llm.NewFake(llm.RuleReplier(nil, "嗯，我在。"))
 		strongModel = model
 	}
+	strongModel = wrapRoutingObservedReasoner(strongModel, "strong", selfPerceptionSvc)
 	webSearch, err := webtools.NewHTTP(webtools.Options{
 		URL: cfg.Tools.WebSearchURL, Fallbacks: cfg.Tools.WebSearchFallbacks,
 		Key: os.Getenv(cfg.Tools.WebSearchKeyEnv), Protocol: cfg.Tools.WebSearchProtocol,
@@ -479,7 +489,8 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 	a := &App{
 		Stores: stores, Persona: pack, State: stateService, Presence: presenceService,
 		Room: manager, Workers: pool, Dispatcher: dispatcher, Sender: sender, Reasoner: model, StrongReasoner: strongModel,
-		Operator: operatorService, Tools: tools, FactGuard: factGuard, Metrics: metrics, Usage: usageRecorder,
+		SelfPerception: selfPerceptionSvc,
+		Operator:       operatorService, Tools: tools, FactGuard: factGuard, Metrics: metrics, Usage: usageRecorder,
 		Config: cfg, Web: webServer, Ready: ready, Now: now, Channels: channels,
 		Embedder: embedder, LLMEnabled: cfg.LLM.Enabled,
 		ToolLoop:       toolLoop,

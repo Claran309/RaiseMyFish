@@ -10,6 +10,7 @@ import (
 	c "RaiseMyFish/internal/core/cognition"
 	"RaiseMyFish/internal/core/id"
 	"RaiseMyFish/internal/core/person"
+	"RaiseMyFish/internal/core/self"
 )
 
 // ShadowStore 令身份、影子经历和派生数据共用同一个提交边界。
@@ -17,21 +18,23 @@ type ShadowStore struct {
 	mu *sync.RWMutex
 	db *database
 	consolidationState
-	challenges  map[string]person.Challenge
-	edges       map[string]c.StateEdge
-	promises    map[string]c.Commitment
-	lessons     map[string]c.ProceduralLesson
-	lessonOpts  c.LessonGovernanceOptions
-	wake        chan struct{}
-	accounts    map[person.Account]person.ChannelIdentity
-	history     map[person.Account][]person.MergeLogEntry
-	relations   map[string]person.Relationship
-	experiences map[string]c.ExperienceEvent
-	bySource    map[string]string
-	bySeq       map[int64]string
-	tombstones  map[string]c.RedactionTombstone
-	views       map[c.Target]view
-	reverse     map[string]map[c.Target]bool
+	challenges    map[string]person.Challenge
+	edges         map[string]c.StateEdge
+	promises      map[string]c.Commitment
+	lessons       map[string]c.ProceduralLesson
+	lessonOpts    c.LessonGovernanceOptions
+	selfSnapshots map[string]self.StateSnapshot
+	outbox        *outboxState
+	wake          chan struct{}
+	accounts      map[person.Account]person.ChannelIdentity
+	history       map[person.Account][]person.MergeLogEntry
+	relations     map[string]person.Relationship
+	experiences   map[string]c.ExperienceEvent
+	bySource      map[string]string
+	bySeq         map[int64]string
+	tombstones    map[string]c.RedactionTombstone
+	views         map[c.Target]view
+	reverse       map[string]map[c.Target]bool
 }
 
 var _ person.Store = (*ShadowStore)(nil)
@@ -40,14 +43,9 @@ var _ c.Store = (*ShadowStore)(nil)
 func NewShadowStore() *ShadowStore {
 	return New().Shadow()
 }
-func (b *Backend) Shadow() *ShadowStore {
-	b.DB.mu.Lock()
-	defer b.DB.mu.Unlock()
-	if b.DB.shadow != nil {
-		return b.DB.shadow
-	}
-	b.DB.shadow = &ShadowStore{mu: &b.DB.mu, db: b.DB, consolidationState: newConsolidationState(),
-		challenges: make(map[string]person.Challenge), edges: make(map[string]c.StateEdge), promises: make(map[string]c.Commitment), lessons: make(map[string]c.ProceduralLesson), wake: make(chan struct{}, 1),
+func newShadowStoreWithDB(db *database) *ShadowStore {
+	return &ShadowStore{mu: &db.mu, db: db, consolidationState: newConsolidationState(),
+		challenges: make(map[string]person.Challenge), edges: make(map[string]c.StateEdge), promises: make(map[string]c.Commitment), lessons: make(map[string]c.ProceduralLesson), selfSnapshots: make(map[string]self.StateSnapshot), outbox: newOutboxState(), wake: make(chan struct{}, 1),
 		accounts:    make(map[person.Account]person.ChannelIdentity),
 		history:     make(map[person.Account][]person.MergeLogEntry),
 		relations:   map[string]person.Relationship{person.OwnerID: {PersonID: person.OwnerID, Role: "owner"}},
@@ -58,6 +56,15 @@ func (b *Backend) Shadow() *ShadowStore {
 		views:       make(map[c.Target]view),
 		reverse:     make(map[string]map[c.Target]bool),
 	}
+}
+
+func (b *Backend) Shadow() *ShadowStore {
+	b.DB.mu.Lock()
+	defer b.DB.mu.Unlock()
+	if b.DB.shadow != nil {
+		return b.DB.shadow
+	}
+	b.DB.shadow = newShadowStoreWithDB(b.DB)
 	return b.DB.shadow
 }
 

@@ -63,6 +63,7 @@ func (a *App) superviseChannel(ctx context.Context, ch channel.Channel, gen uint
 				reconnects := a.runtime().markFailure(ch.Name(), a.Now().UTC())
 				_ = a.auditChannel(ctx, "channel_failed", ch.Name(), "degraded",
 					fmt.Sprintf("reconnect_%d", reconnects))
+				a.notifySelfPerceptionChannelDisconnected(ctx, ch.Name(), fmt.Sprintf("reconnect_%d", reconnects))
 				waiting = false
 			case <-health.C:
 				if !a.isChannelGenActive(ch.Name(), gen) {
@@ -79,12 +80,14 @@ func (a *App) superviseChannel(ctx context.Context, ch channel.Channel, gen uint
 						}
 						announcedActive = true
 					}
+					a.notifySelfPerceptionChannelReconnected(ctx, ch.Name())
 					backoff = a.ChannelRetryMin
 					if backoff <= 0 {
 						backoff = time.Second
 					}
 				case state.Running:
 					a.runtime().markDegraded(ch.Name(), a.Now().UTC())
+					a.notifySelfPerceptionChannelDisconnected(ctx, ch.Name(), "health_degraded")
 				}
 			}
 		}

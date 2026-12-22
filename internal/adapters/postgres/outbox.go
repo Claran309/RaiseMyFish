@@ -16,6 +16,12 @@ import (
 	"gorm.io/gorm"
 )
 
+var (
+	_ event.Queue       = (*ShadowStore)(nil)
+	_ event.DomainQueue = (*ShadowStore)(nil)
+	_ event.SelfQueue   = (*ShadowStore)(nil)
+)
+
 // AppendQueued 是 V4 入口。事实与投递意图同事务提交，不改变既有 V2 Append 的行为。
 func (s *EventStore) AppendQueued(ctx context.Context, owner string, input event.Event) (event.AppendResult, error) {
 	var result event.AppendResult
@@ -68,10 +74,19 @@ func (s *ShadowStore) Enqueue(ctx context.Context, owner string, input event.Eve
 		if err != nil {
 			return err
 		}
+		initStatus := "pending"
+		initSelfStatus := "pending"
+		if e.Domain == event.Conversation {
+			initSelfStatus = "skipped"
+		} else if event.IsContextOnlySelfKind(e.Kind) {
+			// M3.5 默认 Context-Only 事件不进入 silence.Gate 发言消费队列，仅由 SelfExperienceIngestor 消费。
+			initStatus = "done"
+		}
 		r := tx.Exec(`INSERT INTO event_outbox(id,domain,kind,scope,channel,owner_person_id,thread_id,severity,idempotency_key,
- raw_payload,public_summary,envelope,fold_key,available_at,occurred_at)
- VALUES(?,?,?,?,?,?,?,?,?,?::jsonb,?,?::jsonb,?,?,?) ON CONFLICT(idempotency_key) DO NOTHING`,
-			e.ID, e.Domain, e.Kind, e.Scope, e.Channel, owner, e.ThreadID, e.Severity, e.DedupeKey, raw, e.PublicSummary, data, key, batch.Due, e.OccurredAt)
+ raw_payload,public_summary,status,self_status,envelope,fold_key,available_at,occurred_at)
+ VALUES(?,?,?,?,?,?,?,?,?,?::jsonb,?,?,?,?::jsonb,?,?,?) ON CONFLICT(idempotency_key) DO NOTHING`,
+			e.ID, e.Domain, e.Kind, e.Scope, e.Channel, owner, e.ThreadID, e.Severity, e.DedupeKey, raw, e.PublicSummary,
+			initStatus, initSelfStatus, data, key, batch.Due, e.OccurredAt)
 		if r.Error != nil || r.RowsAffected == 0 {
 			return r.Error
 		}
@@ -80,7 +95,15 @@ func (s *ShadowStore) Enqueue(ctx context.Context, owner string, input event.Eve
 				ID       string
 				Envelope []byte
 			}
-			if err := tx.Raw(`SELECT id,envelope FROM event_outbox WHERE fold_key=? AND status='pending' AND NOT reconsider
+			foldCond := "status='pending'"
+			if e.Domain != event.Conversation {
+				if event.IsContextOnlySelfKind(e.Kind) {
+					foldCond = "self_status='pending'"
+				} else {
+					foldCond = "status='pending' AND self_status='pending'"
+				}
+			}
+			if err := tx.Raw(`SELECT id,envelope FROM event_outbox WHERE fold_key=? AND `+foldCond+` AND NOT reconsider
  AND id<>? AND available_at>? ORDER BY created_at DESC LIMIT 1 FOR UPDATE`, key, e.ID, batch.First).Scan(&prior).Error; err != nil {
 				return err
 			}
@@ -97,7 +120,7 @@ func (s *ShadowStore) Enqueue(ctx context.Context, owner string, input event.Eve
 					if err := tx.Exec(`UPDATE event_outbox SET envelope=?::jsonb,available_at=?,public_summary=?,severity=? WHERE id=?`, data, merged.Due, merged.Event.PublicSummary, merged.Event.Severity, prior.ID).Error; err != nil {
 						return err
 					}
-					return tx.Exec("UPDATE event_outbox SET status='done' WHERE id=?", e.ID).Error
+					return tx.Exec("UPDATE event_outbox SET status='done',self_status='skipped' WHERE id=?", e.ID).Error
 				}
 			}
 		}
@@ -106,6 +129,11 @@ func (s *ShadowStore) Enqueue(ctx context.Context, owner string, input event.Eve
 }
 
 func (s *ShadowStore) Claim(ctx context.Context) (event.Delivery, error) {
+	return s.ClaimDomains(ctx)
+}
+
+// ClaimDomains 按指定事件域集合认领一条到期 outbox 记录；未指定域时保持全量向后兼容。
+func (s *ShadowStore) ClaimDomains(ctx context.Context, domains ...event.Domain) (event.Delivery, error) {
 	var d event.Delivery
 	err := s.withSystemTx(ctx, nil, func(tx *gorm.DB) error {
 		var row struct {
@@ -114,13 +142,29 @@ func (s *ShadowStore) Claim(ctx context.Context) (event.Delivery, error) {
 			Reconsider    bool
 		}
 		token := id.New("lease")
-		if err := tx.Raw(`WITH head AS (
+		var queryErr error
+		if len(domains) == 0 {
+			queryErr = tx.Raw(`WITH head AS (
  SELECT id FROM event_outbox WHERE (status='pending' AND available_at<=now())
  OR (status='processing' AND lease_until<=now())
  ORDER BY available_at,id LIMIT 1 FOR UPDATE SKIP LOCKED)
  UPDATE event_outbox o SET status='processing',lease_until=now()+interval '2 minutes',lease_token=?
- FROM head WHERE o.id=head.id RETURNING envelope,owner_person_id,reconsider`, token).Scan(&row).Error; err != nil {
-			return err
+ FROM head WHERE o.id=head.id RETURNING envelope,owner_person_id,reconsider`, token).Scan(&row).Error
+		} else {
+			vals := make([]string, 0, len(domains))
+			for _, dom := range domains {
+				vals = append(vals, string(dom))
+			}
+			queryErr = tx.Raw(`WITH head AS (
+ SELECT id FROM event_outbox WHERE domain = ANY(?::text[])
+ AND ((status='pending' AND available_at<=now())
+ OR (status='processing' AND lease_until<=now()))
+ ORDER BY available_at,id LIMIT 1 FOR UPDATE SKIP LOCKED)
+ UPDATE event_outbox o SET status='processing',lease_until=now()+interval '2 minutes',lease_token=?
+ FROM head WHERE o.id=head.id RETURNING envelope,owner_person_id,reconsider`, stringArray(vals), token).Scan(&row).Error
+		}
+		if queryErr != nil {
+			return queryErr
 		}
 		if len(row.Envelope) == 0 {
 			return event.ErrNotFound
@@ -137,6 +181,59 @@ func (s *ShadowStore) Claim(ctx context.Context) (event.Delivery, error) {
 		return nil
 	})
 	return d, err
+}
+
+// ClaimSelf 专供 SelfExperienceIngestor 认领非对话域（system/account/environment）到期记录，
+// 独立使用 self_status/self_lease_* 列，绝不抢占或修改 silence.Gate 的 conversation 消费状态。
+func (s *ShadowStore) ClaimSelf(ctx context.Context) (event.Delivery, error) {
+	var d event.Delivery
+	err := s.withSystemTx(ctx, nil, func(tx *gorm.DB) error {
+		var row struct {
+			Envelope      []byte
+			OwnerPersonID string
+		}
+		token := id.New("selflease")
+		if err := tx.Raw(`WITH head AS (
+ SELECT id FROM event_outbox
+ WHERE domain IN ('system', 'account', 'environment')
+   AND ((self_status='pending' AND available_at<=now())
+     OR (self_status='processing' AND self_lease_until<=now()))
+ ORDER BY available_at,id LIMIT 1 FOR UPDATE SKIP LOCKED)
+ UPDATE event_outbox o SET self_status='processing',self_lease_until=now()+interval '2 minutes',self_lease_token=?
+ FROM head WHERE o.id=head.id RETURNING envelope,owner_person_id`, token).Scan(&row).Error; err != nil {
+			return err
+		}
+		if len(row.Envelope) == 0 {
+			return event.ErrNotFound
+		}
+		var b event.Batch
+		if err := json.Unmarshal(row.Envelope, &b); err != nil {
+			return err
+		}
+		e, err := b.Event.Normalize(time.Now())
+		if err != nil {
+			return err
+		}
+		d = event.Delivery{Event: e, Owner: row.OwnerPersonID, Token: token}
+		return nil
+	})
+	return d, err
+}
+
+// FinishSelf 确认 SelfExperienceIngestor 已完成处理，校验 self_lease_token 防止过期租约误确认。
+func (s *ShadowStore) FinishSelf(ctx context.Context, d event.Delivery) error {
+	return s.withSystemTx(ctx, nil, func(tx *gorm.DB) error {
+		r := tx.Exec(`UPDATE event_outbox SET self_status='done',self_lease_token=NULL,self_lease_until=NULL
+ WHERE id=? AND self_status='processing' AND self_lease_token=? AND self_lease_until>now()`,
+			d.Event.ID, d.Token)
+		if r.Error != nil {
+			return r.Error
+		}
+		if r.RowsAffected != 1 {
+			return errors.New("自身感知消费租约失效")
+		}
+		return nil
+	})
 }
 
 func (s *ShadowStore) Finish(ctx context.Context, d event.Delivery, again time.Time) error {
@@ -201,9 +298,30 @@ func (s *ShadowStore) Listen(ctx context.Context, wake chan<- struct{}) error {
 }
 
 func (s *ShadowStore) NextDue(ctx context.Context) (time.Time, error) {
+	return s.NextDueDomains(ctx)
+}
+
+// NextDueDomains 返回指定事件域的下次到期时间。
+func (s *ShadowStore) NextDueDomains(ctx context.Context, domains ...event.Domain) (time.Time, error) {
 	var next time.Time
 	err := s.withSystemTx(ctx, nil, func(tx *gorm.DB) error {
-		return tx.Raw("SELECT coalesce(min(available_at),now()+interval '5 seconds') FROM event_outbox WHERE status='pending'").Row().Scan(&next)
+		if len(domains) == 0 {
+			return tx.Raw("SELECT coalesce(min(available_at),now()+interval '5 seconds') FROM event_outbox WHERE status='pending'").Row().Scan(&next)
+		}
+		vals := make([]string, 0, len(domains))
+		for _, dom := range domains {
+			vals = append(vals, string(dom))
+		}
+		return tx.Raw("SELECT coalesce(min(available_at),now()+interval '5 seconds') FROM event_outbox WHERE status='pending' AND domain = ANY(?::text[])", stringArray(vals)).Row().Scan(&next)
+	})
+	return next, err
+}
+
+// NextDueSelf 返回非对话域（system/account/environment）在 self_status='pending' 下的下次到期时间。
+func (s *ShadowStore) NextDueSelf(ctx context.Context) (time.Time, error) {
+	var next time.Time
+	err := s.withSystemTx(ctx, nil, func(tx *gorm.DB) error {
+		return tx.Raw("SELECT coalesce(min(available_at),now()+interval '5 seconds') FROM event_outbox WHERE domain IN ('system','account','environment') AND self_status='pending'").Row().Scan(&next)
 	})
 	return next, err
 }
