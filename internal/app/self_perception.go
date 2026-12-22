@@ -6,7 +6,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"RaiseMyFish/internal/adapters/bilibili"
 	configv2 "RaiseMyFish/internal/config"
+	"RaiseMyFish/internal/core/account"
 	"RaiseMyFish/internal/core/cognition"
 	"RaiseMyFish/internal/core/event"
 	"RaiseMyFish/internal/core/person"
@@ -126,6 +128,33 @@ func (a *App) buildCapabilityManifest() selfperception.CapabilityManifest {
 	}.Normalized()
 }
 
+// configureAccountPoller 仅生产装配调用，复用已启用通道的身份与凭据来源。
+func (a *App) configureAccountPoller() {
+	if a.SelfPerception == nil {
+		return
+	}
+	c := a.Config.Channels
+	var mid, room, env, file string
+	var feed account.LiveFeed
+	switch {
+	case c.Live.Enabled:
+		mid, room, env, file = c.Live.SelfID, c.Live.RoomID, c.Live.CookieEnv, c.Live.CookieFileEnv
+		for _, ch := range a.Channels {
+			if f, ok := ch.(account.LiveFeed); ok {
+				feed = f
+				break
+			}
+		}
+	case c.Comment.Enabled:
+		mid, env, file = c.Comment.SelfID, c.Comment.CookieEnv, c.Comment.CookieFileEnv
+	case c.DM.Enabled:
+		mid, env, file = c.DM.SelfID, c.DM.CookieEnv, c.DM.CookieFileEnv
+	default:
+		return
+	}
+	a.selfPoller = a.SelfPerception.NewSelfPoller(bilibili.NewSelfSource(mid, room, env, file), mid, room, feed)
+}
+
 // startSelfPerception 启动 V4-M3.5 自身与时间感知：
 // 1. 启动自省（停机恢复、能力清单 Diff、时间段与运行时上下文预热）；
 // 2. 启动独立 SelfExperienceIngestor 后台消费循环（仅消费 system/account/environment 独立游标）；
@@ -139,6 +168,18 @@ func (a *App) startSelfPerception(ctx context.Context) error {
 	cancel()
 	if err != nil {
 		return err
+	}
+
+	if a.selfPoller != nil {
+		a.background.Add(1)
+		go func() {
+			defer a.background.Done()
+			a.selfPoller.Run(ctx, func() {
+				if a.Metrics != nil {
+					a.Metrics.IncFailed()
+				}
+			})
+		}()
 	}
 
 	// 1. SelfExperienceIngestor 独立消费循环（遇可恢复错误退避重启，ctx 取消即退出）。

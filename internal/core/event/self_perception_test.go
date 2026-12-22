@@ -11,7 +11,7 @@ import (
 func TestM35SelfPerceptionSanitizedProjectorAndIdempotency(t *testing.T) {
 	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
 	dirtyPayload := []byte(`{"cookie":"SESSDATA=canary999","token":"Bearer sk-secret","url":"https://api.openai.com/v1","http":429,"cost_usd":12.34,"stack":"panic: goroutine 9 /srv/RaiseMyFish/internal/adapters/llm/openai.go:88","route":"Strong→Fast"}`)
-	dirtyText := "SESSDATA=canary999 https://api.openai.com/v1 HTTP 429 cost_usd=12.34 Strong→Fast panic: goroutine 9"
+	dirtyText := "Cookie Header Token /srv/internal/ SESSDATA=canary999 https://api.openai.com/v1 HTTP 429 cost_usd=12.34 Strong→Fast panic: goroutine 9"
 
 	cases := []struct {
 		name      string
@@ -129,6 +129,21 @@ func TestM35SelfPerceptionSanitizedProjectorAndIdempotency(t *testing.T) {
 			wantSub: "平台保护限制",
 		},
 		{
+			name:    "account_live_started",
+			ev:      Event{Domain: Account, Kind: KindAccountLiveStarted, Scope: ScopeSystem, Channel: ChannelSystem, ThreadID: "account:bilibili:self", Severity: 2, Text: dirtyText, PublicSummary: dirtyText, RawPayload: dirtyPayload},
+			wantSub: "开播",
+		},
+		{
+			name:    "account_live_ended",
+			ev:      Event{Domain: Account, Kind: KindAccountLiveEnded, Scope: ScopeSystem, Channel: ChannelSystem, ThreadID: "account:bilibili:self", Severity: 2, Delta: 6, Text: dirtyText, PublicSummary: dirtyText, RawPayload: dirtyPayload},
+			wantSub: "6 分钟",
+		},
+		{
+			name:    "account_followers",
+			ev:      Event{Domain: Account, Kind: KindAccountFollowerDeltaSummary, Scope: ScopeSystem, Channel: ChannelSystem, ThreadID: "account:bilibili:self", Severity: 2, Delta: 5, Text: dirtyText, PublicSummary: dirtyText, RawPayload: dirtyPayload},
+			wantSub: "+5",
+		},
+		{
 			name: "account_auth_expired",
 			ev: Event{
 				Domain: Account, Kind: KindAccountAuthExpired, Scope: ScopeSystem,
@@ -139,7 +154,7 @@ func TestM35SelfPerceptionSanitizedProjectorAndIdempotency(t *testing.T) {
 		},
 	}
 
-	forbidden := []string{"SESSDATA", "Bearer", "openai", "HTTP 429", "cost_usd", "12.34", "goroutine", "Strong→Fast", "http://", "https://"}
+	forbidden := []string{"Cookie", "Header", "Token", "/srv/internal/", "SESSDATA", "Bearer", "openai", "HTTP 429", "cost_usd", "12.34", "goroutine", "Strong→Fast", "http://", "https://"}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			ev := tc.ev

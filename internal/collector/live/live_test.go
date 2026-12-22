@@ -138,6 +138,10 @@ func TestLiveChildHelper(t *testing.T) {
 		os.Exit(11)
 	}
 	fmt.Println(`{"protocol":1,"type":"ready","room_id":"99","self_id":"8"}`)
+	if mode == "hold" {
+		fmt.Println(`{"protocol":1,"type":"live_started"}`)
+		fmt.Println(`{"protocol":1,"type":"live_ended"}`)
+	}
 	if mode == "reply" {
 		data, _ := json.Marshal(wireFrame{Protocol: 1, Type: "event", RoomID: "99", MsgID: "reply", FromID: "7", FromName: "观众", Text: "宝宝，摸摸你的尾巴[dog]", ReplyToID: "3747574135655903", ReplyToName: "Claranの大肥鱼", At: "2026-11-01T08:00:00Z"})
 		fmt.Println(string(data))
@@ -179,6 +183,16 @@ func TestProcessMessagesHealthAndCancellation(t *testing.T) {
 			}
 		case <-time.After(2 * time.Second):
 			t.Fatal("没有子进程消息")
+		}
+	}
+	for _, want := range []int{1, 0} {
+		select {
+		case got := <-c.LiveUpdates():
+			if got != want {
+				t.Fatal(got)
+			}
+		default:
+			t.Fatal("未收到直播状态帧")
 		}
 	}
 	h := c.Health()

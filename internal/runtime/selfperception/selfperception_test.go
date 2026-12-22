@@ -599,12 +599,19 @@ func TestOutboxMultiDomainIsolationAndContextOnlyRedLine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := gate.Evaluate(ctx, event.Delivery{Owner: person.OwnerID, Event: accPub})
-	if err != nil || res.Action != "stay_silent" || res.Reason != "context_only" || fast.calls != 0 || strong.calls != 0 {
-		t.Fatalf("M3.5 Context-Only 事件绝不可绕过 stay_silent 主动发言: res=%+v fast=%d strong=%d err=%v", res, fast.calls, strong.calls, err)
-	}
+	for _, kind := range []event.Kind{event.KindAccountProfileChanged, event.KindAccountFollowerDeltaSummary, event.KindAccountLiveStarted, event.KindAccountLiveEnded, event.KindAccountAuthExpired, event.KindAccountRiskControlTriggered} {
+		e := accPub
+		e.Kind = kind
+		if kind == event.KindAccountAuthExpired || kind == event.KindAccountRiskControlTriggered {
+			e.Severity = 3
+		}
+		res, err := gate.Evaluate(ctx, event.Delivery{Owner: person.OwnerID, Event: e})
+		if err != nil || res.Action != "stay_silent" || res.Reason != "context_only" || fast.calls != 0 || strong.calls != 0 {
+			t.Fatalf("M3.5 Context-Only 事件绝不可绕过 stay_silent 主动发言: res=%+v fast=%d strong=%d err=%v", res, fast.calls, strong.calls, err)
+		}
 
-	// 4. 校验预留 account 域隐私：profile_changed 对公开可见；risk_control_triggered (Severity=3) 仅主人可见
+	}
+	// 4. 校验 account 域隐私：profile_changed 对公开可见；risk_control_triggered (Severity=3) 仅主人可见
 	pubView := svc.RuntimeView(ctx, self.RuntimePerceptionQuery{Now: clk.Now(), AllowOwnerSystem: false})
 	ownerView := svc.RuntimeView(ctx, self.RuntimePerceptionQuery{Now: clk.Now(), AllowOwnerSystem: true})
 	if len(pubView.RecentSelf) != 1 || !strings.Contains(pubView.RecentSelf[0].Summary, "头像") {

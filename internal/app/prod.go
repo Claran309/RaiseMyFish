@@ -505,6 +505,7 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 		startedDone:    make(chan struct{}),
 		closers:        []func() error{closer},
 	}
+	a.configureAccountPoller()
 	appRef.Store(a)
 	runtimeCtrl.set(a)
 	if err := a.initJobs(); err != nil {

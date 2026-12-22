@@ -127,6 +127,10 @@ func TestSelfPerceptionPromptTier2OnlyAndPrefixByteInvariant(t *testing.T) {
 			Severity: 2, Tags: []string{"+tool:web_search"}, OccurredAt: now,
 		},
 		{
+			ID: "m35-profile", DedupeKey: "m35-profile", Domain: event.Account, Kind: event.KindAccountProfileChanged,
+			Scope: event.ScopeSystem, Channel: event.ChannelSystem, ThreadID: "account:bilibili:self", Tags: []string{"face", "sign"}, Severity: 2, OccurredAt: now,
+		},
+		{
 			ID: "m35-risk", DedupeKey: "m35-risk", Domain: event.Account, Kind: event.KindAccountRiskControlTriggered,
 			Scope: event.ScopeSystem, Channel: event.ChannelSystem, ThreadID: "account:bilibili:self",
 			Severity: 3, OccurredAt: now,
@@ -151,6 +155,9 @@ func TestSelfPerceptionPromptTier2OnlyAndPrefixByteInvariant(t *testing.T) {
 	dmAfter := compileTiered(event.ChannelDM, "dm:fish:viewer-1", "viewer-1", true, []string{"owner-uid"})
 	ownerDMAfter := compileTiered(event.ChannelDM, "dm:fish:owner-uid", "owner-uid", true, []string{"owner-uid"})
 
+	if !strings.Contains(liveAfter.Tier2Dynamic, "头像") || !strings.Contains(dmAfter.Tier2Dynamic, "签名") {
+		t.Fatal("账号变化未进入动态上下文")
+	}
 	// 1. 跨渠道 Tier 0 静态前缀 100% 字节不变
 	if !bytes.Equal([]byte(liveBefore.Tier0Static), []byte(dmBefore.Tier0Static)) ||
 		!bytes.Equal([]byte(liveAfter.Tier0Static), []byte(dmAfter.Tier0Static)) ||

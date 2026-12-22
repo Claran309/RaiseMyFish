@@ -100,6 +100,7 @@ type App struct {
 	ChannelHealthEvery     time.Duration
 	SilenceSubmit          func(context.Context, event.Delivery, gatesilence.Result) error
 	SelfPerception         *selfperception.Service
+	selfPoller             *selfperception.SelfPoller
 	selfPerceptionTick     time.Duration
 	silenceMu              sync.RWMutex
 	silenceEnqueueCh       chan silenceEnqueueItem
