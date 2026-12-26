@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 
@@ -87,7 +86,7 @@ func (g *GrowthStore) ClaimPhase1Job(ctx context.Context, ownerToken string, lea
 				SELECT j.id
 				FROM growth_extraction_jobs j
 				WHERE j.scope IN ('public', 'room', 'self', 'user_private')
-				  AND `+growthPrivateJobAuthorizedSQL("j")+`
+				  AND `+growthPrivateJobAuthorizedSQL+`
 				  AND (
 				      (j.status = 'pending' AND (j.next_retry_at IS NULL OR j.next_retry_at <= rmf_now()))
 				      OR (j.status = 'failed' AND (j.next_retry_at IS NULL OR j.next_retry_at <= rmf_now()))
@@ -171,7 +170,7 @@ func (g *GrowthStore) CompletePhase1Job(ctx context.Context, jobID string, fenci
 			  AND j.status = 'running'
 			  AND j.lease_until IS NOT NULL
 			  AND j.lease_until > rmf_now()
-			  AND `+growthPrivateJobAuthorizedSQL("j"),
+			  AND `+growthPrivateJobAuthorizedSQL,
 			string(status), string(payload), res.Reason, res.InputTokens, res.OutputTokens,
 			jobID, fencingToken, ownerToken,
 		)
@@ -223,21 +222,20 @@ func (g *GrowthStore) FailPhase1Job(ctx context.Context, jobID string, fencingTo
 
 // growthPrivateJobAuthorizedSQL 校验 user_private 任务的全部来源经历均仍处于活跃态，
 // 且每条来源经历对应的当前账号绑定、allow_private_channel 授权与 binding_version 仍完全有效，禁止空来源绕过。
-func growthPrivateJobAuthorizedSQL(alias string) string {
-	return fmt.Sprintf(`(
-		%[1]s.scope <> 'user_private'
+const growthPrivateJobAuthorizedSQL = `(
+		j.scope <> 'user_private'
 		OR (
-			%[1]s.owner_person_id <> ''
-			AND cardinality(%[1]s.source_experience_ids) > 0
+			j.owner_person_id <> ''
+			AND cardinality(j.source_experience_ids) > 0
 			AND NOT EXISTS (
 				SELECT 1
-				FROM unnest(%[1]s.source_experience_ids) AS src(exp_id)
+				FROM unnest(j.source_experience_ids) AS src(exp_id)
 				LEFT JOIN cog_experience x
 				  ON x.id = src.exp_id
 				 AND x.status = 'active'
 				 AND x.scope = 'user_private'
-				 AND x.owner_person_id = %[1]s.owner_person_id
-				 AND x.person_id = %[1]s.owner_person_id
+				 AND x.owner_person_id = j.owner_person_id
+				 AND x.person_id = j.owner_person_id
 				LEFT JOIN person_channel_identity i
 				  ON i.channel = x.original_channel
 				 AND i.external_user_id = x.external_user_id
@@ -250,8 +248,7 @@ func growthPrivateJobAuthorizedSQL(alias string) string {
 				   )
 			)
 		)
-	)`, alias)
-}
+	)`
 
 func pgTextArray(items []string) string {
 	if len(items) == 0 {
