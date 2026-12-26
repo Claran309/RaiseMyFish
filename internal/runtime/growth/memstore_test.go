@@ -9,7 +9,6 @@ import (
 	"time"
 
 	c "RaiseMyFish/internal/core/cognition"
-	"RaiseMyFish/internal/core/event"
 )
 
 type memGrowthStore struct {
@@ -281,16 +280,16 @@ func (r *recordingMaint) RunDeterministicMaintenance(context.Context, string, st
 	return nil
 }
 
-func seedReadyPhase2Jobs(t *testing.T, store *memGrowthStore, owner, consScope string, scope event.Scope) {
+func seedReadyPhase2Jobs(t *testing.T, store *memGrowthStore) {
 	t.Helper()
 	t0 := time.Now().UTC().Add(-45 * time.Minute)
 	for i := 0; i < 5; i++ {
 		ts := t0.Add(time.Duration(i) * time.Minute)
 		if err := store.EnqueueExtractionJob(context.Background(), c.GrowthExtractionJob{
 			ID:                 "ext-" + string(rune('a'+i)),
-			OwnerPersonID:      owner,
-			Scope:              scope,
-			ConsolidationScope: consScope,
+			OwnerPersonID:      "person:owner",
+			Scope:              c.GrowthScopeSelf,
+			ConsolidationScope: c.ConsolidationScopeGlobal,
 			Status:             c.GrowthJobExtracted,
 			ExtractedAt:        &ts,
 			CreatedAt:          ts,

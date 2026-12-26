@@ -87,7 +87,7 @@ func TestGrowthPhase1LeaseExpiryAndFencingPreemption(t *testing.T) {
 func TestGrowthPhase2HeartbeatAndPreemptionCancellation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		store := newMemGrowthStore()
-		seedReadyPhase2Jobs(t, store, "person:owner", c.ConsolidationScopeGlobal, c.GrowthScopeSelf)
+		seedReadyPhase2Jobs(t, store)
 
 		// 1. 110s 长耗时推理期间，30s 心跳持续续租，最终成功提交
 		svc := growth.NewService(growth.Config{
@@ -122,7 +122,7 @@ func TestGrowthPhase2HeartbeatAndPreemptionCancellation(t *testing.T) {
 
 	synctest.Test(t, func(t *testing.T) {
 		store := newMemGrowthStore()
-		seedReadyPhase2Jobs(t, store, "person:owner", c.ConsolidationScopeGlobal, c.GrowthScopeSelf)
+		seedReadyPhase2Jobs(t, store)
 		store.preemptNext = true // 首次 30s 心跳时模拟被其他 Worker 抢占
 
 		ctxCancelled := false
@@ -154,7 +154,7 @@ func TestGrowthPhase2HeartbeatAndPreemptionCancellation(t *testing.T) {
 func TestGrowthPhase2PoisonPillBackoffToDeadLetter(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		store := newMemGrowthStore()
-		seedReadyPhase2Jobs(t, store, "person:owner", c.ConsolidationScopeGlobal, c.GrowthScopeSelf)
+		seedReadyPhase2Jobs(t, store)
 
 		boom := errors.New("poison_parse_failure")
 		svc := growth.NewService(growth.Config{WorkerID: "worker-poison"}, store, nil,
@@ -202,7 +202,7 @@ func TestGrowthBudgetCapStepLimitHookStripAndDegradation(t *testing.T) {
 
 		// 1. 预算熔断（单次 > 40k in / > 8k out 与日预算 <= 15%）+ 外部 Hook 剥离
 		store := newMemGrowthStore()
-		seedReadyPhase2Jobs(t, store, "person:owner", c.ConsolidationScopeGlobal, c.GrowthScopeSelf)
+		seedReadyPhase2Jobs(t, store)
 		maint := &recordingMaint{}
 
 		var sawHookVal any
@@ -238,7 +238,7 @@ func TestGrowthBudgetCapStepLimitHookStripAndDegradation(t *testing.T) {
 
 		// 2. 推理步数硬上限 <= 3
 		store2 := newMemGrowthStore()
-		seedReadyPhase2Jobs(t, store2, "person:owner", c.ConsolidationScopeGlobal, c.GrowthScopeSelf)
+		seedReadyPhase2Jobs(t, store2)
 		stepsCalled := 0
 		svcStep := growth.NewService(growth.Config{
 			WorkerID:       "worker-steps",
