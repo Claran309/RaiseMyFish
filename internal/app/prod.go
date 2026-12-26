@@ -31,6 +31,7 @@ import (
 	"RaiseMyFish/internal/core/persona"
 	"RaiseMyFish/internal/core/policy"
 	"RaiseMyFish/internal/core/reasoner"
+	"RaiseMyFish/internal/core/scene"
 	"RaiseMyFish/internal/core/self"
 	coreembedding "RaiseMyFish/internal/embedding"
 	"RaiseMyFish/internal/knowledge"
@@ -149,7 +150,12 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 		}
 		return true
 	}
-	checkLiveProactiveAct := makeLiveProactiveActionCheck(&roomRef)
+	checkLiveProactiveAct := makeLiveProactiveActionCheckWithStart(&roomRef, func() time.Time {
+		if cur := appRef.Load(); cur != nil {
+			return cur.silenceLiveStartWatermark()
+		}
+		return time.Time{}
+	})
 	checkLiveProactiveOpp := makeLiveProactiveOpportunityCheck(&roomRef)
 	var sender action.Sender
 	if cfg.Action.DryRun {
@@ -372,6 +378,12 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 			LiveRoomProactive: cfg.Attention.LiveRoomProactive,
 		},
 		ChannelGate: channelModes.roomGate,
+		SilenceGateOwns: func(sc scene.Scene) bool {
+			if cur := appRef.Load(); cur != nil {
+				return cur.silenceGateOwnsScene(sc)
+			}
+			return false
+		},
 	})
 	if err != nil {
 		_ = closer()
@@ -505,6 +517,7 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 		startedDone:    make(chan struct{}),
 		closers:        []func() error{closer},
 	}
+	a.configureSilenceSubmit()
 	a.configureAccountPoller()
 	appRef.Store(a)
 	runtimeCtrl.set(a)

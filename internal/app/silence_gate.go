@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -9,10 +10,13 @@ import (
 
 	"RaiseMyFish/internal/adapters/inmem"
 	"RaiseMyFish/internal/adapters/postgres"
+	"RaiseMyFish/internal/core/action"
+	corecontext "RaiseMyFish/internal/core/context"
 	"RaiseMyFish/internal/core/event"
 	"RaiseMyFish/internal/core/scene"
 	coresilence "RaiseMyFish/internal/core/silence"
 	gatesilence "RaiseMyFish/internal/runtime/silence"
+	"RaiseMyFish/internal/runtime/toolruntime"
 )
 
 const (
@@ -77,6 +81,46 @@ func (a *App) buildSilenceGateDeps(ctx context.Context) silenceGateDeps {
 	}
 }
 
+// configureSilenceSubmit 在显式配置主动沉默门控（Enabled && !ShadowMode）且具备 Dispatcher 时，
+// 通过正规构造路径自动接入既有受控提案链 SubmitSilenceDecision；
+// 默认 ShadowMode=true 或禁用态下不装配，依赖缺失时由 startSilenceGate 安全拒绝。
+func (a *App) configureSilenceSubmit() {
+	if a == nil || !a.Config.SilenceGate.Enabled || a.Config.SilenceGate.ShadowMode {
+		return
+	}
+	if a.SilenceSubmit != nil || a.Dispatcher == nil {
+		return
+	}
+	a.SilenceSubmit = a.SubmitSilenceDecision
+	a.silenceSubmitDefault = true
+}
+
+// silenceGateOwnsPublicConversation 定义主动沉默门控的唯一回复归属边界：
+// 仅接管公屏/群聊对话入站（live 与 QQ 群聊）；私聊（B 站 DM / QQ 私聊）、评论区（含入站回复账本与防重闭环）
+// 及非目标/Context-Only 事件继续归原链路处理，绝不吞掉其他通道或扩大外发权限。
+func (a *App) silenceGateOwnsPublicConversation(ch event.Channel, private bool) bool {
+	if a == nil || !a.Config.SilenceGate.Enabled || a.Config.SilenceGate.ShadowMode {
+		return false
+	}
+	return ch == event.ChannelLive || (ch == event.ChannelQQ && !private)
+}
+
+func (a *App) silenceGateOwnsScene(sc scene.Scene) bool {
+	isPrivate := sc.Kind == scene.KindDM || sc.Channel == event.ChannelDM ||
+		(sc.Channel == event.ChannelQQ && (strings.TrimSpace(sc.PeerID) != "" || !strings.Contains(strings.ToLower(strings.TrimSpace(sc.ThreadID)), ":group:")))
+	return a.silenceGateOwnsPublicConversation(sc.Channel, isPrivate)
+}
+
+func (a *App) silenceGateOwnsEvent(e event.Event) bool {
+	if e.Domain != "" && e.Domain != event.Conversation {
+		return false
+	}
+	if e.Kind != "" && e.Kind != event.KindMessage {
+		return false
+	}
+	return a.silenceGateOwnsPublicConversation(e.Channel, e.Private())
+}
+
 // startSilenceGate 按配置启动 V4 主动沉默门控后台循环。
 // 1. 影子入队通过有界非阻塞 channel 交由单一后台 goroutine 带超时异步消费，绝不阻塞 App.Ingest V2 热路径；
 // 2. gate.Run 遇可恢复错误时按指数退避重启，仅在 ctx.Done() 时优雅退出并关闭审计器刷盘。
@@ -99,6 +143,9 @@ func (a *App) startSilenceGate(ctx context.Context) error {
 		if submit == nil {
 			return errors.New("主动沉默门控缺少提案入口")
 		}
+		if a.silenceSubmitDefault && a.Dispatcher == nil {
+			return errors.New("主动沉默门控缺少动作调度器")
+		}
 	}
 
 	deps := a.buildSilenceGateDeps(ctx)
@@ -106,13 +153,20 @@ func (a *App) startSilenceGate(ctx context.Context) error {
 	if a.silenceEnqueueOverride != nil {
 		enqueueFn = a.silenceEnqueueOverride
 	}
+	startAt := time.Now().UTC()
+	if a.Now != nil {
+		startAt = a.Now().UTC()
+	}
 	gate, err := gatesilence.New(gatesilence.Options{
-		Fast:   a.Reasoner,
-		Strong: strong,
-		Store:  deps.store,
-		Audit:  deps.audit,
-		Read:   a.readSilenceSnapshot,
-		Active: active,
+		Fast:           a.Reasoner,
+		Strong:         strong,
+		Store:          deps.store,
+		Audit:          deps.audit,
+		Read:           a.readSilenceSnapshot,
+		Now:            a.Now,
+		CheckProactive: a.checkSilenceProactiveDelivery,
+		PrepareTurn:    a.prepareSilenceTurn,
+		Active:         active,
 	})
 	if err != nil {
 		_ = deps.closeFn()
@@ -128,6 +182,9 @@ func (a *App) startSilenceGate(ctx context.Context) error {
 	a.silenceMu.Lock()
 	a.silenceEnqueueCh = enqueueCh
 	a.silenceAudit = deps.reader
+	if active {
+		a.silenceLiveStartAt = startAt
+	}
 	a.silenceMu.Unlock()
 
 	// 单一受控异步入队消费者：带单次超时，ctx 取消即优雅退出，严禁逐事件起无界 goroutine。
@@ -205,7 +262,8 @@ func (a *App) SilenceAuditRecords() []coresilence.Decision {
 }
 
 // enqueueSilenceShadow 在 V2 主链路落库后以非阻塞旁路投递到有界入队通道。
-// 队列满时立即丢弃并记失败指标，绝不阻塞 App.Ingest 或改变既有 V2 发送行为。
+// 1. Shadow 模式下旁路审计全部入站，绝不阻塞 App.Ingest 或改变既有 V2 发送行为；
+// 2. 主动模式下仅入队归属沉默门控的公屏/群聊对话事件与非对话事件，不抢占或干扰私聊与评论区 V2 主链路。
 func (a *App) enqueueSilenceShadow(res event.AppendResult) {
 	if !res.Inserted {
 		return
@@ -216,7 +274,14 @@ func (a *App) enqueueSilenceShadow(res event.AppendResult) {
 	if ch == nil {
 		return
 	}
-	owner := strings.TrimSpace(res.Event.ActorID)
+	ev := res.Event
+	if !a.Config.SilenceGate.ShadowMode {
+		isConversation := ev.Domain == "" || ev.Domain == event.Conversation
+		if isConversation && !a.silenceGateOwnsEvent(ev) {
+			return
+		}
+	}
+	owner := strings.TrimSpace(ev.ActorID)
 	if owner == "" {
 		owner = strings.TrimSpace(a.Config.Identity.SelfID)
 	}
@@ -224,12 +289,294 @@ func (a *App) enqueueSilenceShadow(res event.AppendResult) {
 		owner = "system"
 	}
 	select {
-	case ch <- silenceEnqueueItem{owner: owner, ev: res.Event}:
+	case ch <- silenceEnqueueItem{owner: owner, ev: ev}:
 	default:
 		if a.Metrics != nil {
 			a.Metrics.IncDropped(1)
 		}
 	}
+}
+
+// SubmitSilenceDecision 将主动沉默门控产出的 speak/dm_owner 候选转为幂等提案，
+// 经由既有 Dispatcher -> Policy/Approval -> ActionLedger -> dmSendGuard -> 平台发送器闭环执行，
+// 与 V2 共享 reply:<thread>:<event_id> 幂等键并回写已确认动作到场景，防止 V2 与沉默门控双发。
+func (a *App) SubmitSilenceDecision(ctx context.Context, d event.Delivery, out gatesilence.Result) error {
+	if a == nil || a.Dispatcher == nil {
+		return errors.New("动作调度器未装配")
+	}
+	if out.Shadow || (out.Action != "speak" && out.Action != "dm_owner") {
+		return nil
+	}
+	text := strings.TrimSpace(out.Text)
+	if text == "" {
+		return nil
+	}
+	e := d.Event
+	channel := e.Channel
+	threadID := e.ThreadID
+	addresseeID := e.ActorID
+	replyTo := e.ID
+	mode := action.ModeFast
+	if channel == event.ChannelDM || channel == event.ChannelComment || channel == event.ChannelQQ {
+		mode = action.ModeDeep
+	}
+	idempotencyKey := "reply:" + threadID + ":" + e.ID
+	var metadata json.RawMessage
+	if out.Action == "speak" {
+		// 仅允许主动沉默门控接管范围内的公屏/群聊对话事件提交回复，防止扩大外发权限或越界替代 DM/评论。
+		if !a.silenceGateOwnsPublicConversation(e.Channel, e.Private()) && (a.Config.SilenceGate.Enabled && !a.Config.SilenceGate.ShadowMode) {
+			return nil
+		}
+		if e.Private() || e.Channel == event.ChannelDM || e.Channel == event.ChannelComment || event.IsContextOnlySelfKind(e.Kind) {
+			return nil
+		}
+		// 无论上游调用路径如何，提交前均复用本轮 SnapshotID 与真实内部 trace 核验承诺声明与代主人承诺。
+		text = strings.TrimSpace(toolruntime.VerifyCommitmentReply(text, out.SnapshotID, out.Trace))
+		if text == "" {
+			return nil
+		}
+		isDirect := out.Direct && a.isDirectSilenceEventForApp(e)
+		if e.Channel == event.ChannelLive && !isDirect {
+			if reason := a.checkSilenceLiveProactive(e); reason != "" {
+				return nil
+			}
+			triggerAt := silenceEventTriggerTime(e)
+			if triggerAt.IsZero() {
+				return nil
+			}
+			encoded, err := json.Marshal(action.LiveRoomReplyMetadata{OpportunityCreatedAt: triggerAt})
+			if err != nil {
+				return err
+			}
+			addresseeID = ""
+			replyTo = ""
+			metadata = encoded
+		}
+	}
+	if out.Action == "dm_owner" {
+		if len(a.Config.Identity.OwnerIDs) == 0 {
+			return errors.New("未配置主人 ID，无法投递 dm_owner 提案")
+		}
+		ownerID := strings.TrimSpace(a.Config.Identity.OwnerIDs[0])
+		if ownerID == "" {
+			return errors.New("未配置有效主人 ID，无法投递 dm_owner 提案")
+		}
+		channel = event.ChannelDM
+		threadID = "dm:" + strings.TrimSpace(a.Config.Identity.SelfID) + ":" + ownerID
+		addresseeID = ownerID
+		replyTo = ""
+		mode = action.ModeDeep
+		idempotencyKey = "silence:dm_owner:" + e.ID
+	}
+	if a.Metrics != nil {
+		a.Metrics.IncProposed()
+	}
+	act, err := a.Dispatcher.Submit(ctx, action.Proposal{
+		IdempotencyKey:    idempotencyKey,
+		Channel:           channel,
+		ThreadID:          threadID,
+		ActorID:           a.Config.Identity.SelfID,
+		AddresseeID:       addresseeID,
+		ReplyToEventID:    replyTo,
+		ContextSnapshotID: out.SnapshotID,
+		EvidenceEventIDs:  []string{e.ID},
+		Text:              text,
+		Mode:              mode,
+		Metadata:          metadata,
+	})
+	if err != nil {
+		if a.Metrics != nil {
+			a.Metrics.IncFailed()
+		}
+		return err
+	}
+	switch act.Status {
+	case action.StatusAcked:
+		if a.Metrics != nil {
+			a.Metrics.IncAcked()
+		}
+		if a.Room != nil {
+			_ = recordActionEvent(ctx, a.Room, a.Config.Identity.SelfName, act)
+		}
+	case action.StatusWaitingApproval:
+		if a.Metrics != nil {
+			a.Metrics.IncApproval()
+		}
+	case action.StatusDead, action.StatusRejected:
+		if a.Metrics != nil {
+			a.Metrics.IncFailed()
+		}
+	}
+	return nil
+}
+
+func silenceEventTriggerTime(e event.Event) time.Time {
+	if !e.OccurredAt.IsZero() {
+		return e.OccurredAt.UTC()
+	}
+	if !e.ReceivedAt.IsZero() {
+		return e.ReceivedAt.UTC()
+	}
+	return time.Time{}
+}
+
+func (a *App) silenceLiveStartWatermark() time.Time {
+	if a == nil {
+		return time.Time{}
+	}
+	a.silenceMu.RLock()
+	defer a.silenceMu.RUnlock()
+	return a.silenceLiveStartAt
+}
+
+// checkSilenceLiveProactive 严格继承 V2 直播主动接话运行时开关与防补发水位：
+// 关闭态一律阻断；开启态同时校验重新启用水位与本次启动水位，禁止旧积压借重启或重开被补发。
+func (a *App) checkSilenceLiveProactive(e event.Event) string {
+	if e.Channel != event.ChannelLive {
+		return ""
+	}
+	if a == nil || a.Room == nil {
+		return "live_room_proactive_disabled"
+	}
+	enabled, since := a.Room.LiveRoomProactiveState()
+	if !enabled {
+		return "live_room_proactive_disabled"
+	}
+	if startAt := a.silenceLiveStartWatermark(); !startAt.IsZero() && startAt.After(since) {
+		since = startAt
+	}
+	triggerAt := silenceEventTriggerTime(e)
+	if !since.IsZero() && (triggerAt.IsZero() || triggerAt.Before(since)) {
+		return "live_room_proactive_backlog_before_enable"
+	}
+	return ""
+}
+
+func (a *App) checkSilenceProactiveDelivery(d event.Delivery) string {
+	return a.checkSilenceLiveProactive(d.Event)
+}
+
+// prepareSilenceTurn 仅在主动沉默门控命中归属公屏/群聊的真正直呼目标时，
+// 复用可信入站端口 toolruntime.ExecuteExplicit 执行显式指令并绑定本轮 snapshotID；
+// Shadow 模式、非目标事件、自发事件及公屏泛聊（!snap.Direct）绝不触发任何写入副作用。
+func (a *App) prepareSilenceTurn(ctx context.Context, d event.Delivery, snap gatesilence.Snapshot, snapshotID string) ([]toolruntime.Evidence, string, error) {
+	if a == nil || !a.Config.SilenceGate.Enabled || a.Config.SilenceGate.ShadowMode {
+		return nil, "", nil
+	}
+	if !snap.Direct || strings.TrimSpace(snapshotID) == "" {
+		return nil, "", nil
+	}
+	e := d.Event
+	if !a.silenceGateOwnsEvent(e) || a.isSelfActor(e.Channel, e.ActorID) || !a.isDirectSilenceEventForApp(e) {
+		return nil, "", nil
+	}
+	temporal, ok := a.Stores.Experiences.(toolruntime.TemporalRuntime)
+	if !ok || temporal == nil || a.Stores.Events == nil {
+		return nil, "", nil
+	}
+	var sc scene.Scene
+	if a.Stores.Scenes != nil && strings.TrimSpace(e.ThreadID) != "" {
+		if loaded, err := a.Stores.Scenes.Load(ctx, e.ThreadID); err == nil {
+			sc = loaded
+		}
+	}
+	now := time.Now().UTC()
+	if a.Now != nil {
+		now = a.Now().UTC()
+	}
+	req := corecontext.Request{
+		SnapshotID: snapshotID,
+		ThreadID:   e.ThreadID,
+		EventSeq:   max(e.Seq, sc.LastSeq),
+		Scene:      sc,
+		Audience: event.Audience{
+			Channel:  e.Channel,
+			ThreadID: e.ThreadID,
+			ActorID:  e.ActorID,
+			Private:  e.Private(),
+		},
+		SelfID:    a.channelSelfID(e.Channel),
+		SelfNames: []string{a.Config.Identity.SelfName},
+		OwnerIDs:  append([]string(nil), a.Config.Identity.OwnerIDs...),
+		Opportunity: &corecontext.Opportunity{
+			ID:          "silence:" + e.ID,
+			AddresseeID: e.ActorID,
+			EventIDs:    []string{e.ID},
+			Triggers: []corecontext.Trigger{{
+				EventID:    e.ID,
+				ActorID:    e.ActorID,
+				ActorName:  e.ActorName,
+				Text:       e.Text,
+				OccurredAt: e.OccurredAt,
+			}},
+		},
+		Now: now,
+	}
+	trace, err := toolruntime.ExecuteExplicit(ctx, temporal, a.Stores.Events, req)
+	if err != nil {
+		return nil, "写入未确认，不能宣称成功。", err
+	}
+	if len(trace) == 0 {
+		return nil, "", nil
+	}
+	parts := make([]string, 0, len(trace))
+	for _, item := range trace {
+		if s := strings.TrimSpace(item.Summary); s != "" {
+			parts = append(parts, s)
+		}
+	}
+	return trace, strings.Join(parts, "；"), nil
+}
+
+// channelSelfID 按通道可信配置解析该通道自身账号标识；
+// 若通道显式配置了专属 SelfID，则严格只认该通道 SelfID（绝不混用其他通道账号），未配置时回退 Identity.SelfID。
+func (a *App) channelSelfID(ch event.Channel) string {
+	var configured string
+	switch ch {
+	case event.ChannelLive:
+		configured = strings.TrimSpace(a.Config.Channels.Live.SelfID)
+	case event.ChannelComment:
+		configured = strings.TrimSpace(a.Config.Channels.Comment.SelfID)
+	case event.ChannelDM:
+		configured = strings.TrimSpace(a.Config.Channels.DM.SelfID)
+	case event.ChannelQQ:
+		configured = strings.TrimSpace(a.Config.Channels.QQ.SelfID)
+	}
+	if configured != "" {
+		return configured
+	}
+	return strings.TrimSpace(a.Config.Identity.SelfID)
+}
+
+func (a *App) isSelfActor(ch event.Channel, actorID string) bool {
+	actorID = strings.TrimSpace(actorID)
+	if actorID == "" {
+		return false
+	}
+	if chSelf := a.channelSelfID(ch); chSelf != "" && actorID == chSelf {
+		return true
+	}
+	if idSelf := strings.TrimSpace(a.Config.Identity.SelfID); idSelf != "" && actorID == idSelf {
+		return true
+	}
+	return false
+}
+
+func (a *App) isDirectSilenceEventForApp(e event.Event) bool {
+	chSelf := a.channelSelfID(e.Channel)
+	idSelf := strings.TrimSpace(a.Config.Identity.SelfID)
+	selfName := strings.TrimSpace(a.Config.Identity.SelfName)
+	if a.isSelfActor(e.Channel, e.ActorID) {
+		return false
+	}
+	// 自有作品评论由评论适配器写入 Identity.SelfID（payload.source == "bili-owned-assets"），
+	// 其余场景严格使用对应通道可信配置的 SelfID，避免不同通道账号交叉误判。
+	if e.Channel == event.ChannelComment && idSelf != "" && strings.TrimSpace(e.AddresseeID) == idSelf {
+		if p, ok := event.ParseCommentProvenance(e); ok && p.Source == "bili-owned-assets" {
+			return true
+		}
+	}
+	return event.IsDirectMention(e, chSelf, selfName)
 }
 
 func (a *App) readSilenceSnapshot(ctx context.Context, d event.Delivery) (gatesilence.Snapshot, error) {
@@ -240,9 +587,12 @@ func (a *App) readSilenceSnapshot(ctx context.Context, d event.Delivery) (gatesi
 			strings.TrimSpace(a.Persona.Soul),
 			strings.TrimSpace(a.Persona.Rules),
 		}, "\n")),
-		Seq:     max(int64(1), e.Seq),
-		PeerSeq: max(int64(1), e.Seq),
-		Direct:  isDirectSilenceEvent(e, a.Config.Identity.SelfID, a.Config.Identity.SelfName),
+		Seq:            max(int64(1), e.Seq),
+		PeerSeq:        max(int64(1), e.Seq),
+		TriggerRoomSeq: 1,
+		RoomSeq:        1,
+		Direct:         a.isDirectSilenceEventForApp(e),
+		ColdRoom:       d.Reconsider,
 	}
 	if strings.TrimSpace(e.ThreadID) == "" {
 		return snap, nil
@@ -259,11 +609,11 @@ func (a *App) readSilenceSnapshot(ctx context.Context, d event.Delivery) (gatesi
 		}
 	}
 	if sc.LastSeq > 0 {
-		snap.Seq = sc.LastSeq
+		snap.Seq = max(snap.Seq, sc.LastSeq)
 	}
 	var lines []string
 	for _, rec := range sc.Recent {
-		if rec.ActorID != a.Config.Identity.SelfID && rec.Seq > snap.PeerSeq {
+		if !a.isSelfActor(e.Channel, rec.ActorID) && rec.Seq > snap.PeerSeq {
 			snap.PeerSeq = rec.Seq
 		}
 		if text := strings.TrimSpace(rec.Text); text != "" {
@@ -280,11 +630,200 @@ func (a *App) readSilenceSnapshot(ctx context.Context, d event.Delivery) (gatesi
 			snap.RecentSelf = append(snap.RecentSelf, act.Text)
 		}
 	}
+	// 计算同房真实水位/计数（仅统计同一 ThreadID 在触发事件之后的新增对话消息，不受跨房全局 event_log.seq 影响）。
+	a.fillRoomWatermark(ctx, e, sc, &snap)
+
+	snap.HighDensitySpam = a.detectHighDensitySpam(e, sc.Recent)
+	snap.Familiar = a.isFamiliarSilenceActor(ctx, e)
+	if !snap.ColdRoom {
+		snap.ColdRoom = detectColdRoom(e, sc.Recent)
+	}
+	snap.SceneKind = inferSilenceSceneKind(e, snap)
 	if !e.Private() && !snap.Direct {
 		followups := a.loadSilenceFollowups(ctx, e, sc)
-		snap.PeerResolved = isPeerResolvedByFollowups(e, a.Config.Identity.SelfID, followups)
+		snap.PeerResolved = isPeerResolvedByFollowups(e, a.channelSelfID(e.Channel), followups)
 	}
 	return snap, nil
+}
+
+func (a *App) fillRoomWatermark(ctx context.Context, trigger event.Event, sc scene.Scene, snap *gatesilence.Snapshot) {
+	if snap == nil || strings.TrimSpace(trigger.ThreadID) == "" {
+		return
+	}
+	limit := int(coresilence.DirectMaxSeqDrift) + 8
+	if a.Stores.Events != nil && trigger.Seq > 0 {
+		listed, err := a.Stores.Events.List(ctx, event.Query{
+			ThreadIDs: []string{trigger.ThreadID},
+			AfterSeq:  trigger.Seq,
+			Limit:     limit,
+		})
+		if err == nil {
+			var newer int64
+			for _, ev := range listed {
+				if ev.Seq > snap.Seq {
+					snap.Seq = ev.Seq
+				}
+				if !a.isSelfActor(trigger.Channel, ev.ActorID) && ev.Seq > snap.PeerSeq {
+					snap.PeerSeq = ev.Seq
+				}
+				if ev.ID == trigger.ID {
+					continue
+				}
+				if ev.Kind == "" || ev.Kind == event.KindMessage {
+					newer++
+				}
+			}
+			snap.TriggerRoomSeq = 1
+			snap.RoomSeq = 1 + newer
+			return
+		}
+	}
+	var newer int64
+	for _, rec := range sc.Recent {
+		if rec.ID == trigger.ID {
+			continue
+		}
+		if rec.Kind != "" && rec.Kind != event.KindMessage {
+			continue
+		}
+		if trigger.Seq > 0 && rec.Seq > 0 {
+			if rec.Seq > trigger.Seq {
+				newer++
+			}
+		} else if !trigger.OccurredAt.IsZero() && !rec.At.IsZero() && rec.At.After(trigger.OccurredAt) {
+			newer++
+		}
+	}
+	snap.TriggerRoomSeq = 1
+	snap.RoomSeq = 1 + newer
+}
+
+func (a *App) isFamiliarSilenceActor(ctx context.Context, e event.Event) bool {
+	actorID := strings.TrimSpace(e.ActorID)
+	if actorID == "" {
+		return false
+	}
+	if corecontext.IsOwnerActor(actorID, a.Config.Identity.OwnerIDs) {
+		return true
+	}
+	if a.Stores.Self == nil || strings.TrimSpace(e.ThreadID) == "" {
+		return false
+	}
+	rel, err := a.Stores.Self.GetRelationship(ctx, e.ThreadID, actorID)
+	if err != nil {
+		return false
+	}
+	return rel.Familiarity >= 0.6 || rel.Trust >= 0.6 || rel.InteractionCount >= 5
+}
+
+func (a *App) detectHighDensitySpam(trigger event.Event, recent []scene.RecentEvent) bool {
+	if trigger.Private() || len(recent) == 0 {
+		return false
+	}
+	ref := trigger.OccurredAt
+	if ref.IsZero() {
+		ref = trigger.ReceivedAt
+	}
+	const floodWindow = 15 * time.Second
+	peerInWindow := 0
+	spamInWindow := 0
+	for i := len(recent) - 1; i >= 0; i-- {
+		rec := recent[i]
+		if rec.Kind != "" && rec.Kind != event.KindMessage {
+			continue
+		}
+		if a.isSelfActor(trigger.Channel, rec.ActorID) {
+			continue
+		}
+		if !ref.IsZero() && !rec.At.IsZero() && ref.Sub(rec.At) > floodWindow {
+			break
+		}
+		peerInWindow++
+		if isSpamBurstText(rec.Text) {
+			spamInWindow++
+		}
+	}
+	return peerInWindow >= 6 || spamInWindow >= 3
+}
+
+func isSpamBurstText(text string) bool {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return false
+	}
+	runes := silenceCleanRunes(trimmed)
+	if len(runes) == 0 {
+		return true
+	}
+	allDigits := true
+	unique := make(map[rune]struct{}, len(runes))
+	for _, r := range runes {
+		if !unicode.IsDigit(r) {
+			allDigits = false
+		}
+		unique[r] = struct{}{}
+	}
+	return (allDigits && len(runes) >= 3) || (len(runes) >= 4 && len(unique) <= 2)
+}
+
+func detectColdRoom(trigger event.Event, recent []scene.RecentEvent) bool {
+	if trigger.Private() || len(recent) == 0 {
+		return false
+	}
+	ref := trigger.OccurredAt
+	if ref.IsZero() {
+		ref = trigger.ReceivedAt
+	}
+	if ref.IsZero() {
+		return false
+	}
+	for i := len(recent) - 1; i >= 0; i-- {
+		rec := recent[i]
+		if rec.ID == trigger.ID || (trigger.Seq > 0 && rec.Seq >= trigger.Seq) {
+			continue
+		}
+		if !rec.At.IsZero() {
+			return ref.Sub(rec.At) >= 2*time.Minute
+		}
+	}
+	return false
+}
+
+func inferSilenceSceneKind(e event.Event, snap gatesilence.Snapshot) coresilence.SceneKind {
+	if e.Private() {
+		return coresilence.ScenePrivateCompanion
+	}
+	if snap.HighDensitySpam {
+		return coresilence.SceneSpamFlood
+	}
+	if snap.Familiar && isVentingOrEmotionalText(e.Text) {
+		return coresilence.SceneFamiliarVent
+	}
+	if isBanterText(e.Text) {
+		return coresilence.SceneBanter
+	}
+	if snap.ColdRoom {
+		return coresilence.SceneColdWarmup
+	}
+	return coresilence.SceneDefault
+}
+
+func isVentingOrEmotionalText(text string) bool {
+	for _, marker := range []string{"好累", "累死", "难过", "委屈", "崩溃", "睡不着", "焦虑", "心累", "头疼", "压力好大", "撑不住", "想哭", "破防", "叹气", "烦死"} {
+		if strings.Contains(text, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func isBanterText(text string) bool {
+	for _, marker := range []string{"接梗", "玩梗", "哈哈", "笑死", "好活", "整活", "草", "离谱", "绷不住", "爆笑"} {
+		if strings.Contains(text, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *App) loadSilenceFollowups(ctx context.Context, trigger event.Event, sc scene.Scene) []event.Event {
@@ -455,14 +994,4 @@ func sharedBigramCount(a, b map[[2]rune]struct{}) int {
 		}
 	}
 	return hits
-}
-
-func isDirectSilenceEvent(e event.Event, selfID, selfName string) bool {
-	if selfID != "" && e.AddresseeID == selfID {
-		return true
-	}
-	if selfName != "" && strings.Contains(e.Text, selfName) {
-		return true
-	}
-	return false
 }

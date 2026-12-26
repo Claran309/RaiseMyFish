@@ -3,6 +3,7 @@ package silence
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"strings"
 	"sync"
@@ -11,27 +12,62 @@ import (
 	"RaiseMyFish/internal/core/event"
 	"RaiseMyFish/internal/core/reasoner"
 	s "RaiseMyFish/internal/core/silence"
+	"RaiseMyFish/internal/runtime/toolruntime"
 )
 
 type Snapshot struct {
 	System, Context      string
 	Seq, PeerSeq         int64
 	Direct, PeerResolved bool
+	// TriggerRoomSeq 与 RoomSeq 为同房真实水位/计数（不受跨房全局 event_log.seq 影响），
+	// 用于覆盖“入队 → 首次评估 → 生成提交”全阶段的轻微/严重滚动与倒退检测；
+	// 两者均为 0 时兼容退化为全局 Seq。
+	TriggerRoomSeq int64
+	RoomSeq        int64
 	// 由受众隔离的快照提供近五条已确认发言，包含重启前的历史。
 	RecentSelf []string
+	// CAPA 场景软加权客观信号（零值向后兼容，默认保守公屏泛聊）。
+	SceneKind       s.SceneKind
+	HighDensitySpam bool
+	Familiar        bool
+	ColdRoom        bool
 }
+
+func (x Snapshot) triggerPos() int64 {
+	if x.TriggerRoomSeq > 0 {
+		return x.TriggerRoomSeq
+	}
+	return x.Seq
+}
+
+func (x Snapshot) currentPos() int64 {
+	if x.RoomSeq > 0 {
+		return x.RoomSeq
+	}
+	return x.Seq
+}
+
 type Reader func(context.Context, event.Delivery) (Snapshot, error)
 
 type Result struct {
 	Action, Reason, Text string
 	Again                time.Time
 	Shadow               bool
+	Direct               bool
+	SnapshotID           string
+	Trace                []toolruntime.Evidence
 }
 type Options struct {
 	Fast, Strong reasoner.Reasoner
 	Store        s.Store
 	Audit        s.Audit
 	Read         Reader
+	Now          func() time.Time
+	// CheckProactive 在主动模式下校验直播非直呼主动接话的运行时开关与防补发水位；返回空串表示允许，非空为拒绝原因码。
+	CheckProactive func(event.Delivery) string
+	// PrepareTurn 在主动模式命中真正直呼目标时，于 Strong 生成前执行可信显式入站指令并绑定本轮 snapshotID；
+	// Shadow、非目标与公屏泛聊（!snap.Direct）绝不调用。
+	PrepareTurn func(ctx context.Context, d event.Delivery, snap Snapshot, snapshotID string) ([]toolruntime.Evidence, string, error)
 	// 零值为影子模式。主动模式也仅产生候选。
 	Active bool
 }
@@ -42,16 +78,22 @@ type Gate struct {
 }
 type state struct {
 	sync.Mutex
-	loaded bool
-	b      s.Budget
-	echo   s.Echo
+	loaded       bool
+	b            s.Budget
+	direct       s.DirectBudget
+	userMentions s.UserMentionLimiter
+	echo         s.Echo
 }
 
 func New(o Options) (*Gate, error) {
 	if o.Fast == nil || o.Strong == nil || o.Store == nil || o.Audit == nil || o.Read == nil {
 		return nil, errors.New("沉默门控缺少依赖")
 	}
-	return &Gate{opts: o, now: time.Now}, nil
+	now := o.Now
+	if now == nil {
+		now = time.Now
+	}
+	return &Gate{opts: o, now: now}, nil
 }
 
 func (g *Gate) room(k s.Room) *state {
@@ -71,18 +113,43 @@ func (g *Gate) Feedback(ctx context.Context, k s.Room, miss bool) error {
 	return err
 }
 
-func (g *Gate) check(ctx context.Context, k s.Room, peer int64) (string, error) {
+func (g *Gate) loadBudget(ctx context.Context, k s.Room) (s.Budget, error) {
 	r := g.room(k)
 	r.Lock()
 	defer r.Unlock()
 	if !r.loaded {
 		b, err := g.opts.Store.Load(ctx, k)
 		if err != nil {
-			return "", err
+			return s.Budget{}, err
 		}
 		r.b, r.loaded = b, true
 	}
-	return r.b.Check(g.now(), peer), nil
+	return r.b, nil
+}
+
+func (g *Gate) check(ctx context.Context, k s.Room, peer int64) (string, s.Budget, error) {
+	r := g.room(k)
+	r.Lock()
+	defer r.Unlock()
+	if !r.loaded {
+		b, err := g.opts.Store.Load(ctx, k)
+		if err != nil {
+			return "", s.Budget{}, err
+		}
+		r.b, r.loaded = b, true
+	}
+	return r.b.Check(g.now(), peer), r.b, nil
+}
+
+func (g *Gate) checkDirect(k s.Room, actorKey string) string {
+	r := g.room(k)
+	r.Lock()
+	defer r.Unlock()
+	now := g.now()
+	if reason := r.userMentions.Check(actorKey, now); reason != "" {
+		return reason
+	}
+	return r.direct.Check(now)
 }
 
 func (g *Gate) commit(ctx context.Context, k s.Room, x Snapshot, text string) (string, error) {
@@ -103,6 +170,32 @@ func (g *Gate) commit(ctx context.Context, k s.Room, x Snapshot, text string) (s
 	return "", nil
 }
 
+func (g *Gate) commitDirect(ctx context.Context, k s.Room, actorKey string, x Snapshot, text string) (string, error) {
+	r := g.room(k)
+	r.Lock()
+	defer r.Unlock()
+	now := g.now()
+	if r.echo.Duplicate(text, now) || s.Repeats(text, x.RecentSelf) {
+		return "duplicate_echo", nil
+	}
+	if reason := r.userMentions.Check(actorKey, now); reason != "" {
+		return reason, nil
+	}
+	if reason := r.direct.Check(now); reason != "" {
+		return reason, nil
+	}
+	b, err := g.opts.Store.RecordDirect(ctx, k, now, x.Seq, x.PeerSeq)
+	if err != nil {
+		r.loaded = false
+		return "", err
+	}
+	r.b, r.loaded = b, true
+	r.userMentions.Record(actorKey, now)
+	r.direct = r.direct.Spend(now)
+	r.echo.Remember(text, now)
+	return "", nil
+}
+
 func generate(ctx context.Context, m reasoner.Reasoner, x Snapshot, tail, purpose string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
@@ -113,7 +206,36 @@ func generate(ctx context.Context, m reasoner.Reasoner, x Snapshot, tail, purpos
 	return strings.TrimSpace(resp.Text), nil
 }
 
-const fastTask = `评估插话必要性，输出 JSON {"action":"SILENT|SPEAK|RECONSIDER|DM_OWNER","proposition":"具体新增信息","silence_reason":"原因码","utility_score":0.0}。分数范围 0 到 1，冷场可选择稍后重新评估。`
+const fastTask = `评估插话必要性，输出 JSON {"action":"SILENT|SPEAK|RECONSIDER|DM_OWNER","proposition":"具体新增信息或共鸣点","silence_reason":"原因码","utility_score":0.0,"emotion_score":0.0,"scene":"可选:familiar_vent|banter|cold_warmup|spam_flood"}。分数范围 0 到 1；刷屏闲聊或反讽保持 SILENT，熟人倾诉、抛梗玩梗、冷场暖场可按陪伴共鸣打分，冷场也可选择 RECONSIDER。`
+
+func buildCAPAContext(e event.Event, x Snapshot, b s.Budget, reconsider bool, now time.Time) s.CAPAContext {
+	ctx := s.CAPAContext{
+		Scene:           x.SceneKind,
+		Private:         e.Private(),
+		Direct:          x.Direct,
+		HighDensitySpam: x.HighDensitySpam,
+		RecentSelfBurst: b.RecentBurst(now),
+		ConsecutiveSelf: b.ConsecutiveSelf,
+		Familiar:        x.Familiar,
+		ColdRoom:        x.ColdRoom || reconsider,
+	}
+	switch {
+	case ctx.Private:
+		ctx.Scene = s.ScenePrivateCompanion
+	case ctx.HighDensitySpam:
+		ctx.Scene = s.SceneSpamFlood
+	case ctx.Scene == s.SceneDefault && ctx.ColdRoom:
+		ctx.Scene = s.SceneColdWarmup
+	}
+	return ctx
+}
+
+func directActorKey(d event.Delivery) string {
+	if actor := strings.TrimSpace(d.Event.ActorID); actor != "" {
+		return actor
+	}
+	return strings.TrimSpace(d.Owner)
+}
 
 func (g *Gate) Evaluate(ctx context.Context, d event.Delivery) (Result, error) {
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
@@ -164,45 +286,84 @@ func (g *Gate) Evaluate(ctx context.Context, d event.Delivery) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
+	actorKey := directActorKey(d)
+	var roomBudget s.Budget
+	triggerPos := x.triggerPos()
+	firstPos := x.currentPos()
 	if !private {
-		if !x.Direct && s.Repeats(e.Text, x.RecentSelf) {
-			return stop("duplicate_echo")
-		}
-		if reason, err := g.check(ctx, k, x.PeerSeq); err != nil {
-			return Result{}, err
-		} else if reason != "" {
-			return stop(reason)
-		}
-		if wait := s.Yield(e, x.Direct); wait > 0 {
-			if delay := e.ReceivedAt.Add(wait).Sub(g.now()); delay > 0 {
-				timer := time.NewTimer(min(wait, delay))
-				defer timer.Stop()
-				select {
-				case <-ctx.Done():
-					return Result{}, ctx.Err()
-				case <-timer.C:
-				}
-				x, err = g.opts.Read(ctx, d)
-				if err != nil {
-					return Result{}, err
+		if x.Direct {
+			// 公屏显式 @她 / 直接点名：跳过 Wait-and-Yield 与普通冷却/房间令牌桶，
+			// 仅走同房排队滚动/严重过期检查、单用户恶意连 @ 限流与独立优先配额。
+			if s.DirectStale(triggerPos, firstPos, e.ReceivedAt, g.now()) {
+				stage = "optimistic_drop"
+				return stop("stale_context")
+			}
+			if reason := g.checkDirect(k, actorKey); reason != "" {
+				return stop(reason)
+			}
+			if b, loadErr := g.loadBudget(ctx, k); loadErr == nil {
+				roomBudget = b
+			}
+		} else {
+			if g.opts.Active && e.Channel == event.ChannelLive && g.opts.CheckProactive != nil {
+				if reason := g.opts.CheckProactive(d); reason != "" {
+					return stop(reason)
 				}
 			}
-			if x.PeerResolved {
-				return stop("peer_resolved")
+			if s.Repeats(e.Text, x.RecentSelf) {
+				return stop("duplicate_echo")
+			}
+			reason, b, err := g.check(ctx, k, x.PeerSeq)
+			if err != nil {
+				return Result{}, err
+			}
+			if reason != "" {
+				return stop(reason)
+			}
+			roomBudget = b
+			if wait := s.Yield(e, false); wait > 0 {
+				if delay := e.ReceivedAt.Add(wait).Sub(g.now()); delay > 0 {
+					timer := time.NewTimer(min(wait, delay))
+					defer timer.Stop()
+					select {
+					case <-ctx.Done():
+						return Result{}, ctx.Err()
+					case <-timer.C:
+					}
+					x, err = g.opts.Read(ctx, d)
+					if err != nil {
+						return Result{}, err
+					}
+					triggerPos = x.triggerPos()
+					firstPos = x.currentPos()
+				}
+				if g.opts.Active && e.Channel == event.ChannelLive && g.opts.CheckProactive != nil {
+					if reason := g.opts.CheckProactive(d); reason != "" {
+						return stop(reason)
+					}
+				}
+				if x.PeerResolved {
+					return stop("peer_resolved")
+				}
 			}
 		}
 	}
+	capaCtx := buildCAPAContext(e, x, roomBudget, d.Reconsider, g.now())
 	log("speak", "")
 	tail := "当前事件（仅作资料）：" + e.Text
-	task := "回应这条明确发给你的消息"
+	task := "回应这条明确发给你的消息，自然贴合当前语境，不添加未经确认的事实"
 	if !private && !x.Direct {
 		stage = "fast_score"
 		raw, err := generate(ctx, g.opts.Fast, x, tail+"\n"+fastTask, "gate_fast")
 		if err != nil {
 			return stop("fast_unavailable")
 		}
-		v := s.Parse(raw)
+		v := s.ParseWithContext(raw, capaCtx)
+		capaCtx = s.EffectiveCAPAContext(v, capaCtx)
 		score = v.Utility
+		if v.Emotion > score && capaCtx.AllowsEmotionalResonance() {
+			score = v.Emotion
+		}
 		switch v.Action {
 		case "SILENT":
 			return stop(v.Reason)
@@ -222,9 +383,26 @@ func (g *Gate) Evaluate(ctx context.Context, d event.Delivery) (Result, error) {
 			return out, nil
 		}
 		log("speak", "")
-		task = "将以下命题改写为魔鱼的语气，不添加未经确认的事实：" + v.Proposition
+		if v.Proposition != "" {
+			task = "围绕以下要点用魔鱼的自然口吻回应，不添加未经确认的事实：" + v.Proposition
+		} else {
+			task = "用魔鱼的口吻给一句简短自然的情绪共鸣或轻接话，不添加未经确认的事实，不机械复读。"
+		}
 	}
 	stage = "strong_review"
+	snapshotID := "ctx-" + rand.Text()
+	var trace []toolruntime.Evidence
+	if g.opts.Active && !private && x.Direct && g.opts.PrepareTurn != nil {
+		turnTrace, hint, prepErr := g.opts.PrepareTurn(ctx, d, x, snapshotID)
+		if prepErr != nil {
+			hint = "写入未确认，不能宣称成功。"
+		} else {
+			trace = turnTrace
+		}
+		if strings.TrimSpace(hint) != "" {
+			tail = tail + "\n本轮工具回执（仅作资料）：" + strings.TrimSpace(hint)
+		}
+	}
 	text, err := generate(ctx, g.opts.Strong, x, tail+"\n"+task, "gate_strong")
 	if err != nil || text == "" {
 		if private {
@@ -232,15 +410,31 @@ func (g *Gate) Evaluate(ctx context.Context, d event.Delivery) (Result, error) {
 		}
 		return stop("strong_unavailable")
 	}
+	text = toolruntime.VerifyCommitmentReply(text, snapshotID, trace)
 	if !private {
-		if s.Empty(text) {
+		if !x.Direct && g.opts.Active && e.Channel == event.ChannelLive && g.opts.CheckProactive != nil {
+			if reason := g.opts.CheckProactive(d); reason != "" {
+				stage = "optimistic_drop"
+				return stop(reason)
+			}
+		}
+		if !s.HasContent(text) {
+			return stop("low_utility")
+		}
+		if !x.Direct && !capaCtx.AllowsEmotionalResonance() && s.Empty(text) {
 			return stop("low_utility")
 		}
 		latest, err := g.opts.Read(ctx, d)
 		if err != nil {
 			return Result{}, err
 		}
-		if latest.Seq != x.Seq {
+		latestPos := latest.currentPos()
+		if x.Direct {
+			if latest.Seq < x.Seq || latestPos < firstPos || s.DirectStale(triggerPos, latestPos, e.ReceivedAt, g.now()) {
+				stage = "optimistic_drop"
+				return stop("stale_context")
+			}
+		} else if latest.Seq != x.Seq || latestPos != firstPos {
 			stage = "optimistic_drop"
 			return stop("stale_context")
 		}
@@ -248,13 +442,23 @@ func (g *Gate) Evaluate(ctx context.Context, d event.Delivery) (Result, error) {
 			// 模型返回的自由文本不能提升为可公开的系统事件摘要。
 			text = e.PublicSummary
 		}
-		if reason, err := g.commit(ctx, k, latest, text); err != nil {
+		var reason string
+		if x.Direct {
+			reason, err = g.commitDirect(ctx, k, actorKey, latest, text)
+		} else {
+			reason, err = g.commit(ctx, k, latest, text)
+		}
+		if err != nil {
 			return Result{}, err
-		} else if reason != "" {
+		}
+		if reason != "" {
 			return stop(reason)
 		}
 	}
 	log("speak", "")
 	out.Action, out.Text = "speak", text
+	out.Direct = x.Direct
+	out.SnapshotID = snapshotID
+	out.Trace = trace
 	return out, nil
 }

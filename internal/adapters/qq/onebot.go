@@ -198,9 +198,24 @@ func (c *Channel) mapEvent(p oneBotEvent) (event.Event, bool, error) {
 	if p.MessageType != "private" && p.MessageType != "group" {
 		return event.Event{}, false, nil
 	}
-	direct := p.MessageType == "private" || strings.Contains(text, "[CQ:at,qq="+self) ||
-		strings.Contains(text, "[CQ:at,qq=\""+self)
-	hints := event.ClassifyMessage(text, self, c.selfName, direct)
+	atTargets := event.ParseQQAtTargets(text)
+	atSelf := false
+	atOtherOnly := false
+	for _, target := range atTargets {
+		if target == self {
+			atSelf = true
+			break
+		}
+		if !strings.EqualFold(target, "all") {
+			atOtherOnly = true
+		}
+	}
+	direct := p.MessageType == "private" || atSelf
+	classifyName := c.selfName
+	if atOtherOnly && !atSelf {
+		classifyName = ""
+	}
+	hints := event.ClassifyMessage(text, self, classifyName, direct)
 	if direct {
 		hints.AddresseeID = self
 	}

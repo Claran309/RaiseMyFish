@@ -125,7 +125,7 @@ func TestSilenceGateActiveModeSwitch(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
-	// 1. shadow_mode=false 但未设置 SilenceSubmit 时，拒绝启动（防绕过 ActionLedger）
+	// 1. 正常构造在 shadow_mode=false 时自动装配受控提案入口；缺失任一关键依赖仍必须拒绝启动（防绕过 ActionLedger）
 	noSubmitApp, err := NewDemo(ctx, DemoOptions{
 		SelfID:   "fish-self",
 		SelfName: "魔鱼",
@@ -138,8 +138,24 @@ func TestSilenceGateActiveModeSwitch(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = noSubmitApp.Close(context.WithoutCancel(ctx)) }()
+	if noSubmitApp.SilenceSubmit == nil {
+		t.Fatal("shadow_mode=false 正常构造应自动装配 SilenceSubmit")
+	}
+	noSubmitApp.SilenceSubmit = nil
 	if err := noSubmitApp.startSilenceGate(ctx); err == nil || !strings.Contains(err.Error(), "缺少提案入口") {
 		t.Fatalf("shadow_mode=false 且缺少 SilenceSubmit 应拒绝启动，实际 err=%v", err)
+	}
+	noSubmitApp.SilenceSubmit = noSubmitApp.SubmitSilenceDecision
+	noSubmitApp.silenceSubmitDefault = true
+	origDisp := noSubmitApp.Dispatcher
+	noSubmitApp.Dispatcher = nil
+	if err := noSubmitApp.startSilenceGate(ctx); err == nil || !strings.Contains(err.Error(), "缺少动作调度器") {
+		t.Fatalf("shadow_mode=false 且缺少 Dispatcher 应拒绝启动，实际 err=%v", err)
+	}
+	noSubmitApp.Dispatcher = origDisp
+	noSubmitApp.Reasoner = nil
+	if err := noSubmitApp.startSilenceGate(ctx); err == nil || !strings.Contains(err.Error(), "缺少推理模型") {
+		t.Fatalf("缺少 Reasoner 应拒绝启动，实际 err=%v", err)
 	}
 
 	// 2. 设置 SilenceSubmit 后，shadow_mode=false 正常产出 Shadow=false 审计并回调提案入口

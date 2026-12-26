@@ -63,30 +63,39 @@ func (p temporalProvider) Provide(ctx context.Context, r cc.Request) (cc.Section
 	return d, nil
 }
 
+const (
+	// MaxRuntimeTimeLines 限制 temporalProvider 运行时自身时间节律至多占 1 行超短槽位。
+	MaxRuntimeTimeLines     = 1
+	maxRuntimeTimeLineRunes = 64
+	maxRuntimeIdleNoteRunes = 28
+)
+
 func appendRuntimeTimeRhythm(d *cc.SectionData, view self.RuntimePerceptionView) {
-	var rhythmLines []string
-	if view.LocalDate != "" || view.TimeSegment != "" {
-		line := "当前时间节律："
-		if view.LocalDate != "" {
-			line += view.LocalDate
-		}
-		if view.TimeSegment != "" {
-			if view.LocalDate != "" {
-				line += " "
-			}
-			line += view.TimeSegment
-		}
-		rhythmLines = append(rhythmLines, line)
-	}
-	if note := strings.TrimSpace(view.ThreadIdleNote); note != "" {
-		rhythmLines = append(rhythmLines, "当前会话静默提示："+note+"（仅作背景参考，不主动打扰）")
-	}
-	if len(rhythmLines) == 0 {
+	date := truncateSingleLine(view.LocalDate, 16)
+	seg := truncateSingleLine(view.TimeSegment, 12)
+	idle := truncateSingleLine(view.ThreadIdleNote, maxRuntimeIdleNoteRunes)
+	if date == "" && seg == "" && idle == "" {
 		return
 	}
-	d.Lines = append(d.Lines, "[RUNTIME_TIME | 运行时时间节律]")
-	d.Items = append(d.Items, cc.ItemRef{Kind: "section", ID: "runtime_time"})
-	d.Lines = append(d.Lines, rhythmLines...)
+	var b strings.Builder
+	b.WriteString("当前时间节律：")
+	if date != "" {
+		b.WriteString(date)
+	}
+	if seg != "" {
+		if date != "" {
+			b.WriteByte(' ')
+		}
+		b.WriteString(seg)
+	}
+	if idle != "" {
+		if date != "" || seg != "" {
+			b.WriteString("｜")
+		}
+		b.WriteString(idle)
+	}
+	line := truncateSingleLine(b.String(), maxRuntimeTimeLineRunes)
+	d.Lines = append(d.Lines, line)
 	d.Items = append(d.Items, cc.ItemRef{Kind: "time_rhythm", ID: view.LocalDate + ":" + view.TimeSegmentKey})
 	d.Text = strings.Join(d.Lines, "\n")
 }

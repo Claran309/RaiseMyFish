@@ -99,12 +99,14 @@ type App struct {
 	ChannelRetryMax        time.Duration
 	ChannelHealthEvery     time.Duration
 	SilenceSubmit          func(context.Context, event.Delivery, gatesilence.Result) error
+	silenceSubmitDefault   bool
 	SelfPerception         *selfperception.Service
 	selfPoller             *selfperception.SelfPoller
 	selfPerceptionTick     time.Duration
 	silenceMu              sync.RWMutex
 	silenceEnqueueCh       chan silenceEnqueueItem
 	silenceAudit           silenceAuditReader
+	silenceLiveStartAt     time.Time
 	silenceEnqueueOverride func(context.Context, string, event.Event) error
 	silenceQueueCap        int
 	silenceRetryBase       time.Duration

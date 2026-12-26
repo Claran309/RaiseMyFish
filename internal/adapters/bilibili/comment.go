@@ -253,7 +253,14 @@ func ownedCommentHealthError(err error) string {
 }
 
 func mapCommentEvent(old oldevent.Event, selfID, selfName string) event.Event {
-	hints := event.ClassifyMessage(old.Text, selfID, selfName, false)
+	replyToSelf := false
+	if strings.TrimSpace(selfID) != "" && len(old.Meta) > 0 {
+		if p, ok := event.ParseCommentProvenance(event.Event{Payload: old.Meta}); ok &&
+			p.RecvActor == strings.TrimSpace(selfID) && (p.Feed == "reply" || p.Feed == "at") {
+			replyToSelf = true
+		}
+	}
+	hints := event.ClassifyMessage(old.Text, selfID, selfName, replyToSelf)
 	if hints.Salience < 0.35 {
 		hints.Salience = 0.35
 		hints.Tags = append(hints.Tags, "comment")

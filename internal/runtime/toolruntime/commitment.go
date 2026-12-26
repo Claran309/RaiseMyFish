@@ -72,10 +72,10 @@ func SearchCommitments(s c.TemporalStore) Tool {
 				}
 			}
 			receipt := "rcpt_" + id.New("query")
-			status, directive := "MATCH", "只能引用查到的活跃承诺，不得声称本轮已新建。"
+			status, directive := "MATCH", "只能引用查到的活跃承诺，不得声称本轮已新建，用自然口吻转述即可。"
 			if len(items) == 0 {
 				status = "NO_MATCH"
-				directive = "未查到相关活跃承诺。禁止凭记忆编造提醒或承诺；若用户希望新建，请先明确时间与动作后再创建。"
+				directive = "未查到相关活跃承诺。禁止凭记忆编造提醒或承诺；请自然如实回应没查到记录，闲聊时不必机械追问，仅在对方确实想新建提醒时再确认时间与具体动作。"
 			}
 			b, err := json.Marshal(map[string]any{"status": status, "query_receipt_id": receipt, "matched_count": len(items), "items": items, "policy_directive": directive})
 			if err != nil {

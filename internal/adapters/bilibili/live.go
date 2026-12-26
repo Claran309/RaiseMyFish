@@ -181,13 +181,18 @@ func mapLiveEvent(old oldevent.Event, selfID, selfName string) event.Event {
 		Kind        string `json:"kind"`
 	}
 	_ = json.Unmarshal(old.Meta, &meta)
-	replyToSelf := selfName != "" && strings.TrimSpace(meta.ReplyToName) == selfName
+	replyToName := strings.TrimSpace(meta.ReplyToName)
+	replyToSelf := selfName != "" && replyToName == selfName
+	classifyName := selfName
 	if target := strings.TrimSpace(meta.ReplyToID); target != "" {
 		replyToSelf = target == selfID
 		// 平台提供了明确的回复对象时，正文或同名不能改写目标。
-		selfName = ""
+		classifyName = ""
+	} else if replyToName != "" && !replyToSelf {
+		// 平台提供了明确的他人回复昵称时，禁止正文里顺带提及昵称触发误判。
+		classifyName = ""
 	}
-	hints := event.ClassifyMessage(old.Text, selfID, selfName, replyToSelf)
+	hints := event.ClassifyMessage(old.Text, selfID, classifyName, replyToSelf)
 	kind := strings.ToLower(strings.TrimSpace(meta.Kind))
 	if strings.Contains(kind, "gift") || strings.Contains(kind, "super_chat") ||
 		strings.Contains(kind, "guard") || strings.Contains(kind, "paid") {
