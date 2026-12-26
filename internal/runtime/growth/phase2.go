@@ -45,7 +45,9 @@ func (s *Service) RunPhase2Once(ctx context.Context, ownerPersonID, consolidatio
 		// 精确按原失败批次 ID 复查是否仍有合法待巩固任务（不受分页 LIMIT 截断）。
 		jobs, err = s.store.ListPendingExtractionsByIDs(ctx, canonOwner, canonScope, retryIDs)
 		if err != nil {
-			return s.handlePhase2Failure(ctx, claim, nil, out, err)
+			// 复查失败不代表批次失败，只按当前围栏释放租约，保留原批次与计数。
+			releaseErr := s.store.ReleasePhase2Lease(ctx, canonOwner, canonScope, claim.FencingToken, claim.OwnershipToken)
+			return out, errors.Join(err, releaseErr)
 		}
 		if len(jobs) == 0 {
 			// 原失败批次已全部真正失效：按租约 CAS 清零失败计数并释放回 idle，避免新健康批次继承旧失败计数。

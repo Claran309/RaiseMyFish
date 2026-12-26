@@ -323,6 +323,15 @@ func TestGrowthBudgetCapStepLimitHookStripAndDegradation(t *testing.T) {
 	})
 }
 
+type retryLookupFailure struct {
+	*memGrowthStore
+	err error
+}
+
+func (s retryLookupFailure) ListPendingExtractionsByIDs(context.Context, string, string, []string) ([]c.GrowthExtractionJob, error) {
+	return nil, s.err
+}
+
 func TestGrowthPhase2InvalidatedRetryBatchResetAndPaginationSafety(t *testing.T) {
 	// 1. 原失败批次全部真正失效（如撤权过滤）时，按租约 CAS 清零失败计数并重新调度，新健康批次绝不继承旧失败计数
 	synctest.Test(t, func(t *testing.T) {
@@ -360,6 +369,21 @@ func TestGrowthPhase2InvalidatedRetryBatchResetAndPaginationSafety(t *testing.T)
 			}); err != nil {
 				t.Fatal(err)
 			}
+		}
+
+		// 撤权后的首次复查遇到临时查询错误，不能把它记作原批次的第四次失败。
+		lease := store.leases[leaseKey(c.ConsolidationGlobalOwner, c.ConsolidationScopeGlobal)]
+		before := string(lease.DeadLetterPayload)
+		lookupErr := errors.New("临时查询失败")
+		probe := growth.NewService(growth.Config{WorkerID: "worker-probe"}, retryLookupFailure{store, lookupErr}, nil,
+			consolidatorFunc(func(context.Context, c.GrowthConsolidateStepRequest) (c.GrowthStepResult, error) {
+				t.Fatal("查询失败时不应调用模型")
+				return c.GrowthStepResult{}, nil
+			}), nil, nil)
+		out, err := probe.RunPhase2Once(t.Context(), c.ConsolidationGlobalOwner, c.ConsolidationScopeGlobal)
+		if !errors.Is(err, lookupErr) || out.DeadLetter || lease.Status != c.GrowthLeaseIdle ||
+			lease.LeaseUntil != nil || lease.ConsecutiveFailures != 3 || before == "" || string(lease.DeadLetterPayload) != before {
+			t.Fatalf("查询失败应仅释放租约并保留重试批次，状态=%s 次数=%d err=%v", lease.Status, lease.ConsecutiveFailures, err)
 		}
 
 		// 本轮应检测到原失败批次真正失效，按 CAS 清零失败状态并释放租约回 idle
