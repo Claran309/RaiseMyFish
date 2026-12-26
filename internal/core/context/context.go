@@ -28,8 +28,11 @@ const (
 	SectionToolSchemas       Section = "tool_schemas"
 	SectionChannelRules      Section = "channel_rules"
 	SectionPersona           Section = "persona"
+	SectionPersonaSnapshot   Section = "persona_snapshot"
 	SectionTemporal          Section = "temporal"
+	SectionSessionRelation   Section = "session_relation"
 	SectionSelf              Section = "self"
+	SectionL5State           Section = "l5_state"
 	SectionScene             Section = "scene"
 	SectionInjection         Section = "temporary_injection"
 	SectionPinned            Section = "pinned"
@@ -74,10 +77,16 @@ func renderOrder(s Section) int {
 		return 16
 	case SectionPersona:
 		return 10
+	case SectionPersonaSnapshot:
+		return 12
 	case SectionTemporal:
 		return 17
+	case SectionSessionRelation:
+		return 18
 	case SectionSelf:
 		return 20
+	case SectionL5State:
+		return 22
 	case SectionScene:
 		return 30
 	case SectionInjection:
@@ -328,6 +337,7 @@ type Snapshot struct {
 	Budget            BudgetManifest
 	Manifest          Manifest
 	Rendered          string
+	PromptPlan        *FourZonePrompt
 }
 
 // Compiler 负责聚合、排序、预算与渲染，不持有 repository。
@@ -373,6 +383,7 @@ func (c *Compiler) Compile(ctx context.Context, req Request) (Snapshot, error) {
 	if req.ThreadID == "" {
 		return Snapshot{}, errors.New("上下文线程不能为空")
 	}
+	ctx = WithGrowthCompileMemo(ctx)
 	providerList := append([]Provider(nil), c.providers...)
 	sort.SliceStable(providerList, func(i, j int) bool {
 		return Priority(providerList[i].Section()) < Priority(providerList[j].Section())
@@ -536,7 +547,12 @@ func (c *Compiler) Compile(ctx context.Context, req Request) (Snapshot, error) {
 			}
 		}
 	}
-	snap.Rendered = c.renderer.Render(snap, included)
+	snap.PromptPlan = BuildFourZonePrompt(req, included)
+	if snap.PromptPlan != nil && snap.PromptPlan.UseFourZone() {
+		snap.Rendered = snap.PromptPlan.RenderCanonical()
+	} else {
+		snap.Rendered = c.renderer.Render(snap, included)
+	}
 	return snap, nil
 }
 

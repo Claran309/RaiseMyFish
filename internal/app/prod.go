@@ -81,6 +81,7 @@ func New(ctx context.Context, cfg configv2.Config) (*App, error) {
 		ChannelModes: store.ChannelModes,
 		Continuity:   store.Continuity,
 		Experiences:  postgres.NewShadowStore(store.DB),
+		GrowthPrompt: store.Growth,
 	}, store.Close, store.Ping)
 }
 
@@ -274,8 +275,10 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 	if selfPerceptionSvc != nil {
 		selfPerceptionReader = selfPerceptionSvc
 	}
+	relationCache := corecontext.NewSessionRelationCache(corecontext.DefaultSessionRelationCacheOptions())
 	providers := contextproviders.All(contextproviders.Deps{
 		Temporal: source, Lessons: lessonSource, LessonIdentity: source,
+		GrowthPrompt: stores.GrowthPrompt, RelationCache: relationCache,
 		Persona: pack, SelfID: cfg.Identity.SelfID, Self: stores.Self, SelfPerception: selfPerceptionReader, Memory: stores.Memory,
 		Embedder: embedder, Profiles: stores.Viewer, Perception: stores.Perception,
 		PerceptionTTL: time.Duration(cfg.Watch.ObservationTTLSeconds) * time.Second,

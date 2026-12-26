@@ -284,25 +284,29 @@ func (c *OpenAI) GenerateTools(ctx context.Context, req reasoner.ToolRequest) (r
 	return baseResp, nil
 }
 
+func toChatMessages(messages []reasoner.Message) []chatMessage {
+	out := make([]chatMessage, 0, len(messages))
+	for _, message := range messages {
+		wire := chatMessage{
+			Role: message.Role, Content: message.Content,
+			ToolCallID: message.ToolCallID,
+		}
+		for _, call := range message.ToolCalls {
+			var item toolCallWire
+			item.ID = call.ID
+			item.Type = "function"
+			item.Function.Name = call.Name
+			item.Function.Arguments = call.Arguments
+			wire.ToolCalls = append(wire.ToolCalls, item)
+		}
+		out = append(out, wire)
+	}
+	return out
+}
+
 func nativeMessages(req reasoner.ToolRequest) []chatMessage {
 	if len(req.Messages) > 0 {
-		out := make([]chatMessage, 0, len(req.Messages))
-		for _, message := range req.Messages {
-			wire := chatMessage{
-				Role: message.Role, Content: message.Content,
-				ToolCallID: message.ToolCallID,
-			}
-			for _, call := range message.ToolCalls {
-				var item toolCallWire
-				item.ID = call.ID
-				item.Type = "function"
-				item.Function.Name = call.Name
-				item.Function.Arguments = call.Arguments
-				wire.ToolCalls = append(wire.ToolCalls, item)
-			}
-			out = append(out, wire)
-		}
-		return out
+		return toChatMessages(req.Messages)
 	}
 	user := strings.TrimSpace(req.Context)
 	if question := strings.TrimSpace(req.Question); question != "" {
@@ -332,12 +336,16 @@ func (c *OpenAI) Generate(ctx context.Context, req reasoner.Request) (reasoner.R
 	if model == "" {
 		model = c.model
 	}
+	messages := []chatMessage{
+		{Role: "system", Content: req.System},
+		{Role: "user", Content: req.User},
+	}
+	if len(req.Messages) > 0 {
+		messages = toChatMessages(req.Messages)
+	}
 	body := chatRequest{
-		Model: model,
-		Messages: []chatMessage{
-			{Role: "system", Content: req.System},
-			{Role: "user", Content: req.User},
-		},
+		Model:     model,
+		Messages:  messages,
 		MaxTokens: req.MaxTokens, Temperature: req.Temperature,
 	}
 	raw, err := json.Marshal(body)

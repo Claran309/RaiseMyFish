@@ -459,6 +459,7 @@ func (p *Pool) process(ctx context.Context, j job) {
 			System: p.deps.Persona.SystemPrompt(), Context: snapshot.Rendered,
 			Question: triggerText(j.opportunity), TraceID: j.opportunity.ID, ContextID: snapshot.ID,
 			Tier: route.Tier, MaxSteps: route.MaxSteps,
+			PromptPlan: snapshot.PromptPlan,
 			Scope: toolruntime.Scope{
 				ContextRequest: req, ThreadID: j.opportunity.ThreadID,
 				ActorID: j.opportunity.AddresseeID, SelfID: p.deps.SelfID, Topic: j.opportunity.Topic,
@@ -506,20 +507,22 @@ func (p *Pool) process(ctx context.Context, j job) {
 		}
 	}
 	if strings.TrimSpace(text) == "" {
-		userPrompt := buildUserPrompt(snapshot.Rendered, j.opportunity)
 		maxTokens := p.deps.MaxReplyTokens
 		genRT := activeRT
 		if degradedToFast {
 			genRT = p.runtimeForTier(toolruntime.TierFast)
 		}
 		purpose := purposeForReply(route.Tier, degradedToFast)
+		genReq := buildReplyReasonerRequest(
+			p.deps.Persona.SystemPrompt(),
+			snapshot,
+			j.opportunity,
+			maxTokens,
+			map[string]string{"tier": string(route.Tier), "usage_purpose": purpose},
+		)
 		generateStart := p.deps.Now().UTC()
 		generateCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
-		resp, err := genRT.reasoner.Generate(generateCtx, reasoner.Request{
-			System: p.deps.Persona.SystemPrompt(), User: userPrompt, Purpose: "reply",
-			TraceID: j.opportunity.ID, ContextID: snapshot.ID, MaxTokens: maxTokens, Temperature: 0.8,
-			Metadata: map[string]string{"tier": string(route.Tier), "usage_purpose": purpose},
-		})
+		resp, err := genRT.reasoner.Generate(generateCtx, genReq)
 		cancel()
 		nowAfter := p.deps.Now().UTC()
 		p.deps.Metrics.Observe("generate", nowAfter.Sub(start))
@@ -528,13 +531,16 @@ func (p *Pool) process(ctx context.Context, j job) {
 			degradedToFast = true
 			fastRT := p.runtimeForTier(toolruntime.TierFast)
 			fallbackPurpose := purposeForReply(route.Tier, true)
+			fallbackReq := buildReplyReasonerRequest(
+				p.deps.Persona.SystemPrompt(),
+				snapshot,
+				j.opportunity,
+				maxTokens,
+				map[string]string{"tier": string(toolruntime.TierFast), "degraded_from": string(route.Tier), "usage_purpose": fallbackPurpose},
+			)
 			fallbackStart := p.deps.Now().UTC()
 			fallbackCtx, fallbackCancel := context.WithTimeout(ctx, 45*time.Second)
-			resp, err = fastRT.reasoner.Generate(fallbackCtx, reasoner.Request{
-				System: p.deps.Persona.SystemPrompt(), User: userPrompt, Purpose: "reply",
-				TraceID: j.opportunity.ID, ContextID: snapshot.ID, MaxTokens: maxTokens, Temperature: 0.8,
-				Metadata: map[string]string{"tier": string(toolruntime.TierFast), "degraded_from": string(route.Tier), "usage_purpose": fallbackPurpose},
-			})
+			resp, err = fastRT.reasoner.Generate(fallbackCtx, fallbackReq)
 			fallbackCancel()
 			nowFallback := p.deps.Now().UTC()
 			p.deps.Metrics.Observe("generate", nowFallback.Sub(start))

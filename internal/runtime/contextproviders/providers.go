@@ -33,6 +33,8 @@ type Deps struct {
 	Temporal       TemporalSource
 	Lessons        c.LessonRetriever
 	LessonIdentity c.IdentityReader
+	GrowthPrompt   corecontext.GrowthPromptSource
+	RelationCache  *corecontext.SessionRelationCache
 	ChannelRules   string
 	Constitution   string // 旧静态输入，仅当人格包无宪法时使用
 	Persona        persona.Pack
@@ -56,6 +58,10 @@ func All(d Deps) []corecontext.Provider {
 	if d.Now == nil {
 		d.Now = time.Now
 	}
+	relationCache := d.RelationCache
+	if relationCache == nil {
+		relationCache = corecontext.NewSessionRelationCache(corecontext.DefaultSessionRelationCacheOptions())
+	}
 	return []corecontext.Provider{
 		safetyProvider{},
 		corecontext.ProviderFunc{Name: corecontext.SectionConstitution, Provider: func(context.Context, corecontext.Request) (corecontext.SectionData, error) {
@@ -69,8 +75,11 @@ func All(d Deps) []corecontext.Provider {
 		}},
 		channelRulesProvider{dep: d},
 		personaProvider{pack: d.Persona},
+		personaSnapshotProvider{dep: d},
 		temporalProvider{source: d.Temporal, perception: d.SelfPerception},
+		sessionRelationProvider{dep: d, cache: relationCache},
 		selfProvider{dep: d},
+		l5StateProvider{dep: d},
 		sceneProvider{},
 		injectionProvider{dep: d},
 		pinnedProvider{dep: d},

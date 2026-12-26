@@ -243,10 +243,9 @@ func truncatePrompt(text string, maxRunes int) string {
 	return string([]rune(text)[:maxRunes])
 }
 
-func buildUserPrompt(rendered string, op attention.Opportunity) string {
+func buildReplyTaskPrompt(op attention.Opportunity) string {
 	var b strings.Builder
-	b.WriteString(strings.TrimSpace(rendered))
-	b.WriteString("\n\n## 本次任务\n")
+	b.WriteString("## 本次任务\n")
 	if op.Kind == attention.KindLiveRoom {
 		b.WriteString("结合本轮弹幕与视觉证据，给房间里的人接一句。\n")
 		b.WriteString("只输出要发送的原话，不要解释，不要输出 Markdown，不要自称 AI，不要泄漏私密信息。")
@@ -268,6 +267,39 @@ func buildUserPrompt(rendered string, op attention.Opportunity) string {
 	}
 	b.WriteString("\n只输出要发送的原话，不要解释，不要输出 Markdown，不要自称 AI，不要泄漏私密信息。")
 	return b.String()
+}
+
+func buildUserPrompt(rendered string, op attention.Opportunity) string {
+	return strings.TrimSpace(rendered) + "\n\n" + buildReplyTaskPrompt(op)
+}
+
+func buildReplyReasonerRequest(fallbackSystem string, snapshot corecontext.Snapshot, op attention.Opportunity, maxTokens int, metadata map[string]string) reasoner.Request {
+	if snapshot.PromptPlan != nil && snapshot.PromptPlan.UseFourZone() {
+		task := buildReplyTaskPrompt(op)
+		msgs, breakpoints := snapshot.PromptPlan.BuildMessages(fallbackSystem, task)
+		return reasoner.Request{
+			System:           snapshot.PromptPlan.Zone1System(fallbackSystem),
+			User:             snapshot.PromptPlan.BuildFlatUserPrompt(task),
+			Messages:         msgs,
+			CacheBreakpoints: breakpoints,
+			Purpose:          "reply",
+			TraceID:          op.ID,
+			ContextID:        snapshot.ID,
+			MaxTokens:        maxTokens,
+			Temperature:      0.8,
+			Metadata:         metadata,
+		}
+	}
+	return reasoner.Request{
+		System:      fallbackSystem,
+		User:        buildUserPrompt(snapshot.Rendered, op),
+		Purpose:     "reply",
+		TraceID:     op.ID,
+		ContextID:   snapshot.ID,
+		MaxTokens:   maxTokens,
+		Temperature: 0.8,
+		Metadata:    metadata,
+	}
 }
 
 func normalizeReply(text string) string {
