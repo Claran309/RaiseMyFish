@@ -825,7 +825,7 @@ func buildZone4Dynamic(req Request, includedBySection map[Section]SectionData, b
 		}
 	}
 	if len(timeLines) > 0 {
-		if _, trunc := appendZone4Block(&b, "当前时间与环境", strings.Join(timeLines, "\n"), timeLines, budget); trunc {
+		if trunc := appendZone4Block(&b, "当前时间与环境", strings.Join(timeLines, "\n"), timeLines, budget); trunc {
 			anyTruncated = true
 		}
 	}
@@ -833,7 +833,7 @@ func buildZone4Dynamic(req Request, includedBySection map[Section]SectionData, b
 	// 2. M3.5 2-3 行固定槽位自状态栏（BL-04）与 L5_STATE 瞬时状态
 	for _, sec := range []Section{SectionSelf, SectionL5State} {
 		if d, ok := includedBySection[sec]; ok && strings.TrimSpace(d.Text) != "" {
-			if _, trunc := appendZone4Block(&b, sectionTitle(sec), d.Text, d.Lines, budget); trunc {
+			if trunc := appendZone4Block(&b, sectionTitle(sec), d.Text, d.Lines, budget); trunc {
 				anyTruncated = true
 			}
 		}
@@ -842,7 +842,7 @@ func buildZone4Dynamic(req Request, includedBySection map[Section]SectionData, b
 	// 3. 本轮活跃动态上下文（临时注入、工具证据、场景摘要、附图、感知）
 	for _, sec := range []Section{SectionInjection, SectionTools, SectionScene, SectionAttachments, SectionPerception} {
 		if d, ok := includedBySection[sec]; ok && strings.TrimSpace(d.Text) != "" {
-			if _, trunc := appendZone4Block(&b, sectionTitle(sec), d.Text, d.Lines, budget); trunc {
+			if trunc := appendZone4Block(&b, sectionTitle(sec), d.Text, d.Lines, budget); trunc {
 				anyTruncated = true
 			}
 		}
@@ -850,12 +850,12 @@ func buildZone4Dynamic(req Request, includedBySection map[Section]SectionData, b
 
 	// 4. 本轮 Top-K 记忆与经验召回（严格按剩余预算裁剪，确保 Zone 4 总计 <= 900 tokens）
 	if d, ok := includedBySection[SectionMemory]; ok && strings.TrimSpace(d.Text) != "" {
-		if _, trunc := appendZone4Block(&b, sectionTitle(SectionMemory), d.Text, d.Lines, budget); trunc {
+		if trunc := appendZone4Block(&b, sectionTitle(SectionMemory), d.Text, d.Lines, budget); trunc {
 			anyTruncated = true
 		}
 	}
 	if len(temporalRecallLines) > 0 {
-		if _, trunc := appendZone4Block(&b, sectionTitle(SectionTemporal), strings.Join(temporalRecallLines, "\n"), temporalRecallLines, budget); trunc {
+		if trunc := appendZone4Block(&b, sectionTitle(SectionTemporal), strings.Join(temporalRecallLines, "\n"), temporalRecallLines, budget); trunc {
 			anyTruncated = true
 		}
 	}
@@ -866,7 +866,7 @@ func buildZone4Dynamic(req Request, includedBySection map[Section]SectionData, b
 	}
 	for _, sec := range []Section{SectionHistory, SectionParticipants, SectionKnowledge} {
 		if d, ok := includedBySection[sec]; ok && strings.TrimSpace(d.Text) != "" {
-			if _, trunc := appendZone4Block(&b, sectionTitle(sec), d.Text, d.Lines, budget); trunc {
+			if trunc := appendZone4Block(&b, sectionTitle(sec), d.Text, d.Lines, budget); trunc {
 				anyTruncated = true
 			}
 		}
@@ -931,10 +931,10 @@ func appendZone4ProceduralLessons(b *strings.Builder, d SectionData, budget int)
 	return true, keptCount < len(lines)
 }
 
-func appendZone4Block(b *strings.Builder, title, text string, lines []string, budget int) (added bool, truncated bool) {
+func appendZone4Block(b *strings.Builder, title, text string, lines []string, budget int) (truncated bool) {
 	body := strings.TrimSpace(text)
 	if body == "" || budget <= 0 {
-		return false, false
+		return false
 	}
 	prefix := "## " + title + "\n"
 	if b.Len() > 0 {
@@ -944,7 +944,7 @@ func appendZone4Block(b *strings.Builder, title, text string, lines []string, bu
 	if EstimateTokens(base+prefix+body) <= budget {
 		b.WriteString(prefix)
 		b.WriteString(body)
-		return true, false
+		return false
 	}
 	if len(lines) > 0 {
 		kept := make([]string, 0, len(lines))
@@ -962,7 +962,7 @@ func appendZone4Block(b *strings.Builder, title, text string, lines []string, bu
 		if len(kept) > 0 {
 			b.WriteString(prefix)
 			b.WriteString(strings.Join(kept, "\n"))
-			return true, true
+			return true
 		}
 		body = strings.TrimSpace(lines[0])
 	}
@@ -977,15 +977,15 @@ func appendZone4Block(b *strings.Builder, title, text string, lines []string, bu
 		}
 	}
 	if low <= 0 {
-		return false, true
+		return true
 	}
 	snippet := strings.TrimSpace(string(runes[:low]))
 	if snippet == "" || EstimateTokens(base+prefix+snippet) > budget {
-		return false, true
+		return true
 	}
 	b.WriteString(prefix)
 	b.WriteString(snippet)
-	return true, true
+	return true
 }
 
 func sha256Hex(data []byte) string {

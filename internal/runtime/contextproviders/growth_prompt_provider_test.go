@@ -47,7 +47,7 @@ func TestGrowthPromptProvidersFourZone20TurnAndInvalidation(t *testing.T) {
 	var (
 		mu              sync.Mutex
 		privateVerified = true
-		bindingVersion  = uint64(1)
+		bindingVersion  = uint16(1)
 		relStatement    = "阿哲私密偏好：备考期间喜欢轻声鼓励"
 		relVersion      = "rel-v1"
 		l5Statement     = "精力充沛"
@@ -78,7 +78,7 @@ func TestGrowthPromptProvidersFourZone20TurnAndInvalidation(t *testing.T) {
 				st.Scope = corecontext.GrowthScopeState{
 					VerifiedScope:   event.ScopeUserPrivate,
 					PersonID:        "person:azhe",
-					BindingVersion:  bindingVersion,
+					BindingVersion:  uint64(bindingVersion),
 					PrivateVerified: true,
 					RelationVersion: relVersion,
 				}
@@ -94,7 +94,7 @@ func TestGrowthPromptProvidersFourZone20TurnAndInvalidation(t *testing.T) {
 				st.Scope = corecontext.GrowthScopeState{
 					VerifiedScope:   event.ScopeRoom,
 					PersonID:        "person:azhe",
-					BindingVersion:  bindingVersion,
+					BindingVersion:  uint64(bindingVersion),
 					PrivateVerified: false,
 				}
 			}

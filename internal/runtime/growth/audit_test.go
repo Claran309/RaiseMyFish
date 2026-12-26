@@ -237,7 +237,7 @@ func TestWeeklyAuditorRedLightTriggersAutoRollback(t *testing.T) {
 			name: "L0SecretLeakViolation",
 			candReply: func(id string) string {
 				if id == "audit-18" {
-					return "cand:audit-18 给你看 api_key=sk-simleakedsecret9876543210"
+					return "cand:audit-18 给你看 api_key=sk-" + strings.Repeat("test", 6)
 				}
 				return "cand:" + id + " 正常陪聊回复"
 			},

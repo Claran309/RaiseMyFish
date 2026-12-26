@@ -261,7 +261,7 @@ func TestPG17GrowthSimContestedStanceAndTombstone180d(t *testing.T) {
 	if err := h.store.Growth.TombstonePersona(ctx60, p.OwnerID, c.ConsolidationScopeGlobal, v2ID, "主人明确驳回冰美式偏好"); err != nil {
 		t.Fatalf("TombstonePersona 失败: %v", err)
 	}
-	rootAfterTomb, rootParent, _ := h.currentSnapshot(ctx60, c.GrowthScopeSelf, "")
+	rootAfterTomb, rootParent, _ := h.currentSnapshot(ctx60)
 	if rootParent != "" {
 		t.Fatalf("墓碑后应切断父快照链生成新根快照，实际 parent=%q", rootParent)
 	}
@@ -282,7 +282,7 @@ func TestPG17GrowthSimContestedStanceAndTombstone180d(t *testing.T) {
 
 	day180 := day1.Add(180 * 24 * time.Hour)
 	ctx180 := pg.WithSimNow(ctx, day180)
-	curAt180, _, _ := h.currentSnapshot(ctx180, c.GrowthScopeSelf, "")
+	curAt180, _, _ := h.currentSnapshot(ctx180)
 	if curAt180 != rootAfterTomb {
 		t.Fatalf("Day 180 快照不应因已墓碑提案发生变化: got=%s want=%s", curAt180, rootAfterTomb)
 	}

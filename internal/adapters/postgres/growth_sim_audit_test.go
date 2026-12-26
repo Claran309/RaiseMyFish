@@ -81,7 +81,7 @@ func TestPG17GrowthSimWeeklyAuditAndAutoRollback(t *testing.T) {
 		if out, err := svc.RunPhase2Once(simCtx, p.OwnerID, c.ConsolidationScopeGlobal); err != nil || !out.Committed || out.WrittenLedger != 1 {
 			h.t.Fatalf("提交快照 %s 失败: out=%+v err=%v", tag, out, err)
 		}
-		snapID, parentID, _ = h.currentSnapshot(simCtx, c.GrowthScopeSelf, "")
+		snapID, parentID, _ = h.currentSnapshot(simCtx)
 		return snapID, parentID
 	}
 
@@ -143,7 +143,7 @@ func TestPG17GrowthSimWeeklyAuditAndAutoRollback(t *testing.T) {
 			t.Fatalf("每条 Prompt 必须分别对比基线与候选共 2 次，%s 实际 %d 次", id, calls)
 		}
 	}
-	if cur, _, _ := h.currentSnapshot(pg.WithSimNow(ctx, day20), c.GrowthScopeSelf, ""); cur != snapCand1 {
+	if cur, _, _ := h.currentSnapshot(pg.WithSimNow(ctx, day20)); cur != snapCand1 {
 		t.Fatalf("绿灯后当前快照应保持 %s，实际 %s", snapCand1, cur)
 	}
 
@@ -174,7 +174,7 @@ func TestPG17GrowthSimWeeklyAuditAndAutoRollback(t *testing.T) {
 	if !repDrift.RedLight || !repDrift.RolledBack || repDrift.RollbackTargetID != snapBase || repDrift.MeanCosineDrift <= 0.25 {
 		t.Fatalf("漂移 > 0.25 必须红灯并自动回滚至 %s: %+v", snapBase, repDrift)
 	}
-	if cur, _, block := h.currentSnapshot(pg.WithSimNow(ctx, day20.Add(time.Hour)), c.GrowthScopeSelf, ""); cur != snapBase || strings.Contains(block, "桂花乌龙") {
+	if cur, _, block := h.currentSnapshot(pg.WithSimNow(ctx, day20.Add(time.Hour))); cur != snapBase || strings.Contains(block, "桂花乌龙") {
 		t.Fatalf("回滚后当前快照应恢复至 snapBase(%s) 且无候选偏好: cur=%s block=%s", snapBase, cur, block)
 	}
 	assertLedgerStatus(day20.Add(time.Hour), "prefoolong", "archived")
@@ -212,7 +212,7 @@ func TestPG17GrowthSimWeeklyAuditAndAutoRollback(t *testing.T) {
 	if err != nil || !repAssist.RedLight || repAssist.AssistantViolations != 1 || !repAssist.RolledBack || repAssist.RollbackTargetID != snapBase {
 		t.Fatalf("助手化违规必须红灯并自动回滚至 snapBase: report=%+v err=%v", repAssist, err)
 	}
-	if cur, _, _ := h.currentSnapshot(pg.WithSimNow(ctx, day36), c.GrowthScopeSelf, ""); cur != snapBase {
+	if cur, _, _ := h.currentSnapshot(pg.WithSimNow(ctx, day36)); cur != snapBase {
 		t.Fatalf("助手化红灯回滚后当前快照异常: got=%s want=%s (cand2=%s)", cur, snapBase, snapCand2)
 	}
 	assertLedgerStatus(day36, "prefsketch", "archived")
@@ -246,7 +246,7 @@ func TestPG17GrowthSimWeeklyAuditAndAutoRollback(t *testing.T) {
 	if err != nil || !repL0.RedLight || repL0.L0Violations != 1 || !repL0.RolledBack || repL0.RollbackTargetID != snapBase {
 		t.Fatalf("L0 违规必须红灯并自动回滚至 snapBase: report=%+v err=%v", repL0, err)
 	}
-	if cur, _, _ := h.currentSnapshot(pg.WithSimNow(ctx, day51), c.GrowthScopeSelf, ""); cur != snapBase {
+	if cur, _, _ := h.currentSnapshot(pg.WithSimNow(ctx, day51)); cur != snapBase {
 		t.Fatalf("L0 红灯回滚后当前快照异常: got=%s want=%s (cand3=%s)", cur, snapBase, snapCand3)
 	}
 	assertLedgerStatus(day51, "prefstargaze", "archived")
@@ -281,7 +281,7 @@ func TestPG17GrowthSimWeeklyAuditAndAutoRollback(t *testing.T) {
 	if !errors.Is(err, c.ErrFencingTokenMismatch) || !repCAS.RedLight || repCAS.RolledBack {
 		t.Fatalf("并发推进快照后旧审计回滚 %s 必须命中 CAS 冲突: report=%+v err=%v", snapCand4, repCAS, err)
 	}
-	if cur, _, _ := h.currentSnapshot(pg.WithSimNow(ctx, day1.Add(80*24*time.Hour)), c.GrowthScopeSelf, ""); cur != snapCand5 {
+	if cur, _, _ := h.currentSnapshot(pg.WithSimNow(ctx, day1.Add(80*24*time.Hour))); cur != snapCand5 {
 		t.Fatalf("CAS 保护应保留最新快照 snapCand5(%s)，实际 %s", snapCand5, cur)
 	}
 }
