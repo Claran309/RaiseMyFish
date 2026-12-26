@@ -666,8 +666,8 @@ func TestPG17GrowthStorePhase1AndPhase2CASAndLeases(t *testing.T) {
 		ID:                  "job-priv-healthy",
 		OwnerPersonID:       azheID,
 		Scope:               event.ScopeUserPrivate,
-		WindowStart:         t0.Add(time.Hour),
-		WindowEnd:           t0.Add(time.Hour),
+		WindowStart:         t0,
+		WindowEnd:           t0.Add(4 * time.Minute),
 		SourceExperienceIDs: []string{"exp-priv-healthy"},
 		Status:              c.GrowthJobExtracted,
 		RawPayload:          "后续正常私聊窗口",
@@ -683,13 +683,14 @@ func TestPG17GrowthStorePhase1AndPhase2CASAndLeases(t *testing.T) {
 		t.Fatalf("毒丸隔离后待巩固列表应仅含健康批次，实际 pending=%+v err=%v", privPending, err)
 	}
 	if err := store.Growth.CommitPhase2Consolidation(ctxExpired, azheID, c.PrivateDMScope(azheID), reacquired.FencingToken, reacquired.OwnershipToken, []string{"job-priv-healthy"}, []c.PersonaLedgerEntry{{
-		ID:             "pl-azhe-healthy",
-		OwnerPersonID:  azheID,
-		Scope:          event.ScopeUserPrivate,
-		Layer:          c.LayerL3Relation,
-		CanonicalKey:   "rel.azhe.healthy",
-		TargetPersonID: azheID,
-		Statement:      "后续正常窗口巩固成功",
+		ID:                 "pl-azhe-healthy",
+		EvidenceEpisodeIDs: []string{"exp-priv-healthy"},
+		OwnerPersonID:      azheID,
+		Scope:              event.ScopeUserPrivate,
+		Layer:              c.LayerL3Relation,
+		CanonicalKey:       "rel.azhe.healthy",
+		TargetPersonID:     azheID,
+		Statement:          "后续正常窗口巩固成功",
 	}}); err != nil {
 		t.Fatalf("后续正常批次提交失败: %v", err)
 	}
