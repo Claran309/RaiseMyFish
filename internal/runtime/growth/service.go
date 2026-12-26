@@ -32,6 +32,7 @@ type Config struct {
 	Phase2BatchLimit          int
 	TriggerFeed               c.GrowthTriggerFeed
 	Phase2Scopes              []c.GrowthScopeTarget
+	OnLoopError               func(error)
 	Clock                     func() time.Time
 }
 

@@ -238,7 +238,13 @@ func (m *memGrowthStore) ListPendingExtractions(_ context.Context, ownerPersonID
 func (m *memGrowthStore) ListReadyPhase2Scopes(_ context.Context, limit int) ([]c.GrowthScopeTarget, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	seen := make(map[string]c.GrowthScopeTarget)
+	now := time.Now().UTC()
+	type group struct {
+		target   c.GrowthScopeTarget
+		jobs     []c.GrowthExtractionJob
+		earliest time.Time
+	}
+	groups := make(map[string]*group)
 	for _, id := range m.jobOrder {
 		j := m.jobs[id]
 		if j.Status != c.GrowthJobExtracted || j.ConsolidatedAt != nil || j.Scope == event.ScopeSystem {
@@ -252,23 +258,61 @@ func (m *memGrowthStore) ListReadyPhase2Scopes(_ context.Context, limit int) ([]
 		if err != nil {
 			continue
 		}
-		seen[leaseKey(canonOwner, canonScope)] = c.GrowthScopeTarget{
-			OwnerPersonID:      canonOwner,
-			ConsolidationScope: canonScope,
+		k := leaseKey(canonOwner, canonScope)
+		g, ok := groups[k]
+		if !ok {
+			g = &group{
+				target: c.GrowthScopeTarget{
+					OwnerPersonID:      canonOwner,
+					ConsolidationScope: canonScope,
+				},
+			}
+			groups[k] = g
+		}
+		g.jobs = append(g.jobs, *j)
+		ts := j.CreatedAt
+		if j.ExtractedAt != nil && !j.ExtractedAt.IsZero() {
+			ts = *j.ExtractedAt
+		}
+		if g.earliest.IsZero() || (!ts.IsZero() && ts.Before(g.earliest)) {
+			g.earliest = ts
 		}
 	}
-	out := make([]c.GrowthScopeTarget, 0, len(seen))
-	for _, t := range seen {
-		out = append(out, t)
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].ConsolidationScope != out[j].ConsolidationScope {
-			return out[i].ConsolidationScope < out[j].ConsolidationScope
+	ready := make([]*group, 0, len(groups))
+	for k, g := range groups {
+		var lastCons *time.Time
+		if l, ok := m.leases[k]; ok {
+			if l.Status == c.GrowthLeaseDeadLetter {
+				continue
+			}
+			leaseAvail := l.Status == c.GrowthLeaseIdle ||
+				(l.Status == c.GrowthLeaseBackoff && (l.NextRetryAt == nil || !l.NextRetryAt.After(now))) ||
+				(l.Status == c.GrowthLeaseRunning && l.LeaseUntil != nil && !l.LeaseUntil.After(now))
+			if !leaseAvail {
+				continue
+			}
+			lastCons = l.LastConsolidatedAt
 		}
-		return out[i].OwnerPersonID < out[j].OwnerPersonID
+		if ok, _ := c.ShouldRunPhase2(now, lastCons, g.jobs); !ok {
+			continue
+		}
+		ready = append(ready, g)
+	}
+	sort.Slice(ready, func(i, j int) bool {
+		if !ready[i].earliest.Equal(ready[j].earliest) {
+			return ready[i].earliest.Before(ready[j].earliest)
+		}
+		if ready[i].target.ConsolidationScope != ready[j].target.ConsolidationScope {
+			return ready[i].target.ConsolidationScope < ready[j].target.ConsolidationScope
+		}
+		return ready[i].target.OwnerPersonID < ready[j].target.OwnerPersonID
 	})
-	if limit > 0 && len(out) > limit {
-		out = out[:limit]
+	if limit > 0 && len(ready) > limit {
+		ready = ready[:limit]
+	}
+	out := make([]c.GrowthScopeTarget, 0, len(ready))
+	for _, g := range ready {
+		out = append(out, g.target)
 	}
 	return out, nil
 }

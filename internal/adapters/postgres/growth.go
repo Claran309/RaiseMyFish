@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -70,7 +71,8 @@ func (g *GrowthStore) EnqueueExtractionJob(ctx context.Context, job c.GrowthExtr
 	return err
 }
 
-// ClaimPhase1Job 使用 FOR UPDATE SKIP LOCKED 毫秒级认领待提取任务并立刻提交释放 DB 锁。
+// ClaimPhase1Job 使用 FOR UPDATE SKIP LOCKED 毫秒级认领待提取任务并立刻提交释放 DB 锁；
+// 对 user_private 任务在认领前复核全部 source_experience_ids 对应的当前账号绑定、私聊授权与绑定版本（禁止空来源绕过）。
 func (g *GrowthStore) ClaimPhase1Job(ctx context.Context, ownerToken string, leaseTTL time.Duration) (*c.GrowthJobClaim, error) {
 	if strings.TrimSpace(ownerToken) == "" {
 		return nil, errors.New("ownership_token 不能为空")
@@ -82,16 +84,17 @@ func (g *GrowthStore) ClaimPhase1Job(ctx context.Context, ownerToken string, lea
 	err := WithGrowthTx(ctx, g.db, SimNowFromContext(ctx), func(tx *gorm.DB) error {
 		row := tx.Raw(`
 			WITH next_job AS (
-				SELECT id
-				FROM growth_extraction_jobs
-				WHERE scope IN ('public', 'room', 'self', 'user_private')
+				SELECT j.id
+				FROM growth_extraction_jobs j
+				WHERE j.scope IN ('public', 'room', 'self', 'user_private')
+				  AND `+growthPrivateJobAuthorizedSQL("j")+`
 				  AND (
-				      (status = 'pending' AND (next_retry_at IS NULL OR next_retry_at <= rmf_now()))
-				      OR (status = 'failed' AND (next_retry_at IS NULL OR next_retry_at <= rmf_now()))
-				      OR (status = 'running' AND lease_until IS NOT NULL AND lease_until <= rmf_now())
+				      (j.status = 'pending' AND (j.next_retry_at IS NULL OR j.next_retry_at <= rmf_now()))
+				      OR (j.status = 'failed' AND (j.next_retry_at IS NULL OR j.next_retry_at <= rmf_now()))
+				      OR (j.status = 'running' AND j.lease_until IS NOT NULL AND j.lease_until <= rmf_now())
 				  )
-				ORDER BY created_at ASC, id ASC
-				FOR UPDATE SKIP LOCKED
+				ORDER BY j.created_at ASC, j.id ASC
+				FOR UPDATE OF j SKIP LOCKED
 				LIMIT 1
 			)
 			UPDATE growth_extraction_jobs j
@@ -152,7 +155,7 @@ func (g *GrowthStore) CompletePhase1Job(ctx context.Context, jobID string, fenci
 	}
 	return WithGrowthTx(ctx, g.db, SimNowFromContext(ctx), func(tx *gorm.DB) error {
 		exec := tx.Exec(`
-			UPDATE growth_extraction_jobs
+			UPDATE growth_extraction_jobs j
 			SET status = ?,
 			    extracted_json = ?::jsonb,
 			    noop_reason = ?,
@@ -162,12 +165,13 @@ func (g *GrowthStore) CompletePhase1Job(ctx context.Context, jobID string, fenci
 			    lease_until = NULL,
 			    last_error = '',
 			    updated_at = rmf_now()
-			WHERE id = ?
-			  AND fencing_token = ?
-			  AND ownership_token = ?
-			  AND status = 'running'
-			  AND lease_until IS NOT NULL
-			  AND lease_until > rmf_now()`,
+			WHERE j.id = ?
+			  AND j.fencing_token = ?
+			  AND j.ownership_token = ?
+			  AND j.status = 'running'
+			  AND j.lease_until IS NOT NULL
+			  AND j.lease_until > rmf_now()
+			  AND `+growthPrivateJobAuthorizedSQL("j"),
 			string(status), string(payload), res.Reason, res.InputTokens, res.OutputTokens,
 			jobID, fencingToken, ownerToken,
 		)
@@ -215,6 +219,38 @@ func (g *GrowthStore) FailPhase1Job(ctx context.Context, jobID string, fencingTo
 		}
 		return nil
 	})
+}
+
+// growthPrivateJobAuthorizedSQL 校验 user_private 任务的全部来源经历均仍处于活跃态，
+// 且每条来源经历对应的当前账号绑定、allow_private_channel 授权与 binding_version 仍完全有效，禁止空来源绕过。
+func growthPrivateJobAuthorizedSQL(alias string) string {
+	return fmt.Sprintf(`(
+		%[1]s.scope <> 'user_private'
+		OR (
+			%[1]s.owner_person_id <> ''
+			AND cardinality(%[1]s.source_experience_ids) > 0
+			AND NOT EXISTS (
+				SELECT 1
+				FROM unnest(%[1]s.source_experience_ids) AS src(exp_id)
+				LEFT JOIN cog_experience x
+				  ON x.id = src.exp_id
+				 AND x.status = 'active'
+				 AND x.scope = 'user_private'
+				 AND x.owner_person_id = %[1]s.owner_person_id
+				 AND x.person_id = %[1]s.owner_person_id
+				LEFT JOIN person_channel_identity i
+				  ON i.channel = x.original_channel
+				 AND i.external_user_id = x.external_user_id
+				WHERE x.id IS NULL
+				   OR NOT COALESCE(
+				       i.allow_private_channel
+				       AND i.person_id = x.person_id
+				       AND i.version = x.binding_version,
+				       false
+				   )
+			)
+		)
+	)`, alias)
 }
 
 func pgTextArray(items []string) string {

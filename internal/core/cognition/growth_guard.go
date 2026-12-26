@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -466,20 +467,44 @@ func BuildJobFromTrigger(now time.Time, quietWindow time.Duration, trig GrowthTr
 	if trig.Scope == event.ScopeUserPrivate {
 		owner = strings.TrimSpace(trig.OwnerPersonID)
 	}
-	sig := strings.TrimSpace(trig.SignalKey)
-	if sig == "" {
-		sig = fmt.Sprintf("%d:%d", winStart.UnixNano(), winEnd.UnixNano())
+	canonExpIDs := make([]string, 0, len(trig.SourceExperienceIDs))
+	for _, rawID := range trig.SourceExperienceIDs {
+		if trimmed := strings.TrimSpace(rawID); trimmed != "" {
+			canonExpIDs = append(canonExpIDs, trimmed)
+		}
 	}
-	sum := sha256.Sum256([]byte(strings.Join([]string{
-		string(trig.Source),
-		string(trig.Scope),
-		consolidationScope,
-		owner,
-		string(trig.Channel),
-		strings.TrimSpace(trig.ThreadID),
-		string(trig.TriggerKind),
-		sig,
-	}, "|")))
+	slices.Sort(canonExpIDs)
+	canonExpIDs = slices.Compact(canonExpIDs)
+
+	var hashParts []string
+	if len(canonExpIDs) > 0 {
+		// 含明确来源经历集合时按分区 + 规范经历集合去重，避免同分区多个 trigger_kind 重复提取同批经历。
+		hashParts = []string{
+			"exp_set",
+			string(trig.Scope),
+			consolidationScope,
+			owner,
+			string(trig.Channel),
+			strings.TrimSpace(trig.ThreadID),
+			strings.Join(canonExpIDs, ","),
+		}
+	} else {
+		sig := strings.TrimSpace(trig.SignalKey)
+		if sig == "" {
+			sig = fmt.Sprintf("%d:%d", winStart.UnixNano(), winEnd.UnixNano())
+		}
+		hashParts = []string{
+			string(trig.Source),
+			string(trig.Scope),
+			consolidationScope,
+			owner,
+			string(trig.Channel),
+			strings.TrimSpace(trig.ThreadID),
+			string(trig.TriggerKind),
+			sig,
+		}
+	}
+	sum := sha256.Sum256([]byte(strings.Join(hashParts, "|")))
 	jobID := "gjob:" + hex.EncodeToString(sum[:12])
 	return GrowthExtractionJob{
 		ID:                  jobID,

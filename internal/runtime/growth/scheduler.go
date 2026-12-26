@@ -138,6 +138,7 @@ func (s *Service) RunCycle(ctx context.Context) (CycleOutcome, error) {
 }
 
 // RunLoop 运行显式可注入的异步后台调度循环（支持定时轮询与外部唤醒信号，不自动启用生产）；
+// 关闭 wakeCh 时安全禁用唤醒通道防忙循环；非取消错误若配置 OnLoopError 则回调并继续，否则立即返回；
 // ctx 取消后立刻优雅退出，保证零 goroutine 泄漏。
 func (s *Service) RunLoop(ctx context.Context, tickInterval time.Duration, wakeCh <-chan struct{}) error {
 	if tickInterval <= 0 {
@@ -146,20 +147,44 @@ func (s *Service) RunLoop(ctx context.Context, tickInterval time.Duration, wakeC
 	ticker := time.NewTicker(tickInterval)
 	defer ticker.Stop()
 
-	if _, err := s.RunCycle(ctx); err != nil && ctx.Err() != nil {
-		return ctx.Err()
+	handleCycleErr := func(err error) error {
+		if err == nil {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if s.cfg.OnLoopError != nil {
+			s.cfg.OnLoopError(err)
+			return nil
+		}
+		return err
+	}
+
+	if _, err := s.RunCycle(ctx); err != nil {
+		if stopErr := handleCycleErr(err); stopErr != nil {
+			return stopErr
+		}
 	}
 	for {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-wakeCh:
-			if _, err := s.RunCycle(ctx); err != nil && ctx.Err() != nil {
-				return ctx.Err()
+		case _, ok := <-wakeCh:
+			if !ok {
+				wakeCh = nil
+				continue
+			}
+			if _, err := s.RunCycle(ctx); err != nil {
+				if stopErr := handleCycleErr(err); stopErr != nil {
+					return stopErr
+				}
 			}
 		case <-ticker.C:
-			if _, err := s.RunCycle(ctx); err != nil && ctx.Err() != nil {
-				return ctx.Err()
+			if _, err := s.RunCycle(ctx); err != nil {
+				if stopErr := handleCycleErr(err); stopErr != nil {
+					return stopErr
+				}
 			}
 		}
 	}

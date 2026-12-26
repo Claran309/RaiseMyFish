@@ -152,15 +152,16 @@ func (g *GrowthStore) ListPendingExtractions(ctx context.Context, ownerPersonID,
 		var qErr error
 		if c.IsPrivateDMScope(canonScope) {
 			rows, qErr = tx.Raw(`
-				SELECT id, owner_person_id, channel, thread_id, scope, consolidation_scope,
-				       window_start, window_end, status, extracted_json, extracted_at, created_at
-				FROM growth_extraction_jobs
-				WHERE consolidation_scope = ?
-				  AND owner_person_id = ?
-				  AND scope = 'user_private'
-				  AND status = 'extracted'
-				  AND consolidated_at IS NULL
-				ORDER BY extracted_at ASC NULLS LAST, created_at ASC, id ASC
+				SELECT j.id, j.owner_person_id, j.channel, j.thread_id, j.scope, j.consolidation_scope,
+				       j.window_start, j.window_end, j.status, j.extracted_json, j.extracted_at, j.created_at
+				FROM growth_extraction_jobs j
+				WHERE j.consolidation_scope = ?
+				  AND j.owner_person_id = ?
+				  AND j.scope = 'user_private'
+				  AND j.status = 'extracted'
+				  AND j.consolidated_at IS NULL
+				  AND `+growthPrivateJobAuthorizedSQL("j")+`
+				ORDER BY j.extracted_at ASC NULLS LAST, j.created_at ASC, j.id ASC
 				LIMIT ?`,
 				canonScope, canonOwner, limit,
 			).Rows()
@@ -213,7 +214,8 @@ func (g *GrowthStore) ListPendingExtractions(ctx context.Context, ownerPersonID,
 	return out, err
 }
 
-// ListReadyPhase2Scopes 返回存在待巩固 Phase 1 产物的规范化 Phase 2 目标作用域列表（排除 system）。
+// ListReadyPhase2Scopes 返回满足租约可用、冷却结束、双阈值（对齐 ShouldRunPhase2）及私聊授权复核的
+// 规范化 Phase 2 就绪作用域列表，在 LIMIT 前过滤未就绪作用域以防止前序未就绪项饿死后续就绪项。
 func (g *GrowthStore) ListReadyPhase2Scopes(ctx context.Context, limit int) ([]c.GrowthScopeTarget, error) {
 	if limit <= 0 {
 		limit = 50
@@ -221,19 +223,55 @@ func (g *GrowthStore) ListReadyPhase2Scopes(ctx context.Context, limit int) ([]c
 	var out []c.GrowthScopeTarget
 	err := WithGrowthTx(ctx, g.db, SimNowFromContext(ctx), func(tx *gorm.DB) error {
 		rows, err := tx.Raw(`
-			SELECT DISTINCT
-			    CASE WHEN consolidation_scope = 'global_self' THEN ? ELSE owner_person_id END AS owner_person_id,
-			    consolidation_scope
-			FROM growth_extraction_jobs
-			WHERE status = 'extracted'
-			  AND consolidated_at IS NULL
+			WITH scope_stats AS (
+				SELECT
+				    CASE WHEN j.consolidation_scope = 'global_self' THEN ? ELSE j.owner_person_id END AS owner_person_id,
+				    j.consolidation_scope,
+				    count(*) AS pending_count,
+				    min(COALESCE(j.extracted_at, j.created_at)) AS earliest_at
+				FROM growth_extraction_jobs j
+				WHERE j.status = 'extracted'
+				  AND j.consolidated_at IS NULL
+				  AND (
+				      (j.consolidation_scope = 'global_self' AND j.scope IN ('public', 'room', 'self'))
+				      OR (j.consolidation_scope LIKE 'private_dm:%' AND j.scope = 'user_private' AND j.owner_person_id <> '' AND `+growthPrivateJobAuthorizedSQL("j")+`)
+				  )
+				GROUP BY 1, 2
+			)
+			SELECT s.owner_person_id, s.consolidation_scope
+			FROM scope_stats s
+			LEFT JOIN growth_consolidation_leases l
+			  ON l.owner_person_id = s.owner_person_id
+			 AND l.consolidation_scope = s.consolidation_scope
+			WHERE (
+			        l.owner_person_id IS NULL
+			        OR (
+			            l.status <> 'dead_letter'
+			            AND (
+			                l.status = 'idle'
+			                OR (l.status = 'backoff' AND (l.next_retry_at IS NULL OR l.next_retry_at <= rmf_now()))
+			                OR (l.status = 'running' AND l.lease_until IS NOT NULL AND l.lease_until <= rmf_now())
+			            )
+			        )
+			    )
 			  AND (
-			      (consolidation_scope = 'global_self' AND scope IN ('public', 'room', 'self'))
-			      OR (consolidation_scope LIKE 'private_dm:%' AND scope = 'user_private' AND owner_person_id <> '')
-			  )
-			ORDER BY consolidation_scope ASC, owner_person_id ASC
+			        l.last_consolidated_at IS NULL
+			        OR l.last_consolidated_at <= rmf_now() - (?::bigint * interval '1 millisecond')
+			    )
+			  AND (
+			        (s.pending_count >= ? AND s.earliest_at <= rmf_now() - (?::bigint * interval '1 millisecond'))
+			        OR (l.last_consolidated_at IS NOT NULL AND l.last_consolidated_at <= rmf_now() - (?::bigint * interval '1 millisecond'))
+			        OR (l.last_consolidated_at IS NULL AND s.earliest_at <= rmf_now() - (?::bigint * interval '1 millisecond'))
+			    )
+			ORDER BY s.earliest_at ASC, s.consolidation_scope ASC, s.owner_person_id ASC
 			LIMIT ?`,
-			c.ConsolidationGlobalOwner, limit,
+			c.ConsolidationGlobalOwner,
+			c.DefaultPhase2Cooldown.Milliseconds(),
+			c.DefaultPhase2BatchMinCount,
+			c.DefaultPhase2BatchMinAge.Milliseconds(),
+			c.DefaultPhase2MaxWaitAge.Milliseconds(),
+			c.DefaultPhase2MaxWaitAge.Milliseconds(),
+			limit,
 		).Rows()
 		if err != nil {
 			return err
@@ -304,16 +342,17 @@ func (g *GrowthStore) CommitPhase2Consolidation(
 			var exec *gorm.DB
 			if c.IsPrivateDMScope(canonScope) {
 				exec = tx.Exec(`
-					UPDATE growth_extraction_jobs
+					UPDATE growth_extraction_jobs j
 					SET status = 'consolidated',
 					    consolidated_at = rmf_now(),
 					    updated_at = rmf_now()
-					WHERE id = ANY(?::text[])
-					  AND consolidation_scope = ?
-					  AND owner_person_id = ?
-					  AND scope = 'user_private'
-					  AND status = 'extracted'
-					  AND consolidated_at IS NULL`,
+					WHERE j.id = ANY(?::text[])
+					  AND j.consolidation_scope = ?
+					  AND j.owner_person_id = ?
+					  AND j.scope = 'user_private'
+					  AND j.status = 'extracted'
+					  AND j.consolidated_at IS NULL
+					  AND `+growthPrivateJobAuthorizedSQL("j"),
 					pgTextArray(consumedJobIDs), canonScope, canonOwner,
 				)
 			} else {

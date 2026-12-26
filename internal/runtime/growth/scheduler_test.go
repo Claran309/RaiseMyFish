@@ -462,3 +462,167 @@ func TestGrowthTriggerQuietWindowSettlementConsolidationAndAsyncLoopE2E(t *testi
 		}
 	})
 }
+
+func TestGrowthListReadyPhase2ScopesSkipsUnreadyNoStarvation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := newMemGrowthStore()
+		now := time.Now().UTC()
+		seedPrivBatch := func(personID string, count int, age time.Duration) {
+			t.Helper()
+			for i := 0; i < count; i++ {
+				ts := now.Add(-age + time.Duration(i)*time.Minute)
+				if err := store.EnqueueExtractionJob(context.Background(), c.GrowthExtractionJob{
+					ID:                 personID + "-j-" + string(rune('a'+i)),
+					OwnerPersonID:      personID,
+					Scope:              event.ScopeUserPrivate,
+					ConsolidationScope: c.PrivateDMScope(personID),
+					Status:             c.GrowthJobExtracted,
+					ExtractedAt:        &ts,
+					CreatedAt:          ts,
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+
+		// 构造排序靠前但未就绪的作用域：冷却中、退避中、未达阈值、运行中未过期
+		seedPrivBatch("person:a_cooldown", 5, time.Hour)
+		coolAt := now.Add(-time.Hour)
+		store.leases[leaseKey("person:a_cooldown", c.PrivateDMScope("person:a_cooldown"))] = &c.GrowthConsolidationLease{
+			OwnerPersonID:      "person:a_cooldown",
+			ConsolidationScope: c.PrivateDMScope("person:a_cooldown"),
+			Status:             c.GrowthLeaseIdle,
+			LastConsolidatedAt: &coolAt,
+		}
+
+		seedPrivBatch("person:b_backoff", 5, time.Hour)
+		retryAt := now.Add(20 * time.Minute)
+		store.leases[leaseKey("person:b_backoff", c.PrivateDMScope("person:b_backoff"))] = &c.GrowthConsolidationLease{
+			OwnerPersonID:      "person:b_backoff",
+			ConsolidationScope: c.PrivateDMScope("person:b_backoff"),
+			Status:             c.GrowthLeaseBackoff,
+			NextRetryAt:        &retryAt,
+		}
+
+		seedPrivBatch("person:c_below", 2, 10*time.Minute)
+
+		seedPrivBatch("person:d_running", 5, time.Hour)
+		activeUntil := now.Add(60 * time.Second)
+		store.leases[leaseKey("person:d_running", c.PrivateDMScope("person:d_running"))] = &c.GrowthConsolidationLease{
+			OwnerPersonID:      "person:d_running",
+			ConsolidationScope: c.PrivateDMScope("person:d_running"),
+			Status:             c.GrowthLeaseRunning,
+			LeaseUntil:         &activeUntil,
+		}
+
+		// 排序靠后的真正就绪作用域
+		seedPrivBatch("person:z_ready", 5, 45*time.Minute)
+
+		ready, err := store.ListReadyPhase2Scopes(context.Background(), 1)
+		if err != nil {
+			t.Fatalf("ListReadyPhase2Scopes 失败: %v", err)
+		}
+		if len(ready) != 1 || ready[0].ConsolidationScope != c.PrivateDMScope("person:z_ready") {
+			t.Fatalf("LIMIT=1 应跳过未就绪作用域并直接返回 person:z_ready，实际: %+v", ready)
+		}
+	})
+}
+
+func TestGrowthRunLoopClosedWakeChAndErrorHandling(t *testing.T) {
+	// 1. 关闭 wakeCh 不得引起忙循环，且 ticker 与 ctx 取消仍正常工作
+	synctest.Test(t, func(t *testing.T) {
+		store := newMemGrowthStore()
+		var pollCalls atomic.Int32
+		svc := growth.NewService(growth.Config{
+			WorkerID: "worker-closed-wake",
+			TriggerFeed: triggerFeedFunc(func(context.Context, time.Time, time.Duration, int) ([]c.GrowthTriggerEvent, error) {
+				pollCalls.Add(1)
+				return nil, nil
+			}),
+		}, store, nil, nil, nil, nil)
+
+		loopCtx, cancel := context.WithCancel(context.Background())
+		wakeCh := make(chan struct{})
+		done := make(chan error, 1)
+		go func() {
+			done <- svc.RunLoop(loopCtx, 10*time.Minute, wakeCh)
+		}()
+
+		synctest.Wait()
+		close(wakeCh)
+		time.Sleep(5 * time.Minute)
+		synctest.Wait()
+		if got := pollCalls.Load(); got != 1 {
+			t.Fatalf("关闭 wakeCh 后在下次 tick 前不得忙循环触发额外 RunCycle，期望 1 次，实际 %d", got)
+		}
+
+		time.Sleep(6 * time.Minute)
+		synctest.Wait()
+		if got := pollCalls.Load(); got != 2 {
+			t.Fatalf("关闭 wakeCh 后定时 tick 应继续正常触发（总计 2 次），实际 %d", got)
+		}
+
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Fatalf("取消 ctx 后应返回 context.Canceled，实际: %v", err)
+		}
+	})
+
+	// 2. 非取消错误在未配置 OnLoopError 时必须立即返回，不得静默吞掉
+	synctest.Test(t, func(t *testing.T) {
+		store := newMemGrowthStore()
+		boom := errors.New("feed_transient_error")
+		svc := growth.NewService(growth.Config{
+			WorkerID: "worker-err-return",
+			TriggerFeed: triggerFeedFunc(func(context.Context, time.Time, time.Duration, int) ([]c.GrowthTriggerEvent, error) {
+				return nil, boom
+			}),
+		}, store, nil, nil, nil, nil)
+
+		if err := svc.RunLoop(context.Background(), time.Minute, nil); !errors.Is(err, boom) {
+			t.Fatalf("未配置 OnLoopError 时 RunLoop 必须返回非取消错误，实际: %v", err)
+		}
+	})
+
+	// 3. 配置 OnLoopError 时回调接收错误且循环在后续 tick 恢复运行
+	synctest.Test(t, func(t *testing.T) {
+		store := newMemGrowthStore()
+		boom := errors.New("feed_recoverable_error")
+		var calls atomic.Int32
+		var observed atomic.Int32
+		svc := growth.NewService(growth.Config{
+			WorkerID: "worker-err-hook",
+			TriggerFeed: triggerFeedFunc(func(context.Context, time.Time, time.Duration, int) ([]c.GrowthTriggerEvent, error) {
+				if calls.Add(1) == 1 {
+					return nil, boom
+				}
+				return nil, nil
+			}),
+			OnLoopError: func(err error) {
+				if errors.Is(err, boom) {
+					observed.Add(1)
+				}
+			},
+		}, store, nil, nil, nil, nil)
+
+		loopCtx, cancel := context.WithCancel(context.Background())
+		done := make(chan error, 1)
+		go func() {
+			done <- svc.RunLoop(loopCtx, 5*time.Minute, nil)
+		}()
+
+		synctest.Wait()
+		if observed.Load() != 1 {
+			t.Fatalf("OnLoopError 应收到首轮错误，实际 %d", observed.Load())
+		}
+		time.Sleep(5 * time.Minute)
+		synctest.Wait()
+		if calls.Load() != 2 {
+			t.Fatalf("配置 OnLoopError 后循环应在下一 tick 继续运行，实际调用 %d 次", calls.Load())
+		}
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Fatalf("取消 ctx 后应返回 context.Canceled，实际: %v", err)
+		}
+	})
+}
