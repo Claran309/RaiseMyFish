@@ -321,6 +321,14 @@ func NextPoisonBackoff(consecutiveFailures int) (time.Duration, bool) {
 	}
 }
 
+// 好奇心倾向是 L2 的绝对值。正向范围判断同时排除 NaN 和无穷大。
+func validateCuriosity(layer PersonaLayer, v float32) error {
+	if v == 0 || (layer == LayerL2Pref && v >= -1 && v <= 1) {
+		return nil
+	}
+	return fmt.Errorf("%w: curiosity_valence 仅允许 L2_PREF 使用 [-1,1] 内的有限值", ErrGrowthInvalidPayload)
+}
+
 // ValidateCandidateScope 校验候选变更的 L0 物理防线与 private_dm:* 隐私防火墙。
 func ValidateCandidateScope(consolidationScope, ownerPersonID string, cand GrowthCandidate) (event.Scope, error) {
 	if !cand.Layer.Valid() {
@@ -328,6 +336,9 @@ func ValidateCandidateScope(consolidationScope, ownerPersonID string, cand Growt
 	}
 	if cand.Layer == LayerL0Core {
 		return "", ErrGrowthL0Immutable
+	}
+	if err := validateCuriosity(cand.Layer, cand.CuriosityValence); err != nil {
+		return "", err
 	}
 	if strings.TrimSpace(cand.CanonicalKey) == "" || strings.TrimSpace(cand.Statement) == "" {
 		return "", fmt.Errorf("%w: 缺少 canonical_key 或 statement", ErrGrowthInvalidPayload)
@@ -359,6 +370,9 @@ func ValidateLedgerEntryForConsolidation(ownerPersonID, consolidationScope strin
 	}
 	if entry.Layer == LayerL0Core {
 		return ErrGrowthL0Immutable
+	}
+	if err := validateCuriosity(entry.Layer, entry.CuriosityValence); err != nil {
+		return err
 	}
 	if strings.TrimSpace(entry.CanonicalKey) == "" || strings.TrimSpace(entry.Statement) == "" {
 		return fmt.Errorf("%w: 缺少 canonical_key 或 statement", ErrGrowthInvalidPayload)

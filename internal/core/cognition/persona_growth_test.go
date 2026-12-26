@@ -2,6 +2,7 @@ package cognition
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +20,27 @@ func personaFixture(n int) (PersonaContext, PersonaLedgerEntry) {
 		p.EvidenceEpisodeIDs = append(p.EvidenceEpisodeIDs, k)
 	}
 	return ctx, p
+}
+
+func TestPersonaCuriosity(t *testing.T) {
+	ctx, entry := personaFixture(3)
+	for _, v := range []float32{-1, 0, .75, 1} {
+		entry.CuriosityValence = v
+		got, err := DecidePersona(ctx, entry)
+		if err != nil || got.Insert == nil || got.Insert.CuriosityValence != v {
+			t.Errorf("好奇心倾向 %v 未保留，变更 %+v，错误 %v", v, got.Insert, err)
+		}
+	}
+	for _, v := range []float32{-1.01, 1.01, float32(math.NaN()), float32(math.Inf(1))} {
+		entry.CuriosityValence = v
+		if _, err := DecidePersona(ctx, entry); err == nil {
+			t.Errorf("非法好奇心倾向 %v 被接受", v)
+		}
+	}
+	entry.Layer, entry.CuriosityValence = LayerL4Habit, .5
+	if _, err := DecidePersona(ctx, entry); err == nil {
+		t.Fatal("非 L2 层携带好奇心倾向")
+	}
 }
 
 func TestPersonaGates(t *testing.T) {

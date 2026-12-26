@@ -218,7 +218,6 @@ func DecidePersona(ctx PersonaContext, p PersonaLedgerEntry) (PersonaChange, err
 	p.SupersedesID = ""
 	p.ConflictEvidenceIDs = nil
 	p.LastActedAt = nil
-	p.CuriosityValence = 0
 	ds, dc := max(float32(-.15), min(float32(.15), p.Stance)), max(float32(-.2), min(float32(.2), p.Confidence-.5))
 	p.Stance, p.Confidence = ds, .5+dc
 	change := PersonaChange{Insert: &p}

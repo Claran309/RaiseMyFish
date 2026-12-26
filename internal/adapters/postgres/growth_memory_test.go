@@ -1,6 +1,7 @@
 package postgres_test
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"reflect"
@@ -37,6 +38,103 @@ func memoryInput(i p.ChannelIdentity, at time.Time, seq int64, a p.Access) c.Exp
 	}, Modality: c.ModalityDialogue, TopicKey: "共同主题"}
 }
 
+func TestPG17GrowthMemorySourceRevocation(t *testing.T) {
+	db, shadow, i, at := memoryFixture(t)
+	g := pg.NewGrowthStore(db)
+	ctx := pg.WithSimNow(t.Context(), at)
+	later := pg.WithSimNow(t.Context(), at.Add(25*time.Hour))
+	const global = c.ConsolidationScopeGlobal
+	for seq := int64(1); seq <= 4; seq++ {
+		if err := g.RecordGrowthExperience(ctx, memoryInput(i, at, seq, p.Access{Scope: c.GrowthScopeSelf})); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pub := memoryInput(i, at, 5, p.Access{Scope: event.ScopePublic})
+	if err := g.RecordGrowthExperience(ctx, pub); err != nil {
+		t.Fatal(err)
+	}
+	job := c.GrowthExtractionJob{ID: "forged", Scope: event.ScopePublic, WindowStart: at, WindowEnd: at, SourceExperienceIDs: []string{pub.ID, "memory-1"}, RawPayload: "伪造内容"}
+	if err := g.EnqueueExtractionJob(ctx, job); !errors.Is(err, c.ErrGrowthScopeViolation) {
+		t.Fatalf("公开任务冒用自主来源 %v", err)
+	}
+	// 历史作业可以绕过新版入队校验；排序在合法任务之前，验证 LIMIT 前拦截。
+	if err := pg.WithGrowthTx(ctx, db, nil, func(tx *gorm.DB) error {
+		return tx.Exec(`INSERT INTO growth_extraction_jobs
+			(id,scope,consolidation_scope,window_start,window_end,source_experience_ids,raw_payload,status)
+			VALUES ('bad-claim','public','global_self',rmf_now(),rmf_now(),ARRAY['memory-1'],'伪造','pending'),
+			       ('bad-list','public','global_self',rmf_now(),rmf_now(),ARRAY['memory-2'],'伪造','extracted')`).Error
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if jobs, err := g.ListPendingExtractions(later, p.OwnerID, global, 1); err != nil || len(jobs) != 0 {
+		t.Fatalf("伪造来源进入巩固列表 %v", err)
+	}
+	job.ID = "public"
+	job.SourceExperienceIDs = []string{pub.ID}
+	if err := g.EnqueueExtractionJob(ctx, job); err != nil {
+		t.Fatal(err)
+	}
+	if claim, err := g.ClaimPhase1Job(ctx, "public", time.Minute); err != nil || claim == nil || claim.Job.RawPayload != pub.Body {
+		t.Fatalf("公开任务原文未从来源重建 %v", err)
+	}
+	if err := g.CompletePhase1Job(ctx, "public", 1, "public", c.GrowthExtractionResult{Status: "noop"}); err != nil {
+		t.Fatal(err)
+	}
+	job.Scope = c.GrowthScopeSelf
+	for n, key := range []string{"a-running", "b-pending", "c-extracted"} {
+		job.ID = key
+		job.SourceExperienceIDs = []string{fmt.Sprintf("memory-%d", n+1)}
+		if n == 2 {
+			job.Status = c.GrowthJobExtracted
+		}
+		if err := g.EnqueueExtractionJob(ctx, job); err != nil {
+			t.Fatal(err)
+		}
+	}
+	claim, err := g.ClaimPhase1Job(later, "self", time.Minute)
+	if err != nil || claim == nil || claim.Job.ID != "a-running" {
+		t.Fatalf("撤权前认领失败 %v", err)
+	}
+	if ready, err := g.ListReadyPhase2Scopes(later, 1); err != nil || len(ready) != 1 {
+		t.Fatalf("撤权前未就绪 %v", err)
+	}
+	if triggers, err := g.PollGrowthTriggers(later, at.Add(25*time.Hour), time.Hour, 10); err != nil || len(triggers) != 1 {
+		t.Fatalf("撤权前未触发 %v", err)
+	}
+	if _, err := shadow.Bind(later, p.Change{Account: i.Account, Version: i.Version, Operator: p.OwnerID, Reason: "撤销来源授权", At: at.Add(25 * time.Hour)}, p.OwnerID, false); err != nil {
+		t.Fatal(err)
+	}
+	if triggers, err := g.PollGrowthTriggers(later, at.Add(25*time.Hour), time.Hour, 10); err != nil || len(triggers) != 0 {
+		t.Errorf("撤权后触发 %v", err)
+	}
+	if got, err := g.ClaimPhase1Job(later, "next", time.Minute); err != nil || got != nil {
+		t.Errorf("撤权后仍认领 %v", err)
+	}
+	if err := g.CompletePhase1Job(later, claim.Job.ID, claim.FencingToken, "self", c.GrowthExtractionResult{Status: "noop"}); !errors.Is(err, c.ErrFencingTokenMismatch) {
+		t.Errorf("撤权后仍写回 %v", err)
+	}
+	if err := g.FailPhase1Job(later, claim.Job.ID, claim.FencingToken, "self", "失败", nil, true); !errors.Is(err, c.ErrFencingTokenMismatch) {
+		t.Errorf("撤权后仍写入死信 %v", err)
+	}
+	if ready, err := g.ListReadyPhase2Scopes(later, 1); err != nil || len(ready) != 0 {
+		t.Errorf("撤权后仍就绪 %v", err)
+	}
+	ids := []string{"c-extracted"}
+	if jobs, err := g.ListPendingExtractions(later, p.OwnerID, global, 10); err != nil || len(jobs) != 0 {
+		t.Errorf("撤权后仍待巩固 %v", err)
+	}
+	if jobs, err := g.ListPendingExtractionsByIDs(later, p.OwnerID, global, ids); err != nil || len(jobs) != 0 {
+		t.Errorf("撤权后仍可重试 %v", err)
+	}
+	lease, err := g.AcquirePhase2Lease(later, p.OwnerID, global, "phase2", time.Minute)
+	if err != nil || lease == nil {
+		t.Fatalf("获取租约失败 %v", err)
+	}
+	if err := g.CommitPhase2Consolidation(later, p.OwnerID, global, lease.FencingToken, "phase2", ids, nil); !errors.Is(err, c.ErrGrowthConsumeMismatch) {
+		t.Errorf("撤权后仍可消费 %v", err)
+	}
+}
+
 func TestPG17GrowthMemoryLifecycle(t *testing.T) {
 	db, shadow, i, at := memoryFixture(t)
 	g := pg.NewGrowthStore(db)
@@ -53,6 +151,14 @@ func TestPG17GrowthMemoryLifecycle(t *testing.T) {
 	if err := shadow.SetEmbedding(ctx, noise.ID, false, i.Version, vec); err != nil {
 		t.Fatal(err)
 	}
+	checkNearest := func(at time.Time, want int) {
+		t.Helper()
+		rows, err := shadow.Nearest(pg.WithSimNow(t.Context(), at), false, p.Audience{}, vec, 1)
+		if err != nil || len(rows) != want || (want == 1 && rows[0].ID != noise.ID) {
+			t.Fatalf("Nearest 预期 %d 条，得到 %v，错误 %v", want, rows, err)
+		}
+	}
+	checkNearest(at, 1)
 	errs := make(chan error, 19)
 	for range 19 {
 		go func() {
@@ -114,9 +220,11 @@ func TestPG17GrowthMemoryLifecycle(t *testing.T) {
 	if rows, err := g.SearchHotExperiences(future, p.Audience{}, pub, vec, 1); err != nil || len(rows) != 0 {
 		t.Fatal(rows, err)
 	}
+	checkNearest(at.Add(180*24*time.Hour), 0)
 	if err := g.RewarmExperience(future, p.Audience{}, pub, noise.ID); err != nil {
 		t.Fatal(err)
 	}
+	checkNearest(at.Add(180*24*time.Hour), 1)
 	check(1)
 	if rows, err := g.SearchHotExperiences(future, p.Audience{}, pub, vec, 1); err != nil || len(rows) != 1 || math.Abs(rows[0].Distance) > 1e-6 {
 		t.Fatal(rows, err)

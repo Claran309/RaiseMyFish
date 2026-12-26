@@ -245,6 +245,7 @@ type GrowthCandidate struct {
 	EvidenceEpisodeIDs []string     `json:"evidence_episode_ids,omitempty"`
 	DeltaStance        float32      `json:"delta_stance,omitempty"`
 	DeltaConfidence    float32      `json:"delta_confidence,omitempty"`
+	CuriosityValence   float32      `json:"curiosity_valence,omitempty"`
 }
 
 // GrowthExtractionResult 表示 Phase 1 的 No-Op-First 结构化提取结果。

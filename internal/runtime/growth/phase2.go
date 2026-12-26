@@ -363,6 +363,7 @@ func buildValidatedEntries(ownerPersonID, consolidationScope string, proposals [
 			Statement:          strings.TrimSpace(cand.Statement),
 			Stance:             clampFloat32(cand.DeltaStance, -1, 1),
 			Confidence:         clampFloat32(0.5+cand.DeltaConfidence, 0, 1),
+			CuriosityValence:   cand.CuriosityValence,
 			Status:             status,
 			EvidenceEpisodeIDs: cand.EvidenceEpisodeIDs,
 			Version:            1,

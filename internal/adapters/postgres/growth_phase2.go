@@ -160,7 +160,7 @@ func (g *GrowthStore) ListPendingExtractions(ctx context.Context, ownerPersonID,
 				  AND j.scope = 'user_private'
 				  AND j.status = 'extracted'
 				  AND j.consolidated_at IS NULL
-				  AND `+growthPrivateJobAuthorizedSQL+`
+				  AND `+growthJobAuthorizedSQL+`
 				ORDER BY j.extracted_at ASC NULLS LAST, j.created_at ASC, j.id ASC
 				LIMIT ?`,
 				canonScope, canonOwner, limit,
@@ -169,8 +169,9 @@ func (g *GrowthStore) ListPendingExtractions(ctx context.Context, ownerPersonID,
 			rows, qErr = tx.Raw(`
 				SELECT id, owner_person_id, channel, thread_id, scope, consolidation_scope,
 				       window_start, window_end, status, extracted_json, extracted_at, created_at, to_json(source_experience_ids)
-				FROM growth_extraction_jobs
+				FROM growth_extraction_jobs j
 				WHERE consolidation_scope = 'global_self'
+				  AND `+growthJobAuthorizedSQL+`
 				  AND scope IN ('public', 'room', 'self')
 				  AND status = 'extracted'
 				  AND consolidated_at IS NULL
@@ -214,7 +215,7 @@ func (g *GrowthStore) ListPendingExtractionsByIDs(ctx context.Context, ownerPers
 				  AND j.scope = 'user_private'
 				  AND j.status = 'extracted'
 				  AND j.consolidated_at IS NULL
-				  AND `+growthPrivateJobAuthorizedSQL+`
+				  AND `+growthJobAuthorizedSQL+`
 				ORDER BY j.extracted_at ASC NULLS LAST, j.created_at ASC, j.id ASC`,
 				pgTextArray(jobIDs), canonScope, canonOwner,
 			).Rows()
@@ -222,9 +223,10 @@ func (g *GrowthStore) ListPendingExtractionsByIDs(ctx context.Context, ownerPers
 			rows, qErr = tx.Raw(`
 				SELECT id, owner_person_id, channel, thread_id, scope, consolidation_scope,
 				       window_start, window_end, status, extracted_json, extracted_at, created_at, to_json(source_experience_ids)
-				FROM growth_extraction_jobs
+				FROM growth_extraction_jobs j
 				WHERE id = ANY(?::text[])
 				  AND consolidation_scope = 'global_self'
+				  AND `+growthJobAuthorizedSQL+`
 				  AND scope IN ('public', 'room', 'self')
 				  AND status = 'extracted'
 				  AND consolidated_at IS NULL
@@ -293,9 +295,10 @@ func (g *GrowthStore) ListReadyPhase2Scopes(ctx context.Context, limit int) ([]c
 				FROM growth_extraction_jobs j
 				WHERE j.status = 'extracted'
 				  AND j.consolidated_at IS NULL
+				  AND `+growthJobAuthorizedSQL+`
 				  AND (
 				      (j.consolidation_scope = 'global_self' AND j.scope IN ('public', 'room', 'self'))
-				      OR (j.consolidation_scope LIKE 'private_dm:%' AND j.scope = 'user_private' AND j.owner_person_id <> '' AND `+growthPrivateJobAuthorizedSQL+`)
+				      OR (j.consolidation_scope LIKE 'private_dm:%' AND j.scope = 'user_private' AND j.owner_person_id <> '')
 				  )
 				GROUP BY 1, 2
 			)
@@ -425,12 +428,12 @@ func (g *GrowthStore) commitPhase2(ctx context.Context, ownerPersonID, consolida
 					  AND j.scope = 'user_private'
 					  AND j.status = 'extracted'
 					  AND j.consolidated_at IS NULL
-					  AND `+growthPrivateJobAuthorizedSQL,
+					  AND `+growthJobAuthorizedSQL,
 					pgTextArray(consumedJobIDs), canonScope, canonOwner,
 				)
 			} else {
 				exec = tx.Exec(`
-					UPDATE growth_extraction_jobs
+					UPDATE growth_extraction_jobs j
 					SET status = 'consolidated',
 					    consolidated_at = rmf_now(),
 					    updated_at = rmf_now()
@@ -438,7 +441,8 @@ func (g *GrowthStore) commitPhase2(ctx context.Context, ownerPersonID, consolida
 					  AND consolidation_scope = 'global_self'
 					  AND scope IN ('public', 'room', 'self')
 					  AND status = 'extracted'
-					  AND consolidated_at IS NULL`,
+					  AND consolidated_at IS NULL
+					  AND `+growthJobAuthorizedSQL,
 					pgTextArray(consumedJobIDs),
 				)
 			}
@@ -541,7 +545,7 @@ func (g *GrowthStore) FailPhase2Lease(
 				var exec *gorm.DB
 				if c.IsPrivateDMScope(canonScope) {
 					exec = tx.Exec(`
-						UPDATE growth_extraction_jobs
+						UPDATE growth_extraction_jobs j
 						SET status = 'dead_letter',
 						    last_error = ?,
 						    updated_at = rmf_now()
@@ -550,12 +554,13 @@ func (g *GrowthStore) FailPhase2Lease(
 						  AND owner_person_id = ?
 						  AND scope = 'user_private'
 						  AND status = 'extracted'
-						  AND consolidated_at IS NULL`,
+						  AND consolidated_at IS NULL
+						  AND `+growthJobAuthorizedSQL,
 						errMsg, pgTextArray(failedJobIDs), canonScope, canonOwner,
 					)
 				} else {
 					exec = tx.Exec(`
-						UPDATE growth_extraction_jobs
+						UPDATE growth_extraction_jobs j
 						SET status = 'dead_letter',
 						    last_error = ?,
 						    updated_at = rmf_now()
@@ -563,7 +568,8 @@ func (g *GrowthStore) FailPhase2Lease(
 						  AND consolidation_scope = 'global_self'
 						  AND scope IN ('public', 'room', 'self')
 						  AND status = 'extracted'
-						  AND consolidated_at IS NULL`,
+						  AND consolidated_at IS NULL
+						  AND `+growthJobAuthorizedSQL,
 						errMsg, pgTextArray(failedJobIDs),
 					)
 				}

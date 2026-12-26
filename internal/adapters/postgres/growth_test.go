@@ -938,6 +938,13 @@ func TestPG17GrowthPrivateAuthRevocationAndReadyScopes(t *testing.T) {
 		WindowEnd:     t0,
 		Status:        c.GrowthJobPending,
 		RawPayload:    "空来源私聊尝试绕过",
+	}); !errors.Is(err, c.ErrGrowthScopeViolation) {
+		t.Fatalf("空来源应在入队时拦截 %v", err)
+	}
+	// 模拟升级前已入队的无来源作业，继续验证认领处的独立防线。
+	if err := pg.WithGrowthTx(simCtx, store.DB, nil, func(tx *gorm.DB) error {
+		return tx.Exec(`INSERT INTO growth_extraction_jobs(id,owner_person_id,scope,consolidation_scope,window_start,window_end)
+			VALUES ('job-priv-empty-src',?,'user_private',?,?,?)`, validUser.PersonID, c.PrivateDMScope(validUser.PersonID), t0, t0).Error
 	}); err != nil {
 		t.Fatal(err)
 	}

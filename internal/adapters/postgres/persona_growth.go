@@ -25,7 +25,7 @@ func lockPersona(tx *gorm.DB, owner, scope string) (personaPartition, error) {
 const personaPartitionSQL = ` scope=? AND owner_person_id=? AND channel='' AND thread_id='' `
 
 func (p personaPartition) ledger(tx *gorm.DB) ([]c.PersonaLedgerEntry, error) {
-	rows, err := tx.Raw(`SELECT id,layer,canonical_key,target_person_id,statement,stance,confidence,status,
+	rows, err := tx.Raw(`SELECT id,layer,canonical_key,target_person_id,statement,stance,confidence,curiosity_valence,status,
  version,last_acted_at,to_json(conflict_evidence_ids) FROM persona_ledger WHERE `+personaPartitionSQL+`
  ORDER BY layer,canonical_key,target_person_id,version FOR UPDATE`, p.scope, p.owner).Rows()
 	if err != nil {
@@ -36,7 +36,7 @@ func (p personaPartition) ledger(tx *gorm.DB) ([]c.PersonaLedgerEntry, error) {
 	for rows.Next() {
 		e := c.PersonaLedgerEntry{Scope: event.Scope(p.scope), OwnerPersonID: p.owner}
 		var conflicts []byte
-		if err := rows.Scan(&e.ID, &e.Layer, &e.CanonicalKey, &e.TargetPersonID, &e.Statement, &e.Stance, &e.Confidence, &e.Status, &e.Version, &e.LastActedAt, &conflicts); err != nil {
+		if err := rows.Scan(&e.ID, &e.Layer, &e.CanonicalKey, &e.TargetPersonID, &e.Statement, &e.Stance, &e.Confidence, &e.CuriosityValence, &e.Status, &e.Version, &e.LastActedAt, &conflicts); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal(conflicts, &e.ConflictEvidenceIDs); err != nil {

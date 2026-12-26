@@ -9,6 +9,12 @@ ALTER TABLE persona_ledger DROP CONSTRAINT uq_persona_ledger_scope_key_ver,
     ADD CONSTRAINT uq_persona_ledger_scope_key_ver UNIQUE
     (scope, channel, owner_person_id, thread_id, layer, canonical_key, target_person_id, version);
 
+-- 全局 L3 的同名关系可以指向不同对象，每个对象仍只允许一个活跃版本。
+DROP INDEX uq_persona_ledger_single_active;
+CREATE UNIQUE INDEX uq_persona_ledger_single_active
+    ON persona_ledger (scope, channel, owner_person_id, thread_id, layer, canonical_key, target_person_id)
+    WHERE status = 'active';
+
 CREATE FUNCTION guard_persona_snapshot() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     IF TG_OP = 'DELETE' OR (to_jsonb(NEW) - 'is_current') IS DISTINCT FROM (to_jsonb(OLD) - 'is_current') THEN
