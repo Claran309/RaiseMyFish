@@ -9,6 +9,8 @@ import (
 
 	"RaiseMyFish/internal/adapters/inmem"
 	"RaiseMyFish/internal/adapters/postgres"
+	"RaiseMyFish/internal/core/action"
+	corecontext "RaiseMyFish/internal/core/context"
 	"RaiseMyFish/internal/core/event"
 	"RaiseMyFish/internal/core/scene"
 	coresilence "RaiseMyFish/internal/core/silence"
@@ -232,6 +234,57 @@ func (a *App) enqueueSilenceShadow(res event.AppendResult) {
 	}
 }
 
+// SubmitSilenceDecision 将主动沉默门控产出的 speak/dm_owner 候选转为幂等提案，
+// 经由既有 Dispatcher -> Policy/Approval -> ActionLedger -> dmSendGuard -> 平台发送器闭环执行，
+// 绝不绕过策略、通道开关、防重或账本直接外发。
+func (a *App) SubmitSilenceDecision(ctx context.Context, d event.Delivery, out gatesilence.Result) error {
+	if a == nil || a.Dispatcher == nil {
+		return errors.New("动作调度器未装配")
+	}
+	if out.Shadow || (out.Action != "speak" && out.Action != "dm_owner") {
+		return nil
+	}
+	text := strings.TrimSpace(out.Text)
+	if text == "" {
+		return nil
+	}
+	e := d.Event
+	channel := e.Channel
+	threadID := e.ThreadID
+	addresseeID := e.ActorID
+	replyTo := e.ID
+	mode := action.ModeFast
+	if channel == event.ChannelDM || channel == event.ChannelComment || channel == event.ChannelQQ {
+		mode = action.ModeDeep
+	}
+	if out.Action == "dm_owner" {
+		if len(a.Config.Identity.OwnerIDs) == 0 {
+			return errors.New("未配置主人 ID，无法投递 dm_owner 提案")
+		}
+		ownerID := strings.TrimSpace(a.Config.Identity.OwnerIDs[0])
+		if ownerID == "" {
+			return errors.New("未配置有效主人 ID，无法投递 dm_owner 提案")
+		}
+		channel = event.ChannelDM
+		threadID = "dm:" + strings.TrimSpace(a.Config.Identity.SelfID) + ":" + ownerID
+		addresseeID = ownerID
+		replyTo = ""
+		mode = action.ModeDeep
+	}
+	_, err := a.Dispatcher.Submit(ctx, action.Proposal{
+		IdempotencyKey:   "silence:" + e.ID,
+		Channel:          channel,
+		ThreadID:         threadID,
+		ActorID:          a.Config.Identity.SelfID,
+		AddresseeID:      addresseeID,
+		ReplyToEventID:   replyTo,
+		EvidenceEventIDs: []string{e.ID},
+		Text:             text,
+		Mode:             mode,
+	})
+	return err
+}
+
 func (a *App) readSilenceSnapshot(ctx context.Context, d event.Delivery) (gatesilence.Snapshot, error) {
 	e := d.Event
 	snap := gatesilence.Snapshot{
@@ -240,9 +293,10 @@ func (a *App) readSilenceSnapshot(ctx context.Context, d event.Delivery) (gatesi
 			strings.TrimSpace(a.Persona.Soul),
 			strings.TrimSpace(a.Persona.Rules),
 		}, "\n")),
-		Seq:     max(int64(1), e.Seq),
-		PeerSeq: max(int64(1), e.Seq),
-		Direct:  isDirectSilenceEvent(e, a.Config.Identity.SelfID, a.Config.Identity.SelfName),
+		Seq:      max(int64(1), e.Seq),
+		PeerSeq:  max(int64(1), e.Seq),
+		Direct:   isDirectSilenceEvent(e, a.Config.Identity.SelfID, a.Config.Identity.SelfName),
+		ColdRoom: d.Reconsider,
 	}
 	if strings.TrimSpace(e.ThreadID) == "" {
 		return snap, nil
@@ -280,11 +334,145 @@ func (a *App) readSilenceSnapshot(ctx context.Context, d event.Delivery) (gatesi
 			snap.RecentSelf = append(snap.RecentSelf, act.Text)
 		}
 	}
+	snap.HighDensitySpam = detectHighDensitySpam(e, sc.Recent, a.Config.Identity.SelfID)
+	snap.Familiar = a.isFamiliarSilenceActor(ctx, e)
+	if !snap.ColdRoom {
+		snap.ColdRoom = detectColdRoom(e, sc.Recent)
+	}
+	snap.SceneKind = inferSilenceSceneKind(e, snap)
 	if !e.Private() && !snap.Direct {
 		followups := a.loadSilenceFollowups(ctx, e, sc)
 		snap.PeerResolved = isPeerResolvedByFollowups(e, a.Config.Identity.SelfID, followups)
 	}
 	return snap, nil
+}
+
+func (a *App) isFamiliarSilenceActor(ctx context.Context, e event.Event) bool {
+	actorID := strings.TrimSpace(e.ActorID)
+	if actorID == "" {
+		return false
+	}
+	if corecontext.IsOwnerActor(actorID, a.Config.Identity.OwnerIDs) {
+		return true
+	}
+	if a.Stores.Self == nil || strings.TrimSpace(e.ThreadID) == "" {
+		return false
+	}
+	rel, err := a.Stores.Self.GetRelationship(ctx, e.ThreadID, actorID)
+	if err != nil {
+		return false
+	}
+	return rel.Familiarity >= 0.6 || rel.Trust >= 0.6 || rel.InteractionCount >= 5
+}
+
+func detectHighDensitySpam(trigger event.Event, recent []scene.RecentEvent, selfID string) bool {
+	if trigger.Private() || len(recent) == 0 {
+		return false
+	}
+	ref := trigger.OccurredAt
+	if ref.IsZero() {
+		ref = trigger.ReceivedAt
+	}
+	const floodWindow = 15 * time.Second
+	peerInWindow := 0
+	spamInWindow := 0
+	for i := len(recent) - 1; i >= 0; i-- {
+		rec := recent[i]
+		if rec.Kind != "" && rec.Kind != event.KindMessage {
+			continue
+		}
+		if selfID != "" && rec.ActorID == selfID {
+			continue
+		}
+		if !ref.IsZero() && !rec.At.IsZero() && ref.Sub(rec.At) > floodWindow {
+			break
+		}
+		peerInWindow++
+		if isSpamBurstText(rec.Text) {
+			spamInWindow++
+		}
+	}
+	return peerInWindow >= 6 || spamInWindow >= 3
+}
+
+func isSpamBurstText(text string) bool {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return false
+	}
+	runes := silenceCleanRunes(trimmed)
+	if len(runes) == 0 {
+		return true
+	}
+	allDigits := true
+	unique := make(map[rune]struct{}, len(runes))
+	for _, r := range runes {
+		if !unicode.IsDigit(r) {
+			allDigits = false
+		}
+		unique[r] = struct{}{}
+	}
+	return (allDigits && len(runes) >= 3) || (len(runes) >= 4 && len(unique) <= 2)
+}
+
+func detectColdRoom(trigger event.Event, recent []scene.RecentEvent) bool {
+	if trigger.Private() || len(recent) == 0 {
+		return false
+	}
+	ref := trigger.OccurredAt
+	if ref.IsZero() {
+		ref = trigger.ReceivedAt
+	}
+	if ref.IsZero() {
+		return false
+	}
+	for i := len(recent) - 1; i >= 0; i-- {
+		rec := recent[i]
+		if rec.ID == trigger.ID || (trigger.Seq > 0 && rec.Seq >= trigger.Seq) {
+			continue
+		}
+		if !rec.At.IsZero() {
+			return ref.Sub(rec.At) >= 2*time.Minute
+		}
+	}
+	return false
+}
+
+func inferSilenceSceneKind(e event.Event, snap gatesilence.Snapshot) coresilence.SceneKind {
+	if e.Private() {
+		return coresilence.ScenePrivateCompanion
+	}
+	if snap.HighDensitySpam {
+		return coresilence.SceneSpamFlood
+	}
+	if snap.Familiar && isVentingOrEmotionalText(e.Text) {
+		return coresilence.SceneFamiliarVent
+	}
+	if isBanterText(e.Text) {
+		return coresilence.SceneBanter
+	}
+	if snap.ColdRoom {
+		return coresilence.SceneColdWarmup
+	}
+	return coresilence.SceneDefault
+}
+
+func isVentingOrEmotionalText(text string) bool {
+	for _, marker := range []string{"好累", "累死", "难过", "委屈", "崩溃", "睡不着", "焦虑", "心累", "头疼", "压力好大", "撑不住", "想哭", "破防", "叹气", "烦死"} {
+		if strings.Contains(text, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func isBanterText(text string) bool {
+	for _, marker := range []string{"接梗", "玩梗", "哈哈", "笑死", "好活", "整活", "草", "离谱", "绷不住", "爆笑"} {
+		if strings.Contains(text, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *App) loadSilenceFollowups(ctx context.Context, trigger event.Event, sc scene.Scene) []event.Event {
@@ -458,11 +646,5 @@ func sharedBigramCount(a, b map[[2]rune]struct{}) int {
 }
 
 func isDirectSilenceEvent(e event.Event, selfID, selfName string) bool {
-	if selfID != "" && e.AddresseeID == selfID {
-		return true
-	}
-	if selfName != "" && strings.Contains(e.Text, selfName) {
-		return true
-	}
-	return false
+	return event.IsDirectMention(e, selfID, selfName)
 }

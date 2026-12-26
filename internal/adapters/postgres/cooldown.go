@@ -40,6 +40,23 @@ func (s *ShadowStore) Reserve(ctx context.Context, k silence.Room, now time.Time
 	return b, ok, err
 }
 
+// RecordDirect 记录公屏显式 @她/直接点名发言，放宽普通冷却、房间令牌桶与连发限制，
+// 仅推进最新发言时间与水位供后续公屏泛聊感知，且保留既有普通冷却退避状态。
+func (s *ShadowStore) RecordDirect(ctx context.Context, k silence.Room, now time.Time, seq, peer int64) (silence.Budget, error) {
+	var b silence.Budget
+	err := s.withSystemTx(ctx, nil, func(tx *gorm.DB) error {
+		return tx.Raw(`INSERT INTO room_cooldown_state AS c(channel,thread_id,tokens,last_spoke,updated_at,consecutive_self,room_seq)
+ VALUES(?,?,?,?,?,1,?) ON CONFLICT(channel,thread_id) DO UPDATE SET
+ tokens=least(?,c.tokens+extract(epoch FROM greatest(excluded.updated_at,c.updated_at)-c.updated_at)/?),
+ updated_at=greatest(c.updated_at,excluded.updated_at),
+ last_spoke=CASE WHEN c.last_spoke IS NULL OR excluded.last_spoke>c.last_spoke THEN excluded.last_spoke ELSE c.last_spoke END,
+ consecutive_self=CASE WHEN ?>c.room_seq THEN 1 ELSE c.consecutive_self+1 END,
+ room_seq=greatest(c.room_seq,excluded.room_seq)
+ RETURNING *`, k.Channel, k.Thread, silence.Capacity, now, now, seq, silence.Capacity, silence.Refill.Seconds(), peer).Scan(&b).Error
+	})
+	return b, err
+}
+
 func (s *ShadowStore) Feedback(ctx context.Context, k silence.Room, now time.Time, miss bool) (silence.Budget, error) {
 	var b silence.Budget
 	err := s.withSystemTx(ctx, nil, func(tx *gorm.DB) error {

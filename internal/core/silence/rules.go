@@ -1,4 +1,4 @@
-// Package silence 提供不依赖模型、存储或时钟的发言预算和判定。
+// Package silence 提供不依赖模型、存储或时钟的发言预算、直呼优先配额与场景软加权判定。
 package silence
 
 import (
@@ -23,10 +23,23 @@ type Budget struct {
 	RoomSeq                             int64
 }
 
-const Gap = 12 * time.Second
-const Capacity = 3
-const TurnLimit = 2
-const Refill = time.Minute / Capacity
+const (
+	// 公屏泛聊默认保守预算参数。
+	Gap       = 12 * time.Second
+	Capacity  = 3
+	TurnLimit = 2
+	Refill    = time.Minute / Capacity
+
+	// 公屏显式 @她 / 直接点名独立优先通道参数。
+	DirectCapacity        = 4
+	DirectRefill          = time.Minute / DirectCapacity
+	DirectUserCooldown    = 6 * time.Second
+	DirectUserWindow      = time.Minute
+	DirectUserMaxInWindow = 3
+	DirectMaxSeqDrift     = int64(5)
+	DirectMaxStaleAge     = 3 * time.Minute
+	maxTrackedDirectUsers = 256
+)
 
 func (b Budget) Check(now time.Time, peerSeq int64) string {
 	if now.Before(b.CooldownUntil) {
@@ -62,6 +75,163 @@ func (b Budget) Spend(now time.Time, seq, peerSeq int64) Budget {
 	return b
 }
 
+// SpendDirect 记录显式 @她/直接点名发言对房间时间与水位的影响，
+// 不扣减普通公屏令牌桶，也不清空普通公屏冷却退避，供后续泛聊感知刚发过言。
+func (b Budget) SpendDirect(now time.Time, seq, peerSeq int64) Budget {
+	b.Tokens = b.Available(now)
+	if b.UpdatedAt.IsZero() || now.After(b.UpdatedAt) {
+		b.UpdatedAt = now
+	}
+	if b.LastSpoke.IsZero() || now.After(b.LastSpoke) {
+		b.LastSpoke = now
+	}
+	if peerSeq > b.RoomSeq {
+		b.ConsecutiveSelf = 0
+	}
+	b.ConsecutiveSelf++
+	if seq > b.RoomSeq {
+		b.RoomSeq = seq
+	}
+	return b
+}
+
+// RecentBurst 判断房间是否处于“刚连发后”状态，用于在 CAPA 软加权中抬高泛聊插话门槛。
+func (b Budget) RecentBurst(now time.Time) bool {
+	if b.ConsecutiveSelf <= 0 || b.LastSpoke.IsZero() {
+		return false
+	}
+	if b.ConsecutiveSelf >= TurnLimit && now.Sub(b.LastSpoke) < 5*Gap {
+		return true
+	}
+	return now.Sub(b.LastSpoke) < 3*Gap
+}
+
+// DirectBudget 是公屏显式 @她 / 直接点名的独立房间优先令牌桶。
+type DirectBudget struct {
+	Tokens    float64
+	UpdatedAt time.Time
+}
+
+func (b DirectBudget) Available(now time.Time) float64 {
+	if b.UpdatedAt.IsZero() {
+		return DirectCapacity
+	}
+	return min(DirectCapacity, b.Tokens+max(0, now.Sub(b.UpdatedAt).Seconds())/DirectRefill.Seconds())
+}
+
+func (b DirectBudget) Check(now time.Time) string {
+	if b.Available(now) < 1 {
+		return "direct_quota"
+	}
+	return ""
+}
+
+func (b DirectBudget) Spend(now time.Time) DirectBudget {
+	b.Tokens = max(0, b.Available(now)-1)
+	b.UpdatedAt = now
+	return b
+}
+
+// DirectStale 判定显式 @她 消息在生成完成后是否出现严重过期（大幅 room_seq 滚动、水位倒退或事件过旧）；
+// 轻微 room_seq 滚动（0..DirectMaxSeqDrift）且在时效窗内允许放行。
+func DirectStale(baseSeq, latestSeq int64, refAt, now time.Time) bool {
+	if latestSeq < baseSeq {
+		return true
+	}
+	if latestSeq-baseSeq > DirectMaxSeqDrift {
+		return true
+	}
+	if !refAt.IsZero() && !now.IsZero() && now.Sub(refAt) > DirectMaxStaleAge {
+		return true
+	}
+	return false
+}
+
+// UserMentionLimiter 针对单用户恶意连续 @刷屏 执行独立滑动窗口 + 短冷却限流，不影响其他用户。
+type UserMentionLimiter struct {
+	hits map[string][]time.Time
+}
+
+func (l *UserMentionLimiter) Check(actor string, now time.Time) string {
+	actor = strings.TrimSpace(actor)
+	if actor == "" || l == nil || len(l.hits) == 0 {
+		return ""
+	}
+	entries := l.hits[actor]
+	if len(entries) == 0 {
+		return ""
+	}
+	recent := 0
+	var latest time.Time
+	for _, ts := range entries {
+		if now.Before(ts) || now.Sub(ts) >= DirectUserWindow {
+			continue
+		}
+		recent++
+		if ts.After(latest) {
+			latest = ts
+		}
+	}
+	if recent == 0 {
+		return ""
+	}
+	if now.Sub(latest) < DirectUserCooldown || recent >= DirectUserMaxInWindow {
+		return "direct_user_rate_limit"
+	}
+	return ""
+}
+
+func (l *UserMentionLimiter) Record(actor string, now time.Time) {
+	actor = strings.TrimSpace(actor)
+	if actor == "" || l == nil {
+		return
+	}
+	if l.hits == nil {
+		l.hits = make(map[string][]time.Time)
+	}
+	entries := l.hits[actor]
+	kept := entries[:0]
+	for _, ts := range entries {
+		if !now.Before(ts) && now.Sub(ts) < DirectUserWindow {
+			kept = append(kept, ts)
+		}
+	}
+	kept = append(kept, now)
+	l.hits[actor] = kept
+	if len(l.hits) > maxTrackedDirectUsers {
+		l.prune(now)
+	}
+}
+
+func (l *UserMentionLimiter) prune(now time.Time) {
+	var oldestKey string
+	var oldestTime time.Time
+	for k, entries := range l.hits {
+		kept := entries[:0]
+		var latest time.Time
+		for _, ts := range entries {
+			if !now.Before(ts) && now.Sub(ts) < DirectUserWindow {
+				kept = append(kept, ts)
+				if ts.After(latest) {
+					latest = ts
+				}
+			}
+		}
+		if len(kept) == 0 {
+			delete(l.hits, k)
+			continue
+		}
+		l.hits[k] = kept
+		if oldestKey == "" || latest.Before(oldestTime) {
+			oldestKey = k
+			oldestTime = latest
+		}
+	}
+	if len(l.hits) > maxTrackedDirectUsers && oldestKey != "" {
+		delete(l.hits, oldestKey)
+	}
+}
+
 func Backoff(misses int) time.Duration {
 	return min(30*time.Minute, Gap<<min(8, max(0, misses)))
 }
@@ -73,6 +243,11 @@ func clean(s string) string {
 		}
 		return -1
 	}, s)
+}
+
+// HasContent 判断文本除去标点空白后是否包含实质字符（用于阻断纯符号/空白回复）。
+func HasContent(s string) bool {
+	return clean(s) != ""
 }
 
 func Closure(s string) bool {
@@ -169,11 +344,57 @@ func Repeats(text string, recent []string) bool {
 	return false
 }
 
+// SceneKind 标识 CAPA 场景软加权的当前对话场景。
+type SceneKind string
+
+const (
+	SceneDefault          SceneKind = ""
+	SceneSpamFlood        SceneKind = "spam_flood"
+	SceneFamiliarVent     SceneKind = "familiar_vent"
+	SceneBanter           SceneKind = "banter"
+	SceneColdWarmup       SceneKind = "cold_warmup"
+	ScenePrivateCompanion SceneKind = "private_companion"
+)
+
+// CAPAContext 描述 CAPA 场景软加权所需的客观现场信号。
+type CAPAContext struct {
+	Scene           SceneKind
+	Private         bool
+	Direct          bool
+	HighDensitySpam bool
+	RecentSelfBurst bool
+	ConsecutiveSelf int
+	Familiar        bool
+	ColdRoom        bool
+}
+
+// HighBar 判断当前是否处于高密刷屏公屏或刚连发后的高门槛状态。
+func (c CAPAContext) HighBar() bool {
+	return c.HighDensitySpam || c.RecentSelfBurst || c.Scene == SceneSpamFlood
+}
+
+// AllowsEmotionalResonance 判断当前场景是否允许自然短情绪共鸣（取消无新命题一刀切 SILENT）。
+func (c CAPAContext) AllowsEmotionalResonance() bool {
+	if c.Private || c.Scene == ScenePrivateCompanion {
+		return true
+	}
+	if c.HighBar() {
+		return false
+	}
+	switch c.Scene {
+	case SceneFamiliarVent, SceneBanter, SceneColdWarmup:
+		return true
+	}
+	return c.ColdRoom
+}
+
 type Score struct {
 	Action      string  `json:"action"`
 	Proposition string  `json:"proposition"`
 	Reason      string  `json:"silence_reason"`
 	Utility     float64 `json:"utility_score"`
+	Emotion     float64 `json:"emotion_score,omitempty"`
+	Scene       string  `json:"scene,omitempty"`
 }
 
 func Empty(s string) bool {
@@ -184,15 +405,47 @@ func Empty(s string) bool {
 	return s == ""
 }
 
+// Parse 使用默认公屏泛聊上下文解析 CAPA 打分。
 func Parse(text string) Score {
+	return ParseWithContext(text, CAPAContext{})
+}
+
+// ParseWithContext 按场景软加权解析 CAPA 决策：
+// - 高密刷屏公屏或刚连发后抬高门槛并对纯附和施加重惩罚；
+// - 熟人倾诉、抛梗玩梗、冷场暖场、私聊降低门槛并允许自然短情绪共鸣；
+// - 普通公屏泛聊保持保守软惩罚，不因无新命题而一刀切抹杀陪伴场景。
+func ParseWithContext(text string, ctx CAPAContext) Score {
 	var v Score
-	if json.Unmarshal([]byte(text), &v) != nil || math.IsNaN(v.Utility) || v.Utility < 0 || v.Utility > 1 {
+	if json.Unmarshal([]byte(text), &v) != nil ||
+		math.IsNaN(v.Utility) || math.IsInf(v.Utility, 0) || v.Utility < 0 || v.Utility > 1 ||
+		math.IsNaN(v.Emotion) || math.IsInf(v.Emotion, 0) || v.Emotion < 0 || v.Emotion > 1 {
 		return Score{Action: "SILENT", Reason: "invalid_score"}
 	}
 	v.Proposition = strings.TrimSpace(v.Proposition)
+	v.Scene = strings.ToLower(strings.TrimSpace(v.Scene))
+
+	effective := ctx
+	if v.Scene == string(SceneSpamFlood) {
+		effective.Scene = SceneSpamFlood
+	} else if !effective.HighBar() && effective.Scene == SceneDefault {
+		switch SceneKind(v.Scene) {
+		case SceneBanter, SceneColdWarmup:
+			effective.Scene = SceneKind(v.Scene)
+		case SceneFamiliarVent:
+			if effective.Familiar {
+				effective.Scene = SceneFamiliarVent
+			}
+		case ScenePrivateCompanion:
+			if effective.Private {
+				effective.Scene = ScenePrivateCompanion
+			}
+		}
+	}
+
 	switch v.Action {
 	case "SPEAK":
-		if Empty(v.Proposition) || v.Utility < 0.7 {
+		weighted, threshold := capaWeightedScore(v, effective)
+		if weighted < threshold {
 			v.Action = "SILENT"
 			v.Reason = "low_utility"
 		}
@@ -205,4 +458,48 @@ func Parse(text string) Score {
 		return Score{Action: "SILENT", Reason: "invalid_score"}
 	}
 	return v
+}
+
+func capaWeightedScore(v Score, ctx CAPAContext) (weighted, threshold float64) {
+	hasProp := !Empty(v.Proposition)
+	switch {
+	case ctx.Private || ctx.Scene == ScenePrivateCompanion:
+		threshold = 0.40
+		base := v.Utility
+		if v.Emotion > 0 {
+			base = max(base, 0.45*v.Utility+0.55*v.Emotion)
+		}
+		return base, threshold
+
+	case ctx.HighBar():
+		threshold = 0.85
+		if ctx.HighDensitySpam && ctx.RecentSelfBurst {
+			threshold = 0.90
+		}
+		weighted = v.Utility
+		if !hasProp {
+			weighted -= 0.45
+		}
+		return weighted, threshold
+
+	case ctx.AllowsEmotionalResonance():
+		threshold = 0.55
+		base := v.Utility
+		if v.Emotion > 0 {
+			base = max(base, 0.45*v.Utility+0.55*v.Emotion)
+		}
+		weighted = base
+		if !hasProp {
+			weighted -= 0.08
+		}
+		return weighted, threshold
+
+	default:
+		threshold = 0.70
+		weighted = v.Utility
+		if !hasProp {
+			weighted -= 0.35
+		}
+		return weighted, threshold
+	}
 }
