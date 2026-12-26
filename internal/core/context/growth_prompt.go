@@ -772,44 +772,24 @@ func buildAppendOnlyHistory(req Request, turns []RecentTurn, allowPrivate bool, 
 		return nil, 0, 0
 	}
 
-	// 显式固定窗口换代（HistoryEpochSize）：同代次内严格追加不发生逐轮前移漂移，超上限整代次切换。
-	epoch := 0
-	if len(eligible) > HistoryEpochSize {
-		epoch = (len(eligible) - 1) / HistoryEpochSize
-		eligible = eligible[epoch*HistoryEpochSize:]
-	}
+	// 从最早可见消息向后分代。新增消息只能追加或开启下一代，不会移动同代起点。
 	if tokenBudget <= 0 {
 		tokenBudget = MaxZone3HistoryTokens
 	}
-	tokens := historyMessagesTokens(eligible)
-	if tokens > tokenBudget {
-		// 若单代次总 token 仍超出上限，整批换代至可容纳的最新后缀，避免单条截断破坏语义。
-		epoch++
-		kept := make([]HistoryMessage, 0, len(eligible))
-		used := 0
-		for i := len(eligible) - 1; i >= 0; i-- {
-			cost := EstimateTokens(eligible[i].Content) + 2
-			if used+cost > tokenBudget {
-				break
-			}
-			kept = append(kept, eligible[i])
-			used += cost
+	start, epoch, used := 0, 0, 0
+	for i, msg := range eligible {
+		cost := EstimateTokens(msg.Content) + 2
+		if cost > tokenBudget {
+			// 单条超限也不截断，跳过该条并封住前一代。
+			start, epoch, used = i+1, epoch+1, 0
+			continue
 		}
-		for i, j := 0, len(kept)-1; i < j; i, j = i+1, j-1 {
-			kept[i], kept[j] = kept[j], kept[i]
+		if i-start >= HistoryEpochSize || used+cost > tokenBudget {
+			start, epoch, used = i, epoch+1, 0
 		}
-		eligible = kept
-		tokens = historyMessagesTokens(eligible)
+		used += cost
 	}
-	return eligible, epoch, tokens
-}
-
-func historyMessagesTokens(msgs []HistoryMessage) int {
-	total := 0
-	for _, m := range msgs {
-		total += EstimateTokens(m.Content) + 2
-	}
-	return total
+	return eligible[start:], epoch, used
 }
 
 var utc8Location = time.FixedZone("UTC+8", 8*3600)

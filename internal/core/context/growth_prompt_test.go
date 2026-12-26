@@ -676,6 +676,18 @@ func TestFourZoneZone3BudgetEpochRolloverAndCrossUserIsolation(t *testing.T) {
 		}
 		return out
 	}
+	// 可容纳两条时，第 3 条开启新代，第 4 条应在同一代追加，第 5 条再次换代。
+	turns := makeTurns(5)
+	limit := 2 * (EstimateTokens("阿哲："+turns[0].Text) + 2)
+	var prev []HistoryMessage
+	for n := 1; n <= len(turns); n++ {
+		got, epoch, used := buildAppendOnlyHistory(req, turns[:n], true, limit)
+		if epoch != (n-1)/2 || len(got) != (n-1)%2+1 || used > limit ||
+			got[len(got)-1].EventID != turns[n-1].EventID || n%2 == 0 && !reflect.DeepEqual(got[:1], prev) {
+			t.Fatalf("历史预算换代错误 n=%d epoch=%d used=%d got=%v", n, epoch, used, got)
+		}
+		prev = got
+	}
 	p48 := BuildFourZonePrompt(req, []SectionData{{Section: SectionRecent, Payload: makeTurns(HistoryEpochSize)}}, authOK)
 	p49 := BuildFourZonePrompt(req, []SectionData{{Section: SectionRecent, Payload: makeTurns(HistoryEpochSize + 1)}}, authOK)
 	p50 := BuildFourZonePrompt(req, []SectionData{{Section: SectionRecent, Payload: makeTurns(HistoryEpochSize + 2)}}, authOK)
