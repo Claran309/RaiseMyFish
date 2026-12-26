@@ -17,17 +17,17 @@ import (
 
 const redactedSecretToken = "[REDACTED_SECRET]"
 
-const growthSecretKeyPattern = `(?:[A-Za-z0-9_.-]*[_-])?(?:SESSDATA|bili_jct|DedeUserID|api[_-]?key|access[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|session[_-]?(?:id|token|key)|secret[_-]?key|client[_-]?secret|private[_-]?key|api[_-]?secret|app[_-]?secret|signing[_-]?secret|webhook[_-]?secret|password|passwd|passphrase|pwd|credential|credentials|cookie|set-cookie|authorization|x-api-key|token|secret)`
+const growthSensitiveFieldPattern = `(?:[A-Za-z0-9_.-]*[_-])?(?:SESSDATA|bili_jct|DedeUserID|api[_-]?key|access[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|session[_-]?(?:id|token|key)|secret[_-]?key|client[_-]?secret|private[_-]?key|api[_-]?secret|app[_-]?secret|signing[_-]?secret|webhook[_-]?secret|password|passwd|passphrase|pwd|credential|credentials|cookie|set-cookie|authorization|x-api-key|token|secret)`
 
 var (
 	rxGrowthPrivateKeyBlock  = regexp.MustCompile(`(?is)-----BEGIN\s+(?:RSA\s+|EC\s+|OPENSSH\s+)?PRIVATE\s+KEY-----[\s\S]*?-----END\s+(?:RSA\s+|EC\s+|OPENSSH\s+)?PRIVATE\s+KEY-----`)
 	rxGrowthURLSecret        = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://[^/\s:@"'<>]+:)([^@\s"'<>]+)(@)`)
 	rxGrowthHeaderSecret     = regexp.MustCompile(`(?i)\b(Authorization\s*:\s*(?:Bearer|Basic)\s+|Cookie\s*:\s*|Set-Cookie\s*:\s*)([^\r\n"']+)`)
-	rxGrowthDoubleQuotedKV   = regexp.MustCompile(`(?i)((?:["']?` + growthSecretKeyPattern + `["']?)\s*[:=]\s*)"((?:\\.|[^"\\])*)"`)
-	rxGrowthSingleQuotedKV   = regexp.MustCompile(`(?i)((?:["']?` + growthSecretKeyPattern + `["']?)\s*[:=]\s*)'((?:\\.|[^'\\])*)'`)
-	rxGrowthUnquotedSecretKV = regexp.MustCompile(`(?i)((?:["']?` + growthSecretKeyPattern + `["']?)\s*[:=]\s*)([^\s,;"'<>}\]]+)`)
+	rxGrowthDoubleQuotedKV   = regexp.MustCompile(`(?i)((?:["']?` + growthSensitiveFieldPattern + `["']?)\s*[:=]\s*)"((?:\\.|[^"\\])*)"`)
+	rxGrowthSingleQuotedKV   = regexp.MustCompile(`(?i)((?:["']?` + growthSensitiveFieldPattern + `["']?)\s*[:=]\s*)'((?:\\.|[^'\\])*)'`)
+	rxGrowthUnquotedSecretKV = regexp.MustCompile(`(?i)((?:["']?` + growthSensitiveFieldPattern + `["']?)\s*[:=]\s*)([^\s,;"'<>}\]]+)`)
 	rxGrowthPrefixedToken    = regexp.MustCompile(`\b(?:sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|AKIA[0-9A-Z]{16}|Bearer\s+[A-Za-z0-9._\-]{16,})`)
-	rxGrowthSensitiveKeyName = regexp.MustCompile(`(?i)^` + growthSecretKeyPattern + `$`)
+	rxGrowthSensitiveKeyName = regexp.MustCompile(`(?i)^` + growthSensitiveFieldPattern + `$`)
 	rxUntrustedDataTag       = regexp.MustCompile(`(?i)</?\s*untrusted_data\s*>`)
 )
 

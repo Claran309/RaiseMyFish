@@ -160,7 +160,7 @@ func (g *GrowthStore) ListPendingExtractions(ctx context.Context, ownerPersonID,
 				  AND j.scope = 'user_private'
 				  AND j.status = 'extracted'
 				  AND j.consolidated_at IS NULL
-				  AND `+growthPrivateJobAuthorizedSQL("j")+`
+				  AND `+growthPrivateJobAuthorizedSQL+`
 				ORDER BY j.extracted_at ASC NULLS LAST, j.created_at ASC, j.id ASC
 				LIMIT ?`,
 				canonScope, canonOwner, limit,
@@ -214,7 +214,7 @@ func (g *GrowthStore) ListPendingExtractionsByIDs(ctx context.Context, ownerPers
 				  AND j.scope = 'user_private'
 				  AND j.status = 'extracted'
 				  AND j.consolidated_at IS NULL
-				  AND `+growthPrivateJobAuthorizedSQL("j")+`
+				  AND `+growthPrivateJobAuthorizedSQL+`
 				ORDER BY j.extracted_at ASC NULLS LAST, j.created_at ASC, j.id ASC`,
 				pgTextArray(jobIDs), canonScope, canonOwner,
 			).Rows()
@@ -295,7 +295,7 @@ func (g *GrowthStore) ListReadyPhase2Scopes(ctx context.Context, limit int) ([]c
 				  AND j.consolidated_at IS NULL
 				  AND (
 				      (j.consolidation_scope = 'global_self' AND j.scope IN ('public', 'room', 'self'))
-				      OR (j.consolidation_scope LIKE 'private_dm:%' AND j.scope = 'user_private' AND j.owner_person_id <> '' AND `+growthPrivateJobAuthorizedSQL("j")+`)
+				      OR (j.consolidation_scope LIKE 'private_dm:%' AND j.scope = 'user_private' AND j.owner_person_id <> '' AND `+growthPrivateJobAuthorizedSQL+`)
 				  )
 				GROUP BY 1, 2
 			)
@@ -425,7 +425,7 @@ func (g *GrowthStore) commitPhase2(ctx context.Context, ownerPersonID, consolida
 					  AND j.scope = 'user_private'
 					  AND j.status = 'extracted'
 					  AND j.consolidated_at IS NULL
-					  AND `+growthPrivateJobAuthorizedSQL("j"),
+					  AND `+growthPrivateJobAuthorizedSQL,
 					pgTextArray(consumedJobIDs), canonScope, canonOwner,
 				)
 			} else {
