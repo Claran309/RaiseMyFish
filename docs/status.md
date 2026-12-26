@@ -125,6 +125,13 @@
 - [账号观测契约](../contracts/self-account.md) 覆盖免 WBI 错峰轮询、鉴权暂停、风控单探针恢复、资料差分、粉丝窗口汇总及直播 WS 与 HTTP 兜底。快照保存脱敏待发事件，重启幂等补发。账号事件只更新被动上下文，不授权主动发言。
 - 合并后原生 PG17 共 249 通过、0 跳过（postgres 51、app 147、bilibili 6、inmem 45），含离线连续性端到端。Node 52 通过、0 跳过。gofmt、vet、全仓单测、core/runtime/trace 竞态、构建、架构与迁移检查通过。隐私 904 文件零命中。验证进程的 lint 步骤按里程碑口径运行 v2.15.0 `--new-from-rev=origin/master ./...`，0 issues。全仓历史 lint 债另计。
 - 离线回归覆盖跨重启恢复、投影脱敏与跨渠道 Tier 0、同渠道 Tier 0+1 字节稳定。未验证真实平台、长期运行或 Docker 后端。
+
+### V4-M3.6（2026-12-26，UTC+8 · 陪伴感校准、主动沉默门控装配与安全闭环）
+
+- **实施、异构审查与收敛**：Antigravity `Gemini 4 Neon High` 在独立 Worktree（`task/v4-m3-6`）完成四项陪伴感校准（直呼优先通道与同用户冷却、跨平台 `@`/回复识别与分通道 `SelfID`、同房真实水位防排队过期、CAPA 生效场景软加权与 `self_provider` 摘要封顶）及主动模式默认受控装配。经 **Codex `GPT-6.3 Astra Medium`** 两轮独立只读复审收敛 F1–F4 与 N1 并锁定 F5（承诺真实性校验与显式写入）/F6（直播仅点名与主动接话开关/水位/最终准入复核）两项 P1；前向修复提交 `ba9182ea2820c7142379606595eda4ce7f2e302e` 经独立 **Gemini 4 Neon Medium** R2 增量复审签发 **`APPROVE WITH NOTES`**（F5/F6 全部关闭，P0/P1 = 0；非阻塞备注：新增双后端回归文件 `v4_m3_6_f5_f6_regression_test.go` 579 行略超 500 行软上限，保留原 N2 生成前限流记录）→ 按已审 40 位 SHA `--no-ff` 集成至 `stage4/m4-growth @ a3b00763b128304e13e1b4631f56a0b392dce9b6`。
+- **核心交付与契约同步**：更新 [contracts/brain.md](../contracts/brain.md) 与 [contracts/cognition.md](../contracts/cognition.md)；主动模式（`Enabled && !ShadowMode`）仅接管公屏会话（`ChannelLive` 与非私聊 QQ 群）并复用 `reply:<thread>:<event_id>` 防双发，`ChannelDM`/`ChannelComment`/QQ 私聊完整保留 V2；直呼链路接入可信 `ExecuteExplicit` 与本轮 `SnapshotID` + `VerifyCommitmentReply` 双层防伪；直播泛聊严格继承 `LiveDirectOnly`/`LiveRoomProactive` 开关、`max(re-enable since, silenceLiveStartAt)` 水位与最终 `dmSendGuard`。
+- **合并后全量原生 PG17 门禁与未验证边界**：集成后 `scripts/harness/verify.ps1 -WithPG -PgBackend local -BaseRef 3effa96ccd732c0a4422b751bd0d307e5421ee62` 退出码 `0`（`ALL VERIFICATION GATES PASSED`）：原生 PG17 四包 **257 PASS / 0 SKIP**（`adapters/postgres 51/0`、`internal/app 155/0` 含 `TestOfflineContinuityPostgresEndToEnd=PASS`、`adapters/bilibili 6/0`、`adapters/inmem 45/0`）、Node `52/0`、全仓单测与脚本内 `-race`、构建、架构边界与迁移 `0001..0021` 单调全绿、隐私扫描 `910 / 0 命中`、增量 `golangci-lint v2.15.0` **`0 issues`**。未验证边界：未验证 Docker 后端、远端 CI、真实平台长期运行或生产部署。隔离任务树已按四道门回收。
+
 ## 二、已验证 vs 未验证边界（严格区分口径，禁止跨版本外推）
 
 ### 2.1 历史治理与里程碑审查台账
