@@ -13,6 +13,7 @@ import (
 	"RaiseMyFish/internal/core/event"
 	"RaiseMyFish/internal/core/reasoner"
 	s "RaiseMyFish/internal/core/silence"
+	"RaiseMyFish/internal/runtime/toolruntime"
 )
 
 type recorder struct {
@@ -427,4 +428,69 @@ type funcModel struct {
 
 func (f *funcModel) Generate(ctx context.Context, req reasoner.Request) (reasoner.Response, error) {
 	return f.fn(ctx, req)
+}
+
+func TestGateF5F6CommitmentAndProactiveGuards(t *testing.T) {
+	ctx := t.Context()
+	g, d, f, m, _ := fixture(t)
+	g.opts.Active = true
+
+	// 1. PrepareTurn 在 Shadow 模式与公屏泛聊（!Direct）下绝不调用；无回执承诺声明与代主人承诺必被改写。
+	var prepCalls atomic.Int32
+	g.opts.PrepareTurn = func(context.Context, event.Delivery, Snapshot, string) ([]toolruntime.Evidence, string, error) {
+		prepCalls.Add(1)
+		return nil, "", nil
+	}
+	g.opts.Active = false
+	g.opts.Read = func(context.Context, event.Delivery) (Snapshot, error) {
+		return Snapshot{Seq: 5, PeerSeq: 5, Direct: true, System: "静态", Context: "公屏"}, nil
+	}
+	m.responses = []string{"好的，已设好提醒，到时候叫你！"}
+	outShadow, err := g.Evaluate(ctx, d)
+	if err != nil || prepCalls.Load() != 0 || outShadow.Text != "这次没有确认创建提醒，请先明确时间和具体动作。" {
+		t.Fatalf("Shadow 应零 PrepareTurn 调用且拦无回执声明: prep=%d out=%+v err=%v", prepCalls.Load(), outShadow, err)
+	}
+
+	g.opts.Active = true
+	d.Event.ID = "evt-f5-casual"
+	d.Event.Channel = event.ChannelQQ
+	d.Event.ThreadID = "qq:group:f5-unit"
+	g.opts.Read = func(context.Context, event.Delivery) (Snapshot, error) {
+		return Snapshot{Seq: 6, PeerSeq: 6, Direct: false, System: "静态", Context: "群聊"}, nil
+	}
+	f.responses = []string{`{"action":"SPEAK","proposition":"提醒一句","utility_score":0.95}`}
+	m.responses = []string{"好呀，我替主人答应你！"}
+	outProxy, err := g.Evaluate(ctx, d)
+	if err != nil || prepCalls.Load() != 0 || outProxy.Action != "speak" || outProxy.Text != "我不能替别人作出承诺。" {
+		t.Fatalf("泛聊不应调用 PrepareTurn 且应拦代主人承诺: prep=%d out=%+v err=%v", prepCalls.Load(), outProxy, err)
+	}
+
+	// 2. CheckProactive：直播泛聊在生成前关闭拦截（零 Fast 调用），生成中切关在提交前拦截。
+	d.Event.Channel = event.ChannelLive
+	d.Event.ThreadID = "live:room:f6-unit"
+	d.Event.ID = "evt-f6-pre-off"
+	proactiveOn := false
+	g.opts.CheckProactive = func(event.Delivery) string {
+		if !proactiveOn {
+			return "live_room_proactive_disabled"
+		}
+		return ""
+	}
+	fastBefore := len(f.calls)
+	outOff, err := g.Evaluate(ctx, d)
+	if err != nil || outOff.Action != "stay_silent" || outOff.Reason != "live_room_proactive_disabled" || len(f.calls) != fastBefore {
+		t.Fatalf("关闭态直播泛聊应在 Fast 前拦截: fast=%d->%d out=%+v err=%v", fastBefore, len(f.calls), outOff, err)
+	}
+
+	proactiveOn = true
+	d.Event.ID = "evt-f6-mid-off"
+	f.responses = []string{`{"action":"SPEAK","proposition":"接梗","utility_score":0.95}`}
+	g.opts.Strong = &funcModel{fn: func(context.Context, reasoner.Request) (reasoner.Response, error) {
+		proactiveOn = false
+		return reasoner.Response{Text: "这顶帽子太可爱了！"}, nil
+	}}
+	outMidOff, err := g.Evaluate(ctx, d)
+	if err != nil || outMidOff.Action != "stay_silent" || outMidOff.Reason != "live_room_proactive_disabled" {
+		t.Fatalf("生成中切关应在提交前拦截: out=%+v err=%v", outMidOff, err)
+	}
 }

@@ -150,7 +150,12 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 		}
 		return true
 	}
-	checkLiveProactiveAct := makeLiveProactiveActionCheck(&roomRef)
+	checkLiveProactiveAct := makeLiveProactiveActionCheckWithStart(&roomRef, func() time.Time {
+		if cur := appRef.Load(); cur != nil {
+			return cur.silenceLiveStartWatermark()
+		}
+		return time.Time{}
+	})
 	checkLiveProactiveOpp := makeLiveProactiveOpportunityCheck(&roomRef)
 	var sender action.Sender
 	if cfg.Action.DryRun {

@@ -106,6 +106,7 @@ type App struct {
 	silenceMu              sync.RWMutex
 	silenceEnqueueCh       chan silenceEnqueueItem
 	silenceAudit           silenceAuditReader
+	silenceLiveStartAt     time.Time
 	silenceEnqueueOverride func(context.Context, string, event.Event) error
 	silenceQueueCap        int
 	silenceRetryBase       time.Duration

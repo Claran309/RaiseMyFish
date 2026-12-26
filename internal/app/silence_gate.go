@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"RaiseMyFish/internal/core/scene"
 	coresilence "RaiseMyFish/internal/core/silence"
 	gatesilence "RaiseMyFish/internal/runtime/silence"
+	"RaiseMyFish/internal/runtime/toolruntime"
 )
 
 const (
@@ -151,13 +153,20 @@ func (a *App) startSilenceGate(ctx context.Context) error {
 	if a.silenceEnqueueOverride != nil {
 		enqueueFn = a.silenceEnqueueOverride
 	}
+	startAt := time.Now().UTC()
+	if a.Now != nil {
+		startAt = a.Now().UTC()
+	}
 	gate, err := gatesilence.New(gatesilence.Options{
-		Fast:   a.Reasoner,
-		Strong: strong,
-		Store:  deps.store,
-		Audit:  deps.audit,
-		Read:   a.readSilenceSnapshot,
-		Active: active,
+		Fast:           a.Reasoner,
+		Strong:         strong,
+		Store:          deps.store,
+		Audit:          deps.audit,
+		Read:           a.readSilenceSnapshot,
+		Now:            a.Now,
+		CheckProactive: a.checkSilenceProactiveDelivery,
+		PrepareTurn:    a.prepareSilenceTurn,
+		Active:         active,
 	})
 	if err != nil {
 		_ = deps.closeFn()
@@ -173,6 +182,9 @@ func (a *App) startSilenceGate(ctx context.Context) error {
 	a.silenceMu.Lock()
 	a.silenceEnqueueCh = enqueueCh
 	a.silenceAudit = deps.reader
+	if active {
+		a.silenceLiveStartAt = startAt
+	}
 	a.silenceMu.Unlock()
 
 	// 单一受控异步入队消费者：带单次超时，ctx 取消即优雅退出，严禁逐事件起无界 goroutine。
@@ -309,6 +321,7 @@ func (a *App) SubmitSilenceDecision(ctx context.Context, d event.Delivery, out g
 		mode = action.ModeDeep
 	}
 	idempotencyKey := "reply:" + threadID + ":" + e.ID
+	var metadata json.RawMessage
 	if out.Action == "speak" {
 		// 仅允许主动沉默门控接管范围内的公屏/群聊对话事件提交回复，防止扩大外发权限或越界替代 DM/评论。
 		if !a.silenceGateOwnsPublicConversation(e.Channel, e.Private()) && (a.Config.SilenceGate.Enabled && !a.Config.SilenceGate.ShadowMode) {
@@ -316,6 +329,28 @@ func (a *App) SubmitSilenceDecision(ctx context.Context, d event.Delivery, out g
 		}
 		if e.Private() || e.Channel == event.ChannelDM || e.Channel == event.ChannelComment || event.IsContextOnlySelfKind(e.Kind) {
 			return nil
+		}
+		// 无论上游调用路径如何，提交前均复用本轮 SnapshotID 与真实内部 trace 核验承诺声明与代主人承诺。
+		text = strings.TrimSpace(toolruntime.VerifyCommitmentReply(text, out.SnapshotID, out.Trace))
+		if text == "" {
+			return nil
+		}
+		isDirect := out.Direct && a.isDirectSilenceEventForApp(e)
+		if e.Channel == event.ChannelLive && !isDirect {
+			if reason := a.checkSilenceLiveProactive(e); reason != "" {
+				return nil
+			}
+			triggerAt := silenceEventTriggerTime(e)
+			if triggerAt.IsZero() {
+				return nil
+			}
+			encoded, err := json.Marshal(action.LiveRoomReplyMetadata{OpportunityCreatedAt: triggerAt})
+			if err != nil {
+				return err
+			}
+			addresseeID = ""
+			replyTo = ""
+			metadata = encoded
 		}
 	}
 	if out.Action == "dm_owner" {
@@ -337,15 +372,17 @@ func (a *App) SubmitSilenceDecision(ctx context.Context, d event.Delivery, out g
 		a.Metrics.IncProposed()
 	}
 	act, err := a.Dispatcher.Submit(ctx, action.Proposal{
-		IdempotencyKey:   idempotencyKey,
-		Channel:          channel,
-		ThreadID:         threadID,
-		ActorID:          a.Config.Identity.SelfID,
-		AddresseeID:      addresseeID,
-		ReplyToEventID:   replyTo,
-		EvidenceEventIDs: []string{e.ID},
-		Text:             text,
-		Mode:             mode,
+		IdempotencyKey:    idempotencyKey,
+		Channel:           channel,
+		ThreadID:          threadID,
+		ActorID:           a.Config.Identity.SelfID,
+		AddresseeID:       addresseeID,
+		ReplyToEventID:    replyTo,
+		ContextSnapshotID: out.SnapshotID,
+		EvidenceEventIDs:  []string{e.ID},
+		Text:              text,
+		Mode:              mode,
+		Metadata:          metadata,
 	})
 	if err != nil {
 		if a.Metrics != nil {
@@ -371,6 +408,124 @@ func (a *App) SubmitSilenceDecision(ctx context.Context, d event.Delivery, out g
 		}
 	}
 	return nil
+}
+
+func silenceEventTriggerTime(e event.Event) time.Time {
+	if !e.OccurredAt.IsZero() {
+		return e.OccurredAt.UTC()
+	}
+	if !e.ReceivedAt.IsZero() {
+		return e.ReceivedAt.UTC()
+	}
+	return time.Time{}
+}
+
+func (a *App) silenceLiveStartWatermark() time.Time {
+	if a == nil {
+		return time.Time{}
+	}
+	a.silenceMu.RLock()
+	defer a.silenceMu.RUnlock()
+	return a.silenceLiveStartAt
+}
+
+// checkSilenceLiveProactive 严格继承 V2 直播主动接话运行时开关与防补发水位：
+// 关闭态一律阻断；开启态同时校验重新启用水位与本次启动水位，禁止旧积压借重启或重开被补发。
+func (a *App) checkSilenceLiveProactive(e event.Event) string {
+	if e.Channel != event.ChannelLive {
+		return ""
+	}
+	if a == nil || a.Room == nil {
+		return "live_room_proactive_disabled"
+	}
+	enabled, since := a.Room.LiveRoomProactiveState()
+	if !enabled {
+		return "live_room_proactive_disabled"
+	}
+	if startAt := a.silenceLiveStartWatermark(); !startAt.IsZero() && startAt.After(since) {
+		since = startAt
+	}
+	triggerAt := silenceEventTriggerTime(e)
+	if !since.IsZero() && (triggerAt.IsZero() || triggerAt.Before(since)) {
+		return "live_room_proactive_backlog_before_enable"
+	}
+	return ""
+}
+
+func (a *App) checkSilenceProactiveDelivery(d event.Delivery) string {
+	return a.checkSilenceLiveProactive(d.Event)
+}
+
+// prepareSilenceTurn 仅在主动沉默门控命中归属公屏/群聊的真正直呼目标时，
+// 复用可信入站端口 toolruntime.ExecuteExplicit 执行显式指令并绑定本轮 snapshotID；
+// Shadow 模式、非目标事件、自发事件及公屏泛聊（!snap.Direct）绝不触发任何写入副作用。
+func (a *App) prepareSilenceTurn(ctx context.Context, d event.Delivery, snap gatesilence.Snapshot, snapshotID string) ([]toolruntime.Evidence, string, error) {
+	if a == nil || !a.Config.SilenceGate.Enabled || a.Config.SilenceGate.ShadowMode {
+		return nil, "", nil
+	}
+	if !snap.Direct || strings.TrimSpace(snapshotID) == "" {
+		return nil, "", nil
+	}
+	e := d.Event
+	if !a.silenceGateOwnsEvent(e) || a.isSelfActor(e.Channel, e.ActorID) || !a.isDirectSilenceEventForApp(e) {
+		return nil, "", nil
+	}
+	temporal, ok := a.Stores.Experiences.(toolruntime.TemporalRuntime)
+	if !ok || temporal == nil || a.Stores.Events == nil {
+		return nil, "", nil
+	}
+	var sc scene.Scene
+	if a.Stores.Scenes != nil && strings.TrimSpace(e.ThreadID) != "" {
+		if loaded, err := a.Stores.Scenes.Load(ctx, e.ThreadID); err == nil {
+			sc = loaded
+		}
+	}
+	now := time.Now().UTC()
+	if a.Now != nil {
+		now = a.Now().UTC()
+	}
+	req := corecontext.Request{
+		SnapshotID: snapshotID,
+		ThreadID:   e.ThreadID,
+		EventSeq:   max(e.Seq, sc.LastSeq),
+		Scene:      sc,
+		Audience: event.Audience{
+			Channel:  e.Channel,
+			ThreadID: e.ThreadID,
+			ActorID:  e.ActorID,
+			Private:  e.Private(),
+		},
+		SelfID:    a.channelSelfID(e.Channel),
+		SelfNames: []string{a.Config.Identity.SelfName},
+		OwnerIDs:  append([]string(nil), a.Config.Identity.OwnerIDs...),
+		Opportunity: &corecontext.Opportunity{
+			ID:          "silence:" + e.ID,
+			AddresseeID: e.ActorID,
+			EventIDs:    []string{e.ID},
+			Triggers: []corecontext.Trigger{{
+				EventID:    e.ID,
+				ActorID:    e.ActorID,
+				ActorName:  e.ActorName,
+				Text:       e.Text,
+				OccurredAt: e.OccurredAt,
+			}},
+		},
+		Now: now,
+	}
+	trace, err := toolruntime.ExecuteExplicit(ctx, temporal, a.Stores.Events, req)
+	if err != nil {
+		return nil, "写入未确认，不能宣称成功。", err
+	}
+	if len(trace) == 0 {
+		return nil, "", nil
+	}
+	parts := make([]string, 0, len(trace))
+	for _, item := range trace {
+		if s := strings.TrimSpace(item.Summary); s != "" {
+			parts = append(parts, s)
+		}
+	}
+	return trace, strings.Join(parts, "；"), nil
 }
 
 // channelSelfID 按通道可信配置解析该通道自身账号标识；

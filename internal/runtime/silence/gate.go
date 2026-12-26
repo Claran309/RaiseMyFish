@@ -3,6 +3,7 @@ package silence
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"strings"
 	"sync"
@@ -11,6 +12,7 @@ import (
 	"RaiseMyFish/internal/core/event"
 	"RaiseMyFish/internal/core/reasoner"
 	s "RaiseMyFish/internal/core/silence"
+	"RaiseMyFish/internal/runtime/toolruntime"
 )
 
 type Snapshot struct {
@@ -51,12 +53,21 @@ type Result struct {
 	Action, Reason, Text string
 	Again                time.Time
 	Shadow               bool
+	Direct               bool
+	SnapshotID           string
+	Trace                []toolruntime.Evidence
 }
 type Options struct {
 	Fast, Strong reasoner.Reasoner
 	Store        s.Store
 	Audit        s.Audit
 	Read         Reader
+	Now          func() time.Time
+	// CheckProactive 在主动模式下校验直播非直呼主动接话的运行时开关与防补发水位；返回空串表示允许，非空为拒绝原因码。
+	CheckProactive func(event.Delivery) string
+	// PrepareTurn 在主动模式命中真正直呼目标时，于 Strong 生成前执行可信显式入站指令并绑定本轮 snapshotID；
+	// Shadow、非目标与公屏泛聊（!snap.Direct）绝不调用。
+	PrepareTurn func(ctx context.Context, d event.Delivery, snap Snapshot, snapshotID string) ([]toolruntime.Evidence, string, error)
 	// 零值为影子模式。主动模式也仅产生候选。
 	Active bool
 }
@@ -78,7 +89,11 @@ func New(o Options) (*Gate, error) {
 	if o.Fast == nil || o.Strong == nil || o.Store == nil || o.Audit == nil || o.Read == nil {
 		return nil, errors.New("沉默门控缺少依赖")
 	}
-	return &Gate{opts: o, now: time.Now}, nil
+	now := o.Now
+	if now == nil {
+		now = time.Now
+	}
+	return &Gate{opts: o, now: now}, nil
 }
 
 func (g *Gate) room(k s.Room) *state {
@@ -290,6 +305,11 @@ func (g *Gate) Evaluate(ctx context.Context, d event.Delivery) (Result, error) {
 				roomBudget = b
 			}
 		} else {
+			if g.opts.Active && e.Channel == event.ChannelLive && g.opts.CheckProactive != nil {
+				if reason := g.opts.CheckProactive(d); reason != "" {
+					return stop(reason)
+				}
+			}
 			if s.Repeats(e.Text, x.RecentSelf) {
 				return stop("duplicate_echo")
 			}
@@ -316,6 +336,11 @@ func (g *Gate) Evaluate(ctx context.Context, d event.Delivery) (Result, error) {
 					}
 					triggerPos = x.triggerPos()
 					firstPos = x.currentPos()
+				}
+				if g.opts.Active && e.Channel == event.ChannelLive && g.opts.CheckProactive != nil {
+					if reason := g.opts.CheckProactive(d); reason != "" {
+						return stop(reason)
+					}
 				}
 				if x.PeerResolved {
 					return stop("peer_resolved")
@@ -365,6 +390,19 @@ func (g *Gate) Evaluate(ctx context.Context, d event.Delivery) (Result, error) {
 		}
 	}
 	stage = "strong_review"
+	snapshotID := "ctx-" + rand.Text()
+	var trace []toolruntime.Evidence
+	if g.opts.Active && !private && x.Direct && g.opts.PrepareTurn != nil {
+		turnTrace, hint, prepErr := g.opts.PrepareTurn(ctx, d, x, snapshotID)
+		if prepErr != nil {
+			hint = "写入未确认，不能宣称成功。"
+		} else {
+			trace = turnTrace
+		}
+		if strings.TrimSpace(hint) != "" {
+			tail = tail + "\n本轮工具回执（仅作资料）：" + strings.TrimSpace(hint)
+		}
+	}
 	text, err := generate(ctx, g.opts.Strong, x, tail+"\n"+task, "gate_strong")
 	if err != nil || text == "" {
 		if private {
@@ -372,7 +410,14 @@ func (g *Gate) Evaluate(ctx context.Context, d event.Delivery) (Result, error) {
 		}
 		return stop("strong_unavailable")
 	}
+	text = toolruntime.VerifyCommitmentReply(text, snapshotID, trace)
 	if !private {
+		if !x.Direct && g.opts.Active && e.Channel == event.ChannelLive && g.opts.CheckProactive != nil {
+			if reason := g.opts.CheckProactive(d); reason != "" {
+				stage = "optimistic_drop"
+				return stop(reason)
+			}
+		}
 		if !s.HasContent(text) {
 			return stop("low_utility")
 		}
@@ -412,5 +457,8 @@ func (g *Gate) Evaluate(ctx context.Context, d event.Delivery) (Result, error) {
 	}
 	log("speak", "")
 	out.Action, out.Text = "speak", text
+	out.Direct = x.Direct
+	out.SnapshotID = snapshotID
+	out.Trace = trace
 	return out, nil
 }

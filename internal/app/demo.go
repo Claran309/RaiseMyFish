@@ -162,7 +162,12 @@ func NewDemo(ctx context.Context, opts DemoOptions) (*App, error) {
 		}
 		return true
 	}
-	checkLiveProactiveAct := makeLiveProactiveActionCheck(&roomRef)
+	checkLiveProactiveAct := makeLiveProactiveActionCheckWithStart(&roomRef, func() time.Time {
+		if cur := appRef.Load(); cur != nil {
+			return cur.silenceLiveStartWatermark()
+		}
+		return time.Time{}
+	})
 	checkLiveProactiveOpp := makeLiveProactiveOpportunityCheck(&roomRef)
 	actionPolicy := policy.DefaultActionPolicy()
 	if opts.AutoApproveLive != nil {
