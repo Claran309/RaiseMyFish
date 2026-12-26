@@ -132,6 +132,10 @@
 - **核心交付与契约同步**：更新 [contracts/brain.md](../contracts/brain.md) 与 [contracts/cognition.md](../contracts/cognition.md)；主动模式（`Enabled && !ShadowMode`）仅接管公屏会话（`ChannelLive` 与非私聊 QQ 群）并复用 `reply:<thread>:<event_id>` 防双发，`ChannelDM`/`ChannelComment`/QQ 私聊完整保留 V2；直呼链路接入可信 `ExecuteExplicit` 与本轮 `SnapshotID` + `VerifyCommitmentReply` 双层防伪；直播泛聊严格继承 `LiveDirectOnly`/`LiveRoomProactive` 开关、`max(re-enable since, silenceLiveStartAt)` 水位与最终 `dmSendGuard`。
 - **合并后全量原生 PG17 门禁与未验证边界**：集成后 `scripts/harness/verify.ps1 -WithPG -PgBackend local -BaseRef 3effa96ccd732c0a4422b751bd0d307e5421ee62` 退出码 `0`（`ALL VERIFICATION GATES PASSED`）：原生 PG17 四包 **257 PASS / 0 SKIP**（`adapters/postgres 51/0`、`internal/app 155/0` 含 `TestOfflineContinuityPostgresEndToEnd=PASS`、`adapters/bilibili 6/0`、`adapters/inmem 45/0`）、Node `52/0`、全仓单测与脚本内 `-race`、构建、架构边界与迁移 `0001..0021` 单调全绿、隐私扫描 `910 / 0 命中`、增量 `golangci-lint v2.15.0` **`0 issues`**。未验证边界：未验证 Docker 后端、远端 CI、真实平台长期运行或生产部署。隔离任务树已按四道门回收。
 
+### V4-M4-1（2026-12-27，两阶段异步巩固、虚拟时钟与租约隔离）
+
+基线 `b1007d2079d14980e04789b5cb200dedad760259`，Astra Medium 独立审查通过 `a61ac34bdbe48948aa970ff28502a122ffbd6e53`，集成 `652a279d2bde57211d87a1b2a842f47c7a189dae`。全仓门禁在 `447c78c6bd64b15ce6a1d43ddee1f3405b3ae500` 跑一次，app 恢复用例首轮失败，单例和剩余包复测通过。原生 PG17 累计 263 通过、0 跳过，Node 52 通过，隐私 926 文件、0 命中。终审仅调整 lint，脱敏测试、PG17 Growth 6 项与增量 lint（0 问题）通过。 合并后 Git 树与终审一致，认知和成长包回归通过。未验证生产运行。
+
 ## 二、已验证 vs 未验证边界（严格区分口径，禁止跨版本外推）
 
 ### 2.1 历史治理与里程碑审查台账
