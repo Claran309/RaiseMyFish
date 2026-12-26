@@ -1,6 +1,7 @@
 package postgres_test
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	c "RaiseMyFish/internal/core/cognition"
 	"RaiseMyFish/internal/core/event"
 	p "RaiseMyFish/internal/core/person"
+	"RaiseMyFish/internal/runtime/growth"
 )
 
 var growthTables = []string{
@@ -29,7 +31,7 @@ func TestPG17GrowthMigrationVirtualClockAndZeroLeak(t *testing.T) {
 	store, shadow := openSingleConnIsolatedPGForRLS(t)
 	ctx := t.Context()
 
-	// 1. 核验 7 张成长表存在、均开启 ENABLE+FORCE RLS 且带 hot 部分 HNSW 索引
+	// 1. 核验 7 张成长表存在、均开启 ENABLE+FORCE RLS、均具备 vector(1024) 列与 hot 部分 HNSW 索引
 	for _, tbl := range growthTables {
 		var rlsEnabled, rlsForced bool
 		if err := store.DB.WithContext(ctx).Raw(`
@@ -42,18 +44,40 @@ func TestPG17GrowthMigrationVirtualClockAndZeroLeak(t *testing.T) {
 		if !rlsEnabled || !rlsForced {
 			t.Fatalf("表 %s 未开启 ENABLE+FORCE RLS: enabled=%v forced=%v", tbl, rlsEnabled, rlsForced)
 		}
-	}
 
-	for _, idxName := range []string{"idx_cog_experience_hot_hnsw", "idx_episodic_rollups_hot_hnsw"} {
+		var embedType string
+		if err := store.DB.WithContext(ctx).Raw(`
+			SELECT format_type(a.atttypid, a.atttypmod)
+			FROM pg_attribute a
+			JOIN pg_class c ON c.oid = a.attrelid
+			JOIN pg_namespace n ON n.oid = c.relnamespace
+			WHERE n.nspname = current_schema() AND c.relname = ? AND a.attname = 'embedding' AND NOT a.attisdropped`, tbl).Row().Scan(&embedType); err != nil {
+			t.Fatalf("查询表 %s embedding 列类型失败: %v", tbl, err)
+		}
+		if embedType != "vector(1024)" {
+			t.Fatalf("表 %s embedding 必须为 vector(1024)，实际 %q", tbl, embedType)
+		}
+
+		idxName := "idx_" + tbl + "_hot_hnsw"
 		var idxDef string
 		if err := store.DB.WithContext(ctx).Raw(`
 			SELECT indexdef FROM pg_indexes
 			WHERE schemaname = current_schema() AND indexname = ?`, idxName).Row().Scan(&idxDef); err != nil {
 			t.Fatalf("查询部分 HNSW 索引 %s 失败: %v", idxName, err)
 		}
-		if !strings.Contains(idxDef, "hnsw") || !strings.Contains(idxDef, "storage_tier = 'hot'") {
-			t.Fatalf("索引 %s 未包含 hnsw 与 storage_tier='hot' 过滤条件: %s", idxName, idxDef)
+		if !strings.Contains(idxDef, "hnsw") || !strings.Contains(idxDef, "storage_tier = 'hot'") || !strings.Contains(idxDef, "embedding IS NOT NULL") {
+			t.Fatalf("索引 %s 必须包含 hnsw 与 hot/embedding 非空过滤条件: %s", idxName, idxDef)
 		}
+	}
+
+	var expIdxDef string
+	if err := store.DB.WithContext(ctx).Raw(`
+		SELECT indexdef FROM pg_indexes
+		WHERE schemaname = current_schema() AND indexname = 'idx_cog_experience_hot_hnsw'`).Row().Scan(&expIdxDef); err != nil {
+		t.Fatalf("查询 idx_cog_experience_hot_hnsw 失败: %v", err)
+	}
+	if !strings.Contains(expIdxDef, "hnsw") || !strings.Contains(expIdxDef, "storage_tier = 'hot'") {
+		t.Fatalf("idx_cog_experience_hot_hnsw 定义异常: %s", expIdxDef)
 	}
 
 	// 2. 验证 rmf_now() 默认退化为实时 now()，以及 WithScopedTxOptions / WithGrowthTx 事务级 app.sim_now 注入与回滚零残留
@@ -178,9 +202,8 @@ func TestPG17GrowthForceRLSCrossUserAndScopeIsolation(t *testing.T) {
 				        ('gj-laodan', ?, '', '', 'user_private', ?, ?, ?),
 				        ('gj-room1', '', 'qq', 'qq:group:room1', 'room', 'global_self', ?, ?),
 				        ('gj-room2', '', 'qq', 'qq:group:room2', 'room', 'global_self', ?, ?),
-				        ('gj-self', '', '', '', 'self', 'global_self', ?, ?),
-				        ('gj-sys', 'person:owner', '', '', 'system', 'global_self', ?, ?)`,
-				[]any{azhe.PersonID, c.PrivateDMScope(azhe.PersonID), now, now, laodan.PersonID, c.PrivateDMScope(laodan.PersonID), now, now, now, now, now, now, now, now, now, now},
+				        ('gj-self', '', '', '', 'self', 'global_self', ?, ?)`,
+				[]any{azhe.PersonID, c.PrivateDMScope(azhe.PersonID), now, now, laodan.PersonID, c.PrivateDMScope(laodan.PersonID), now, now, now, now, now, now, now, now},
 			},
 			{
 				`INSERT INTO growth_consolidation_leases (owner_person_id, consolidation_scope, scope)
@@ -234,6 +257,28 @@ func TestPG17GrowthForceRLSCrossUserAndScopeIsolation(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatalf("填充成长表 RLS 测试数据失败: %v", err)
+	}
+
+	// F1 反例：system 严禁进入 growth_extraction_jobs（Go 层与 DB CHECK 约束双层拦截）
+	if err := store.Growth.EnqueueExtractionJob(ctx, c.GrowthExtractionJob{
+		ID:                 "gj-sys-denied",
+		OwnerPersonID:      p.OwnerID,
+		Scope:              event.ScopeSystem,
+		ConsolidationScope: c.ConsolidationScopeGlobal,
+		WindowStart:        now,
+		WindowEnd:          now,
+		RawPayload:         "内部系统诊断不得流入 global_self",
+	}); !errors.Is(err, c.ErrGrowthScopeViolation) {
+		t.Fatalf("EnqueueExtractionJob 应拒绝 system 作用域，实际: %v", err)
+	}
+	rawSysErr := pg.WithSystemTxOptions(ctx, store.DB, pg.ScopedTxOptions{Actor: "operator"}, func(tx *gorm.DB) error {
+		return tx.Exec(`
+			INSERT INTO growth_extraction_jobs (id, owner_person_id, scope, consolidation_scope, window_start, window_end)
+			VALUES ('gj-sys-raw', 'person:owner', 'system', 'global_self', ?, ?)`, now, now).Error
+	})
+	var sysPgErr *pgconn.PgError
+	if !errors.As(rawSysErr, &sysPgErr) || sysPgErr.Code != "23514" {
+		t.Fatalf("DB chk_growth_job_scope_isolation 必须阻断 system 入队(23514)，实际: %v", rawSysErr)
 	}
 
 	// 1. 未设上下文时 companion_app 在全部 7 张表均 fail-closed 返回 0 行（即使私自设 app.system_context）
@@ -430,13 +475,8 @@ func TestPG17GrowthStorePhase1AndPhase2CASAndLeases(t *testing.T) {
 	if claimBusy, err := store.Growth.ClaimPhase1Job(pg.WithSimNow(ctx, t0.Add(30*time.Second)), "worker-b", 90*time.Second); err != nil || claimBusy != nil {
 		t.Fatalf("租约有效期内不应重复认领: claim=%+v err=%v", claimBusy, err)
 	}
-	// 推进虚拟时钟至 +91s：Worker B 接管，fencing_token 递增为 2
+	// 推进虚拟时钟至 +91s：即使尚未有其他 Worker 抢占，已过期租约的 Complete/Fail 也必须立即拒绝
 	ctx91 := pg.WithSimNow(ctx, t0.Add(91*time.Second))
-	claimB, err := store.Growth.ClaimPhase1Job(ctx91, "worker-b", 90*time.Second)
-	if err != nil || claimB == nil || claimB.FencingToken != 2 {
-		t.Fatalf("租约过期后 Worker B 应接管且 fencing_token=2: claim=%+v err=%v", claimB, err)
-	}
-	// 旧 Worker A 携带 fencing_token=1 写回必须被 CAS 拒绝
 	res := c.GrowthExtractionResult{
 		Status:       "extracted",
 		Summary:      "喜欢雨后晚霞",
@@ -445,29 +485,48 @@ func TestPG17GrowthStorePhase1AndPhase2CASAndLeases(t *testing.T) {
 		OutputTokens: 80,
 	}
 	if err := store.Growth.CompletePhase1Job(ctx91, "job-pg-1", claimA.FencingToken, claimA.OwnershipToken, res); !errors.Is(err, c.ErrFencingTokenMismatch) {
+		t.Fatalf("未抢占但已过期租约的 CompletePhase1Job 必须返回 ErrFencingTokenMismatch，实际: %v", err)
+	}
+	if err := store.Growth.FailPhase1Job(ctx91, "job-pg-1", claimA.FencingToken, claimA.OwnershipToken, "expired_fail", nil, false); !errors.Is(err, c.ErrFencingTokenMismatch) {
+		t.Fatalf("未抢占但已过期租约的 FailPhase1Job 必须返回 ErrFencingTokenMismatch，实际: %v", err)
+	}
+	// 随后 Worker B 接管，fencing_token 递增为 2
+	claimB, err := store.Growth.ClaimPhase1Job(ctx91, "worker-b", 90*time.Second)
+	if err != nil || claimB == nil || claimB.FencingToken != 2 {
+		t.Fatalf("租约过期后 Worker B 应接管且 fencing_token=2: claim=%+v err=%v", claimB, err)
+	}
+	// 旧 Worker A 携带 fencing_token=1 写回必须被 CAS 拒绝
+	if err := store.Growth.CompletePhase1Job(ctx91, "job-pg-1", claimA.FencingToken, claimA.OwnershipToken, res); !errors.Is(err, c.ErrFencingTokenMismatch) {
 		t.Fatalf("旧 Worker A CAS 写回必须返回 ErrFencingTokenMismatch，实际: %v", err)
 	}
 	if err := store.Growth.CompletePhase1Job(ctx91, "job-pg-1", claimB.FencingToken, claimB.OwnershipToken, res); err != nil {
 		t.Fatalf("Worker B CAS 写回失败: %v", err)
 	}
 
-	// 2. Phase 2 按 (owner_person_id, consolidation_scope) 独立单行租约、30s 续租与提交 CAS
+	// 2. Phase 2 统一 global_self 租约身份、独立作用域隔离、30s 续租与提交强校验
 	leaseGlobal, err := store.Growth.AcquirePhase2Lease(ctx91, "person:owner", c.ConsolidationScopeGlobal, "p2-worker-1", 90*time.Second)
 	if err != nil || leaseGlobal == nil || leaseGlobal.FencingToken != 1 {
 		t.Fatalf("获取 global_self 租约失败: lease=%+v err=%v", leaseGlobal, err)
 	}
-	// 同作用域并发抢占被拒，但私密作用域 private_dm:person:azhe 互不阻塞
-	if dup, err := store.Growth.AcquirePhase2Lease(ctx91, "person:owner", c.ConsolidationScopeGlobal, "p2-worker-2", 90*time.Second); err != nil || dup != nil {
-		t.Fatalf("同作用域租约持有期内不得重复获取: dup=%+v err=%v", dup, err)
+	// F3: 同作用域不同 owner 并发抢占必须命中同一全局租约被拒；DB CHECK 也阻断非 person:owner 的全局租约行
+	if dup, err := store.Growth.AcquirePhase2Lease(ctx91, "person:other", c.ConsolidationScopeGlobal, "p2-worker-2", 90*time.Second); err != nil || dup != nil {
+		t.Fatalf("不同 owner 不得并发获取第二个 global_self 租约: dup=%+v err=%v", dup, err)
+	}
+	rawLeaseErr := pg.WithSystemTxOptions(ctx91, store.DB, pg.ScopedTxOptions{Actor: "operator"}, func(tx *gorm.DB) error {
+		return tx.Exec(`INSERT INTO growth_consolidation_leases (owner_person_id, consolidation_scope, scope) VALUES ('person:other', 'global_self', 'system')`).Error
+	})
+	var leasePgErr *pgconn.PgError
+	if !errors.As(rawLeaseErr, &leasePgErr) || leasePgErr.Code != "23514" {
+		t.Fatalf("DB chk_growth_lease_scope_isolation 必须阻断非规范 owner 的 global_self 租约(23514)，实际: %v", rawLeaseErr)
 	}
 	leasePriv, err := store.Growth.AcquirePhase2Lease(ctx91, "person:azhe", c.PrivateDMScope("person:azhe"), "p2-worker-priv", 90*time.Second)
 	if err != nil || leasePriv == nil {
 		t.Fatalf("独立作用域 private_dm 租约不应被 global_self 阻塞: lease=%+v err=%v", leasePriv, err)
 	}
 
-	// 续租 30s 后 lease_until 推进，旧 token 续租被拒
+	// 续租 30s 后 lease_until 推进（兼容调用方传入不同 owner 字符串归一至 global_self），旧 token 续租被拒
 	ctx121 := pg.WithSimNow(ctx, t0.Add(121*time.Second))
-	renewedUntil, err := store.Growth.RenewPhase2Lease(ctx121, "person:owner", c.ConsolidationScopeGlobal, leaseGlobal.FencingToken, leaseGlobal.OwnershipToken, 90*time.Second)
+	renewedUntil, err := store.Growth.RenewPhase2Lease(ctx121, "person:caller", c.ConsolidationScopeGlobal, leaseGlobal.FencingToken, leaseGlobal.OwnershipToken, 90*time.Second)
 	if err != nil || !renewedUntil.Equal(t0.Add(211*time.Second)) {
 		t.Fatalf("续租 lease_until 异常: got=%v err=%v", renewedUntil, err)
 	}
@@ -475,7 +534,38 @@ func TestPG17GrowthStorePhase1AndPhase2CASAndLeases(t *testing.T) {
 		t.Fatalf("错 fencing_token 续租应被拒，实际: %v", err)
 	}
 
-	// 提交巩固（先测错 token 被拒，再测正确 token 成功消费 job 并写入 persona_ledger）
+	// F2 + §1.2/2.3: 私聊租约提交全局 L2 或 L5_STATE 均须被事务内强校验拦截，DB CHECK 也拦截 user_private+L5_STATE
+	if err := store.Growth.CommitPhase2Consolidation(ctx121, "person:azhe", c.PrivateDMScope("person:azhe"), leasePriv.FencingToken, leasePriv.OwnershipToken, nil, []c.PersonaLedgerEntry{{
+		ID:           "pl-illegal-global-l2",
+		Scope:        c.GrowthScopeSelf,
+		Layer:        c.LayerL2Pref,
+		CanonicalKey: "pref.leak",
+		Statement:    "私聊租约越权写全局 L2",
+	}}); !errors.Is(err, c.ErrGrowthScopeViolation) {
+		t.Fatalf("私聊租约提交全局 L2 应返回 ErrGrowthScopeViolation，实际: %v", err)
+	}
+	if err := store.Growth.CommitPhase2Consolidation(ctx121, "person:azhe", c.PrivateDMScope("person:azhe"), leasePriv.FencingToken, leasePriv.OwnershipToken, nil, []c.PersonaLedgerEntry{{
+		ID:             "pl-illegal-priv-l5",
+		OwnerPersonID:  "person:azhe",
+		Scope:          event.ScopeUserPrivate,
+		Layer:          c.LayerL5State,
+		CanonicalKey:   "state.mood",
+		TargetPersonID: "person:azhe",
+		Statement:      "私聊禁止写 L5_STATE",
+	}}); !errors.Is(err, c.ErrGrowthScopeViolation) {
+		t.Fatalf("私聊租约提交 L5_STATE 应返回 ErrGrowthScopeViolation，实际: %v", err)
+	}
+	rawPrivL5Err := pg.WithGrowthTx(ctx121, store.DB, nil, func(tx *gorm.DB) error {
+		return tx.Exec(`
+			INSERT INTO persona_ledger (id, owner_person_id, scope, layer, canonical_key, statement)
+			VALUES ('pl-raw-priv-l5', 'person:azhe', 'user_private', 'L5_STATE', 'state.raw', 'DB层拦截私聊L5')`).Error
+	})
+	var privL5PgErr *pgconn.PgError
+	if !errors.As(rawPrivL5Err, &privL5PgErr) || privL5PgErr.Code != "23514" {
+		t.Fatalf("DB chk_persona_private_layer 必须拦截 user_private+L5_STATE(23514)，实际: %v", rawPrivL5Err)
+	}
+
+	// F3: 消费作业数量不符必须整笔回滚（不写入 persona_ledger，不修改原 job）
 	pending, err := store.Growth.ListPendingExtractions(ctx121, "person:owner", c.ConsolidationScopeGlobal, 10)
 	if err != nil || len(pending) != 1 || pending[0].ID != "job-pg-1" {
 		t.Fatalf("查询未巩固提取物失败: pending=%+v err=%v", pending, err)
@@ -487,6 +577,15 @@ func TestPG17GrowthStorePhase1AndPhase2CASAndLeases(t *testing.T) {
 		CanonicalKey: "pref.sunset",
 		Statement:    "喜欢雨后晚霞",
 	}
+	if err := store.Growth.CommitPhase2Consolidation(ctx121, "person:owner", c.ConsolidationScopeGlobal, leaseGlobal.FencingToken, leaseGlobal.OwnershipToken, []string{"job-pg-1", "job-nonexistent"}, []c.PersonaLedgerEntry{entry}); !errors.Is(err, c.ErrGrowthConsumeMismatch) {
+		t.Fatalf("消费数量不符应返回 ErrGrowthConsumeMismatch，实际: %v", err)
+	}
+	var ledgerCount int
+	if err := pg.WithGrowthTx(ctx121, store.DB, nil, func(tx *gorm.DB) error {
+		return tx.Raw("SELECT count(*) FROM persona_ledger WHERE id = 'pl-sunset-1'").Row().Scan(&ledgerCount)
+	}); err != nil || ledgerCount != 0 {
+		t.Fatalf("消费数量不符后 persona_ledger 必须整笔回滚，实际 count=%d err=%v", ledgerCount, err)
+	}
 	if err := store.Growth.CommitPhase2Consolidation(ctx121, "person:owner", c.ConsolidationScopeGlobal, 999, "wrong", []string{"job-pg-1"}, []c.PersonaLedgerEntry{entry}); !errors.Is(err, c.ErrFencingTokenMismatch) {
 		t.Fatalf("错 fencing_token 提交应返回 ErrFencingTokenMismatch，实际: %v", err)
 	}
@@ -494,11 +593,194 @@ func TestPG17GrowthStorePhase1AndPhase2CASAndLeases(t *testing.T) {
 		t.Fatalf("Phase 2 提交失败: %v", err)
 	}
 
-	// 验证 dead_letter 后不再被认领
-	if err := store.Growth.FailPhase2Lease(ctx121, "person:azhe", c.PrivateDMScope("person:azhe"), leasePriv.FencingToken, leasePriv.OwnershipToken, "poison_err", nil, true, []byte(`{"reason":"poison"}`)); err != nil {
-		t.Fatalf("置 dead_letter 失败: %v", err)
+	// 过期租约（即使无新 Worker 抢占）所有续租/提交/失败/归还操作均必须拒绝
+	ctxExpired := pg.WithSimNow(ctx, t0.Add(300*time.Second))
+	if _, err := store.Growth.RenewPhase2Lease(ctxExpired, "person:azhe", c.PrivateDMScope("person:azhe"), leasePriv.FencingToken, leasePriv.OwnershipToken, 90*time.Second); !errors.Is(err, c.ErrFencingTokenMismatch) {
+		t.Fatalf("过期租约续租必须被拒，实际: %v", err)
 	}
-	if reacquired, err := store.Growth.AcquirePhase2Lease(pg.WithSimNow(ctx, t0.Add(48*time.Hour)), "person:azhe", c.PrivateDMScope("person:azhe"), "p2-worker-retry", 90*time.Second); err != nil || reacquired != nil {
-		t.Fatalf("dead_letter 租约不得被重新认领: reacquired=%+v err=%v", reacquired, err)
+	if err := store.Growth.CommitPhase2Consolidation(ctxExpired, "person:azhe", c.PrivateDMScope("person:azhe"), leasePriv.FencingToken, leasePriv.OwnershipToken, nil, nil); !errors.Is(err, c.ErrFencingTokenMismatch) {
+		t.Fatalf("过期租约提交必须被拒，实际: %v", err)
+	}
+	if err := store.Growth.ReleasePhase2Lease(ctxExpired, "person:azhe", c.PrivateDMScope("person:azhe"), leasePriv.FencingToken, leasePriv.OwnershipToken); !errors.Is(err, c.ErrFencingTokenMismatch) {
+		t.Fatalf("过期租约归还必须被拒，实际: %v", err)
+	}
+
+	// F4: 死信只隔离原失败批次并释放作用域，同作用域后续健康批次可正常巩固
+	if err := store.Growth.EnqueueExtractionJob(ctxExpired, c.GrowthExtractionJob{
+		ID:            "job-priv-poison",
+		OwnerPersonID: "person:azhe",
+		Scope:         event.ScopeUserPrivate,
+		WindowStart:   t0,
+		WindowEnd:     t0,
+		Status:        c.GrowthJobExtracted,
+		RawPayload:    "毒丸批次",
+	}); err != nil {
+		t.Fatalf("入队私聊毒丸作业失败: %v", err)
+	}
+	leasePriv2, err := store.Growth.AcquirePhase2Lease(ctxExpired, "person:azhe", c.PrivateDMScope("person:azhe"), "p2-worker-priv-2", 90*time.Second)
+	if err != nil || leasePriv2 == nil {
+		t.Fatalf("过期后重新获取私聊租约失败: %+v %v", leasePriv2, err)
+	}
+	if err := store.Growth.FailPhase2Lease(ctxExpired, "person:azhe", c.PrivateDMScope("person:azhe"), leasePriv2.FencingToken, leasePriv2.OwnershipToken, "poison_err", nil, true, []string{"job-priv-poison"}, []byte(`{"reason":"poison","failed_job_ids":["job-priv-poison"]}`)); err != nil {
+		t.Fatalf("批次元死信隔离失败: %v", err)
+	}
+	// 原毒丸作业已隔离为 dead_letter，同作用域后续健康批次应可立即获取租约并提交
+	if err := store.Growth.EnqueueExtractionJob(ctxExpired, c.GrowthExtractionJob{
+		ID:            "job-priv-healthy",
+		OwnerPersonID: "person:azhe",
+		Scope:         event.ScopeUserPrivate,
+		WindowStart:   t0.Add(time.Hour),
+		WindowEnd:     t0.Add(time.Hour),
+		Status:        c.GrowthJobExtracted,
+		RawPayload:    "后续正常私聊窗口",
+	}); err != nil {
+		t.Fatalf("入队后续健康作业失败: %v", err)
+	}
+	reacquired, err := store.Growth.AcquirePhase2Lease(ctxExpired, "person:azhe", c.PrivateDMScope("person:azhe"), "p2-worker-healthy", 90*time.Second)
+	if err != nil || reacquired == nil {
+		t.Fatalf("毒丸批次隔离后同作用域租约应可重新获取: reacquired=%+v err=%v", reacquired, err)
+	}
+	privPending, err := store.Growth.ListPendingExtractions(ctxExpired, "person:azhe", c.PrivateDMScope("person:azhe"), 10)
+	if err != nil || len(privPending) != 1 || privPending[0].ID != "job-priv-healthy" {
+		t.Fatalf("毒丸隔离后待巩固列表应仅含健康批次，实际 pending=%+v err=%v", privPending, err)
+	}
+	if err := store.Growth.CommitPhase2Consolidation(ctxExpired, "person:azhe", c.PrivateDMScope("person:azhe"), reacquired.FencingToken, reacquired.OwnershipToken, []string{"job-priv-healthy"}, []c.PersonaLedgerEntry{{
+		ID:             "pl-azhe-healthy",
+		OwnerPersonID:  "person:azhe",
+		Scope:          event.ScopeUserPrivate,
+		Layer:          c.LayerL3Relation,
+		CanonicalKey:   "rel.azhe.healthy",
+		TargetPersonID: "person:azhe",
+		Statement:      "后续正常窗口巩固成功",
+	}}); err != nil {
+		t.Fatalf("后续正常批次提交失败: %v", err)
+	}
+}
+
+type staticExtractor struct{}
+
+func (staticExtractor) Extract(_ context.Context, req c.GrowthExtractRequest) (c.GrowthExtractionResult, error) {
+	return c.GrowthExtractionResult{
+		Status:       "extracted",
+		Summary:      "pg-e2e-" + req.JobID,
+		Candidates:   []c.GrowthCandidate{{Layer: c.LayerL2Pref, CanonicalKey: "pref.pg.e2e", Statement: "PG端到端偏好"}},
+		InputTokens:  120,
+		OutputTokens: 60,
+	}, nil
+}
+
+type staticConsolidator struct{}
+
+func (staticConsolidator) ConsolidateStep(_ context.Context, req c.GrowthConsolidateStepRequest) (c.GrowthStepResult, error) {
+	return c.GrowthStepResult{
+		Done:         true,
+		Proposals:    []c.GrowthCandidate{{Layer: c.LayerL2Pref, CanonicalKey: "pref.pg.e2e", Statement: "PG端到端巩固偏好"}},
+		InputTokens:  220,
+		OutputTokens: 90,
+	}, nil
+}
+
+func TestPG17GrowthTriggersAndEndToEndCycle(t *testing.T) {
+	store, shadow := openSingleConnIsolatedPGForRLS(t)
+	ctx := t.Context()
+	t0 := time.Date(2026, 12, 26, 0, 0, 0, 0, time.UTC)
+
+	ownerAcc := p.Account{Channel: event.ChannelQQ, ExternalUserID: "触发测试掌柜"}
+	owner, err := shadow.ResolveOrCreate(ctx, ownerAcc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner, err = shadow.Bind(ctx, p.Change{Account: ownerAcc, Version: owner.Version, Operator: p.OwnerID, Reason: "绑定主人", At: t0}, p.OwnerID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 写入公开静默经历、房间静默经历、含较新消息未静默分区、0014 触发分区及 system 经历（system 必须排除）
+	seedTrigExp := func(id string, seq int64, at time.Time, access p.Access, body string) {
+		t.Helper()
+		if err := shadow.RecordExperience(ctx, c.ExperienceEvent{
+			ID: id, SourceEventID: "src-" + id, SourceSeq: seq, OccurredAt: at,
+			Original: owner.Account, PersonID: owner.PersonID, BindingVersion: owner.Version,
+			Access: access, EventAuthenticity: c.RecordedInbound,
+			ClaimVeracity: c.UnverifiedClaim, SourceType: c.UserClaim, Status: c.Active, Body: body,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := t0.Add(25 * time.Hour)
+	seedTrigExp("trig-exp-pub", 301, t0, p.Access{Scope: event.ScopePublic}, "公开窗口喜欢喝乌龙茶")
+	seedTrigExp("trig-exp-room1", 302, t0.Add(time.Minute), p.Access{Scope: event.ScopeRoom, Channel: event.ChannelQQ, ThreadID: "qq:group:quiet2"}, "第二静默房间聊到桂花糕")
+	// 同一分区既有旧消息又有 1h 前新消息：按最新消息判定尚未静默，不应走 quiet_window
+	seedTrigExp("trig-exp-active-old", 303, t0, p.Access{Scope: event.ScopeRoom, Channel: event.ChannelQQ, ThreadID: "qq:group:active"}, "旧消息")
+	seedTrigExp("trig-exp-active-new", 304, now.Add(-time.Hour), p.Access{Scope: event.ScopeRoom, Channel: event.ChannelQQ, ThreadID: "qq:group:active"}, "1小时前刚发的新消息")
+	// 单独给 0014 L2 触发信号准备未静默分区，验证 Branch 2 也能在 LIMIT 前排除已入队经历
+	seedTrigExp("trig-exp-l2", 305, now.Add(-30*time.Minute), p.Access{Scope: event.ScopeRoom, Channel: event.ChannelQQ, ThreadID: "qq:group:l2sig"}, "0014信号触发窗口")
+	seedTrigExp("trig-exp-sys", 306, t0, p.Access{Scope: event.ScopeSystem, OwnerPersonID: p.OwnerID}, "内部系统日志不可巩固")
+
+	// 写入 0014_cognition_l2_triggers 状态表记录
+	if err := pg.WithSystemTxOptions(ctx, store.DB, pg.ScopedTxOptions{Actor: "operator"}, func(tx *gorm.DB) error {
+		return tx.Exec(`
+			INSERT INTO cog_consolidation_trigger_state (scope, owner_person_id, thread_id, channel, level, trigger_kind, last_signal_key)
+			VALUES ('room', '', 'qq:group:l2sig', 'qq', 'l2', 'experience', '305'),
+			       ('system', 'person:owner', '', '', 'l2', 'experience', '306')`).Error
+	}); err != nil {
+		t.Fatalf("写入 0014 触发状态失败: %v", err)
+	}
+
+	simCtx := pg.WithSimNow(ctx, now)
+	svc := growth.NewService(growth.Config{
+		WorkerID:          "pg-e2e-worker",
+		Phase1QuietWindow: 6 * time.Hour,
+		Phase1BatchLimit:  1, // 显式 limit=1 验证二次轮询绝不被旧窗口饿死
+		TriggerFeed:       store.Growth,
+		Clock:             func() time.Time { return now },
+	}, store.Growth, staticExtractor{}, staticConsolidator{}, nil, nil)
+
+	// 第 1 轮（limit=1）：命中第 1 个静默分区 trig-exp-pub
+	out1, err := svc.RunCycle(simCtx)
+	if err != nil {
+		t.Fatalf("第 1 轮 PG RunCycle 失败: %v", err)
+	}
+	if out1.TriggersPolled != 1 || out1.TriggersEnqueued != 1 || out1.Phase1Extracted != 1 {
+		t.Fatalf("第 1 轮 limit=1 应仅拉取并提取 1 条静默窗口，实际: %+v", out1)
+	}
+
+	// 第 2 轮（limit=1）：必须在 LIMIT 前排除已入队的 trig-exp-pub，推进至第 2 个静默分区 trig-exp-room1（不饥饿、不重复）
+	out2, err := svc.RunCycle(simCtx)
+	if err != nil {
+		t.Fatalf("第 2 轮 PG RunCycle 失败: %v", err)
+	}
+	if out2.TriggersPolled != 1 || out2.TriggersEnqueued != 1 || out2.Phase1Extracted != 1 {
+		t.Fatalf("第 2 轮 limit=1 应推进至下一静默分区而不被旧窗口饿死，实际: %+v", out2)
+	}
+
+	// 第 3 轮（limit=1）：两个静默分区已全部排除，未静默的 active 分区被跳过，推进至 0014 L2 信号 trig-exp-l2
+	out3, err := svc.RunCycle(simCtx)
+	if err != nil {
+		t.Fatalf("第 3 轮 PG RunCycle 失败: %v", err)
+	}
+	if out3.TriggersPolled != 1 || out3.TriggersEnqueued != 1 || out3.Phase1Extracted != 1 {
+		t.Fatalf("第 3 轮应拉取 0014 L2 触发分区并跳过未静默分区，实际: %+v", out3)
+	}
+
+	// 第 4 轮二次轮询复核：已入队经历全部排除，未静默分区与 system 均不返回（0 条新触发，防重复巩固）
+	trigs4, err := store.Growth.PollGrowthTriggers(simCtx, now, 6*time.Hour, 10)
+	if err != nil {
+		t.Fatalf("第 4 轮 PollGrowthTriggers 失败: %v", err)
+	}
+	if len(trigs4) != 0 {
+		t.Fatalf("所有就绪分区入队后再次轮询应返回 0 条（防重复巩固及漏排未静默/system），实际: %+v", trigs4)
+	}
+
+	// 推进 +24h 后触发 Phase 2 巩固
+	now2 := now.Add(24 * time.Hour)
+	svc2 := growth.NewService(growth.Config{
+		WorkerID:          "pg-e2e-worker-2",
+		Phase1QuietWindow: 6 * time.Hour,
+		Clock:             func() time.Time { return now2 },
+	}, store.Growth, staticExtractor{}, staticConsolidator{}, nil, nil)
+	outP2, err := svc2.RunCycle(pg.WithSimNow(ctx, now2))
+	if err != nil || outP2.Phase2Committed != 1 {
+		t.Fatalf("推进 24h 后 RunCycle 应完成 global_self Phase 2 巩固，实际 out=%+v err=%v", outP2, err)
 	}
 }

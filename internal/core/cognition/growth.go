@@ -19,22 +19,28 @@ const GrowthActor = "growth_service"
 // ConsolidationScopeGlobal 表示全局自我巩固作用域。
 const ConsolidationScopeGlobal = "global_self"
 
+// ConsolidationGlobalOwner 是 global_self 单行租约的唯一规范主体标识（防不同 owner 并发获取多条全局租约）。
+const ConsolidationGlobalOwner = "person:owner"
+
 // ConsolidationScopePrivatePrefix 是私密 DM 巩固作用域的固定前缀。
 const ConsolidationScopePrivatePrefix = "private_dm:"
 
 // Phase 1/2 异步巩固引擎默认参数与硬性上限。
 const (
-	DefaultPhase1LeaseTTL          = 90 * time.Second
-	DefaultPhase2LeaseTTL          = 90 * time.Second
-	DefaultPhase2HeartbeatInterval = 30 * time.Second
-	DefaultPhase2Cooldown          = 6 * time.Hour
-	DefaultPhase2BatchMinCount     = 5
-	DefaultPhase2BatchMinAge       = 30 * time.Minute
-	DefaultPhase2MaxWaitAge        = 24 * time.Hour
-	DefaultPhase2MaxSteps          = 3
-	DefaultGrowthDailyBudgetShare  = 0.15
-	DefaultPhase2MaxInputTokens    = 40000
-	DefaultPhase2MaxOutputTokens   = 8000
+	DefaultPhase1QuietWindow         = 6 * time.Hour
+	DefaultPhase1LeaseTTL            = 90 * time.Second
+	DefaultPhase2LeaseTTL            = 90 * time.Second
+	DefaultPhase2HeartbeatInterval   = 30 * time.Second
+	DefaultPhase2Cooldown            = 6 * time.Hour
+	DefaultPhase2BatchMinCount       = 5
+	DefaultPhase2BatchMinAge         = 30 * time.Minute
+	DefaultPhase2MaxWaitAge          = 24 * time.Hour
+	DefaultPhase2MaxSteps            = 3
+	DefaultGrowthDailyBudgetShare    = 0.15
+	DefaultPhase2MaxInputTokens      = 40000
+	DefaultPhase2MaxOutputTokens     = 8000
+	DefaultPhase1EstOutputTokens     = 512
+	DefaultPhase2StepEstOutputTokens = 2048
 )
 
 // GrowthService 领域哨兵错误。
@@ -45,6 +51,8 @@ var (
 	ErrGrowthStepLimitExceeded = errors.New("growth reasoning step limit exceeded")
 	ErrGrowthL0Immutable       = errors.New("L0_CORE is immutable for growth_service")
 	ErrGrowthInvalidPayload    = errors.New("growth extraction payload invalid")
+	ErrGrowthConsumeMismatch   = errors.New("growth consumed extraction count mismatch")
+	ErrGrowthDuplicateJob      = errors.New("growth extraction job already exists")
 )
 
 // PersonaLayer 表示六层人格账本（L0-L5）的层级枚举。
@@ -115,18 +123,78 @@ func IsPrivateDMScope(consolidationScope string) bool {
 }
 
 // DeriveConsolidationScope 按经历作用域派生 Phase 2 隔离巩固作用域。
+// 按 §1.2 仅允许 public/room/self 进入 global_self 与 user_private 进入 private_dm:<owner_person_id>，
+// 严禁将 system 内部经历纳入全局巩固链路。
 func DeriveConsolidationScope(scope event.Scope, ownerPersonID string) (string, error) {
-	if !ValidGrowthScope(scope) {
-		return "", ErrGrowthScopeViolation
-	}
-	if scope == event.ScopeUserPrivate {
+	switch scope {
+	case event.ScopePublic, event.ScopeRoom, GrowthScopeSelf:
+		return ConsolidationScopeGlobal, nil
+	case event.ScopeUserPrivate:
 		owner := strings.TrimSpace(ownerPersonID)
 		if owner == "" {
 			return "", ErrGrowthScopeViolation
 		}
 		return PrivateDMScope(owner), nil
+	default:
+		return "", ErrGrowthScopeViolation
 	}
-	return ConsolidationScopeGlobal, nil
+}
+
+// CanonicalizePhase2Scope 规范化并校验 Phase 2 租约主体与巩固作用域：
+// global_self 统一归一至唯一全局主体 ConsolidationGlobalOwner；
+// private_dm:<person_id> 强制校验 ownerPersonID 与后缀严格一致。
+func CanonicalizePhase2Scope(ownerPersonID, consolidationScope string) (string, string, error) {
+	cs := strings.TrimSpace(consolidationScope)
+	owner := strings.TrimSpace(ownerPersonID)
+	if cs == ConsolidationScopeGlobal {
+		return ConsolidationGlobalOwner, ConsolidationScopeGlobal, nil
+	}
+	if IsPrivateDMScope(cs) {
+		expected := strings.TrimSpace(strings.TrimPrefix(cs, ConsolidationScopePrivatePrefix))
+		if expected == "" || owner != expected {
+			return "", "", ErrGrowthScopeViolation
+		}
+		return expected, PrivateDMScope(expected), nil
+	}
+	return "", "", ErrGrowthScopeViolation
+}
+
+// GrowthTriggerSource 表示驱动 Phase 1 提取入队的触发来源。
+type GrowthTriggerSource string
+
+// GrowthTriggerSource 合法取值集合。
+const (
+	GrowthTriggerQuietWindow    GrowthTriggerSource = "quiet_window"
+	GrowthTriggerSessionSettled GrowthTriggerSource = "session_settled"
+	GrowthTriggerL2Signal       GrowthTriggerSource = "l2_trigger_signal"
+	GrowthTriggerConsolidation  GrowthTriggerSource = "consolidation_commit"
+)
+
+// GrowthTriggerEvent 封装静默窗口、会话显式结算、0014 L2 触发信号或既有巩固提交的触发输入。
+type GrowthTriggerEvent struct {
+	Source              GrowthTriggerSource
+	SignalKey           string
+	OwnerPersonID       string
+	Channel             event.Channel
+	ThreadID            string
+	Scope               event.Scope
+	WindowStart         time.Time
+	WindowEnd           time.Time
+	LastActivityAt      time.Time
+	SourceExperienceIDs []string
+	RawPayload          string
+	TriggerKind         TriggerKind
+}
+
+// GrowthScopeTarget 描述存在待巩固 Phase 1 产物的 Phase 2 目标作用域。
+type GrowthScopeTarget struct {
+	OwnerPersonID      string
+	ConsolidationScope string
+}
+
+// GrowthTriggerFeed 提供可注入的触发信号拉取端口（对接静默窗口与 0014 L2 触发状态表）。
+type GrowthTriggerFeed interface {
+	PollGrowthTriggers(ctx context.Context, now time.Time, quietWindow time.Duration, limit int) ([]GrowthTriggerEvent, error)
 }
 
 // GrowthExtractionJob 描述 Phase 1 提取队列记录。
@@ -281,8 +349,9 @@ type GrowthStore interface {
 	AcquirePhase2Lease(ctx context.Context, ownerPersonID, consolidationScope, ownerToken string, leaseTTL time.Duration) (*GrowthLeaseClaim, error)
 	RenewPhase2Lease(ctx context.Context, ownerPersonID, consolidationScope string, fencingToken int64, ownerToken string, leaseTTL time.Duration) (time.Time, error)
 	ListPendingExtractions(ctx context.Context, ownerPersonID, consolidationScope string, limit int) ([]GrowthExtractionJob, error)
+	ListReadyPhase2Scopes(ctx context.Context, limit int) ([]GrowthScopeTarget, error)
 	CommitPhase2Consolidation(ctx context.Context, ownerPersonID, consolidationScope string, fencingToken int64, ownerToken string, consumedJobIDs []string, entries []PersonaLedgerEntry) error
-	FailPhase2Lease(ctx context.Context, ownerPersonID, consolidationScope string, fencingToken int64, ownerToken string, errMsg string, nextRetryAt *time.Time, deadLetter bool, deadPayload json.RawMessage) error
+	FailPhase2Lease(ctx context.Context, ownerPersonID, consolidationScope string, fencingToken int64, ownerToken string, errMsg string, nextRetryAt *time.Time, deadLetter bool, failedJobIDs []string, deadPayload json.RawMessage) error
 	ReleasePhase2Lease(ctx context.Context, ownerPersonID, consolidationScope string, fencingToken int64, ownerToken string) error
 }
 

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
 
 	c "RaiseMyFish/internal/core/cognition"
@@ -35,22 +36,23 @@ func (g *GrowthStore) Now(ctx context.Context) (time.Time, error) {
 	return now.UTC(), err
 }
 
-// EnqueueExtractionJob 写入一条 Phase 1 待提取窗口任务。
+// EnqueueExtractionJob 写入一条 Phase 1 待提取窗口任务（严格排除 system 并校验巩固作用域一致性）。
 func (g *GrowthStore) EnqueueExtractionJob(ctx context.Context, job c.GrowthExtractionJob) error {
 	if strings.TrimSpace(job.ID) == "" {
 		job.ID = id.New("gjob")
 	}
-	if job.ConsolidationScope == "" {
-		cs, err := c.DeriveConsolidationScope(job.Scope, job.OwnerPersonID)
-		if err != nil {
-			return err
-		}
-		job.ConsolidationScope = cs
+	expectedCS, err := c.DeriveConsolidationScope(job.Scope, job.OwnerPersonID)
+	if err != nil {
+		return err
 	}
+	if cs := strings.TrimSpace(job.ConsolidationScope); cs != "" && cs != expectedCS {
+		return c.ErrGrowthScopeViolation
+	}
+	job.ConsolidationScope = expectedCS
 	if job.Status == "" {
 		job.Status = c.GrowthJobPending
 	}
-	return WithGrowthTx(ctx, g.db, SimNowFromContext(ctx), func(tx *gorm.DB) error {
+	err = WithGrowthTx(ctx, g.db, SimNowFromContext(ctx), func(tx *gorm.DB) error {
 		return tx.Exec(`
 			INSERT INTO growth_extraction_jobs (
 				id, owner_person_id, channel, thread_id, scope, consolidation_scope,
@@ -61,6 +63,11 @@ func (g *GrowthStore) EnqueueExtractionJob(ctx context.Context, job c.GrowthExtr
 			job.WindowStart.UTC(), job.WindowEnd.UTC(), pgTextArray(job.SourceExperienceIDs), job.RawPayload, string(job.Status),
 		).Error
 	})
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		return c.ErrGrowthDuplicateJob
+	}
+	return err
 }
 
 // ClaimPhase1Job 使用 FOR UPDATE SKIP LOCKED 毫秒级认领待提取任务并立刻提交释放 DB 锁。
@@ -77,9 +84,12 @@ func (g *GrowthStore) ClaimPhase1Job(ctx context.Context, ownerToken string, lea
 			WITH next_job AS (
 				SELECT id
 				FROM growth_extraction_jobs
-				WHERE (status = 'pending' AND (next_retry_at IS NULL OR next_retry_at <= rmf_now()))
-				   OR (status = 'failed' AND (next_retry_at IS NULL OR next_retry_at <= rmf_now()))
-				   OR (status = 'running' AND lease_until IS NOT NULL AND lease_until <= rmf_now())
+				WHERE scope IN ('public', 'room', 'self', 'user_private')
+				  AND (
+				      (status = 'pending' AND (next_retry_at IS NULL OR next_retry_at <= rmf_now()))
+				      OR (status = 'failed' AND (next_retry_at IS NULL OR next_retry_at <= rmf_now()))
+				      OR (status = 'running' AND lease_until IS NOT NULL AND lease_until <= rmf_now())
+				  )
 				ORDER BY created_at ASC, id ASC
 				FOR UPDATE SKIP LOCKED
 				LIMIT 1
@@ -130,7 +140,7 @@ func (g *GrowthStore) ClaimPhase1Job(ctx context.Context, ownerToken string, lea
 	return claim, err
 }
 
-// CompletePhase1Job 以 (id, fencing_token, ownership_token) CAS 写回 Phase 1 提取结果。
+// CompletePhase1Job 以 (id, fencing_token, ownership_token) CAS 且租约未过期校验写回 Phase 1 提取结果。
 func (g *GrowthStore) CompletePhase1Job(ctx context.Context, jobID string, fencingToken int64, ownerToken string, res c.GrowthExtractionResult) error {
 	status := c.GrowthJobExtracted
 	if res.Status == "noop" {
@@ -152,7 +162,12 @@ func (g *GrowthStore) CompletePhase1Job(ctx context.Context, jobID string, fenci
 			    lease_until = NULL,
 			    last_error = '',
 			    updated_at = rmf_now()
-			WHERE id = ? AND fencing_token = ? AND ownership_token = ? AND status = 'running'`,
+			WHERE id = ?
+			  AND fencing_token = ?
+			  AND ownership_token = ?
+			  AND status = 'running'
+			  AND lease_until IS NOT NULL
+			  AND lease_until > rmf_now()`,
 			string(status), string(payload), res.Reason, res.InputTokens, res.OutputTokens,
 			jobID, fencingToken, ownerToken,
 		)
@@ -166,7 +181,7 @@ func (g *GrowthStore) CompletePhase1Job(ctx context.Context, jobID string, fenci
 	})
 }
 
-// FailPhase1Job 记录 Phase 1 提取失败、指数退避或转入 dead_letter，并做 fencing_token CAS 校验。
+// FailPhase1Job 记录 Phase 1 提取失败、指数退避或转入 dead_letter，强制校验 fencing_token CAS 且租约未过期。
 func (g *GrowthStore) FailPhase1Job(ctx context.Context, jobID string, fencingToken int64, ownerToken, errMsg string, nextRetryAt *time.Time, deadLetter bool) error {
 	status := c.GrowthJobFailed
 	if deadLetter {
@@ -184,7 +199,12 @@ func (g *GrowthStore) FailPhase1Job(ctx context.Context, jobID string, fencingTo
 			    next_retry_at = ?,
 			    last_error = ?,
 			    updated_at = rmf_now()
-			WHERE id = ? AND fencing_token = ? AND ownership_token = ? AND status = 'running'`,
+			WHERE id = ?
+			  AND fencing_token = ?
+			  AND ownership_token = ?
+			  AND status = 'running'
+			  AND lease_until IS NOT NULL
+			  AND lease_until > rmf_now()`,
 			string(status), retryVal, errMsg, jobID, fencingToken, ownerToken,
 		)
 		if exec.Error != nil {

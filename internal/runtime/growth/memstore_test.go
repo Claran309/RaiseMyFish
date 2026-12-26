@@ -3,12 +3,15 @@ package growth_test
 import (
 	"context"
 	"encoding/json"
+	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	c "RaiseMyFish/internal/core/cognition"
+	"RaiseMyFish/internal/core/event"
 )
 
 type memGrowthStore struct {
@@ -33,6 +36,17 @@ func leaseKey(owner, scope string) string { return owner + "|" + scope }
 func (m *memGrowthStore) EnqueueExtractionJob(_ context.Context, job c.GrowthExtractionJob) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	expectedCS, err := c.DeriveConsolidationScope(job.Scope, job.OwnerPersonID)
+	if err != nil {
+		return err
+	}
+	if cs := strings.TrimSpace(job.ConsolidationScope); cs != "" && cs != expectedCS {
+		return c.ErrGrowthScopeViolation
+	}
+	job.ConsolidationScope = expectedCS
+	if _, dup := m.jobs[job.ID]; dup {
+		return c.ErrGrowthDuplicateJob
+	}
 	cp := job
 	if cp.Status == "" {
 		cp.Status = c.GrowthJobPending
@@ -51,6 +65,9 @@ func (m *memGrowthStore) ClaimPhase1Job(_ context.Context, ownerToken string, le
 	now := time.Now().UTC()
 	for _, id := range m.jobOrder {
 		j := m.jobs[id]
+		if j.Scope == event.ScopeSystem {
+			continue
+		}
 		claimable := (j.Status == c.GrowthJobPending && (j.NextRetryAt == nil || !j.NextRetryAt.After(now))) ||
 			(j.Status == c.GrowthJobFailed && (j.NextRetryAt == nil || !j.NextRetryAt.After(now))) ||
 			(j.Status == c.GrowthJobRunning && j.LeaseUntil != nil && !j.LeaseUntil.After(now))
@@ -77,8 +94,10 @@ func (m *memGrowthStore) ClaimPhase1Job(_ context.Context, ownerToken string, le
 func (m *memGrowthStore) CompletePhase1Job(_ context.Context, jobID string, fencingToken int64, ownerToken string, res c.GrowthExtractionResult) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	now := time.Now().UTC()
 	j, ok := m.jobs[jobID]
-	if !ok || j.Status != c.GrowthJobRunning || j.FencingToken != fencingToken || j.OwnershipToken != ownerToken {
+	if !ok || j.Status != c.GrowthJobRunning || j.FencingToken != fencingToken || j.OwnershipToken != ownerToken ||
+		j.LeaseUntil == nil || !j.LeaseUntil.After(now) {
 		return c.ErrFencingTokenMismatch
 	}
 	if res.Status == "noop" {
@@ -89,7 +108,6 @@ func (m *memGrowthStore) CompletePhase1Job(_ context.Context, jobID string, fenc
 	}
 	raw, _ := json.Marshal(res)
 	j.ExtractedJSON = raw
-	now := time.Now().UTC()
 	j.ExtractedAt = &now
 	j.LeaseUntil = nil
 	return nil
@@ -98,8 +116,10 @@ func (m *memGrowthStore) CompletePhase1Job(_ context.Context, jobID string, fenc
 func (m *memGrowthStore) FailPhase1Job(_ context.Context, jobID string, fencingToken int64, ownerToken, errMsg string, nextRetryAt *time.Time, deadLetter bool) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	now := time.Now().UTC()
 	j, ok := m.jobs[jobID]
-	if !ok || j.Status != c.GrowthJobRunning || j.FencingToken != fencingToken || j.OwnershipToken != ownerToken {
+	if !ok || j.Status != c.GrowthJobRunning || j.FencingToken != fencingToken || j.OwnershipToken != ownerToken ||
+		j.LeaseUntil == nil || !j.LeaseUntil.After(now) {
 		return c.ErrFencingTokenMismatch
 	}
 	if deadLetter {
@@ -114,15 +134,19 @@ func (m *memGrowthStore) FailPhase1Job(_ context.Context, jobID string, fencingT
 }
 
 func (m *memGrowthStore) AcquirePhase2Lease(_ context.Context, ownerPersonID, consolidationScope, ownerToken string, leaseTTL time.Duration) (*c.GrowthLeaseClaim, error) {
+	canonOwner, canonScope, err := c.CanonicalizePhase2Scope(ownerPersonID, consolidationScope)
+	if err != nil {
+		return nil, err
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	now := time.Now().UTC()
-	k := leaseKey(ownerPersonID, consolidationScope)
+	k := leaseKey(canonOwner, canonScope)
 	l, ok := m.leases[k]
 	if !ok {
 		l = &c.GrowthConsolidationLease{
-			OwnerPersonID:      ownerPersonID,
-			ConsolidationScope: consolidationScope,
+			OwnerPersonID:      canonOwner,
+			ConsolidationScope: canonScope,
 			Status:             c.GrowthLeaseIdle,
 		}
 		m.leases[k] = l
@@ -153,10 +177,16 @@ func (m *memGrowthStore) AcquirePhase2Lease(_ context.Context, ownerPersonID, co
 }
 
 func (m *memGrowthStore) RenewPhase2Lease(_ context.Context, ownerPersonID, consolidationScope string, fencingToken int64, ownerToken string, leaseTTL time.Duration) (time.Time, error) {
+	canonOwner, canonScope, err := c.CanonicalizePhase2Scope(ownerPersonID, consolidationScope)
+	if err != nil {
+		return time.Time{}, err
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	l, ok := m.leases[leaseKey(ownerPersonID, consolidationScope)]
-	if !ok || l.Status != c.GrowthLeaseRunning || l.FencingToken != fencingToken || l.OwnershipToken != ownerToken {
+	now := time.Now().UTC()
+	l, ok := m.leases[leaseKey(canonOwner, canonScope)]
+	if !ok || l.Status != c.GrowthLeaseRunning || l.FencingToken != fencingToken || l.OwnershipToken != ownerToken ||
+		l.LeaseUntil == nil || !l.LeaseUntil.After(now) {
 		return time.Time{}, c.ErrFencingTokenMismatch
 	}
 	if m.preemptNext {
@@ -165,7 +195,6 @@ func (m *memGrowthStore) RenewPhase2Lease(_ context.Context, ownerPersonID, cons
 		l.OwnershipToken = "preempting-worker"
 		return time.Time{}, c.ErrFencingTokenMismatch
 	}
-	now := time.Now().UTC()
 	lu := now.Add(leaseTTL)
 	l.LeaseUntil = &lu
 	l.HeartbeatAt = &now
@@ -174,6 +203,10 @@ func (m *memGrowthStore) RenewPhase2Lease(_ context.Context, ownerPersonID, cons
 }
 
 func (m *memGrowthStore) ListPendingExtractions(_ context.Context, ownerPersonID, consolidationScope string, limit int) ([]c.GrowthExtractionJob, error) {
+	canonOwner, canonScope, err := c.CanonicalizePhase2Scope(ownerPersonID, consolidationScope)
+	if err != nil {
+		return nil, err
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var out []c.GrowthExtractionJob
@@ -182,11 +215,17 @@ func (m *memGrowthStore) ListPendingExtractions(_ context.Context, ownerPersonID
 		if j.Status != c.GrowthJobExtracted || j.ConsolidatedAt != nil {
 			continue
 		}
-		if j.ConsolidationScope != consolidationScope {
+		if j.Scope == event.ScopeSystem || j.ConsolidationScope != canonScope {
 			continue
 		}
-		if c.IsPrivateDMScope(consolidationScope) && j.OwnerPersonID != ownerPersonID {
-			continue
+		if c.IsPrivateDMScope(canonScope) {
+			if j.Scope != event.ScopeUserPrivate || j.OwnerPersonID != canonOwner {
+				continue
+			}
+		} else {
+			if j.Scope != event.ScopePublic && j.Scope != event.ScopeRoom && j.Scope != c.GrowthScopeSelf {
+				continue
+			}
 		}
 		out = append(out, *j)
 		if limit > 0 && len(out) >= limit {
@@ -196,20 +235,91 @@ func (m *memGrowthStore) ListPendingExtractions(_ context.Context, ownerPersonID
 	return out, nil
 }
 
-func (m *memGrowthStore) CommitPhase2Consolidation(_ context.Context, ownerPersonID, consolidationScope string, fencingToken int64, ownerToken string, consumedJobIDs []string, entries []c.PersonaLedgerEntry) error {
+func (m *memGrowthStore) ListReadyPhase2Scopes(_ context.Context, limit int) ([]c.GrowthScopeTarget, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	l, ok := m.leases[leaseKey(ownerPersonID, consolidationScope)]
-	if !ok || l.Status != c.GrowthLeaseRunning || l.FencingToken != fencingToken || l.OwnershipToken != ownerToken {
+	seen := make(map[string]c.GrowthScopeTarget)
+	for _, id := range m.jobOrder {
+		j := m.jobs[id]
+		if j.Status != c.GrowthJobExtracted || j.ConsolidatedAt != nil || j.Scope == event.ScopeSystem {
+			continue
+		}
+		owner := j.OwnerPersonID
+		if j.ConsolidationScope == c.ConsolidationScopeGlobal {
+			owner = c.ConsolidationGlobalOwner
+		}
+		canonOwner, canonScope, err := c.CanonicalizePhase2Scope(owner, j.ConsolidationScope)
+		if err != nil {
+			continue
+		}
+		seen[leaseKey(canonOwner, canonScope)] = c.GrowthScopeTarget{
+			OwnerPersonID:      canonOwner,
+			ConsolidationScope: canonScope,
+		}
+	}
+	out := make([]c.GrowthScopeTarget, 0, len(seen))
+	for _, t := range seen {
+		out = append(out, t)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].ConsolidationScope != out[j].ConsolidationScope {
+			return out[i].ConsolidationScope < out[j].ConsolidationScope
+		}
+		return out[i].OwnerPersonID < out[j].OwnerPersonID
+	})
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+func (m *memGrowthStore) CommitPhase2Consolidation(_ context.Context, ownerPersonID, consolidationScope string, fencingToken int64, ownerToken string, consumedJobIDs []string, entries []c.PersonaLedgerEntry) error {
+	canonOwner, canonScope, err := c.CanonicalizePhase2Scope(ownerPersonID, consolidationScope)
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now().UTC()
+	l, ok := m.leases[leaseKey(canonOwner, canonScope)]
+	if !ok || l.Status != c.GrowthLeaseRunning || l.FencingToken != fencingToken || l.OwnershipToken != ownerToken ||
+		l.LeaseUntil == nil || !l.LeaseUntil.After(now) {
 		return c.ErrFencingTokenMismatch
 	}
-	now := time.Now().UTC()
-	m.ledger = append(m.ledger, entries...)
-	for _, id := range consumedJobIDs {
-		if j, exists := m.jobs[id]; exists {
-			j.Status = c.GrowthJobConsolidated
-			j.ConsolidatedAt = &now
+	for _, entry := range entries {
+		if err := c.ValidateLedgerEntryForConsolidation(canonOwner, canonScope, entry); err != nil {
+			return err
 		}
+	}
+	seenIDs := make(map[string]struct{}, len(consumedJobIDs))
+	targets := make([]*c.GrowthExtractionJob, 0, len(consumedJobIDs))
+	for _, id := range consumedJobIDs {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			return c.ErrGrowthConsumeMismatch
+		}
+		if _, dup := seenIDs[id]; dup {
+			return c.ErrGrowthConsumeMismatch
+		}
+		seenIDs[id] = struct{}{}
+		j, exists := m.jobs[id]
+		if !exists || j.Status != c.GrowthJobExtracted || j.ConsolidatedAt != nil || j.ConsolidationScope != canonScope {
+			return c.ErrGrowthConsumeMismatch
+		}
+		if c.IsPrivateDMScope(canonScope) {
+			if j.Scope != event.ScopeUserPrivate || j.OwnerPersonID != canonOwner {
+				return c.ErrGrowthConsumeMismatch
+			}
+		} else if j.Scope != event.ScopePublic && j.Scope != event.ScopeRoom && j.Scope != c.GrowthScopeSelf {
+			return c.ErrGrowthConsumeMismatch
+		}
+		targets = append(targets, j)
+	}
+
+	m.ledger = append(m.ledger, entries...)
+	for _, j := range targets {
+		j.Status = c.GrowthJobConsolidated
+		j.ConsolidatedAt = &now
 	}
 	l.Status = c.GrowthLeaseIdle
 	l.LeaseUntil = nil
@@ -217,34 +327,73 @@ func (m *memGrowthStore) CommitPhase2Consolidation(_ context.Context, ownerPerso
 	l.ConsecutiveFailures = 0
 	l.NextRetryAt = nil
 	l.LastError = ""
+	l.DeadLetterPayload = nil
 	return nil
 }
 
-func (m *memGrowthStore) FailPhase2Lease(_ context.Context, ownerPersonID, consolidationScope string, fencingToken int64, ownerToken, errMsg string, nextRetryAt *time.Time, deadLetter bool, deadPayload json.RawMessage) error {
+func (m *memGrowthStore) FailPhase2Lease(_ context.Context, ownerPersonID, consolidationScope string, fencingToken int64, ownerToken, errMsg string, nextRetryAt *time.Time, deadLetter bool, failedJobIDs []string, deadPayload json.RawMessage) error {
+	canonOwner, canonScope, err := c.CanonicalizePhase2Scope(ownerPersonID, consolidationScope)
+	if err != nil {
+		return err
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	l, ok := m.leases[leaseKey(ownerPersonID, consolidationScope)]
-	if !ok || l.Status != c.GrowthLeaseRunning || l.FencingToken != fencingToken || l.OwnershipToken != ownerToken {
+	now := time.Now().UTC()
+	l, ok := m.leases[leaseKey(canonOwner, canonScope)]
+	if !ok || l.Status != c.GrowthLeaseRunning || l.FencingToken != fencingToken || l.OwnershipToken != ownerToken ||
+		l.LeaseUntil == nil || !l.LeaseUntil.After(now) {
 		return c.ErrFencingTokenMismatch
+	}
+	if deadLetter {
+		seenIDs := make(map[string]struct{}, len(failedJobIDs))
+		targets := make([]*c.GrowthExtractionJob, 0, len(failedJobIDs))
+		for _, id := range failedJobIDs {
+			id = strings.TrimSpace(id)
+			if id == "" {
+				return c.ErrGrowthConsumeMismatch
+			}
+			if _, dup := seenIDs[id]; dup {
+				return c.ErrGrowthConsumeMismatch
+			}
+			seenIDs[id] = struct{}{}
+			j, exists := m.jobs[id]
+			if !exists || j.Status != c.GrowthJobExtracted || j.ConsolidatedAt != nil || j.ConsolidationScope != canonScope {
+				return c.ErrGrowthConsumeMismatch
+			}
+			targets = append(targets, j)
+		}
+		for _, j := range targets {
+			j.Status = c.GrowthJobDeadLetter
+			j.LastError = errMsg
+		}
+		l.Status = c.GrowthLeaseIdle
+		l.ConsecutiveFailures = 0
+		l.LeaseUntil = nil
+		l.NextRetryAt = nil
+		l.LastError = errMsg
+		l.DeadLetterPayload = deadPayload
+		return nil
 	}
 	l.ConsecutiveFailures++
 	l.LeaseUntil = nil
 	l.LastError = errMsg
 	l.NextRetryAt = nextRetryAt
 	l.DeadLetterPayload = deadPayload
-	if deadLetter {
-		l.Status = c.GrowthLeaseDeadLetter
-	} else {
-		l.Status = c.GrowthLeaseBackoff
-	}
+	l.Status = c.GrowthLeaseBackoff
 	return nil
 }
 
 func (m *memGrowthStore) ReleasePhase2Lease(_ context.Context, ownerPersonID, consolidationScope string, fencingToken int64, ownerToken string) error {
+	canonOwner, canonScope, err := c.CanonicalizePhase2Scope(ownerPersonID, consolidationScope)
+	if err != nil {
+		return err
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	l, ok := m.leases[leaseKey(ownerPersonID, consolidationScope)]
-	if !ok || l.Status != c.GrowthLeaseRunning || l.FencingToken != fencingToken || l.OwnershipToken != ownerToken {
+	now := time.Now().UTC()
+	l, ok := m.leases[leaseKey(canonOwner, canonScope)]
+	if !ok || l.Status != c.GrowthLeaseRunning || l.FencingToken != fencingToken || l.OwnershipToken != ownerToken ||
+		l.LeaseUntil == nil || !l.LeaseUntil.After(now) {
 		return c.ErrFencingTokenMismatch
 	}
 	l.Status = c.GrowthLeaseIdle
@@ -262,6 +411,12 @@ type consolidatorFunc func(context.Context, c.GrowthConsolidateStepRequest) (c.G
 
 func (f consolidatorFunc) ConsolidateStep(ctx context.Context, req c.GrowthConsolidateStepRequest) (c.GrowthStepResult, error) {
 	return f(ctx, req)
+}
+
+type triggerFeedFunc func(context.Context, time.Time, time.Duration, int) ([]c.GrowthTriggerEvent, error)
+
+func (f triggerFeedFunc) PollGrowthTriggers(ctx context.Context, now time.Time, quietWindow time.Duration, limit int) ([]c.GrowthTriggerEvent, error) {
+	return f(ctx, now, quietWindow, limit)
 }
 
 type staticPressure struct {

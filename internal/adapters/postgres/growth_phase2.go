@@ -16,27 +16,32 @@ import (
 	"RaiseMyFish/internal/core/id"
 )
 
-// AcquirePhase2Lease 按 (owner_person_id, consolidation_scope) 原子获取单行租约。
+// AcquirePhase2Lease 按规范化后的 (owner_person_id, consolidation_scope) 原子获取单行租约。
+// global_self 统一归口至唯一主体 person:owner，杜绝不同 owner 并发获取多条全局租约。
 func (g *GrowthStore) AcquirePhase2Lease(ctx context.Context, ownerPersonID, consolidationScope, ownerToken string, leaseTTL time.Duration) (*c.GrowthLeaseClaim, error) {
 	if strings.TrimSpace(ownerToken) == "" {
 		return nil, errors.New("ownership_token 不能为空")
+	}
+	canonOwner, canonScope, err := c.CanonicalizePhase2Scope(ownerPersonID, consolidationScope)
+	if err != nil {
+		return nil, err
 	}
 	if leaseTTL <= 0 {
 		leaseTTL = c.DefaultPhase2LeaseTTL
 	}
 	leaseScope := event.ScopeSystem
-	if c.IsPrivateDMScope(consolidationScope) {
+	if c.IsPrivateDMScope(canonScope) {
 		leaseScope = event.ScopeUserPrivate
 	}
 
 	var claim *c.GrowthLeaseClaim
-	err := WithGrowthTx(ctx, g.db, SimNowFromContext(ctx), func(tx *gorm.DB) error {
+	err = WithGrowthTx(ctx, g.db, SimNowFromContext(ctx), func(tx *gorm.DB) error {
 		if err := tx.Exec(`
 			INSERT INTO growth_consolidation_leases (
 				owner_person_id, consolidation_scope, scope, status, created_at, updated_at
 			) VALUES (?, ?, ?, 'idle', rmf_now(), rmf_now())
 			ON CONFLICT (owner_person_id, consolidation_scope) DO NOTHING`,
-			ownerPersonID, consolidationScope, string(leaseScope),
+			canonOwner, canonScope, string(leaseScope),
 		).Error; err != nil {
 			return err
 		}
@@ -58,22 +63,26 @@ func (g *GrowthStore) AcquirePhase2Lease(ctx context.Context, ownerPersonID, con
 			      OR (status = 'running' AND lease_until IS NOT NULL AND lease_until <= rmf_now())
 			  )
 			RETURNING owner_person_id, consolidation_scope, scope, status, fencing_token,
-			          ownership_token, lease_until, last_consolidated_at, consecutive_failures`,
-			ownerToken, leaseTTL.Milliseconds(), ownerPersonID, consolidationScope,
+			          ownership_token, lease_until, last_consolidated_at, consecutive_failures, dead_letter_payload`,
+			ownerToken, leaseTTL.Milliseconds(), canonOwner, canonScope,
 		).Row()
 
 		var lease c.GrowthConsolidationLease
 		var scopeStr, statusStr string
 		var leaseUntil time.Time
 		var lastCons sql.NullTime
+		var deadPayloadBytes []byte
 		if err := row.Scan(
 			&lease.OwnerPersonID, &lease.ConsolidationScope, &scopeStr, &statusStr,
-			&lease.FencingToken, &lease.OwnershipToken, &leaseUntil, &lastCons, &lease.ConsecutiveFailures,
+			&lease.FencingToken, &lease.OwnershipToken, &leaseUntil, &lastCons, &lease.ConsecutiveFailures, &deadPayloadBytes,
 		); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil
 			}
 			return err
+		}
+		if len(deadPayloadBytes) > 0 {
+			lease.DeadLetterPayload = append(json.RawMessage(nil), deadPayloadBytes...)
 		}
 		lease.Scope = event.Scope(scopeStr)
 		lease.Status = c.GrowthLeaseStatus(statusStr)
@@ -94,13 +103,17 @@ func (g *GrowthStore) AcquirePhase2Lease(ctx context.Context, ownerPersonID, con
 	return claim, err
 }
 
-// RenewPhase2Lease 续期 Phase 2 单行租约（30s 心跳调用），校验 (fencing_token, ownership_token)。
+// RenewPhase2Lease 续期 Phase 2 单行租约（30s 心跳调用），强制校验 fencing_token、ownership_token 且租约未过期。
 func (g *GrowthStore) RenewPhase2Lease(ctx context.Context, ownerPersonID, consolidationScope string, fencingToken int64, ownerToken string, leaseTTL time.Duration) (time.Time, error) {
+	canonOwner, canonScope, err := c.CanonicalizePhase2Scope(ownerPersonID, consolidationScope)
+	if err != nil {
+		return time.Time{}, err
+	}
 	if leaseTTL <= 0 {
 		leaseTTL = c.DefaultPhase2LeaseTTL
 	}
 	var renewed time.Time
-	err := WithGrowthTx(ctx, g.db, SimNowFromContext(ctx), func(tx *gorm.DB) error {
+	err = WithGrowthTx(ctx, g.db, SimNowFromContext(ctx), func(tx *gorm.DB) error {
 		err := tx.Raw(`
 			UPDATE growth_consolidation_leases
 			SET lease_until = rmf_now() + (?::bigint * interval '1 millisecond'),
@@ -111,8 +124,10 @@ func (g *GrowthStore) RenewPhase2Lease(ctx context.Context, ownerPersonID, conso
 			  AND fencing_token = ?
 			  AND ownership_token = ?
 			  AND status = 'running'
+			  AND lease_until IS NOT NULL
+			  AND lease_until > rmf_now()
 			RETURNING lease_until`,
-			leaseTTL.Milliseconds(), ownerPersonID, consolidationScope, fencingToken, ownerToken,
+			leaseTTL.Milliseconds(), canonOwner, canonScope, fencingToken, ownerToken,
 		).Row().Scan(&renewed)
 		if errors.Is(err, sql.ErrNoRows) {
 			return c.ErrFencingTokenMismatch
@@ -122,16 +137,20 @@ func (g *GrowthStore) RenewPhase2Lease(ctx context.Context, ownerPersonID, conso
 	return renewed.UTC(), err
 }
 
-// ListPendingExtractions 按作用域隔离查询未巩固的非 No-Op 提取产物。
+// ListPendingExtractions 按作用域隔离查询未巩固的非 No-Op 提取产物（严格排除 scope='system'）。
 func (g *GrowthStore) ListPendingExtractions(ctx context.Context, ownerPersonID, consolidationScope string, limit int) ([]c.GrowthExtractionJob, error) {
+	canonOwner, canonScope, err := c.CanonicalizePhase2Scope(ownerPersonID, consolidationScope)
+	if err != nil {
+		return nil, err
+	}
 	if limit <= 0 {
 		limit = 50
 	}
 	var out []c.GrowthExtractionJob
-	err := WithGrowthTx(ctx, g.db, SimNowFromContext(ctx), func(tx *gorm.DB) error {
+	err = WithGrowthTx(ctx, g.db, SimNowFromContext(ctx), func(tx *gorm.DB) error {
 		var rows *sql.Rows
 		var qErr error
-		if c.IsPrivateDMScope(consolidationScope) {
+		if c.IsPrivateDMScope(canonScope) {
 			rows, qErr = tx.Raw(`
 				SELECT id, owner_person_id, channel, thread_id, scope, consolidation_scope,
 				       window_start, window_end, status, extracted_json, extracted_at, created_at
@@ -143,7 +162,7 @@ func (g *GrowthStore) ListPendingExtractions(ctx context.Context, ownerPersonID,
 				  AND consolidated_at IS NULL
 				ORDER BY extracted_at ASC NULLS LAST, created_at ASC, id ASC
 				LIMIT ?`,
-				consolidationScope, ownerPersonID, limit,
+				canonScope, canonOwner, limit,
 			).Rows()
 		} else {
 			rows, qErr = tx.Raw(`
@@ -151,7 +170,7 @@ func (g *GrowthStore) ListPendingExtractions(ctx context.Context, ownerPersonID,
 				       window_start, window_end, status, extracted_json, extracted_at, created_at
 				FROM growth_extraction_jobs
 				WHERE consolidation_scope = 'global_self'
-				  AND scope IN ('public', 'room', 'self', 'system')
+				  AND scope IN ('public', 'room', 'self')
 				  AND status = 'extracted'
 				  AND consolidated_at IS NULL
 				ORDER BY extracted_at ASC NULLS LAST, created_at ASC, id ASC
@@ -194,7 +213,46 @@ func (g *GrowthStore) ListPendingExtractions(ctx context.Context, ownerPersonID,
 	return out, err
 }
 
-// CommitPhase2Consolidation 在单一成长事务内校验租约 fencing_token CAS、写入 persona_ledger 并结清提取物与租约。
+// ListReadyPhase2Scopes 返回存在待巩固 Phase 1 产物的规范化 Phase 2 目标作用域列表（排除 system）。
+func (g *GrowthStore) ListReadyPhase2Scopes(ctx context.Context, limit int) ([]c.GrowthScopeTarget, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	var out []c.GrowthScopeTarget
+	err := WithGrowthTx(ctx, g.db, SimNowFromContext(ctx), func(tx *gorm.DB) error {
+		rows, err := tx.Raw(`
+			SELECT DISTINCT
+			    CASE WHEN consolidation_scope = 'global_self' THEN ? ELSE owner_person_id END AS owner_person_id,
+			    consolidation_scope
+			FROM growth_extraction_jobs
+			WHERE status = 'extracted'
+			  AND consolidated_at IS NULL
+			  AND (
+			      (consolidation_scope = 'global_self' AND scope IN ('public', 'room', 'self'))
+			      OR (consolidation_scope LIKE 'private_dm:%' AND scope = 'user_private' AND owner_person_id <> '')
+			  )
+			ORDER BY consolidation_scope ASC, owner_person_id ASC
+			LIMIT ?`,
+			c.ConsolidationGlobalOwner, limit,
+		).Rows()
+		if err != nil {
+			return err
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var t c.GrowthScopeTarget
+			if err := rows.Scan(&t.OwnerPersonID, &t.ConsolidationScope); err != nil {
+				return err
+			}
+			out = append(out, t)
+		}
+		return rows.Err()
+	})
+	return out, err
+}
+
+// CommitPhase2Consolidation 在单一成长事务内校验未过期租约 CAS、强校验所有写入条目的主体/作用域/层级、
+// 核对消费作业精确行数（不符整笔回滚）并结清租约。
 func (g *GrowthStore) CommitPhase2Consolidation(
 	ctx context.Context,
 	ownerPersonID, consolidationScope string,
@@ -203,6 +261,13 @@ func (g *GrowthStore) CommitPhase2Consolidation(
 	consumedJobIDs []string,
 	entries []c.PersonaLedgerEntry,
 ) error {
+	canonOwner, canonScope, err := c.CanonicalizePhase2Scope(ownerPersonID, consolidationScope)
+	if err != nil {
+		return err
+	}
+	if err := validateUniqueJobIDs(consumedJobIDs); err != nil {
+		return err
+	}
 	return WithGrowthTx(ctx, g.db, SimNowFromContext(ctx), func(tx *gorm.DB) error {
 		var ok int
 		err := tx.Raw(`
@@ -213,8 +278,10 @@ func (g *GrowthStore) CommitPhase2Consolidation(
 			  AND fencing_token = ?
 			  AND ownership_token = ?
 			  AND status = 'running'
+			  AND lease_until IS NOT NULL
+			  AND lease_until > rmf_now()
 			FOR UPDATE`,
-			ownerPersonID, consolidationScope, fencingToken, ownerToken,
+			canonOwner, canonScope, fencingToken, ownerToken,
 		).Row().Scan(&ok)
 		if errors.Is(err, sql.ErrNoRows) {
 			return c.ErrFencingTokenMismatch
@@ -223,24 +290,51 @@ func (g *GrowthStore) CommitPhase2Consolidation(
 			return err
 		}
 
+		// 事务内强校验每一条写入条目的主体、作用域与层级绑定（防仓储越权）。
 		for _, entry := range entries {
+			if err := c.ValidateLedgerEntryForConsolidation(canonOwner, canonScope, entry); err != nil {
+				return err
+			}
 			if err := insertPersonaLedgerRow(tx, entry); err != nil {
 				return err
 			}
 		}
 
 		if len(consumedJobIDs) > 0 {
-			if err := tx.Exec(`
-				UPDATE growth_extraction_jobs
-				SET status = 'consolidated',
-				    consolidated_at = rmf_now(),
-				    updated_at = rmf_now()
-				WHERE id = ANY(?::text[])
-				  AND consolidation_scope = ?
-				  AND status = 'extracted'`,
-				pgTextArray(consumedJobIDs), consolidationScope,
-			).Error; err != nil {
-				return err
+			var exec *gorm.DB
+			if c.IsPrivateDMScope(canonScope) {
+				exec = tx.Exec(`
+					UPDATE growth_extraction_jobs
+					SET status = 'consolidated',
+					    consolidated_at = rmf_now(),
+					    updated_at = rmf_now()
+					WHERE id = ANY(?::text[])
+					  AND consolidation_scope = ?
+					  AND owner_person_id = ?
+					  AND scope = 'user_private'
+					  AND status = 'extracted'
+					  AND consolidated_at IS NULL`,
+					pgTextArray(consumedJobIDs), canonScope, canonOwner,
+				)
+			} else {
+				exec = tx.Exec(`
+					UPDATE growth_extraction_jobs
+					SET status = 'consolidated',
+					    consolidated_at = rmf_now(),
+					    updated_at = rmf_now()
+					WHERE id = ANY(?::text[])
+					  AND consolidation_scope = 'global_self'
+					  AND scope IN ('public', 'room', 'self')
+					  AND status = 'extracted'
+					  AND consolidated_at IS NULL`,
+					pgTextArray(consumedJobIDs),
+				)
+			}
+			if exec.Error != nil {
+				return exec.Error
+			}
+			if exec.RowsAffected != int64(len(consumedJobIDs)) {
+				return fmt.Errorf("%w: 预期消费 %d 条，实际更新 %d 条", c.ErrGrowthConsumeMismatch, len(consumedJobIDs), exec.RowsAffected)
 			}
 		}
 
@@ -252,12 +346,16 @@ func (g *GrowthStore) CommitPhase2Consolidation(
 			    consecutive_failures = 0,
 			    next_retry_at = NULL,
 			    last_error = '',
+			    dead_letter_payload = '{}'::jsonb,
 			    updated_at = rmf_now()
 			WHERE owner_person_id = ?
 			  AND consolidation_scope = ?
 			  AND fencing_token = ?
-			  AND ownership_token = ?`,
-			ownerPersonID, consolidationScope, fencingToken, ownerToken,
+			  AND ownership_token = ?
+			  AND status = 'running'
+			  AND lease_until IS NOT NULL
+			  AND lease_until > rmf_now()`,
+			canonOwner, canonScope, fencingToken, ownerToken,
 		)
 		if exec.Error != nil {
 			return exec.Error
@@ -269,7 +367,8 @@ func (g *GrowthStore) CommitPhase2Consolidation(
 	})
 }
 
-// FailPhase2Lease 记录 Phase 2 失败退避或 dead_letter，并做 fencing_token CAS 校验。
+// FailPhase2Lease 记录 Phase 2 失败退避，或在达到死信阈值时仅将原失败批次作业置为 dead_letter 并释放作用域租约回 idle。
+// 强制校验 fencing_token、ownership_token 且租约未过期。
 func (g *GrowthStore) FailPhase2Lease(
 	ctx context.Context,
 	ownerPersonID, consolidationScope string,
@@ -277,11 +376,17 @@ func (g *GrowthStore) FailPhase2Lease(
 	ownerToken, errMsg string,
 	nextRetryAt *time.Time,
 	deadLetter bool,
+	failedJobIDs []string,
 	deadPayload json.RawMessage,
 ) error {
-	status := c.GrowthLeaseBackoff
+	canonOwner, canonScope, err := c.CanonicalizePhase2Scope(ownerPersonID, consolidationScope)
+	if err != nil {
+		return err
+	}
 	if deadLetter {
-		status = c.GrowthLeaseDeadLetter
+		if err := validateUniqueJobIDs(failedJobIDs); err != nil {
+			return err
+		}
 	}
 	var retryVal any
 	if nextRetryAt != nil && !nextRetryAt.IsZero() {
@@ -292,9 +397,97 @@ func (g *GrowthStore) FailPhase2Lease(
 		payloadStr = string(deadPayload)
 	}
 	return WithGrowthTx(ctx, g.db, SimNowFromContext(ctx), func(tx *gorm.DB) error {
+		var ok int
+		err := tx.Raw(`
+			SELECT 1
+			FROM growth_consolidation_leases
+			WHERE owner_person_id = ?
+			  AND consolidation_scope = ?
+			  AND fencing_token = ?
+			  AND ownership_token = ?
+			  AND status = 'running'
+			  AND lease_until IS NOT NULL
+			  AND lease_until > rmf_now()
+			FOR UPDATE`,
+			canonOwner, canonScope, fencingToken, ownerToken,
+		).Row().Scan(&ok)
+		if errors.Is(err, sql.ErrNoRows) {
+			return c.ErrFencingTokenMismatch
+		}
+		if err != nil {
+			return err
+		}
+
+		if deadLetter {
+			if len(failedJobIDs) > 0 {
+				var exec *gorm.DB
+				if c.IsPrivateDMScope(canonScope) {
+					exec = tx.Exec(`
+						UPDATE growth_extraction_jobs
+						SET status = 'dead_letter',
+						    last_error = ?,
+						    updated_at = rmf_now()
+						WHERE id = ANY(?::text[])
+						  AND consolidation_scope = ?
+						  AND owner_person_id = ?
+						  AND scope = 'user_private'
+						  AND status = 'extracted'
+						  AND consolidated_at IS NULL`,
+						errMsg, pgTextArray(failedJobIDs), canonScope, canonOwner,
+					)
+				} else {
+					exec = tx.Exec(`
+						UPDATE growth_extraction_jobs
+						SET status = 'dead_letter',
+						    last_error = ?,
+						    updated_at = rmf_now()
+						WHERE id = ANY(?::text[])
+						  AND consolidation_scope = 'global_self'
+						  AND scope IN ('public', 'room', 'self')
+						  AND status = 'extracted'
+						  AND consolidated_at IS NULL`,
+						errMsg, pgTextArray(failedJobIDs),
+					)
+				}
+				if exec.Error != nil {
+					return exec.Error
+				}
+				if exec.RowsAffected != int64(len(failedJobIDs)) {
+					return fmt.Errorf("%w: 预期死信隔离 %d 条，实际更新 %d 条", c.ErrGrowthConsumeMismatch, len(failedJobIDs), exec.RowsAffected)
+				}
+			}
+
+			// 仅隔离原毒丸批次，立即释放作用域租约回 idle 并重置连续失败计数，确保后续健康窗口可继续巩固。
+			exec := tx.Exec(`
+				UPDATE growth_consolidation_leases
+				SET status = 'idle',
+				    lease_until = NULL,
+				    consecutive_failures = 0,
+				    next_retry_at = NULL,
+				    last_error = ?,
+				    dead_letter_payload = ?::jsonb,
+				    updated_at = rmf_now()
+				WHERE owner_person_id = ?
+				  AND consolidation_scope = ?
+				  AND fencing_token = ?
+				  AND ownership_token = ?
+				  AND status = 'running'
+				  AND lease_until IS NOT NULL
+				  AND lease_until > rmf_now()`,
+				errMsg, payloadStr, canonOwner, canonScope, fencingToken, ownerToken,
+			)
+			if exec.Error != nil {
+				return exec.Error
+			}
+			if exec.RowsAffected == 0 {
+				return c.ErrFencingTokenMismatch
+			}
+			return nil
+		}
+
 		exec := tx.Exec(`
 			UPDATE growth_consolidation_leases
-			SET status = ?,
+			SET status = 'backoff',
 			    lease_until = NULL,
 			    consecutive_failures = consecutive_failures + 1,
 			    next_retry_at = ?,
@@ -305,9 +498,10 @@ func (g *GrowthStore) FailPhase2Lease(
 			  AND consolidation_scope = ?
 			  AND fencing_token = ?
 			  AND ownership_token = ?
-			  AND status = 'running'`,
-			string(status), retryVal, errMsg, payloadStr,
-			ownerPersonID, consolidationScope, fencingToken, ownerToken,
+			  AND status = 'running'
+			  AND lease_until IS NOT NULL
+			  AND lease_until > rmf_now()`,
+			retryVal, errMsg, payloadStr, canonOwner, canonScope, fencingToken, ownerToken,
 		)
 		if exec.Error != nil {
 			return exec.Error
@@ -319,8 +513,12 @@ func (g *GrowthStore) FailPhase2Lease(
 	})
 }
 
-// ReleasePhase2Lease 在未达触发阈值或预算降级时无故障归还单行租约。
+// ReleasePhase2Lease 在未达触发阈值或预算降级时无故障归还单行租约（强制拒绝已过期租约）。
 func (g *GrowthStore) ReleasePhase2Lease(ctx context.Context, ownerPersonID, consolidationScope string, fencingToken int64, ownerToken string) error {
+	canonOwner, canonScope, err := c.CanonicalizePhase2Scope(ownerPersonID, consolidationScope)
+	if err != nil {
+		return err
+	}
 	return WithGrowthTx(ctx, g.db, SimNowFromContext(ctx), func(tx *gorm.DB) error {
 		exec := tx.Exec(`
 			UPDATE growth_consolidation_leases
@@ -331,8 +529,10 @@ func (g *GrowthStore) ReleasePhase2Lease(ctx context.Context, ownerPersonID, con
 			  AND consolidation_scope = ?
 			  AND fencing_token = ?
 			  AND ownership_token = ?
-			  AND status = 'running'`,
-			ownerPersonID, consolidationScope, fencingToken, ownerToken,
+			  AND status = 'running'
+			  AND lease_until IS NOT NULL
+			  AND lease_until > rmf_now()`,
+			canonOwner, canonScope, fencingToken, ownerToken,
 		)
 		if exec.Error != nil {
 			return exec.Error
@@ -359,6 +559,21 @@ func (g *GrowthStore) InsertPersonaLedgerAsOperator(ctx context.Context, entry c
 	}, func(tx *gorm.DB) error {
 		return insertPersonaLedgerRow(tx, entry)
 	})
+}
+
+func validateUniqueJobIDs(ids []string) error {
+	seen := make(map[string]struct{}, len(ids))
+	for _, raw := range ids {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			return fmt.Errorf("%w: 消费作业 ID 不能为空", c.ErrGrowthConsumeMismatch)
+		}
+		if _, dup := seen[id]; dup {
+			return fmt.Errorf("%w: 消费作业 ID 重复 %q", c.ErrGrowthConsumeMismatch, id)
+		}
+		seen[id] = struct{}{}
+	}
+	return nil
 }
 
 func insertPersonaLedgerRow(tx *gorm.DB, entry c.PersonaLedgerEntry) error {

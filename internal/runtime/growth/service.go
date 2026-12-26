@@ -14,18 +14,25 @@ import (
 
 // Config 配置 GrowthService 两阶段异步引擎参数（自动钳位所有安全与预算硬上限）。
 type Config struct {
-	WorkerID              string
-	Phase1LeaseTTL        time.Duration
-	Phase2LeaseTTL        time.Duration
-	HeartbeatInterval     time.Duration
-	CallTimeout           time.Duration
-	TotalDailyTokenBudget int64
-	DailyBudgetShare      float64
-	MaxRunInputTokens     int
-	MaxRunOutputTokens    int
-	Phase2MaxSteps        int
-	Phase2BatchLimit      int
-	Clock                 func() time.Time
+	WorkerID                  string
+	Phase1QuietWindow         time.Duration
+	Phase1LeaseTTL            time.Duration
+	Phase2LeaseTTL            time.Duration
+	HeartbeatInterval         time.Duration
+	CallTimeout               time.Duration
+	TotalDailyTokenBudget     int64
+	TotalHourlyTokenBudget    int64
+	DailyBudgetShare          float64
+	MaxRunInputTokens         int
+	MaxRunOutputTokens        int
+	Phase1EstOutputTokens     int
+	Phase2StepEstOutputTokens int
+	Phase2MaxSteps            int
+	Phase1BatchLimit          int
+	Phase2BatchLimit          int
+	TriggerFeed               c.GrowthTriggerFeed
+	Phase2Scopes              []c.GrowthScopeTarget
+	Clock                     func() time.Time
 }
 
 // Phase1Outcome 描述单次 Phase 1 调度结果。
@@ -51,7 +58,7 @@ type Phase2Outcome struct {
 	StepsExecuted int
 }
 
-// Service 编排 Phase 1 轻量提取与 Phase 2 跨窗口巩固。
+// Service 编排 Phase 1 轻量提取、Phase 2 跨窗口巩固及可注入触发调度链路。
 type Service struct {
 	cfg          Config
 	store        c.GrowthStore
@@ -59,6 +66,7 @@ type Service struct {
 	consolidator c.GrowthConsolidator
 	pressure     c.GrowthPressureChecker
 	maintenance  c.GrowthMaintenanceRunner
+	triggerFeed  c.GrowthTriggerFeed
 	budget       *DailyBudgetPool
 }
 
@@ -73,6 +81,9 @@ func NewService(
 ) *Service {
 	if strings.TrimSpace(cfg.WorkerID) == "" {
 		cfg.WorkerID = id.New("growth-worker")
+	}
+	if cfg.Phase1QuietWindow <= 0 {
+		cfg.Phase1QuietWindow = c.DefaultPhase1QuietWindow
 	}
 	if cfg.Phase1LeaseTTL <= 0 {
 		cfg.Phase1LeaseTTL = c.DefaultPhase1LeaseTTL
@@ -98,8 +109,17 @@ func NewService(
 	if cfg.MaxRunOutputTokens <= 0 || cfg.MaxRunOutputTokens > c.DefaultPhase2MaxOutputTokens {
 		cfg.MaxRunOutputTokens = c.DefaultPhase2MaxOutputTokens
 	}
+	if cfg.Phase1EstOutputTokens <= 0 || cfg.Phase1EstOutputTokens > cfg.MaxRunOutputTokens {
+		cfg.Phase1EstOutputTokens = min(c.DefaultPhase1EstOutputTokens, cfg.MaxRunOutputTokens)
+	}
+	if cfg.Phase2StepEstOutputTokens <= 0 || cfg.Phase2StepEstOutputTokens > cfg.MaxRunOutputTokens {
+		cfg.Phase2StepEstOutputTokens = min(c.DefaultPhase2StepEstOutputTokens, cfg.MaxRunOutputTokens)
+	}
 	if cfg.Phase2MaxSteps <= 0 || cfg.Phase2MaxSteps > c.DefaultPhase2MaxSteps {
 		cfg.Phase2MaxSteps = c.DefaultPhase2MaxSteps
+	}
+	if cfg.Phase1BatchLimit <= 0 {
+		cfg.Phase1BatchLimit = 10
 	}
 	if cfg.Phase2BatchLimit <= 0 {
 		cfg.Phase2BatchLimit = 50
@@ -114,7 +134,14 @@ func NewService(
 		consolidator: consolidator,
 		pressure:     pressure,
 		maintenance:  maintenance,
-		budget:       NewDailyBudgetPool(cfg.TotalDailyTokenBudget, cfg.DailyBudgetShare, cfg.MaxRunInputTokens, cfg.MaxRunOutputTokens),
+		triggerFeed:  cfg.TriggerFeed,
+		budget: NewBudgetPool(
+			cfg.TotalDailyTokenBudget,
+			cfg.TotalHourlyTokenBudget,
+			cfg.DailyBudgetShare,
+			cfg.MaxRunInputTokens,
+			cfg.MaxRunOutputTokens,
+		),
 	}
 }
 
@@ -123,7 +150,7 @@ func (s *Service) Budget() *DailyBudgetPool {
 	return s.budget
 }
 
-// RunPhase1Once 执行一次 Phase 1：短事务认领 -> 释放锁后执行脱敏/隔离提取 -> fencing_token CAS 写回。
+// RunPhase1Once 执行一次 Phase 1：短事务认领 -> 释放锁后原子预留预算并执行脱敏/隔离提取 -> 结算预算 -> fencing_token CAS 写回。
 func (s *Service) RunPhase1Once(ctx context.Context) (Phase1Outcome, error) {
 	if s.store == nil || s.extractor == nil {
 		return Phase1Outcome{}, errors.New("growth phase1 依赖未初始化")
@@ -135,7 +162,7 @@ func (s *Service) RunPhase1Once(ctx context.Context) (Phase1Outcome, error) {
 	}
 	now := s.cfg.Clock().UTC()
 	if s.budget.Remaining(now) <= 0 {
-		return s.degradePhase1(ctx, "daily_budget_exhausted")
+		return s.degradePhase1(ctx, "budget_exhausted")
 	}
 
 	claim, err := s.store.ClaimPhase1Job(ctx, s.cfg.WorkerID, s.cfg.Phase1LeaseTTL)
@@ -149,15 +176,23 @@ func (s *Service) RunPhase1Once(ctx context.Context) (Phase1Outcome, error) {
 	out := Phase1Outcome{Claimed: true, JobID: claim.Job.ID}
 	wrapped := c.WrapUntrustedGrowthData(claim.Job.RawPayload)
 	sysPrompt := c.Phase1SystemInstruction()
-	estIn := tokens.EstimateTokens(sysPrompt + "\n" + wrapped)
-	if err := s.budget.AllowRun(now, estIn, 0); err != nil {
+	estIn := max(1, tokens.EstimateTokens(sysPrompt+"\n"+wrapped))
+	estOut := min(s.cfg.Phase1EstOutputTokens, s.budget.MaxRunOutput())
+
+	// 调用 LLM 前统一原子预留日/小时与单轮预算，严禁先调用后扣账。
+	resv, err := s.budget.Reserve(s.cfg.Clock().UTC(), 0, 0, estIn, estOut)
+	if err != nil {
 		retryAt := s.cfg.Clock().UTC().Add(5 * time.Minute)
 		_ = s.store.FailPhase1Job(ctx, claim.Job.ID, claim.FencingToken, claim.OwnershipToken, err.Error(), &retryAt, false)
+		if s.maintenance != nil {
+			_ = s.maintenance.RunDeterministicMaintenance(ctx, claim.Job.OwnerPersonID, claim.Job.ConsolidationScope)
+		}
 		out.Degraded = true
 		out.SkippedLLM = true
 		out.Reason = "budget_exceeded"
 		return out, err
 	}
+	defer s.budget.Release(resv)
 
 	// 剥离外部对话 Hook 上下文值，仅保留取消与超时语义，严禁持 DB 事务调 LLM。
 	callCtx, cancel := cleanCallContext(ctx, s.cfg.CallTimeout)
@@ -169,15 +204,25 @@ func (s *Service) RunPhase1Once(ctx context.Context) (Phase1Outcome, error) {
 		ConsolidationScope: claim.Job.ConsolidationScope,
 		SystemPrompt:       sysPrompt,
 		WrappedInput:       wrapped,
-		MaxInputTokens:     s.budget.MaxRunInput(),
-		MaxOutputTokens:    s.budget.MaxRunOutput(),
+		MaxInputTokens:     resv.EstimatedInput(),
+		MaxOutputTokens:    resv.EstimatedOutput(),
 	})
+
+	unknownUsage := res.InputTokens <= 0 && res.OutputTokens <= 0
+	_, _, settleErr := s.budget.Settle(resv, 0, 0, res.InputTokens, res.OutputTokens, unknownUsage)
 	if callErr != nil {
 		return s.handlePhase1Failure(ctx, claim, callErr)
 	}
-
-	if err := s.budget.Consume(s.cfg.Clock().UTC(), res.InputTokens, res.OutputTokens, res.InputTokens, res.OutputTokens); err != nil {
-		return s.handlePhase1Failure(ctx, claim, err)
+	if settleErr != nil {
+		retryAt := s.cfg.Clock().UTC().Add(5 * time.Minute)
+		_ = s.store.FailPhase1Job(ctx, claim.Job.ID, claim.FencingToken, claim.OwnershipToken, settleErr.Error(), &retryAt, false)
+		if s.maintenance != nil {
+			_ = s.maintenance.RunDeterministicMaintenance(ctx, claim.Job.OwnerPersonID, claim.Job.ConsolidationScope)
+		}
+		out.Degraded = true
+		out.SkippedLLM = true
+		out.Reason = "budget_exceeded"
+		return out, settleErr
 	}
 
 	normalized, err := normalizeExtractionResult(res)

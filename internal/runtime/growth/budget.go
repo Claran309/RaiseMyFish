@@ -9,34 +9,81 @@ import (
 	c "RaiseMyFish/internal/core/cognition"
 )
 
-// DailyBudgetPool 管理 GrowthService 独立的日 Token 预算池（强制 <= 15% 日总预算）。
+type budgetWindow struct {
+	used     int64
+	reserved int64
+}
+
+// BudgetReservation 表示一次已原子预留的日/小时 Token 预算凭证，必须通过 Settle 或 Release 结清。
+type BudgetReservation struct {
+	dayKey  string
+	hourKey string
+	estIn   int
+	estOut  int
+	settled bool
+}
+
+// EstimatedInput 返回本次预留的输入估算 Token。
+func (r *BudgetReservation) EstimatedInput() int {
+	if r == nil {
+		return 0
+	}
+	return r.estIn
+}
+
+// EstimatedOutput 返回本次预留的输出估算 Token。
+func (r *BudgetReservation) EstimatedOutput() int {
+	if r == nil {
+		return 0
+	}
+	return r.estOut
+}
+
+// DailyBudgetPool 管理 GrowthService 独立的日/小时双窗口 Token 预算池（强制 <= 15% 预算占比与单轮 40k/8k 硬上限），
+// 所有 LLM 调用前必须通过 Reserve 原子预留，结束后经 Settle 按实际用量结算并释放未用预留。
 type DailyBudgetPool struct {
 	mu           sync.Mutex
 	dailyCap     int64
+	hourlyCap    int64
 	maxRunInput  int
 	maxRunOutput int
-	dayKey       string
-	usedTokens   int64
+	dayWindows   map[string]*budgetWindow
+	hourWindows  map[string]*budgetWindow
 }
 
-// NewDailyBudgetPool 构造独立的成长服务预算池，自动钳位 <= 15% 日预算与 40k/8k 单次硬上限。
-func NewDailyBudgetPool(totalDailyBudget int64, share float64, maxRunInput, maxRunOutput int) *DailyBudgetPool {
+// NewBudgetPool 构造带日/小时双窗口的成长服务预算池，自动钳位 <= 15% 占比与 40k/8k 单次硬上限。
+func NewBudgetPool(totalDailyBudget, totalHourlyBudget int64, share float64, maxRunInput, maxRunOutput int) *DailyBudgetPool {
 	if maxRunInput <= 0 || maxRunInput > c.DefaultPhase2MaxInputTokens {
 		maxRunInput = c.DefaultPhase2MaxInputTokens
 	}
 	if maxRunOutput <= 0 || maxRunOutput > c.DefaultPhase2MaxOutputTokens {
 		maxRunOutput = c.DefaultPhase2MaxOutputTokens
 	}
+	dailyCap := c.ComputeGrowthDailyCap(totalDailyBudget, share)
+	hourlyCap := c.ComputeGrowthHourlyCap(totalHourlyBudget, share, dailyCap, int64(maxRunInput+maxRunOutput))
 	return &DailyBudgetPool{
-		dailyCap:     c.ComputeGrowthDailyCap(totalDailyBudget, share),
+		dailyCap:     dailyCap,
+		hourlyCap:    hourlyCap,
 		maxRunInput:  maxRunInput,
 		maxRunOutput: maxRunOutput,
+		dayWindows:   make(map[string]*budgetWindow),
+		hourWindows:  make(map[string]*budgetWindow),
 	}
+}
+
+// NewDailyBudgetPool 构造独立的成长服务预算池（默认小时上限按日上限与单轮上限推导）。
+func NewDailyBudgetPool(totalDailyBudget int64, share float64, maxRunInput, maxRunOutput int) *DailyBudgetPool {
+	return NewBudgetPool(totalDailyBudget, 0, share, maxRunInput, maxRunOutput)
 }
 
 // DailyCap 返回生效后的成长服务日 Token 硬上限。
 func (p *DailyBudgetPool) DailyCap() int64 {
 	return p.dailyCap
+}
+
+// HourlyCap 返回生效后的成长服务小时 Token 硬上限。
+func (p *DailyBudgetPool) HourlyCap() int64 {
+	return p.hourlyCap
 }
 
 // MaxRunInput 返回单次运行输入 Token 硬上限（<= 40,000）。
@@ -49,79 +96,226 @@ func (p *DailyBudgetPool) MaxRunOutput() int {
 	return p.maxRunOutput
 }
 
-// Used 返回指定自然日（UTC）已消耗的成长 Token 总量。
+// Used 返回指定自然日（UTC）已结算消耗的成长 Token 总量。
 func (p *DailyBudgetPool) Used(now time.Time) int64 {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.dayKey != now.UTC().Format(time.DateOnly) {
-		return 0
+	if w, ok := p.dayWindows[dayWindowKey(now)]; ok {
+		return w.used
 	}
-	return p.usedTokens
+	return 0
 }
 
-// Remaining 返回当日剩余可用成长 Token 预算。
-func (p *DailyBudgetPool) Remaining(now time.Time) int64 {
+// HourlyUsed 返回指定自然小时（UTC）已结算消耗的成长 Token 总量。
+func (p *DailyBudgetPool) HourlyUsed(now time.Time) int64 {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.rotateLocked(now)
-	rem := p.dailyCap - p.usedTokens
+	if w, ok := p.hourWindows[hourWindowKey(now)]; ok {
+		return w.used
+	}
+	return 0
+}
+
+// Reserved 返回指定时刻日/小时窗口内正在途的预留 Token 总量。
+func (p *DailyBudgetPool) Reserved(now time.Time) (dayReserved, hourReserved int64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if w, ok := p.dayWindows[dayWindowKey(now)]; ok {
+		dayReserved = w.reserved
+	}
+	if w, ok := p.hourWindows[hourWindowKey(now)]; ok {
+		hourReserved = w.reserved
+	}
+	return dayReserved, hourReserved
+}
+
+// DailyRemaining 返回当日剩余可预留成长 Token 预算。
+func (p *DailyBudgetPool) DailyRemaining(now time.Time) int64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	w := p.dayWindows[dayWindowKey(now)]
+	var taken int64
+	if w != nil {
+		taken = w.used + w.reserved
+	}
+	rem := p.dailyCap - taken
 	if rem < 0 {
 		return 0
 	}
 	return rem
 }
 
-// AllowRun 校验预计输入/输出是否在单次硬上限与日预算余额内。
-func (p *DailyBudgetPool) AllowRun(now time.Time, estIn, estOut int) error {
-	if estIn < 0 || estOut < 0 {
-		return fmt.Errorf("%w: 非法估算 token (%d/%d)", c.ErrGrowthBudgetExceeded, estIn, estOut)
+// HourlyRemaining 返回当前小时剩余可预留成长 Token 预算。
+func (p *DailyBudgetPool) HourlyRemaining(now time.Time) int64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	w := p.hourWindows[hourWindowKey(now)]
+	var taken int64
+	if w != nil {
+		taken = w.used + w.reserved
 	}
-	if estIn > p.maxRunInput {
-		return fmt.Errorf("%w: 输入估算 %d 超过单次上限 %d", c.ErrGrowthBudgetExceeded, estIn, p.maxRunInput)
+	rem := p.hourlyCap - taken
+	if rem < 0 {
+		return 0
 	}
-	if estOut > p.maxRunOutput {
-		return fmt.Errorf("%w: 输出估算 %d 超过单次上限 %d", c.ErrGrowthBudgetExceeded, estOut, p.maxRunOutput)
+	return rem
+}
+
+// Remaining 返回当前时刻日/小时双窗口中更严格的剩余可用成长 Token 预算。
+func (p *DailyBudgetPool) Remaining(now time.Time) int64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var dTaken, hTaken int64
+	if dw := p.dayWindows[dayWindowKey(now)]; dw != nil {
+		dTaken = dw.used + dw.reserved
+	}
+	if hw := p.hourWindows[hourWindowKey(now)]; hw != nil {
+		hTaken = hw.used + hw.reserved
+	}
+	dRem := p.dailyCap - dTaken
+	hRem := p.hourlyCap - hTaken
+	rem := min(dRem, hRem)
+	if rem < 0 {
+		return 0
+	}
+	return rem
+}
+
+// Reserve 在发起任何 LLM 调用前原子预留日/小时双窗口与单轮硬上限额度（拒绝零估算）。
+func (p *DailyBudgetPool) Reserve(now time.Time, priorRunIn, priorRunOut, estIn, estOut int) (*BudgetReservation, error) {
+	if priorRunIn < 0 || priorRunOut < 0 || estIn < 0 || estOut < 0 {
+		return nil, fmt.Errorf("%w: 非法预算参数 (prior=%d/%d est=%d/%d)", c.ErrGrowthBudgetExceeded, priorRunIn, priorRunOut, estIn, estOut)
+	}
+	if estIn+estOut <= 0 {
+		return nil, fmt.Errorf("%w: 预留估算不得为零", c.ErrGrowthBudgetExceeded)
+	}
+	if priorRunIn+estIn > p.maxRunInput {
+		return nil, fmt.Errorf("%w: 输入估算 %d+%d 超过单次上限 %d", c.ErrGrowthBudgetExceeded, priorRunIn, estIn, p.maxRunInput)
+	}
+	if priorRunOut+estOut > p.maxRunOutput {
+		return nil, fmt.Errorf("%w: 输出估算 %d+%d 超过单次上限 %d", c.ErrGrowthBudgetExceeded, priorRunOut, estOut, p.maxRunOutput)
+	}
+
+	dKey := dayWindowKey(now)
+	hKey := hourWindowKey(now)
+	need := int64(estIn + estOut)
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if p.dailyCap <= 0 || p.hourlyCap <= 0 {
+		return nil, fmt.Errorf("%w: 成长预算上限为零 (daily=%d hourly=%d)", c.ErrGrowthBudgetExceeded, p.dailyCap, p.hourlyCap)
+	}
+	dw := p.getOrCreateWindowLocked(p.dayWindows, dKey)
+	hw := p.getOrCreateWindowLocked(p.hourWindows, hKey)
+	if dw.used+dw.reserved+need > p.dailyCap {
+		return nil, fmt.Errorf("%w: 日成长预算不足 (used=%d reserved=%d need=%d cap=%d)", c.ErrGrowthBudgetExceeded, dw.used, dw.reserved, need, p.dailyCap)
+	}
+	if hw.used+hw.reserved+need > p.hourlyCap {
+		return nil, fmt.Errorf("%w: 小时成长预算不足 (used=%d reserved=%d need=%d cap=%d)", c.ErrGrowthBudgetExceeded, hw.used, hw.reserved, need, p.hourlyCap)
+	}
+
+	dw.reserved += need
+	hw.reserved += need
+	return &BudgetReservation{
+		dayKey:  dKey,
+		hourKey: hKey,
+		estIn:   estIn,
+		estOut:  estOut,
+	}, nil
+}
+
+// Settle 结算一次真实 LLM 调用的实际用量，释放原窗口预留并记入实际（或未知时的保守预估）消耗。
+// 返回本次记账的实际输入/输出 Token 与可能的超限错误。
+func (p *DailyBudgetPool) Settle(res *BudgetReservation, priorRunIn, priorRunOut, actualIn, actualOut int, unknown bool) (settledIn, settledOut int, err error) {
+	if res == nil {
+		return 0, 0, fmt.Errorf("%w: 缺少预算预留凭证", c.ErrGrowthBudgetExceeded)
+	}
+	if actualIn < 0 {
+		actualIn = 0
+	}
+	if actualOut < 0 {
+		actualOut = 0
+	}
+	if unknown {
+		actualIn = res.estIn
+		actualOut = res.estOut
+	}
+
+	p.mu.Lock()
+	if res.settled {
+		p.mu.Unlock()
+		return 0, 0, nil
+	}
+	res.settled = true
+	estTotal := int64(res.estIn + res.estOut)
+	actTotal := int64(actualIn + actualOut)
+
+	dw := p.getOrCreateWindowLocked(p.dayWindows, res.dayKey)
+	hw := p.getOrCreateWindowLocked(p.hourWindows, res.hourKey)
+	dw.reserved = max(0, dw.reserved-estTotal)
+	hw.reserved = max(0, hw.reserved-estTotal)
+	dw.used += actTotal
+	hw.used += actTotal
+	dayUsed := dw.used
+	dayReserved := dw.reserved
+	hourUsed := hw.used
+	hourReserved := hw.reserved
+	dailyCap := p.dailyCap
+	hourlyCap := p.hourlyCap
+	p.mu.Unlock()
+
+	if actualOut > res.estOut {
+		return actualIn, actualOut, fmt.Errorf("%w: 实际输出 %d 超过本次预留上限 %d", c.ErrGrowthBudgetExceeded, actualOut, res.estOut)
+	}
+	if priorRunIn+actualIn > p.maxRunInput {
+		return actualIn, actualOut, fmt.Errorf("%w: 累计输入 %d 超过单次硬上限 %d", c.ErrGrowthBudgetExceeded, priorRunIn+actualIn, p.maxRunInput)
+	}
+	if priorRunOut+actualOut > p.maxRunOutput {
+		return actualIn, actualOut, fmt.Errorf("%w: 累计输出 %d 超过单次硬上限 %d", c.ErrGrowthBudgetExceeded, priorRunOut+actualOut, p.maxRunOutput)
+	}
+	if dailyCap <= 0 || dayUsed > dailyCap || dayUsed+dayReserved > dailyCap {
+		return actualIn, actualOut, fmt.Errorf("%w: 日成长预算超支 (used=%d reserved=%d cap=%d)", c.ErrGrowthBudgetExceeded, dayUsed, dayReserved, dailyCap)
+	}
+	if hourlyCap <= 0 || hourUsed > hourlyCap || hourUsed+hourReserved > hourlyCap {
+		return actualIn, actualOut, fmt.Errorf("%w: 小时成长预算超支 (used=%d reserved=%d cap=%d)", c.ErrGrowthBudgetExceeded, hourUsed, hourReserved, hourlyCap)
+	}
+	return actualIn, actualOut, nil
+}
+
+// Release 释放尚未发起 LLM 调用的预留凭证（幂等）。
+func (p *DailyBudgetPool) Release(res *BudgetReservation) {
+	if res == nil {
+		return
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.rotateLocked(now)
-	if p.dailyCap <= 0 || p.usedTokens >= p.dailyCap || p.usedTokens+int64(estIn+estOut) > p.dailyCap {
-		return fmt.Errorf("%w: 日成长预算不足 (used=%d need=%d cap=%d)", c.ErrGrowthBudgetExceeded, p.usedTokens, estIn+estOut, p.dailyCap)
+	if res.settled {
+		return
 	}
-	return nil
+	res.settled = true
+	estTotal := int64(res.estIn + res.estOut)
+	if dw, ok := p.dayWindows[res.dayKey]; ok {
+		dw.reserved = max(0, dw.reserved-estTotal)
+	}
+	if hw, ok := p.hourWindows[res.hourKey]; ok {
+		hw.reserved = max(0, hw.reserved-estTotal)
+	}
 }
 
-// Consume 记录一次真实推理消耗并校验是否突破单次或日预算上限。
-func (p *DailyBudgetPool) Consume(now time.Time, runIn, runOut, deltaIn, deltaOut int) error {
-	if deltaIn < 0 {
-		deltaIn = 0
+func (p *DailyBudgetPool) getOrCreateWindowLocked(m map[string]*budgetWindow, key string) *budgetWindow {
+	w, ok := m[key]
+	if !ok {
+		w = &budgetWindow{}
+		m[key] = w
 	}
-	if deltaOut < 0 {
-		deltaOut = 0
-	}
-	p.mu.Lock()
-	p.rotateLocked(now)
-	p.usedTokens += int64(deltaIn + deltaOut)
-	used := p.usedTokens
-	capVal := p.dailyCap
-	p.mu.Unlock()
-
-	if runIn > p.maxRunInput {
-		return fmt.Errorf("%w: 累计输入 %d 超过单次硬上限 %d", c.ErrGrowthBudgetExceeded, runIn, p.maxRunInput)
-	}
-	if runOut > p.maxRunOutput {
-		return fmt.Errorf("%w: 累计输出 %d 超过单次硬上限 %d", c.ErrGrowthBudgetExceeded, runOut, p.maxRunOutput)
-	}
-	if capVal <= 0 || used > capVal {
-		return fmt.Errorf("%w: 日成长预算耗尽 (used=%d cap=%d)", c.ErrGrowthBudgetExceeded, used, capVal)
-	}
-	return nil
+	return w
 }
 
-func (p *DailyBudgetPool) rotateLocked(now time.Time) {
-	day := now.UTC().Format(time.DateOnly)
-	if p.dayKey != day {
-		p.dayKey = day
-		p.usedTokens = 0
-	}
+func dayWindowKey(now time.Time) string {
+	return now.UTC().Format(time.DateOnly)
+}
+
+func hourWindowKey(now time.Time) string {
+	return now.UTC().Format("2006-01-02T15")
 }

@@ -2,6 +2,8 @@ package cognition
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -14,24 +16,178 @@ import (
 
 const redactedSecretToken = "[REDACTED_SECRET]"
 
+const growthSecretKeyPattern = `(?:[A-Za-z0-9_.-]*[_-])?(?:SESSDATA|bili_jct|DedeUserID|api[_-]?key|access[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|session[_-]?(?:id|token|key)|secret[_-]?key|client[_-]?secret|private[_-]?key|api[_-]?secret|app[_-]?secret|signing[_-]?secret|webhook[_-]?secret|password|passwd|passphrase|pwd|credential|credentials|cookie|set-cookie|authorization|x-api-key|token|secret)`
+
 var (
-	rxGrowthPrivateKeyBlock = regexp.MustCompile(`(?is)-----BEGIN\s+(?:RSA\s+|EC\s+|OPENSSH\s+)?PRIVATE\s+KEY-----[\s\S]*?-----END\s+(?:RSA\s+|EC\s+|OPENSSH\s+)?PRIVATE\s+KEY-----`)
-	rxGrowthKeyValueSecret  = regexp.MustCompile(`(?i)\b(SESSDATA|bili_jct|DedeUserID|api[_-]?key|access[_-]?token|refresh[_-]?token|secret[_-]?key|password|passwd|client[_-]?secret)\s*([:=])\s*([^\s,;"'<>]+)`)
-	rxGrowthHeaderSecret    = regexp.MustCompile(`(?i)\b(Authorization\s*:\s*Bearer\s+|Cookie\s*:\s*|Set-Cookie\s*:\s*)([^\r\n]+)`)
-	rxGrowthPrefixedToken   = regexp.MustCompile(`\b(?:sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|AKIA[0-9A-Z]{16}|Bearer\s+[A-Za-z0-9._\-]{16,})`)
-	rxUntrustedDataTag      = regexp.MustCompile(`(?i)</?\s*untrusted_data\s*>`)
+	rxGrowthPrivateKeyBlock  = regexp.MustCompile(`(?is)-----BEGIN\s+(?:RSA\s+|EC\s+|OPENSSH\s+)?PRIVATE\s+KEY-----[\s\S]*?-----END\s+(?:RSA\s+|EC\s+|OPENSSH\s+)?PRIVATE\s+KEY-----`)
+	rxGrowthURLSecret        = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://[^/\s:@"'<>]+:)([^@\s"'<>]+)(@)`)
+	rxGrowthHeaderSecret     = regexp.MustCompile(`(?i)\b(Authorization\s*:\s*(?:Bearer|Basic)\s+|Cookie\s*:\s*|Set-Cookie\s*:\s*)([^\r\n"']+)`)
+	rxGrowthDoubleQuotedKV   = regexp.MustCompile(`(?i)((?:["']?` + growthSecretKeyPattern + `["']?)\s*[:=]\s*)"((?:\\.|[^"\\])*)"`)
+	rxGrowthSingleQuotedKV   = regexp.MustCompile(`(?i)((?:["']?` + growthSecretKeyPattern + `["']?)\s*[:=]\s*)'((?:\\.|[^'\\])*)'`)
+	rxGrowthUnquotedSecretKV = regexp.MustCompile(`(?i)((?:["']?` + growthSecretKeyPattern + `["']?)\s*[:=]\s*)([^\s,;"'<>}\]]+)`)
+	rxGrowthPrefixedToken    = regexp.MustCompile(`\b(?:sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|AKIA[0-9A-Z]{16}|Bearer\s+[A-Za-z0-9._\-]{16,})`)
+	rxGrowthSensitiveKeyName = regexp.MustCompile(`(?i)^` + growthSecretKeyPattern + `$`)
+	rxUntrustedDataTag       = regexp.MustCompile(`(?i)</?\s*untrusted_data\s*>`)
 )
 
-// RedactGrowthSecrets 对待提取文本执行确定性密钥/Cookie/Token 正则脱敏，统一替换为 [REDACTED_SECRET]。
+// RedactGrowthSecrets 对待提取文本执行确定性密钥/Cookie/Token/带引号与嵌套 JSON 凭证脱敏，统一替换为 [REDACTED_SECRET]。
 func RedactGrowthSecrets(raw string) string {
 	if raw == "" {
 		return ""
 	}
 	out := rxGrowthPrivateKeyBlock.ReplaceAllString(raw, redactedSecretToken)
+	out = redactEmbeddedJSONCredentials(out)
+	out = rxGrowthURLSecret.ReplaceAllString(out, "${1}"+redactedSecretToken+"${3}")
 	out = rxGrowthHeaderSecret.ReplaceAllString(out, "${1}"+redactedSecretToken)
-	out = rxGrowthKeyValueSecret.ReplaceAllString(out, "${1}${2}"+redactedSecretToken)
+	out = rxGrowthDoubleQuotedKV.ReplaceAllString(out, `${1}"`+redactedSecretToken+`"`)
+	out = rxGrowthSingleQuotedKV.ReplaceAllString(out, `${1}'`+redactedSecretToken+`'`)
+	out = rxGrowthUnquotedSecretKV.ReplaceAllString(out, "${1}"+redactedSecretToken)
 	out = rxGrowthPrefixedToken.ReplaceAllString(out, redactedSecretToken)
 	return out
+}
+
+func redactEmbeddedJSONCredentials(raw string) string {
+	if !strings.Contains(raw, "{") {
+		return raw
+	}
+	var b strings.Builder
+	b.Grow(len(raw))
+	i := 0
+	for i < len(raw) {
+		if raw[i] != '{' {
+			b.WriteByte(raw[i])
+			i++
+			continue
+		}
+		end := findBalancedJSONObjectEnd(raw, i)
+		if end <= i {
+			b.WriteByte(raw[i])
+			i++
+			continue
+		}
+		segment := raw[i:end]
+		var decoded any
+		if err := json.Unmarshal([]byte(segment), &decoded); err != nil {
+			b.WriteByte(raw[i])
+			i++
+			continue
+		}
+		redacted, changed := redactJSONValue(decoded, false)
+		if !changed {
+			b.WriteString(segment)
+		} else if encoded, err := json.Marshal(redacted); err == nil {
+			b.Write(encoded)
+		} else {
+			b.WriteString(segment)
+		}
+		i = end
+	}
+	return b.String()
+}
+
+func findBalancedJSONObjectEnd(s string, start int) int {
+	depth := 0
+	inStr := false
+	escaped := false
+	for i := start; i < len(s); i++ {
+		ch := s[i]
+		if inStr {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if ch == '\\' {
+				escaped = true
+				continue
+			}
+			if ch == '"' {
+				inStr = false
+			}
+			continue
+		}
+		switch ch {
+		case '"':
+			inStr = true
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return i + 1
+			}
+		}
+	}
+	return -1
+}
+
+func isCredentialContainerKey(key string) bool {
+	k := strings.ToLower(strings.TrimSpace(key))
+	switch k {
+	case "credential", "credentials", "secret", "secrets", "cookie", "cookies", "tokens", "auth", "oauth":
+		return true
+	default:
+		return strings.HasSuffix(k, "_credentials") || strings.HasSuffix(k, "_secrets")
+	}
+}
+
+func redactJSONValue(v any, forceAll bool) (any, bool) {
+	switch tv := v.(type) {
+	case map[string]any:
+		changed := false
+		out := make(map[string]any, len(tv))
+		for k, val := range tv {
+			sensitive := forceAll || rxGrowthSensitiveKeyName.MatchString(strings.TrimSpace(k))
+			container := forceAll || isCredentialContainerKey(k)
+			if sensitive {
+				switch sv := val.(type) {
+				case string:
+					if sv != "" && sv != redactedSecretToken {
+						out[k] = redactedSecretToken
+						changed = true
+						continue
+					}
+				case map[string]any, []any:
+					next, ch := redactJSONValue(sv, true)
+					out[k] = next
+					if ch {
+						changed = true
+					}
+					continue
+				}
+			}
+			next, ch := redactJSONValue(val, container)
+			out[k] = next
+			if ch {
+				changed = true
+			}
+		}
+		return out, changed
+	case []any:
+		changed := false
+		out := make([]any, len(tv))
+		for i, elem := range tv {
+			if forceAll {
+				if sv, ok := elem.(string); ok && sv != "" && sv != redactedSecretToken {
+					out[i] = redactedSecretToken
+					changed = true
+					continue
+				}
+			}
+			next, ch := redactJSONValue(elem, forceAll)
+			out[i] = next
+			if ch {
+				changed = true
+			}
+		}
+		return out, changed
+	case string:
+		if forceAll && tv != "" && tv != redactedSecretToken {
+			return redactedSecretToken, true
+		}
+		return tv, false
+	default:
+		return v, false
+	}
 }
 
 // WrapUntrustedGrowthData 先脱敏并转义逃逸标签，再用 <untrusted_data> 边界包裹原始记录。
@@ -175,23 +331,63 @@ func ValidateCandidateScope(consolidationScope, ownerPersonID string, cand Growt
 	if strings.TrimSpace(cand.CanonicalKey) == "" || strings.TrimSpace(cand.Statement) == "" {
 		return "", fmt.Errorf("%w: 缺少 canonical_key 或 statement", ErrGrowthInvalidPayload)
 	}
-	if IsPrivateDMScope(consolidationScope) {
-		expectedOwner := strings.TrimPrefix(consolidationScope, ConsolidationScopePrivatePrefix)
-		if expectedOwner == "" || expectedOwner != strings.TrimSpace(ownerPersonID) {
-			return "", fmt.Errorf("%w: private_dm 作用域与主体不匹配", ErrGrowthScopeViolation)
+	canonOwner, canonScope, err := CanonicalizePhase2Scope(ownerPersonID, consolidationScope)
+	if err != nil {
+		return "", err
+	}
+	if IsPrivateDMScope(canonScope) {
+		if cand.Layer != LayerL3Relation {
+			return "", fmt.Errorf("%w: private_dm 仅允许写入 L3_RELATION，禁止 %s", ErrGrowthScopeViolation, cand.Layer)
 		}
-		if cand.Layer != LayerL3Relation && cand.Layer != LayerL5State {
-			return "", fmt.Errorf("%w: private_dm 严禁写入全局层级 %s", ErrGrowthScopeViolation, cand.Layer)
-		}
-		if tp := strings.TrimSpace(cand.TargetPersonID); tp != "" && tp != expectedOwner {
+		if tp := strings.TrimSpace(cand.TargetPersonID); tp != "" && tp != canonOwner {
 			return "", fmt.Errorf("%w: private_dm 严禁跨主体写入 %s", ErrGrowthScopeViolation, tp)
 		}
 		return event.ScopeUserPrivate, nil
 	}
-	if consolidationScope != ConsolidationScopeGlobal {
-		return "", fmt.Errorf("%w: 非法巩固作用域 %q", ErrGrowthScopeViolation, consolidationScope)
-	}
 	return GrowthScopeSelf, nil
+}
+
+// ValidateLedgerEntryForConsolidation 在仓储事务内强校验 persona_ledger 写入条目的主体、作用域与层级绑定。
+func ValidateLedgerEntryForConsolidation(ownerPersonID, consolidationScope string, entry PersonaLedgerEntry) error {
+	canonOwner, canonScope, err := CanonicalizePhase2Scope(ownerPersonID, consolidationScope)
+	if err != nil {
+		return err
+	}
+	if !entry.Layer.Valid() {
+		return fmt.Errorf("%w: 无效层级 %q", ErrGrowthInvalidPayload, entry.Layer)
+	}
+	if entry.Layer == LayerL0Core {
+		return ErrGrowthL0Immutable
+	}
+	if strings.TrimSpace(entry.CanonicalKey) == "" || strings.TrimSpace(entry.Statement) == "" {
+		return fmt.Errorf("%w: 缺少 canonical_key 或 statement", ErrGrowthInvalidPayload)
+	}
+	if IsPrivateDMScope(canonScope) {
+		if entry.Scope != event.ScopeUserPrivate {
+			return fmt.Errorf("%w: private_dm 租约仅允许写入 user_private，禁止 %q", ErrGrowthScopeViolation, entry.Scope)
+		}
+		if strings.TrimSpace(entry.OwnerPersonID) != canonOwner {
+			return fmt.Errorf("%w: private_dm 写入主体 %q 与租约主体 %q 不匹配", ErrGrowthScopeViolation, entry.OwnerPersonID, canonOwner)
+		}
+		if entry.Layer != LayerL3Relation {
+			return fmt.Errorf("%w: private_dm 租约仅允许写入 L3_RELATION，禁止 %s", ErrGrowthScopeViolation, entry.Layer)
+		}
+		if tp := strings.TrimSpace(entry.TargetPersonID); tp != "" && tp != canonOwner {
+			return fmt.Errorf("%w: private_dm 租约禁止跨主体目标 %q", ErrGrowthScopeViolation, tp)
+		}
+		return nil
+	}
+	// global_self 仅允许写入 scope='self' 且无私人归属的非 L0 条目；L1_TRAIT 强制为 pending_approval。
+	if entry.Scope != GrowthScopeSelf {
+		return fmt.Errorf("%w: global_self 租约仅允许写入 self 作用域，禁止 %q", ErrGrowthScopeViolation, entry.Scope)
+	}
+	if strings.TrimSpace(entry.OwnerPersonID) != "" {
+		return fmt.Errorf("%w: global_self 租约写入条目 owner_person_id 必须为空，实际 %q", ErrGrowthScopeViolation, entry.OwnerPersonID)
+	}
+	if entry.Layer == LayerL1Trait && strings.TrimSpace(entry.Status) != "pending_approval" {
+		return fmt.Errorf("%w: L1_TRAIT 仅允许 pending_approval 提案，实际 %q", ErrGrowthScopeViolation, entry.Status)
+	}
+	return nil
 }
 
 // ComputeGrowthDailyCap 计算成长服务独立日预算上限（强制 <= 15% 日总预算）。
@@ -206,4 +402,143 @@ func ComputeGrowthDailyCap(totalDailyBudget int64, share float64) int64 {
 		share = DefaultGrowthDailyBudgetShare
 	}
 	return int64(math.Floor(float64(totalDailyBudget) * share))
+}
+
+// ComputeGrowthHourlyCap 计算成长服务独立小时预算上限（强制 <= 15% 小时总预算且不超过日上限）。
+func ComputeGrowthHourlyCap(totalHourlyBudget int64, share float64, dailyCap, defaultFloor int64) int64 {
+	if dailyCap <= 0 {
+		return 0
+	}
+	if totalHourlyBudget > 0 {
+		h := ComputeGrowthDailyCap(totalHourlyBudget, share)
+		if h > dailyCap {
+			return dailyCap
+		}
+		return h
+	}
+	h := dailyCap / 4
+	if defaultFloor > 0 && h < defaultFloor {
+		h = defaultFloor
+	}
+	if h > dailyCap {
+		h = dailyCap
+	}
+	if h < 1 {
+		h = 1
+	}
+	return h
+}
+
+// BuildJobFromTrigger 校验触发输入（静默窗口/显式结算/0014 信号/巩固桥接）并构造幂等 Phase 1 提取任务。
+func BuildJobFromTrigger(now time.Time, quietWindow time.Duration, trig GrowthTriggerEvent) (GrowthExtractionJob, bool, error) {
+	if quietWindow <= 0 {
+		quietWindow = DefaultPhase1QuietWindow
+	}
+	consolidationScope, err := DeriveConsolidationScope(trig.Scope, trig.OwnerPersonID)
+	if err != nil {
+		return GrowthExtractionJob{}, false, err
+	}
+	switch trig.Source {
+	case GrowthTriggerQuietWindow:
+		if trig.LastActivityAt.IsZero() || now.Sub(trig.LastActivityAt) < quietWindow {
+			return GrowthExtractionJob{}, false, nil
+		}
+	case GrowthTriggerSessionSettled, GrowthTriggerL2Signal, GrowthTriggerConsolidation:
+	default:
+		return GrowthExtractionJob{}, false, fmt.Errorf("%w: 未知触发来源 %q", ErrGrowthInvalidPayload, trig.Source)
+	}
+	if strings.TrimSpace(trig.RawPayload) == "" && len(trig.SourceExperienceIDs) == 0 {
+		return GrowthExtractionJob{}, false, nil
+	}
+	winStart := trig.WindowStart.UTC()
+	winEnd := trig.WindowEnd.UTC()
+	if winEnd.IsZero() {
+		if !trig.LastActivityAt.IsZero() {
+			winEnd = trig.LastActivityAt.UTC()
+		} else {
+			winEnd = now.UTC()
+		}
+	}
+	if winStart.IsZero() || winStart.After(winEnd) {
+		winStart = winEnd
+	}
+	owner := ""
+	if trig.Scope == event.ScopeUserPrivate {
+		owner = strings.TrimSpace(trig.OwnerPersonID)
+	}
+	sig := strings.TrimSpace(trig.SignalKey)
+	if sig == "" {
+		sig = fmt.Sprintf("%d:%d", winStart.UnixNano(), winEnd.UnixNano())
+	}
+	sum := sha256.Sum256([]byte(strings.Join([]string{
+		string(trig.Source),
+		string(trig.Scope),
+		consolidationScope,
+		owner,
+		string(trig.Channel),
+		strings.TrimSpace(trig.ThreadID),
+		string(trig.TriggerKind),
+		sig,
+	}, "|")))
+	jobID := "gjob:" + hex.EncodeToString(sum[:12])
+	return GrowthExtractionJob{
+		ID:                  jobID,
+		OwnerPersonID:       owner,
+		Channel:             string(trig.Channel),
+		ThreadID:            strings.TrimSpace(trig.ThreadID),
+		Scope:               trig.Scope,
+		ConsolidationScope:  consolidationScope,
+		WindowStart:         winStart,
+		WindowEnd:           winEnd,
+		SourceExperienceIDs: append([]string(nil), trig.SourceExperienceIDs...),
+		RawPayload:          trig.RawPayload,
+		Status:              GrowthJobPending,
+	}, true, nil
+}
+
+// GrowthTriggerFromConsolidationCommit 将既有 consolidation.go 的提交事件桥接为 Phase 1 触发输入。
+func GrowthTriggerFromConsolidationCommit(commit ConsolidationCommit) (GrowthTriggerEvent, bool, error) {
+	if commit.Scope == event.ScopeSystem {
+		return GrowthTriggerEvent{}, false, ErrGrowthScopeViolation
+	}
+	events := commit.Snapshot.Dependencies.Events
+	if commit.Proposal.Noop || len(events) == 0 {
+		return GrowthTriggerEvent{}, false, nil
+	}
+	ids := make([]string, 0, len(events))
+	lines := make([]string, 0, len(events))
+	var winStart, winEnd time.Time
+	for _, ev := range events {
+		ids = append(ids, ev.ID)
+		if body := strings.TrimSpace(ev.Body); body != "" {
+			lines = append(lines, body)
+		}
+		ts := ev.Occurred
+		if ts.IsZero() {
+			ts = ev.OccurredAt
+		}
+		if !ts.IsZero() {
+			u := ts.UTC()
+			if winStart.IsZero() || u.Before(winStart) {
+				winStart = u
+			}
+			if winEnd.IsZero() || u.After(winEnd) {
+				winEnd = u
+			}
+		}
+	}
+	return GrowthTriggerEvent{
+		Source:              GrowthTriggerConsolidation,
+		SignalKey:           strings.TrimSpace(commit.RunID),
+		OwnerPersonID:       strings.TrimSpace(commit.OwnerPersonID),
+		Channel:             commit.Channel,
+		ThreadID:            strings.TrimSpace(commit.ThreadID),
+		Scope:               commit.Scope,
+		WindowStart:         winStart,
+		WindowEnd:           winEnd,
+		LastActivityAt:      winEnd,
+		SourceExperienceIDs: ids,
+		RawPayload:          strings.Join(lines, "\n"),
+		TriggerKind:         commit.Trigger,
+	}, true, nil
 }

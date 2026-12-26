@@ -168,6 +168,23 @@ func TestGrowthPhase2PoisonPillBackoffToDeadLetter(t *testing.T) {
 			if !errors.Is(err, boom) || out.DeadLetter {
 				t.Fatalf("第 %d 次失败应进入 backoff 而非 dead_letter: out=%+v err=%v", i+1, out, err)
 			}
+			// 在退避期间模拟同作用域新到达 5 条健康窗口，验证最终死信仅隔离原失败批次而不波及新窗口
+			if i == 0 {
+				tMid := time.Now().UTC().Add(-45 * time.Minute)
+				for k := 0; k < 5; k++ {
+					ts := tMid.Add(time.Duration(k) * time.Minute)
+					if err := store.EnqueueExtractionJob(context.Background(), c.GrowthExtractionJob{
+						ID:                 "healthy-" + string(rune('a'+k)),
+						Scope:              c.GrowthScopeSelf,
+						ConsolidationScope: c.ConsolidationScopeGlobal,
+						Status:             c.GrowthJobExtracted,
+						ExtractedAt:        &ts,
+						CreatedAt:          ts,
+					}); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
 			// 退避未到期时不可抢占
 			time.Sleep(wantDelay - time.Minute)
 			outEarly, errEarly := svc.RunPhase2Once(context.Background(), "person:owner", c.ConsolidationScopeGlobal)
@@ -177,21 +194,41 @@ func TestGrowthPhase2PoisonPillBackoffToDeadLetter(t *testing.T) {
 			time.Sleep(time.Minute)
 		}
 
-		// 第 4 次连续失败：转入 dead_letter，不再阻塞后续重试循环
+		// 第 4 次连续失败：仅将原批次隔离为 dead_letter 并释放作用域，退避期间新到的健康批次不受牵连且可正常巩固
 		outDead, errDead := svc.RunPhase2Once(context.Background(), "person:owner", c.ConsolidationScopeGlobal)
 		if !errors.Is(errDead, boom) || !outDead.DeadLetter {
-			t.Fatalf("第 4 次连续失败应转入 dead_letter，实际 out=%+v err=%v", outDead, errDead)
+			t.Fatalf("第 4 次连续失败应将毒丸批次转入 dead_letter，实际 out=%+v err=%v", outDead, errDead)
 		}
 		l := store.leases[leaseKey("person:owner", c.ConsolidationScopeGlobal)]
-		if l.Status != c.GrowthLeaseDeadLetter || len(l.DeadLetterPayload) == 0 {
-			t.Fatalf("租约应为 dead_letter 且含结构化错误载荷: %+v", l)
+		if l.Status != c.GrowthLeaseIdle || len(l.DeadLetterPayload) == 0 {
+			t.Fatalf("毒丸批次隔离后租约应释放为 idle 且保留结构化 dead_letter 载荷: %+v", l)
+		}
+		for i := 0; i < 5; i++ {
+			id := "ext-" + string(rune('a'+i))
+			if store.jobs[id].Status != c.GrowthJobDeadLetter {
+				t.Fatalf("原毒丸批次作业 %s 应置为 dead_letter，实际 %s", id, store.jobs[id].Status)
+			}
+			hid := "healthy-" + string(rune('a'+i))
+			if store.jobs[hid].Status != c.GrowthJobExtracted {
+				t.Fatalf("退避期间新到达的健康作业 %s 不应被原毒丸批次牵连死信，实际 %s", hid, store.jobs[hid].Status)
+			}
 		}
 
-		// 即使再过 24h，dead_letter 也不会被自动重新认领
-		time.Sleep(24 * time.Hour)
-		outAfter, errAfter := svc.RunPhase2Once(context.Background(), "person:owner", c.ConsolidationScopeGlobal)
-		if errAfter != nil || outAfter.Acquired {
-			t.Fatalf("dead_letter 租约不得被自动认领: out=%+v err=%v", outAfter, errAfter)
+		svcHealthy := growth.NewService(growth.Config{WorkerID: "worker-healthy"}, store, nil,
+			consolidatorFunc(func(ctx context.Context, req c.GrowthConsolidateStepRequest) (c.GrowthStepResult, error) {
+				if len(req.Jobs) != 5 || req.Jobs[0].ID != "healthy-a" {
+					t.Fatalf("后续巩固应仅消费健康批次而非已死信批次: %+v", req.Jobs)
+				}
+				return c.GrowthStepResult{
+					Done:         true,
+					Proposals:    []c.GrowthCandidate{{Layer: c.LayerL2Pref, CanonicalKey: "pref.ok", Statement: "健康窗口偏好"}},
+					InputTokens:  300,
+					OutputTokens: 80,
+				}, nil
+			}), nil, nil)
+		outAfter, errAfter := svcHealthy.RunPhase2Once(context.Background(), "person:owner", c.ConsolidationScopeGlobal)
+		if errAfter != nil || !outAfter.Committed || outAfter.ConsumedJobs != 5 {
+			t.Fatalf("隔离原毒丸批次后同作用域后续正常批次应成功巩固: out=%+v err=%v", outAfter, errAfter)
 		}
 	})
 }

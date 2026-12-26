@@ -47,11 +47,12 @@ CREATE TABLE growth_extraction_jobs (
     consolidated_at       timestamptz,
     created_at            timestamptz NOT NULL DEFAULT rmf_now(),
     updated_at            timestamptz NOT NULL DEFAULT rmf_now(),
+    storage_tier          text NOT NULL DEFAULT 'hot' CHECK (storage_tier IN ('hot', 'warm_summary', 'cold_archive')),
+    embedding             vector(1024) CHECK (embedding IS NULL OR vector_norm(embedding) > 0),
 
     CONSTRAINT chk_growth_job_scope_isolation CHECK (
         (scope = 'user_private' AND owner_person_id <> '' AND consolidation_scope = 'private_dm:' || owner_person_id)
         OR (scope IN ('public', 'room', 'self') AND consolidation_scope = 'global_self')
-        OR (scope = 'system' AND owner_person_id IN ('', 'person:owner') AND consolidation_scope = 'global_self')
     )
 );
 
@@ -62,6 +63,10 @@ CREATE INDEX idx_growth_jobs_claimable
 CREATE INDEX idx_growth_jobs_unconsolidated
     ON growth_extraction_jobs (owner_person_id, consolidation_scope, extracted_at ASC)
     WHERE status = 'extracted' AND consolidated_at IS NULL;
+
+CREATE INDEX idx_growth_extraction_jobs_hot_hnsw
+    ON growth_extraction_jobs USING hnsw (embedding vector_cosine_ops)
+    WHERE storage_tier = 'hot' AND embedding IS NOT NULL;
 
 -- 2. Phase 2 按作用域隔离单行租约与毒丸退避表
 CREATE TABLE growth_consolidation_leases (
@@ -82,16 +87,22 @@ CREATE TABLE growth_consolidation_leases (
     dead_letter_payload  jsonb NOT NULL DEFAULT '{}'::jsonb,
     created_at           timestamptz NOT NULL DEFAULT rmf_now(),
     updated_at           timestamptz NOT NULL DEFAULT rmf_now(),
+    storage_tier         text NOT NULL DEFAULT 'hot' CHECK (storage_tier IN ('hot', 'warm_summary', 'cold_archive')),
+    embedding            vector(1024) CHECK (embedding IS NULL OR vector_norm(embedding) > 0),
 
     PRIMARY KEY (owner_person_id, consolidation_scope),
     CONSTRAINT chk_growth_lease_scope_isolation CHECK (
-        (consolidation_scope = 'global_self' AND scope IN ('public', 'room', 'self', 'system'))
+        (consolidation_scope = 'global_self' AND owner_person_id = 'person:owner' AND scope = 'system')
         OR (consolidation_scope = 'private_dm:' || owner_person_id AND owner_person_id <> '' AND scope = 'user_private')
     )
 );
 
 CREATE INDEX idx_growth_leases_due
     ON growth_consolidation_leases (status, next_retry_at, lease_until);
+
+CREATE INDEX idx_growth_consolidation_leases_hot_hnsw
+    ON growth_consolidation_leases USING hnsw (embedding vector_cosine_ops)
+    WHERE storage_tier = 'hot' AND embedding IS NOT NULL;
 
 -- 3. 六层人格账本（L0-L5）
 CREATE TABLE persona_ledger (
@@ -113,13 +124,14 @@ CREATE TABLE persona_ledger (
     conflict_evidence_ids text[] NOT NULL DEFAULT '{}',
     supersedes_id         text REFERENCES persona_ledger(id),
     version               integer NOT NULL DEFAULT 1 CHECK (version > 0),
+    storage_tier          text NOT NULL DEFAULT 'hot' CHECK (storage_tier IN ('hot', 'warm_summary', 'cold_archive')),
     embedding             vector(1024) CHECK (embedding IS NULL OR vector_norm(embedding) > 0),
     last_acted_at         timestamptz,
     created_at            timestamptz NOT NULL DEFAULT rmf_now(),
     updated_at            timestamptz NOT NULL DEFAULT rmf_now(),
 
     CONSTRAINT chk_persona_private_layer CHECK (
-        scope <> 'user_private' OR layer IN ('L3_RELATION', 'L5_STATE')
+        scope <> 'user_private' OR layer = 'L3_RELATION'
     ),
     CONSTRAINT uq_persona_ledger_scope_key_ver UNIQUE (scope, channel, owner_person_id, thread_id, layer, canonical_key, version)
 );
@@ -131,6 +143,10 @@ CREATE INDEX idx_persona_ledger_active
 CREATE UNIQUE INDEX uq_persona_ledger_single_active
     ON persona_ledger (scope, channel, owner_person_id, thread_id, layer, canonical_key)
     WHERE status = 'active';
+
+CREATE INDEX idx_persona_ledger_hot_hnsw
+    ON persona_ledger USING hnsw (embedding vector_cosine_ops)
+    WHERE storage_tier = 'hot' AND embedding IS NOT NULL;
 
 -- 物理级 L0 保护触发器：growth_service 严禁新增、篡改或删除任何 L0_CORE 行。
 CREATE OR REPLACE FUNCTION guard_l0_persona_fn() RETURNS trigger
@@ -177,6 +193,8 @@ CREATE TABLE persona_snapshots (
     ledger_ids            text[] NOT NULL DEFAULT '{}',
     is_current            boolean NOT NULL DEFAULT false,
     rollback_reason       text NOT NULL DEFAULT '',
+    storage_tier          text NOT NULL DEFAULT 'hot' CHECK (storage_tier IN ('hot', 'warm_summary', 'cold_archive')),
+    embedding             vector(1024) CHECK (embedding IS NULL OR vector_norm(embedding) > 0),
     created_at            timestamptz NOT NULL DEFAULT rmf_now()
 );
 
@@ -186,6 +204,10 @@ CREATE UNIQUE INDEX uq_persona_snapshots_current
 
 CREATE INDEX idx_persona_snapshots_created
     ON persona_snapshots (owner_person_id, scope, created_at DESC);
+
+CREATE INDEX idx_persona_snapshots_hot_hnsw
+    ON persona_snapshots USING hnsw (embedding vector_cosine_ops)
+    WHERE storage_tier = 'hot' AND embedding IS NOT NULL;
 
 -- 5. 人格墓碑防复活表
 CREATE TABLE persona_tombstones (
@@ -198,11 +220,16 @@ CREATE TABLE persona_tombstones (
     canonical_key    text NOT NULL CHECK (btrim(canonical_key) <> ''),
     tombstone_reason text NOT NULL CHECK (btrim(tombstone_reason) <> ''),
     operator_id      text NOT NULL DEFAULT 'person:owner' CHECK (btrim(operator_id) <> ''),
+    storage_tier     text NOT NULL DEFAULT 'hot' CHECK (storage_tier IN ('hot', 'warm_summary', 'cold_archive')),
     embedding        vector(1024) CHECK (embedding IS NULL OR vector_norm(embedding) > 0),
     created_at       timestamptz NOT NULL DEFAULT rmf_now(),
 
     CONSTRAINT uq_persona_tombstone_scope_key UNIQUE (scope, channel, owner_person_id, thread_id, layer, canonical_key)
 );
+
+CREATE INDEX idx_persona_tombstones_hot_hnsw
+    ON persona_tombstones USING hnsw (embedding vector_cosine_ops)
+    WHERE storage_tier = 'hot' AND embedding IS NOT NULL;
 
 -- 6. 经历访问统计侧表（解耦高频统计更新与 HNSW 向量主表）
 CREATE TABLE episode_access_stats (
@@ -219,6 +246,7 @@ CREATE TABLE episode_access_stats (
     daily_access_buckets   jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(daily_access_buckets) = 'object'),
     current_activation     real NOT NULL DEFAULT 0,
     recall_prob            real NOT NULL DEFAULT 0.5 CHECK (recall_prob >= 0 AND recall_prob <= 1),
+    embedding              vector(1024) CHECK (embedding IS NULL OR vector_norm(embedding) > 0),
     last_accessed_at       timestamptz NOT NULL DEFAULT rmf_now(),
     created_at             timestamptz NOT NULL DEFAULT rmf_now(),
     updated_at             timestamptz NOT NULL DEFAULT rmf_now()
@@ -226,6 +254,10 @@ CREATE TABLE episode_access_stats (
 
 CREATE INDEX idx_episode_access_stats_tier
     ON episode_access_stats (storage_tier, recall_prob, last_accessed_at);
+
+CREATE INDEX idx_episode_access_stats_hot_hnsw
+    ON episode_access_stats USING hnsw (embedding vector_cosine_ops)
+    WHERE storage_tier = 'hot' AND embedding IS NOT NULL;
 
 -- 7. 温层经历滚动摘要表（1024 维向量 + hot 部分 HNSW 索引）
 CREATE TABLE episodic_rollups (
