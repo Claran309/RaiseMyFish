@@ -45,7 +45,7 @@ func growthPrivatePartitionAuthorizedSQL(alias string) string {
 
 // PollGrowthTriggers 从真实 PG17 表（cog_experience 静默窗口与 0014 cog_consolidation_trigger_state 信号）
 // 拉取待入队的 Phase 1 触发输入：
-//  1. 严格排除 scope='system'，并对 user_private 复核当前账号绑定、授权与版本；
+//  1. 排除 system，先过滤已失权的自主经历，再按活跃分区计算静默时间；私聊保留全分区复核；
 //  2. 在 LIMIT 前排除已入队的 source_experience_ids，防止旧窗口占满配额导致后续分区饥饿或重复巩固；
 //  3. 静默窗口判定始终基于分区全部活跃经历的最新消息时间 max(occurred_at)；
 //  4. 0014 L2 触发信号通过 growth_extraction_jobs.trigger_signal_keys 持久化消费标记，
@@ -79,9 +79,9 @@ func (g *GrowthStore) PollGrowthTriggers(ctx context.Context, now time.Time, qui
 			partition_latest AS (
 				SELECT scope, owner_person_id, channel, thread_id,
 				       max(occurred_at) AS latest_activity_at
-				FROM cog_experience
+				FROM cog_experience e
 				WHERE status = 'active'
-				  AND scope IN ('public', 'room', 'user_private', 'self')
+				  AND `+growthSourceAuthorizedSQL+`
 				GROUP BY scope, owner_person_id, channel, thread_id
 			)
 			SELECT e.scope, e.owner_person_id, e.channel, e.thread_id,
@@ -111,7 +111,7 @@ func (g *GrowthStore) PollGrowthTriggers(ctx context.Context, now time.Time, qui
 			 AND p.thread_id = e.thread_id
 			LEFT JOIN enqueued_exp q ON q.exp_id = e.id
 			WHERE e.status = 'active'
-			  AND e.scope IN ('public', 'room', 'user_private', 'self')
+			  AND `+growthSourceAuthorizedSQL+`
 			  AND p.latest_activity_at <= ?
 			  AND q.exp_id IS NULL
 			  AND `+growthPrivatePartitionAuthorizedSQL("e")+`

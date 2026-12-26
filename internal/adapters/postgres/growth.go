@@ -53,15 +53,28 @@ func (g *GrowthStore) EnqueueExtractionJob(ctx context.Context, job c.GrowthExtr
 		job.Status = c.GrowthJobPending
 	}
 	err = WithGrowthTx(ctx, g.db, SimNowFromContext(ctx), func(tx *gorm.DB) error {
-		return tx.Exec(`
+		exec := tx.Exec(`
+			WITH candidate AS (
+				SELECT ?::text AS owner_person_id, ?::text AS channel, ?::text AS thread_id,
+				       ?::text AS scope, ?::text[] AS source_experience_ids
+			)
 			INSERT INTO growth_extraction_jobs (
 				id, owner_person_id, channel, thread_id, scope, consolidation_scope,
 				window_start, window_end, source_experience_ids, trigger_signal_keys, raw_payload, status,
 				created_at, updated_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?::text[], ?::text[], ?, ?, rmf_now(), rmf_now())`,
-			job.ID, job.OwnerPersonID, job.Channel, job.ThreadID, string(job.Scope), job.ConsolidationScope,
-			job.WindowStart.UTC(), job.WindowEnd.UTC(), pgTextArray(job.SourceExperienceIDs), pgTextArray(job.TriggerSignalKeys), job.RawPayload, string(job.Status),
-		).Error
+			) SELECT ?, j.owner_person_id,j.channel,j.thread_id,j.scope,?, ?, ?, j.source_experience_ids,
+			         ?::text[], `+growthJobPayloadSQL+`, ?, rmf_now(), rmf_now()
+			  FROM candidate j WHERE `+growthJobAuthorizedSQL,
+			job.OwnerPersonID, job.Channel, job.ThreadID, string(job.Scope), pgTextArray(job.SourceExperienceIDs),
+			job.ID, job.ConsolidationScope, job.WindowStart.UTC(), job.WindowEnd.UTC(), pgTextArray(job.TriggerSignalKeys), string(job.Status),
+		)
+		if exec.Error != nil {
+			return exec.Error
+		}
+		if exec.RowsAffected != 1 {
+			return c.ErrGrowthScopeViolation
+		}
+		return nil
 	})
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
@@ -71,7 +84,7 @@ func (g *GrowthStore) EnqueueExtractionJob(ctx context.Context, job c.GrowthExtr
 }
 
 // ClaimPhase1Job 使用 FOR UPDATE SKIP LOCKED 毫秒级认领待提取任务并立刻提交释放 DB 锁；
-// 对 user_private 任务在认领前复核全部 source_experience_ids 对应的当前账号绑定、私聊授权与绑定版本（禁止空来源绕过）。
+// 全部来源通过分区及授权复核后，按当前经历重建正文，兼容历史作业。
 func (g *GrowthStore) ClaimPhase1Job(ctx context.Context, ownerToken string, leaseTTL time.Duration) (*c.GrowthJobClaim, error) {
 	if strings.TrimSpace(ownerToken) == "" {
 		return nil, errors.New("ownership_token 不能为空")
@@ -86,7 +99,7 @@ func (g *GrowthStore) ClaimPhase1Job(ctx context.Context, ownerToken string, lea
 				SELECT j.id
 				FROM growth_extraction_jobs j
 				WHERE j.scope IN ('public', 'room', 'self', 'user_private')
-				  AND `+growthPrivateJobAuthorizedSQL+`
+				  AND `+growthJobAuthorizedSQL+`
 				  AND (
 				      (j.status = 'pending' AND (j.next_retry_at IS NULL OR j.next_retry_at <= rmf_now()))
 				      OR (j.status = 'failed' AND (j.next_retry_at IS NULL OR j.next_retry_at <= rmf_now()))
@@ -106,7 +119,7 @@ func (g *GrowthStore) ClaimPhase1Job(ctx context.Context, ownerToken string, lea
 			FROM next_job
 			WHERE j.id = next_job.id
 			RETURNING j.id, j.owner_person_id, j.channel, j.thread_id, j.scope, j.consolidation_scope,
-			          j.window_start, j.window_end, j.raw_payload, j.status,
+			          j.window_start, j.window_end, `+growthJobPayloadSQL+`, j.status,
 			          j.fencing_token, j.ownership_token, j.lease_until, j.attempts, j.created_at`,
 			ownerToken, leaseTTL.Milliseconds(),
 		).Row()
@@ -170,7 +183,7 @@ func (g *GrowthStore) CompletePhase1Job(ctx context.Context, jobID string, fenci
 			  AND j.status = 'running'
 			  AND j.lease_until IS NOT NULL
 			  AND j.lease_until > rmf_now()
-			  AND `+growthPrivateJobAuthorizedSQL,
+			  AND `+growthJobAuthorizedSQL,
 			string(status), string(payload), res.Reason, res.InputTokens, res.OutputTokens,
 			jobID, fencingToken, ownerToken,
 		)
@@ -196,7 +209,7 @@ func (g *GrowthStore) FailPhase1Job(ctx context.Context, jobID string, fencingTo
 	}
 	return WithGrowthTx(ctx, g.db, SimNowFromContext(ctx), func(tx *gorm.DB) error {
 		exec := tx.Exec(`
-			UPDATE growth_extraction_jobs
+			UPDATE growth_extraction_jobs j
 			SET status = ?,
 			    lease_until = NULL,
 			    next_retry_at = ?,
@@ -207,7 +220,8 @@ func (g *GrowthStore) FailPhase1Job(ctx context.Context, jobID string, fencingTo
 			  AND ownership_token = ?
 			  AND status = 'running'
 			  AND lease_until IS NOT NULL
-			  AND lease_until > rmf_now()`,
+			  AND lease_until > rmf_now()
+			  AND `+growthJobAuthorizedSQL,
 			string(status), retryVal, errMsg, jobID, fencingToken, ownerToken,
 		)
 		if exec.Error != nil {
@@ -220,35 +234,26 @@ func (g *GrowthStore) FailPhase1Job(ctx context.Context, jobID string, fencingTo
 	})
 }
 
-// growthPrivateJobAuthorizedSQL 校验 user_private 任务的全部来源经历均仍处于活跃态，
-// 且每条来源经历对应的当前账号绑定、allow_private_channel 授权与 binding_version 仍完全有效，禁止空来源绕过。
-const growthPrivateJobAuthorizedSQL = `(
-		j.scope <> 'user_private'
-		OR (
-			j.owner_person_id <> ''
-			AND cardinality(j.source_experience_ids) > 0
-			AND NOT EXISTS (
-				SELECT 1
-				FROM unnest(j.source_experience_ids) AS src(exp_id)
-				LEFT JOIN cog_experience x
-				  ON x.id = src.exp_id
-				 AND x.status = 'active'
-				 AND x.scope = 'user_private'
-				 AND x.owner_person_id = j.owner_person_id
-				 AND x.person_id = j.owner_person_id
-				LEFT JOIN person_channel_identity i
-				  ON i.channel = x.original_channel
-				 AND i.external_user_id = x.external_user_id
-				WHERE x.id IS NULL
-				   OR NOT COALESCE(
-				       i.allow_private_channel
-				       AND i.person_id = x.person_id
-				       AND i.version = x.binding_version,
-				       false
-				   )
-			)
+// 公域只接受同分区的活跃原件。自主经历与私聊还必须核对当前来源账号的主体、权限和版本。
+const growthSourceAuthorizedSQL = `(e.scope IN ('public','room') OR
+	(((e.scope='self' AND e.owner_person_id='') OR (e.scope='user_private' AND e.owner_person_id<>''))
+	 AND ` + growthBound + `))`
+
+const growthJobAuthorizedSQL = `(
+	cardinality(j.source_experience_ids)>0 AND NOT EXISTS (
+		SELECT 1 FROM unnest(j.source_experience_ids) AS src(exp_id)
+		WHERE NOT EXISTS (
+			SELECT 1 FROM cog_experience e
+			WHERE e.id=src.exp_id AND e.status='active'
+			  AND (e.scope,e.owner_person_id,e.channel,e.thread_id) =
+			      (j.scope,j.owner_person_id,j.channel,j.thread_id)
+			  AND ` + growthSourceAuthorizedSQL + `
 		)
-	)`
+	)
+)`
+
+const growthJobPayloadSQL = `(SELECT string_agg(e.body,E'\n' ORDER BY e.occurred_at,e.source_seq)
+	FROM cog_experience e WHERE e.id=ANY(j.source_experience_ids))`
 
 func pgTextArray(items []string) string {
 	if len(items) == 0 {
