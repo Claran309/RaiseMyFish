@@ -161,7 +161,7 @@ flowchart TD
 | `V4-M3.5-2` | M3.5 · B 站账号防风控感知 | [M3.5 规格书 §2.2/§4](../docs/research/2026-12-22-v4-m3-5-self-and-time-perception-spec.md) · `SelfAccountSource` + B 站免 WBI `SelfPoller`、`-352/412/-799` 指数退避、`-101` 鉴权暂停、资料/粉丝/直播状态 Diff、离线故障注入回归套件与 M3.5 里程碑 PR | `V4-M3.5-1` + Owner 授权 | R3 | `integrated` | 已审 `25d4694d` → 集成 `02791812`，PG17 249/0，M3.5 PR 待审 |
 | `V4-M3.6` | M3.6 · 陪伴感校准与主动门控闭环 | 四项陪伴感校准（公屏点名优先与同用户冷却、分通道 `SelfID` 与跨平台 `@`/回复识别、同房真实水位防排队过期、CAPA 软加权与 `self_provider` 摘要封顶）+ 主动沉默门控受控装配、承诺真实性校验（F5）与直播主动接话开关/水位门禁（F6） | `V4-M3.5-2` + Owner 授权 | R2 | `archived`（`task/v4-m3-6`，`wks_2f492630dc81383d`；已审 `ba9182ea2820c7142379606595eda4ce7f2e302e` → 集成 `a3b00763b128304e13e1b4631f56a0b392dce9b6`，原生 PG17 257/0 PASS，增量 lint 0 issues） | `Gemini 4 Neon High` 实现 → 异构 `Codex GPT-6.3 Astra Medium` 两轮复审收敛 F1–F4/N1 并抓 F5/F6 → 独立 `Gemini 4 Neon Medium` 增量复审 `APPROVE WITH NOTES` |
 | `V4-M4-1` | M4 · 成长 | 两阶段异步巩固、虚拟时钟与租约隔离 | V4-M3.6 | R3 | 已集成 `652a279d2bde57211d87a1b2a842f47c7a189dae` | 独立审查 `a61ac34bdbe48948aa970ff28502a122ffbd6e53` |
-| `V4-M4-2` | M4 · 生效与回滚 | 实现版本化人格适配生效链路、成长审计观测 API 与一键回滚机制 | `V4-M4-1` | R2/R3 | `proposed` | `GPT-6.3 Astra Medium` → 独立 `High` 审查 |
+| `V4-M4-2` | M4 · 成长 | 分日 ACT-R、记忆分层、人格门控与回滚、经历输入和意图投影 | V4-M4-1 | R3 | 已集成 `eb2e2ba374239c09ef59ae2893a60c2be798655f` | 独立审查 `54c58b22f2f625da56e040debcdc06e48ebdfc4a` |
 | `V4-M4-3` | M4 · 成长验收 | 执行 Layer 4 可证伪成长长窗验收（行为正向变化 + L0 零漂移 + 抗诱导 + 可回滚） | `V4-M4-2` | R2 | `proposed` | 离线对抗 + 主人真实长窗验收 |
 | `V4-M5-1`～`3` | M5 · 远期储备 | 受控自主探索沙箱（`V4-M5-1`）、多模态连贯记忆（`V4-M5-2`）、双视角 WebUI 正式重构 `WEB-P3`（`V4-M5-3`） | M4 验收 + 主人单独授权 | R2/R3 | `proposed`（远期） | 立项时另定 |
 

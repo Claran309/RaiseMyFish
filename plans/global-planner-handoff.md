@@ -180,3 +180,5 @@ GP 会话固定驻留于本项目的 Paseo 本地主工作区（`isolation=local
   - **非阻塞 Backlog 备注**：① N2 生成前限流按需后续排期；② `internal/app/v4_m3_6_f5_f6_regression_test.go`（579 行）后续若继续扩充用例再按主题拆分。隔离任务树已按四道门回收，无在途 Worker；未经主人明确授权不推送远端、不合并 `master`、不启动 `V4-M4-1`。
 
 - **V4-M4-1 · 两阶段异步巩固、虚拟时钟与租约隔离** 基线 `b1007d2079d14980e04789b5cb200dedad760259`，Astra Medium 独立审查通过 `a61ac34bdbe48948aa970ff28502a122ffbd6e53`，集成 `652a279d2bde57211d87a1b2a842f47c7a189dae`。全仓门禁在 `447c78c6bd64b15ce6a1d43ddee1f3405b3ae500` 跑一次，app 恢复用例首轮失败，单例和剩余包复测通过。原生 PG17 累计 263 通过、0 跳过，Node 52 通过，隐私 926 文件、0 命中。终审仅调整 lint，脱敏测试、PG17 Growth 6 项与增量 lint（0 问题）通过。 合并后 Git 树与终审一致，认知和成长包回归通过。未验证生产运行。
+
+- **V4-M4-2 · 分日 ACT-R、记忆分层、人格门控与回滚、经历输入和意图投影** 基线 `773edb332cc0ed0a860a2b9cd407b3c85bc94d29`，Astra Medium 独立审查通过 `54c58b22f2f625da56e040debcdc06e48ebdfc4a`，集成 `eb2e2ba374239c09ef59ae2893a60c2be798655f`。全仓门禁在 `e1f42bf9fb0bd0e2fc54a1305b65a702ccec65c5` 通过，原生 PG17 269 通过、0 跳过，Node 52 通过，隐私 941 文件、0 命中。终审仅调整作用域 switch，TestGrowthMemory 与增量 lint（0 问题）通过。 合并后 Git 树与终审一致，认知和成长包回归通过。未验证生产运行。
