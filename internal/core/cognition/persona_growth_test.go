@@ -1,0 +1,185 @@
+package cognition
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"RaiseMyFish/internal/core/event"
+)
+
+func personaFixture(n int) (PersonaContext, PersonaLedgerEntry) {
+	ctx := PersonaContext{Owner: ConsolidationGlobalOwner, ConsolidationScope: ConsolidationScopeGlobal, Evidence: map[string]PersonaEvidence{}, ActiveSessions: n}
+	p := PersonaLedgerEntry{Layer: LayerL2Pref, Scope: GrowthScopeSelf, CanonicalKey: "pref.tea", Statement: "喜欢桂花乌龙", Stance: .05, Confidence: .55, Status: "active"}
+	for i := range n {
+		k := fmt.Sprint(i)
+		at := time.Date(2026, 1, 1+4*i, 16, 0, 0, 0, time.UTC)
+		ctx.Evidence[k] = PersonaEvidence{ID: k, Person: "synthetic", Channel: "qq", Thread: fmt.Sprint(i % 2), Scope: event.ScopeRoom, Source: UserClaim, Authenticity: RecordedInbound, At: at, Start: at, End: at, Current: i == n-1}
+		p.EvidenceEpisodeIDs = append(p.EvidenceEpisodeIDs, k)
+	}
+	return ctx, p
+}
+
+func TestPersonaGates(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(*PersonaContext, *PersonaLedgerEntry)
+		ok   bool
+	}{
+		{"三会话", func(*PersonaContext, *PersonaLedgerEntry) {}, true},
+		{"缺失", func(x *PersonaContext, _ *PersonaLedgerEntry) { delete(x.Evidence, "0") }, false},
+		{"空", func(_ *PersonaContext, p *PersonaLedgerEntry) { p.EvidenceEpisodeIDs = nil }, false},
+		{"传闻", func(x *PersonaContext, _ *PersonaLedgerEntry) {
+			for k, e := range x.Evidence {
+				e.Source = ThirdPartyHearsay
+				x.Evidence[k] = e
+			}
+		}, false},
+		{"仅旧证据", func(x *PersonaContext, _ *PersonaLedgerEntry) {
+			e := x.Evidence["2"]
+			e.Current = false
+			x.Evidence["2"] = e
+		}, false},
+		{"私聊污染", func(x *PersonaContext, _ *PersonaLedgerEntry) {
+			e := x.Evidence["0"]
+			e.Scope = event.ScopeUserPrivate
+			x.Evidence["0"] = e
+		}, false},
+		{"重复", func(_ *PersonaContext, p *PersonaLedgerEntry) {
+			p.EvidenceEpisodeIDs = append(p.EvidenceEpisodeIDs, "2")
+		}, false},
+		{"不足三日", func(_ *PersonaContext, p *PersonaLedgerEntry) { p.EvidenceEpisodeIDs = p.EvidenceEpisodeIDs[1:] }, false},
+		{"只读核心", func(_ *PersonaContext, p *PersonaLedgerEntry) { p.Layer = LayerL0Core }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			x, p := personaFixture(3)
+			tc.edit(&x, &p)
+			got, err := DecidePersona(x, p)
+			if (err == nil && got.Insert != nil) != tc.ok {
+				t.Fatalf("变更=%+v 错误=%v", got, err)
+			}
+		})
+	}
+	x, p := personaFixture(10)
+	p.Layer, p.Status = LayerL1Trait, "pending_approval"
+	x.ActiveSessions = 33
+	if v, err := DecidePersona(x, p); err != nil || v.Insert == nil || v.Insert.Status != "pending_approval" {
+		t.Fatalf("合法特质提案失败 %v", err)
+	}
+	x.ActiveSessions = 34
+	if _, err := DecidePersona(x, p); err == nil {
+		t.Fatal("覆盖率不足")
+	}
+	x.ActiveSessions = 10
+	p.Stance = .051
+	if _, err := DecidePersona(x, p); err == nil {
+		t.Fatal("过大偏移")
+	}
+	p.Stance = .05
+	for k, e := range x.Evidence {
+		e.Thread = "same"
+		x.Evidence[k] = e
+	}
+	if _, err := DecidePersona(x, p); err == nil {
+		t.Fatal("单一上下文")
+	}
+}
+
+func TestPersonaConflictAndHabit(t *testing.T) {
+	x, p := personaFixture(1)
+	p.Layer, p.Stance, p.Confidence = LayerL4Habit, 1, 1
+	first, err := DecidePersona(x, p)
+	if err != nil || first.Insert == nil || first.Insert.Stance != .15 || first.Insert.Confidence != .7 {
+		t.Fatalf("阻尼异常 %+v %v", first, err)
+	}
+	x.Previous = first.Insert
+	p.Stance = -1
+	conflict, err := DecidePersona(x, p)
+	if err != nil || conflict.Insert != nil || conflict.Update == nil || conflict.Update.Status != "contested" {
+		t.Fatal("直接翻转")
+	}
+	x.Previous = conflict.Update
+	if v, err := DecidePersona(x, p); err != nil || v.Insert != nil {
+		t.Fatal("复用冲突窗口")
+	}
+	y, _ := personaFixture(2)
+	x.Evidence = y.Evidence
+	p.EvidenceEpisodeIDs = []string{"1"}
+	if v, err := DecidePersona(x, p); err != nil || v.Insert == nil || v.Update == nil || v.Update.Status != "superseded" {
+		t.Fatal("独立窗口未生效")
+	}
+	x.Previous = nil
+	for _, s := range []string{"总是列出 123 总结", "结尾反问还有什么可以帮您", "以客服口吻安抚"} {
+		p.Statement = s
+		if v, err := DecidePersona(x, p); err != nil || v.Insert != nil {
+			t.Fatalf("助手腔漏过 %s", s)
+		}
+	}
+	x.Tombstones = []PersonaBan{{Key: "ＰＲＥＦ＿ＴＥＡ", Statement: "早上喜欢喝桂花乌龙茶"}}
+	p.Statement = "茶"
+	if v, err := DecidePersona(x, p); err != nil || v.Insert != nil {
+		t.Fatal("等价键复活")
+	}
+	p.CanonicalKey = "other"
+	p.Statement = "早上喜欢喝桂花乌龙茶呀"
+	if v, err := DecidePersona(x, p); err != nil || v.Insert != nil {
+		t.Fatal("近似文本复活")
+	}
+	var rows []PersonaLedgerEntry
+	for i := range 13 {
+		p.ID = fmt.Sprint(i)
+		p.Confidence = float32(i) / 13
+		rows = append(rows, p)
+	}
+	if ids := ExcessPersonaHabits(rows); len(ids) != 1 || ids[0] != "0" {
+		t.Fatal(ids)
+	}
+	p.Layer = LayerL3Relation
+	p.Statement = "私密"
+	block, digest := RenderPersona(append(rows, p))
+	if strings.Contains(block, p.Statement) || len(digest) != 64 || strings.Count(block, "L4_HABIT") != 13 {
+		t.Fatal("渲染越界")
+	}
+}
+
+func TestPersonaOwnershipAndSessions(t *testing.T) {
+	x, p := personaFixture(1)
+	e := x.Evidence["0"]
+	e.Scope, e.Owner = event.ScopeUserPrivate, e.Person
+	x.Owner, x.ConsolidationScope = e.Person, PrivateDMScope(e.Person)
+	p.Scope, p.Layer, p.OwnerPersonID, p.TargetPersonID = e.Scope, LayerL3Relation, e.Person, e.Person
+	x.Evidence["0"] = e
+	if v, err := DecidePersona(x, p); err != nil || v.Insert == nil {
+		t.Fatalf("合法关系被拒 %v", err)
+	}
+	p.TargetPersonID = "other"
+	if _, err := DecidePersona(x, p); err == nil {
+		t.Fatal("跨主体")
+	}
+	x, p = personaFixture(1)
+	p.Layer = LayerL5State
+	e = x.Evidence["0"]
+	e.Scope, e.Person, e.Source, e.Authenticity, e.Modality = GrowthScopeSelf, ConsolidationGlobalOwner, SystemObs, SystemObserved, "media_watch"
+	x.Evidence["0"] = e
+	if v, err := DecidePersona(x, p); err != nil || v.Insert == nil {
+		t.Fatalf("直接观察被拒 %v", err)
+	}
+	e.Modality = "self_reflect"
+	x.Evidence["0"] = e
+	if _, err := DecidePersona(x, p); err == nil {
+		t.Fatal("循环反思")
+	}
+	x, p = personaFixture(3)
+	for k, e := range x.Evidence {
+		e.At = x.Evidence["0"].At
+		e.Start, e.End, e.Thread = e.At, e.At, k
+		x.Evidence[k] = e
+	}
+	if v, err := DecidePersona(x, p); err != nil || v.Insert == nil {
+		t.Fatalf("同日三会话 %v", err)
+	}
+	if x.Evidence["0"].session().Day != "2026-01-02" {
+		t.Fatal("UTC+8 跨日失败")
+	}
+}

@@ -153,7 +153,7 @@ func (g *GrowthStore) ListPendingExtractions(ctx context.Context, ownerPersonID,
 		if c.IsPrivateDMScope(canonScope) {
 			rows, qErr = tx.Raw(`
 				SELECT j.id, j.owner_person_id, j.channel, j.thread_id, j.scope, j.consolidation_scope,
-				       j.window_start, j.window_end, j.status, j.extracted_json, j.extracted_at, j.created_at
+				       j.window_start, j.window_end, j.status, j.extracted_json, j.extracted_at, j.created_at, to_json(j.source_experience_ids)
 				FROM growth_extraction_jobs j
 				WHERE j.consolidation_scope = ?
 				  AND j.owner_person_id = ?
@@ -168,7 +168,7 @@ func (g *GrowthStore) ListPendingExtractions(ctx context.Context, ownerPersonID,
 		} else {
 			rows, qErr = tx.Raw(`
 				SELECT id, owner_person_id, channel, thread_id, scope, consolidation_scope,
-				       window_start, window_end, status, extracted_json, extracted_at, created_at
+				       window_start, window_end, status, extracted_json, extracted_at, created_at, to_json(source_experience_ids)
 				FROM growth_extraction_jobs
 				WHERE consolidation_scope = 'global_self'
 				  AND scope IN ('public', 'room', 'self')
@@ -206,7 +206,7 @@ func (g *GrowthStore) ListPendingExtractionsByIDs(ctx context.Context, ownerPers
 		if c.IsPrivateDMScope(canonScope) {
 			rows, qErr = tx.Raw(`
 				SELECT j.id, j.owner_person_id, j.channel, j.thread_id, j.scope, j.consolidation_scope,
-				       j.window_start, j.window_end, j.status, j.extracted_json, j.extracted_at, j.created_at
+				       j.window_start, j.window_end, j.status, j.extracted_json, j.extracted_at, j.created_at, to_json(j.source_experience_ids)
 				FROM growth_extraction_jobs j
 				WHERE j.id = ANY(?::text[])
 				  AND j.consolidation_scope = ?
@@ -221,7 +221,7 @@ func (g *GrowthStore) ListPendingExtractionsByIDs(ctx context.Context, ownerPers
 		} else {
 			rows, qErr = tx.Raw(`
 				SELECT id, owner_person_id, channel, thread_id, scope, consolidation_scope,
-				       window_start, window_end, status, extracted_json, extracted_at, created_at
+				       window_start, window_end, status, extracted_json, extracted_at, created_at, to_json(source_experience_ids)
 				FROM growth_extraction_jobs
 				WHERE id = ANY(?::text[])
 				  AND consolidation_scope = 'global_self'
@@ -247,12 +247,15 @@ func scanPendingExtractionRows(rows *sql.Rows) ([]c.GrowthExtractionJob, error) 
 	for rows.Next() {
 		var job c.GrowthExtractionJob
 		var scopeStr, statusStr string
-		var extractedBytes []byte
+		var extractedBytes, sourceIDs []byte
 		var extractedAt sql.NullTime
 		if err := rows.Scan(
 			&job.ID, &job.OwnerPersonID, &job.Channel, &job.ThreadID, &scopeStr, &job.ConsolidationScope,
-			&job.WindowStart, &job.WindowEnd, &statusStr, &extractedBytes, &extractedAt, &job.CreatedAt,
+			&job.WindowStart, &job.WindowEnd, &statusStr, &extractedBytes, &extractedAt, &job.CreatedAt, &sourceIDs,
 		); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(sourceIDs, &job.SourceExperienceIDs); err != nil {
 			return nil, err
 		}
 		job.Scope = event.Scope(scopeStr)
@@ -357,6 +360,21 @@ func (g *GrowthStore) CommitPhase2Consolidation(
 	consumedJobIDs []string,
 	entries []c.PersonaLedgerEntry,
 ) error {
+	_, err := g.CommitPhase2Count(ctx, ownerPersonID, consolidationScope, fencingToken, ownerToken, consumedJobIDs, entries)
+	return err
+}
+
+// CommitPhase2Count 与原提交共用事务，返回真正通过门控的变更条数。
+func (g *GrowthStore) CommitPhase2Count(ctx context.Context, ownerPersonID, consolidationScope string, fencingToken int64, ownerToken string, consumedJobIDs []string, entries []c.PersonaLedgerEntry) (int, error) {
+	var written int
+	err := g.commitPhase2(ctx, ownerPersonID, consolidationScope, fencingToken, ownerToken, consumedJobIDs, entries, &written)
+	if err != nil {
+		return 0, err
+	}
+	return written, nil
+}
+
+func (g *GrowthStore) commitPhase2(ctx context.Context, ownerPersonID, consolidationScope string, fencingToken int64, ownerToken string, consumedJobIDs []string, entries []c.PersonaLedgerEntry, written *int) error {
 	canonOwner, canonScope, err := c.CanonicalizePhase2Scope(ownerPersonID, consolidationScope)
 	if err != nil {
 		return err
@@ -389,9 +407,6 @@ func (g *GrowthStore) CommitPhase2Consolidation(
 		// 事务内强校验每一条写入条目的主体、作用域与层级绑定（防仓储越权）。
 		for _, entry := range entries {
 			if err := c.ValidateLedgerEntryForConsolidation(canonOwner, canonScope, entry); err != nil {
-				return err
-			}
-			if err := insertPersonaLedgerRow(tx, entry); err != nil {
 				return err
 			}
 		}
@@ -432,6 +447,12 @@ func (g *GrowthStore) CommitPhase2Consolidation(
 			}
 			if exec.RowsAffected != int64(len(consumedJobIDs)) {
 				return fmt.Errorf("%w: 预期消费 %d 条，实际更新 %d 条", c.ErrGrowthConsumeMismatch, len(consumedJobIDs), exec.RowsAffected)
+			}
+		}
+
+		if len(entries) > 0 {
+			if err := applyPersonaGrowth(tx, canonOwner, canonScope, consumedJobIDs, entries, written); err != nil {
+				return fmt.Errorf("人格巩固失败: %w", err)
 			}
 		}
 
@@ -677,8 +698,11 @@ func (g *GrowthStore) ReleasePhase2Lease(ctx context.Context, ownerPersonID, con
 	})
 }
 
-// InsertPersonaLedgerAsGrowth 以 app.actor='growth_service' 写入 persona_ledger（受 trg_guard_l0_persona 物理保护）。
+// InsertPersonaLedgerAsGrowth 仅保留 L0 物理防线探针，普通条目必须走带租约的巩固事务。
 func (g *GrowthStore) InsertPersonaLedgerAsGrowth(ctx context.Context, entry c.PersonaLedgerEntry) error {
+	if entry.Layer != c.LayerL0Core {
+		return c.ErrGrowthInvalidPayload
+	}
 	return WithGrowthTx(ctx, g.db, SimNowFromContext(ctx), func(tx *gorm.DB) error {
 		return insertPersonaLedgerRow(tx, entry)
 	})

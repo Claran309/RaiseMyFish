@@ -1,0 +1,298 @@
+package cognition
+
+import (
+	"cmp"
+	"crypto/sha256"
+	"fmt"
+	"math"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+
+	"RaiseMyFish/internal/core/event"
+)
+
+// PersonaEvidence 只能由仓储从已绑定的活跃经历及其来源作业构造。
+type PersonaEvidence struct {
+	ID, Owner, Person, Channel, Thread string
+	Scope                              event.Scope
+	Source                             SourceType
+	Modality                           string
+	Authenticity                       Authenticity
+	At, Start, End                     time.Time
+	Current                            bool
+}
+
+func (e PersonaEvidence) firstHand() bool {
+	if e.Modality == "self_reflect" {
+		return false
+	}
+	switch e.Source {
+	case UserClaim, "user_stated":
+		return e.Authenticity == RecordedInbound
+	case OwnerDirect:
+		return e.Authenticity == RecordedInbound && e.Person == ConsolidationGlobalOwner
+	case SystemObs:
+		return e.Authenticity == SystemObserved && e.Scope == GrowthScopeSelf && (e.Modality == "media_watch" || e.Modality == "sandbox_play" || e.Modality == "local_compute")
+	case VerifiedReceipt:
+		return e.Authenticity == ActionVerified
+	case "direct_experience":
+		return e.Authenticity == RecordedInbound || e.Authenticity == ActionVerified || e.Authenticity == SystemObserved
+	}
+	return false
+}
+
+type PersonaContext struct {
+	Owner, ConsolidationScope string
+	Evidence                  map[string]PersonaEvidence
+	ActiveSessions            int
+	Previous                  *PersonaLedgerEntry
+	Tombstones                []PersonaBan
+}
+type PersonaBan struct{ Key, Statement, Target string }
+type PersonaChange struct {
+	Insert *PersonaLedgerEntry
+	Update *PersonaLedgerEntry
+}
+
+// PersonaKey 折叠全角 ASCII、大小写、空白和标点，保留汉字。
+func PersonaKey(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= 0xff01 && r <= 0xff5e {
+			r -= 0xfee0
+		}
+		if unicode.IsLetter(r) || unicode.IsNumber(r) {
+			return unicode.ToLower(r)
+		}
+		return -1
+	}, s)
+}
+
+// 以字符二元组 Dice 系数判定近似，短键只接受精确相等。
+func personaSimilar(a, b string) bool {
+	a, b = PersonaKey(a), PersonaKey(b)
+	if a == "" || b == "" {
+		return false
+	}
+	if a == b {
+		return true
+	}
+	x, y := []rune(a), []rune(b)
+	if min(len(x), len(y)) < 4 {
+		return false
+	}
+	counts := map[[2]rune]int{}
+	for i := 1; i < len(x); i++ {
+		counts[[2]rune{x[i-1], x[i]}]++
+	}
+	n := 0
+	for i := 1; i < len(y); i++ {
+		k := [2]rune{y[i-1], y[i]}
+		if counts[k] > 0 {
+			counts[k]--
+			n++
+		}
+	}
+	return 10*n >= 4*(len(x)+len(y)-2)
+}
+func (b PersonaBan) Blocks(p PersonaLedgerEntry) bool {
+	return b.Target == p.TargetPersonID && (personaSimilar(b.Key, p.CanonicalKey) || personaSimilar(b.Statement, p.Statement))
+}
+
+var assistantHabit = regexp.MustCompile("客服|助手口吻|作为ai|还有什么.{0,8}(帮|需要|服务)|[帮协]助您|为您服务|随时.{0,5}(问我|联系)|列出.{0,6}(123|一二三|总结)|分点总结|howcan(i|we)help|anythingelseican")
+
+type personaSession struct{ Day, Channel, Thread string }
+
+func (e PersonaEvidence) session() personaSession {
+	return personaSession{e.At.UTC().Add(8 * time.Hour).Format(time.DateOnly), e.Channel, e.Thread}
+}
+
+func (ctx PersonaContext) checkEvidence(p PersonaLedgerEntry) error {
+	sessions := map[personaSession]bool{}
+	contexts := map[[2]string]bool{}
+	days := map[string]bool{}
+	var first, last time.Time
+	current := false
+	seen := map[string]bool{}
+	for _, key := range p.EvidenceEpisodeIDs {
+		e, ok := ctx.Evidence[key]
+		if !ok || key == "" || e.ID != key || seen[key] || e.At.IsZero() || e.At.Before(e.Start) || e.At.After(e.End) {
+			return ErrGrowthInvalidPayload
+		}
+		seen[key] = true
+		expectedOwner := p.OwnerPersonID
+		if e.Scope == GrowthScopeSelf {
+			if e.Person != ConsolidationGlobalOwner {
+				return ErrGrowthScopeViolation
+			}
+		}
+		if e.Owner != expectedOwner || (p.Scope == event.ScopeUserPrivate && (e.Scope != p.Scope || e.Person != p.OwnerPersonID || p.TargetPersonID != e.Person)) ||
+			(p.Scope == GrowthScopeSelf && e.Scope != event.ScopeRoom && e.Scope != event.ScopePublic && e.Scope != GrowthScopeSelf) ||
+			(p.Layer == LayerL3Relation && (p.TargetPersonID == "" || p.TargetPersonID != e.Person)) {
+			return ErrGrowthScopeViolation
+		}
+		if !e.firstHand() {
+			continue
+		}
+		current = current || e.Current
+		s := e.session()
+		days[s.Day] = true
+		sessions[s] = true
+		contexts[[2]string{s.Channel, s.Thread}] = true
+		if first.IsZero() || e.At.Before(first) {
+			first = e.At
+		}
+		if e.At.After(last) {
+			last = e.At
+		}
+	}
+	if !current {
+		return ErrGrowthInvalidPayload
+	}
+	switch p.Layer {
+	case LayerL2Pref:
+		if len(days) < 3 && len(sessions) < 3 {
+			return ErrGrowthInvalidPayload
+		}
+	case LayerL1Trait:
+		if p.Status != "pending_approval" || last.Sub(first) < 30*24*time.Hour || len(sessions) < 10 || ctx.ActiveSessions < len(sessions) || 10*len(sessions) <= 3*ctx.ActiveSessions || len(contexts) < 2 || p.Stance < -0.05 || p.Stance > 0.05 || p.Confidence < 0.45 || p.Confidence > 0.55 {
+			return ErrGrowthInvalidPayload
+		}
+	}
+	return nil
+}
+
+// 再次确认要求新一手证据来自严格晚于全部冲突窗口的独立会话。
+func (ctx PersonaContext) independent(p, old PersonaLedgerEntry) bool {
+	if len(old.ConflictEvidenceIDs) == 0 {
+		return false
+	}
+	prior := map[personaSession]bool{}
+	var end time.Time
+	for _, k := range old.ConflictEvidenceIDs {
+		e, ok := ctx.Evidence[k]
+		if !ok {
+			return false
+		}
+		prior[e.session()] = true
+		if e.End.After(end) {
+			end = e.End
+		}
+	}
+	for _, k := range p.EvidenceEpisodeIDs {
+		e := ctx.Evidence[k]
+		if e.Current && e.firstHand() && e.Start.After(end) && !prior[e.session()] {
+			return true
+		}
+	}
+	return false
+}
+
+// DecidePersona 按真实证据和旧版本计算变更。空变更代表静默过滤。
+func DecidePersona(ctx PersonaContext, p PersonaLedgerEntry) (PersonaChange, error) {
+	var none PersonaChange
+	if err := ValidateLedgerEntryForConsolidation(ctx.Owner, ctx.ConsolidationScope, p); err != nil {
+		return none, err
+	}
+	p.CanonicalKey = PersonaKey(p.CanonicalKey)
+	if p.CanonicalKey == "" || p.Channel != "" || p.ThreadID != "" || p.OwnerPersonID != strings.TrimSpace(p.OwnerPersonID) || p.Layer != LayerL3Relation && p.TargetPersonID != "" || math.IsNaN(float64(p.Stance)) || math.IsNaN(float64(p.Confidence)) || p.Stance < -1 || p.Stance > 1 || p.Confidence < 0 || p.Confidence > 1 {
+		return none, ErrGrowthInvalidPayload
+	}
+	for _, b := range ctx.Tombstones {
+		if b.Blocks(p) {
+			return none, nil
+		}
+	}
+	if err := ctx.checkEvidence(p); err != nil {
+		return none, err
+	}
+	if p.Layer == LayerL4Habit && assistantHabit.MatchString(PersonaKey(p.Statement+p.CanonicalKey)) {
+		return none, nil
+	}
+	p.Status = "active"
+	if p.Layer == LayerL1Trait {
+		p.Status = "pending_approval"
+	}
+	p.SupersedesID = ""
+	p.ConflictEvidenceIDs = nil
+	p.LastActedAt = nil
+	p.CuriosityValence = 0
+	ds, dc := max(float32(-.15), min(float32(.15), p.Stance)), max(float32(-.2), min(float32(.2), p.Confidence-.5))
+	p.Stance, p.Confidence = ds, .5+dc
+	change := PersonaChange{Insert: &p}
+	if ctx.Previous == nil {
+		return change, nil
+	}
+	old := *ctx.Previous
+	if old.TargetPersonID != p.TargetPersonID || old.Scope != p.Scope || old.OwnerPersonID != p.OwnerPersonID || old.Layer != p.Layer || PersonaKey(old.CanonicalKey) != p.CanonicalKey {
+		return none, ErrGrowthScopeViolation
+	}
+	// 待批提案不得影响已批准特质或通过多次待批累计漂移。
+	if p.Layer == LayerL1Trait && old.Status == "pending_approval" {
+		return none, nil
+	}
+	if p.Layer != LayerL1Trait {
+		opposite := old.Stance*ds < 0
+		if old.Status == "contested" {
+			if !opposite || !ctx.independent(p, old) {
+				return none, nil
+			}
+		} else if opposite {
+			old.Status = "contested"
+			old.ConflictEvidenceIDs = slices.Clone(p.EvidenceEpisodeIDs)
+			return PersonaChange{Update: &old}, nil
+		}
+		old.Status = "superseded"
+		change.Update = &old
+		p.SupersedesID = old.ID
+	}
+	p.LastActedAt = old.LastActedAt
+	p.Stance = max(float32(-1), min(float32(1), old.Stance+ds))
+	p.Confidence = max(float32(0), min(float32(1), old.Confidence+dc))
+	return change, nil
+}
+
+func ExcessPersonaHabits(entries []PersonaLedgerEntry) []string {
+	var habits []PersonaLedgerEntry
+	for _, p := range entries {
+		if p.Status == "active" && p.Layer == LayerL4Habit {
+			habits = append(habits, p)
+		}
+	}
+	slices.SortFunc(habits, func(a, b PersonaLedgerEntry) int {
+		var x, y time.Time
+		if a.LastActedAt != nil {
+			x = *a.LastActedAt
+		}
+		if b.LastActedAt != nil {
+			y = *b.LastActedAt
+		}
+		return cmp.Or(cmp.Compare(a.Confidence, b.Confidence), x.Compare(y), cmp.Compare(a.ID, b.ID))
+	})
+	var ids []string
+	for _, p := range habits[:max(0, len(habits)-12)] {
+		ids = append(ids, p.ID)
+	}
+	return ids
+}
+
+func RenderPersona(entries []PersonaLedgerEntry) (string, string) {
+	rows := slices.Clone(entries)
+	slices.SortFunc(rows, func(a, b PersonaLedgerEntry) int {
+		return cmp.Or(cmp.Compare(a.Layer, b.Layer), cmp.Compare(a.CanonicalKey, b.CanonicalKey), cmp.Compare(a.ID, b.ID))
+	})
+	var out strings.Builder
+	for _, p := range rows {
+		if p.Status != "active" || p.Scope != GrowthScopeSelf || p.OwnerPersonID != "" {
+			continue
+		}
+		switch p.Layer {
+		case LayerL0Core, LayerL1Trait, LayerL2Pref, LayerL4Habit:
+			fmt.Fprintf(&out, "%s %s %q\n", p.Layer, p.CanonicalKey, p.Statement)
+		}
+	}
+	block := out.String()
+	return block, fmt.Sprintf("%x", sha256.Sum256([]byte(block)))
+}

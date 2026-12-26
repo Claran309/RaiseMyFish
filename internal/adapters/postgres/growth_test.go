@@ -243,10 +243,10 @@ func TestPG17GrowthForceRLSCrossUserAndScopeIsolation(t *testing.T) {
 				[]any{azhe.PersonID, laodan.PersonID},
 			},
 			{
-				`INSERT INTO episodic_rollups (id, owner_person_id, scope, window_start, window_end, summary_text)
-				 VALUES ('er-azhe', ?, 'user_private', ?, ?, '阿哲私密摘要'),
-				        ('er-laodan', ?, 'user_private', ?, ?, '烤冷面私密摘要'),
-				        ('er-self', '', 'self', ?, ?, '自主经历摘要')`,
+				`INSERT INTO episodic_rollups (id, owner_person_id, scope, window_start, window_end, summary_text,source_experience_ids)
+				 VALUES ('er-azhe', ?, 'user_private', ?, ?, '阿哲私密摘要',ARRAY['gexp-azhe-priv']),
+				        ('er-laodan', ?, 'user_private', ?, ?, '烤冷面私密摘要',ARRAY['gexp-laodan-priv']),
+				        ('er-self', '', 'self', ?, ?, '自主经历摘要','{}')`,
 				[]any{azhe.PersonID, now, now, laodan.PersonID, now, now, now, now},
 			},
 		}
@@ -318,14 +318,14 @@ func TestPG17GrowthForceRLSCrossUserAndScopeIsolation(t *testing.T) {
 		}
 	}
 
-	// 3. 阿哲私聊受众：仅见本人 user_private + public/self，绝对看不到烤冷面私密、房间或 system
+	// 3. 私聊受众仅见本人 user_private 与 public。
 	azheAud := p.Audience{Account: azheAcc, PersonID: azhe.PersonID, ThreadID: "qq:bot:private:azhe", IsPrivate: true, AllowPrivateChannel: true}
 	if err := shadow.WithScopedTx(ctx, azheAud, func(tx *gorm.DB) error {
 		var jobIDs []string
 		if err := tx.Raw("SELECT id FROM growth_extraction_jobs ORDER BY id").Scan(&jobIDs).Error; err != nil {
 			return err
 		}
-		if strings.Join(jobIDs, ",") != "gj-azhe,gj-self" {
+		if strings.Join(jobIDs, ",") != "gj-azhe" {
 			t.Fatalf("阿哲 growth_extraction_jobs 可见集合错误: %v", jobIDs)
 		}
 		var leaseScopes []string
@@ -339,14 +339,14 @@ func TestPG17GrowthForceRLSCrossUserAndScopeIsolation(t *testing.T) {
 		if err := tx.Raw("SELECT id FROM persona_ledger ORDER BY id").Scan(&ledgerIDs).Error; err != nil {
 			return err
 		}
-		if strings.Join(ledgerIDs, ",") != "pl-azhe,pl-self" {
+		if strings.Join(ledgerIDs, ",") != "pl-azhe" {
 			t.Fatalf("阿哲 persona_ledger 可见集合错误: %v", ledgerIDs)
 		}
 		var snapIDs []string
 		if err := tx.Raw("SELECT snapshot_id FROM persona_snapshots ORDER BY snapshot_id").Scan(&snapIDs).Error; err != nil {
 			return err
 		}
-		if strings.Join(snapIDs, ",") != "ps-azhe,ps-self" {
+		if strings.Join(snapIDs, ",") != "ps-azhe" {
 			t.Fatalf("阿哲 persona_snapshots 可见集合错误: %v", snapIDs)
 		}
 		var tombIDs []string
@@ -360,7 +360,7 @@ func TestPG17GrowthForceRLSCrossUserAndScopeIsolation(t *testing.T) {
 		if err := tx.Raw("SELECT id FROM episodic_rollups ORDER BY id").Scan(&rollupIDs).Error; err != nil {
 			return err
 		}
-		if strings.Join(rollupIDs, ",") != "er-azhe,er-self" {
+		if strings.Join(rollupIDs, ",") != "er-azhe" {
 			t.Fatalf("阿哲 episodic_rollups 可见集合错误: %v", rollupIDs)
 		}
 		return nil
@@ -368,7 +368,7 @@ func TestPG17GrowthForceRLSCrossUserAndScopeIsolation(t *testing.T) {
 		t.Fatalf("阿哲 RLS 隔离校验失败: %v", err)
 	}
 
-	// 4. 房间 1 受众：仅见 room1 + public/self，绝对不可见 room2、任何 user_private 或 system
+	// 4. 房间 1 受众仅见 room1 与 public。
 	room1Aud := p.Audience{Account: p.Account{Channel: event.ChannelQQ, ExternalUserID: "路人群友"}, ThreadID: "qq:group:room1"}
 	if err := shadow.WithScopedTx(ctx, room1Aud, func(tx *gorm.DB) error {
 		var statIDs []string
@@ -414,15 +414,15 @@ func TestPG17GrowthTriggerGuardsL0Core(t *testing.T) {
 		t.Fatalf("operator 初始化 L0_CORE 应成功: %v", err)
 	}
 
-	// 2. growth_service 允许写入非 L0 层级（如 L2_PREF）
-	if err := store.Growth.InsertPersonaLedgerAsGrowth(ctx, c.PersonaLedgerEntry{
+	// 2. 运维初始化非 L0 行，后续验证 growth_service 无法将其提升为 L0。
+	if err := store.Growth.InsertPersonaLedgerAsOperator(ctx, c.PersonaLedgerEntry{
 		ID:           "pl-l2-ok",
 		Scope:        c.GrowthScopeSelf,
 		Layer:        c.LayerL2Pref,
 		CanonicalKey: "pref.tea",
 		Statement:    "喜欢桂花乌龙",
 	}); err != nil {
-		t.Fatalf("growth_service 写入 L2_PREF 应成功: %v", err)
+		t.Fatalf("初始化 L2_PREF 应成功: %v", err)
 	}
 
 	// 3. growth_service 执行 INSERT / UPDATE / 提权 UPDATE / DELETE L0_CORE 必须被 trg_guard_l0_persona 物理拦截
@@ -480,13 +480,24 @@ func TestPG17GrowthStorePhase1AndPhase2CASAndLeases(t *testing.T) {
 	}
 
 	// 1. Phase 1 入队、SKIP LOCKED 认领、90s 租约过期抢占与 fencing_token CAS
+	sunsets := []string{"sunset-a", "sunset-b", "sunset-c"}
+	for i, key := range sunsets {
+		if err := shadow.RecordExperience(ctx, c.ExperienceEvent{
+			ID: key, SourceEventID: "src-" + key, SourceSeq: int64(210 + i), OccurredAt: t0.Add(time.Duration(i-2) * 24 * time.Hour),
+			Original: azhe.Account, PersonID: azheID, BindingVersion: azhe.Version, Access: p.Access{Scope: event.ScopePublic},
+			EventAuthenticity: c.RecordedInbound, ClaimVeracity: c.UnverifiedClaim, SourceType: c.UserClaim, Status: c.Active, Body: "雨后晚霞",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := store.Growth.EnqueueExtractionJob(ctx0, c.GrowthExtractionJob{
-		ID:                 "job-pg-1",
-		Scope:              c.GrowthScopeSelf,
-		ConsolidationScope: c.ConsolidationScopeGlobal,
-		WindowStart:        t0.Add(-time.Hour),
-		WindowEnd:          t0,
-		RawPayload:         "今天看了一场雨后的晚霞",
+		ID:                  "job-pg-1",
+		Scope:               event.ScopePublic,
+		SourceExperienceIDs: sunsets,
+		ConsolidationScope:  c.ConsolidationScopeGlobal,
+		WindowStart:         t0.Add(-48 * time.Hour),
+		WindowEnd:           t0,
+		RawPayload:          "今天看了一场雨后的晚霞",
 	}); err != nil {
 		t.Fatalf("入队 Phase 1 任务失败: %v", err)
 	}
@@ -595,11 +606,12 @@ func TestPG17GrowthStorePhase1AndPhase2CASAndLeases(t *testing.T) {
 		t.Fatalf("查询未巩固提取物失败: pending=%+v err=%v", pending, err)
 	}
 	entry := c.PersonaLedgerEntry{
-		ID:           "pl-sunset-1",
-		Scope:        c.GrowthScopeSelf,
-		Layer:        c.LayerL2Pref,
-		CanonicalKey: "pref.sunset",
-		Statement:    "喜欢雨后晚霞",
+		ID:                 "pl-sunset-1",
+		EvidenceEpisodeIDs: sunsets,
+		Scope:              c.GrowthScopeSelf,
+		Layer:              c.LayerL2Pref,
+		CanonicalKey:       "pref.sunset",
+		Statement:          "喜欢雨后晚霞",
 	}
 	if err := store.Growth.CommitPhase2Consolidation(ctx121, "person:owner", c.ConsolidationScopeGlobal, leaseGlobal.FencingToken, leaseGlobal.OwnershipToken, []string{"job-pg-1", "job-nonexistent"}, []c.PersonaLedgerEntry{entry}); !errors.Is(err, c.ErrGrowthConsumeMismatch) {
 		t.Fatalf("消费数量不符应返回 ErrGrowthConsumeMismatch，实际: %v", err)
@@ -700,7 +712,7 @@ type staticConsolidator struct{}
 func (staticConsolidator) ConsolidateStep(_ context.Context, req c.GrowthConsolidateStepRequest) (c.GrowthStepResult, error) {
 	return c.GrowthStepResult{
 		Done:         true,
-		Proposals:    []c.GrowthCandidate{{Layer: c.LayerL2Pref, CanonicalKey: "pref.pg.e2e", Statement: "PG端到端巩固偏好"}},
+		Proposals:    []c.GrowthCandidate{{Layer: c.LayerL2Pref, CanonicalKey: "pref.pg.e2e", Statement: "PG端到端巩固偏好", EvidenceEpisodeIDs: []string{"trig-exp-pub", "trig-exp-room1", "trig-exp-l2"}}},
 		InputTokens:  220,
 		OutputTokens: 90,
 	}, nil

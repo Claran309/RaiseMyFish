@@ -72,7 +72,7 @@ func (s *ShadowStore) RecallExperiences(ctx context.Context, audience p.Audience
 	args := make([]any, 0, 32)
 
 	appendBaseFilter := func() {
-		sb.WriteString(" WHERE true")
+		sb.WriteString(" WHERE d.storage_tier='hot'")
 		sb.WriteString(visibleShadow)
 		args = append(args, audienceArgs(audience)...)
 		if personID != "" {

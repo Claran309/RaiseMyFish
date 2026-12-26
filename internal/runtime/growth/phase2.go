@@ -117,10 +117,15 @@ func (s *Service) RunPhase2Once(ctx context.Context, ownerPersonID, consolidatio
 	if err != nil {
 		return s.handlePhase2Failure(ctx, claim, batchJobIDs, out, err)
 	}
-	if err := s.store.CommitPhase2Consolidation(
-		ctx, canonOwner, canonScope,
-		claim.FencingToken, claim.OwnershipToken, batchJobIDs, entries,
-	); err != nil {
+	written := len(entries)
+	if store, ok := s.store.(interface {
+		CommitPhase2Count(context.Context, string, string, int64, string, []string, []c.PersonaLedgerEntry) (int, error)
+	}); ok {
+		written, err = store.CommitPhase2Count(ctx, canonOwner, canonScope, claim.FencingToken, claim.OwnershipToken, batchJobIDs, entries)
+	} else {
+		err = s.store.CommitPhase2Consolidation(ctx, canonOwner, canonScope, claim.FencingToken, claim.OwnershipToken, batchJobIDs, entries)
+	}
+	if err != nil {
 		if errors.Is(err, c.ErrFencingTokenMismatch) {
 			return out, err
 		}
@@ -130,7 +135,7 @@ func (s *Service) RunPhase2Once(ctx context.Context, ownerPersonID, consolidatio
 	out.Committed = true
 	out.Reason = reason
 	out.ConsumedJobs = len(batchJobIDs)
-	out.WrittenLedger = len(entries)
+	out.WrittenLedger = written
 	return out, nil
 }
 
@@ -242,6 +247,11 @@ func estimatePhase2StepInputTokens(
 	for _, j := range jobs {
 		b.WriteByte('\n')
 		b.WriteString(j.ID)
+		if len(j.SourceExperienceIDs) > 0 {
+			if raw, err := json.Marshal(j.SourceExperienceIDs); err == nil {
+				b.Write(raw)
+			}
+		}
 		b.WriteByte(':')
 		if len(j.ExtractedJSON) > 0 {
 			b.Write(j.ExtractedJSON)
