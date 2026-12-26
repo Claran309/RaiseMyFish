@@ -3,6 +3,7 @@ package context
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -74,6 +75,22 @@ func TestFourZonePromptTwentyTurnPrefixStabilityAndTimeIsolation(t *testing.T) {
 		ProviderFunc{Name: SectionMemory, Provider: func(context.Context, Request) (SectionData, error) {
 			line := fmt.Sprintf("[claim] 第%d轮召回记忆片段", turnIdx+1)
 			return SectionData{Text: line, Lines: []string{line}}, nil
+		}},
+		ProviderFunc{Name: SectionRecent, Provider: func(_ context.Context, r Request) (SectionData, error) {
+			turns := make([]RecentTurn, 0, len(r.Scene.Recent))
+			lines := make([]string, 0, len(r.Scene.Recent))
+			items := make([]ItemRef, 0, len(r.Scene.Recent))
+			for _, ref := range r.Scene.Recent {
+				isSelf := ref.ActorID == r.SelfID || ref.Kind == event.KindActionSent
+				turns = append(turns, RecentTurn{
+					EventID: ref.ID, ActorID: ref.ActorID, ActorName: ref.ActorName,
+					AddresseeID: ref.AddresseeID, Scope: ref.Scope, Kind: ref.Kind,
+					Text: ref.Text, At: ref.At, Self: isSelf,
+				})
+				lines = append(lines, ref.ActorName+"："+ref.Text)
+				items = append(items, ItemRef{Kind: "event", ID: ref.ID})
+			}
+			return SectionData{Text: strings.Join(lines, "\n"), Lines: lines, Items: items, Payload: turns}, nil
 		}},
 		ProviderFunc{Name: SectionPinned, Provider: func(context.Context, Request) (SectionData, error) {
 			return SectionData{Text: "阿哲希望被叫「阿哲」", Mandatory: true}, nil
@@ -527,5 +544,193 @@ func TestFourZoneCannotBypassCompilerBudgetOrFiltering(t *testing.T) {
 	}
 	if snap.Rendered != plan.RenderCanonical() {
 		t.Fatalf("4-Zone 激活时 Snapshot.Rendered 必须与规范四区输出一致")
+	}
+}
+
+func TestFourZoneAuthFailClosedOnRelationErrorOrBudgetDrop(t *testing.T) {
+	now := time.Date(2026, 12, 27, 17, 0, 0, 0, time.UTC)
+	privTurns := []RecentTurn{
+		{EventID: "p-u1", ActorID: "u1", ActorName: "甲", Scope: event.ScopeUserPrivate, Kind: event.KindMessage, Text: "绝密私聊消息1", At: now.Add(-2 * time.Minute)},
+		{EventID: "p-b1", ActorID: "fish", ActorName: "肥鱼", AddresseeID: "u1", Scope: event.ScopeUserPrivate, Kind: event.KindActionSent, Text: "绝密私聊回复1", At: now.Add(-time.Minute), Self: true},
+	}
+	recentProv := ProviderFunc{Name: SectionRecent, Provider: func(context.Context, Request) (SectionData, error) {
+		return SectionData{Text: "甲：绝密私聊消息1\n肥鱼：绝密私聊回复1", Lines: []string{"甲：绝密私聊消息1", "肥鱼：绝密私聊回复1"}, Payload: privTurns}, nil
+	}}
+	baseProviders := func(extra ...Provider) []Provider {
+		ps := []Provider{
+			ProviderFunc{Name: SectionSafety, Provider: func(context.Context, Request) (SectionData, error) {
+				return SectionData{Text: "安全", Mandatory: true}, nil
+			}},
+			ProviderFunc{Name: SectionPersona, Provider: func(context.Context, Request) (SectionData, error) {
+				return SectionData{Text: "肥鱼", Mandatory: true}, nil
+			}},
+			ProviderFunc{Name: SectionScene, Provider: func(context.Context, Request) (SectionData, error) {
+				return SectionData{Text: "私聊", Mandatory: true}, nil
+			}},
+			ProviderFunc{Name: SectionTrigger, Provider: func(context.Context, Request) (SectionData, error) {
+				return SectionData{Text: "在吗", Mandatory: true}, nil
+			}},
+			recentProv,
+		}
+		return append(ps, extra...)
+	}
+	req := Request{
+		ThreadID: "dm:fish:u1",
+		Scene:    scene.New(scene.Thread{ID: "dm:fish:u1", Kind: scene.KindDM, Channel: event.ChannelDM, PeerID: "u1", Private: true, CreatedAt: now}),
+		Audience: event.Audience{Channel: event.ChannelDM, ThreadID: "dm:fish:u1", ActorID: "u1", Private: true},
+		SelfID:   "fish",
+		Now:      now,
+	}
+
+	t.Run("relation_provider_error_fails_closed", func(t *testing.T) {
+		c, err := NewCompiler(baseProviders(
+			ProviderFunc{Name: SectionSessionRelation, Provider: func(context.Context, Request) (SectionData, error) {
+				return SectionData{}, errors.New("pg timeout")
+			}},
+		), nil, 4000, func() time.Time { return now })
+		if err != nil {
+			t.Fatal(err)
+		}
+		snap, err := c.Compile(context.Background(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !snap.PromptPlan.Active || len(snap.PromptPlan.Zone3History) != 0 || len(snap.RecentTurns) != 0 || strings.Contains(snap.Rendered, "绝密私聊") {
+			t.Fatalf("关系段查询失败必须 fail-closed 拒绝私聊历史：active=%v z3=%+v recent=%+v", snap.PromptPlan.Active, snap.PromptPlan.Zone3History, snap.RecentTurns)
+		}
+	})
+
+	t.Run("relation_dropped_by_budget_preserves_denied_auth", func(t *testing.T) {
+		c, err := NewCompiler(baseProviders(
+			ProviderFunc{Name: SectionSessionRelation, Provider: func(context.Context, Request) (SectionData, error) {
+				return SectionData{
+					Text: strings.Repeat("超长房间关系文本触发预算剔除", 20),
+					Payload: SessionRelationPayload{
+						Active: true,
+						Scope:  GrowthScopeState{VerifiedScope: event.ScopeRoom, PersonID: "p-u1", BindingVersion: 2, PrivateVerified: false},
+					},
+				}, nil
+			}},
+		), nil, 40, func() time.Time { return now })
+		if err != nil {
+			t.Fatal(err)
+		}
+		snap, err := c.Compile(context.Background(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !snap.PromptPlan.Active || len(snap.PromptPlan.Zone3History) != 0 || len(snap.RecentTurns) != 0 || strings.Contains(snap.Rendered, "绝密私聊") {
+			t.Fatalf("关系段被预算剔除后不得绕过未授权拦截：z3=%+v recent=%+v dropped=%v", snap.PromptPlan.Zone3History, snap.RecentTurns, snap.Budget.Dropped)
+		}
+	})
+
+	t.Run("unverified_4zone_without_relation_section_fails_closed", func(t *testing.T) {
+		c, err := NewCompiler(baseProviders(
+			ProviderFunc{Name: SectionPersonaSnapshot, Provider: func(context.Context, Request) (SectionData, error) {
+				return SectionData{Text: "L0_CORE c \"ok\""}, nil
+			}},
+		), nil, 4000, func() time.Time { return now })
+		if err != nil {
+			t.Fatal(err)
+		}
+		snap, err := c.Compile(context.Background(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !snap.PromptPlan.Active || len(snap.PromptPlan.Zone3History) != 0 || strings.Contains(snap.Rendered, "绝密私聊") {
+			t.Fatalf("未复核授权时启用 4-Zone 必须默认拒绝私聊历史：z3=%+v", snap.PromptPlan.Zone3History)
+		}
+	})
+}
+
+func TestFourZoneZone3BudgetEpochRolloverAndCrossUserIsolation(t *testing.T) {
+	now := time.Date(2026, 12, 27, 18, 0, 0, 0, time.UTC)
+
+	// 1. 跨用户严格隔离：私聊会话中混入他人消息或发给别人的自发回复必须全部剔除
+	mixedTurns := []RecentTurn{
+		{EventID: "m1", ActorID: "u-azhe", ActorName: "阿哲", Scope: event.ScopeUserPrivate, Kind: event.KindMessage, Text: "阿哲本人消息"},
+		{EventID: "m2", ActorID: "u-other", ActorName: "陌生人", Scope: event.ScopeRoom, Kind: event.KindMessage, Text: "混入的他人消息"},
+		{EventID: "m3", ActorID: "fish", ActorName: "肥鱼", AddresseeID: "u-other", Scope: event.ScopeRoom, Kind: event.KindActionSent, Text: "发给别人的回复", Self: true},
+		{EventID: "m4", ActorID: "fish", ActorName: "肥鱼", AddresseeID: "u-azhe", Scope: event.ScopeUserPrivate, Kind: event.KindActionSent, Text: "发给阿哲的回复", Self: true},
+	}
+	req := Request{
+		ThreadID: "dm:fish:azhe",
+		Audience: event.Audience{Channel: event.ChannelDM, ThreadID: "dm:fish:azhe", ActorID: "u-azhe", Private: true},
+		SelfID:   "fish",
+		Now:      now,
+	}
+	authOK := FourZoneAuthState{Active: true, ScopeChecked: true, PrivateVerified: true}
+	planIso := BuildFourZonePrompt(req, []SectionData{{Section: SectionRecent, Payload: mixedTurns}}, authOK)
+	if len(planIso.Zone3History) != 2 || planIso.Zone3History[0].EventID != "m1" || planIso.Zone3History[1].EventID != "m4" {
+		t.Fatalf("私聊 Zone 3 跨用户隔离失败：%+v", planIso.Zone3History)
+	}
+
+	// 2. 显式窗口换代（HistoryEpochSize=48）：48 条内处于代次 0 严格追加；第 49 条换代至代次 1，第 50 条在代次 1 内严格追加
+	makeTurns := func(n int) []RecentTurn {
+		out := make([]RecentTurn, 0, n)
+		for i := 1; i <= n; i++ {
+			out = append(out, RecentTurn{
+				EventID: fmt.Sprintf("e-%02d", i), ActorID: "u-azhe", ActorName: "阿哲",
+				Scope: event.ScopeUserPrivate, Kind: event.KindMessage, Text: fmt.Sprintf("消息%02d", i),
+			})
+		}
+		return out
+	}
+	p48 := BuildFourZonePrompt(req, []SectionData{{Section: SectionRecent, Payload: makeTurns(HistoryEpochSize)}}, authOK)
+	p49 := BuildFourZonePrompt(req, []SectionData{{Section: SectionRecent, Payload: makeTurns(HistoryEpochSize + 1)}}, authOK)
+	p50 := BuildFourZonePrompt(req, []SectionData{{Section: SectionRecent, Payload: makeTurns(HistoryEpochSize + 2)}}, authOK)
+	if p48.Zone3Epoch != 0 || len(p48.Zone3History) != HistoryEpochSize {
+		t.Fatalf("48 条应保持代次 0：epoch=%d len=%d", p48.Zone3Epoch, len(p48.Zone3History))
+	}
+	if p49.Zone3Epoch != 1 || len(p49.Zone3History) != 1 || p49.Zone3History[0].EventID != fmt.Sprintf("e-%02d", HistoryEpochSize+1) {
+		t.Fatalf("第 49 条应显式换代至代次 1：epoch=%d history=%+v", p49.Zone3Epoch, p49.Zone3History)
+	}
+	if p50.Zone3Epoch != 1 || len(p50.Zone3History) != 2 || !bytes.HasPrefix(p50.PrefixBytesBeforeBreakpoint2(""), p49.PrefixBytesBeforeBreakpoint2("")) {
+		t.Fatalf("代次 1 内第 50 条应严格追加且不发生滑窗漂移：epoch=%d history=%+v", p50.Zone3Epoch, p50.Zone3History)
+	}
+}
+
+func TestFourZoneProceduralLessonsRewrapOrDrop(t *testing.T) {
+	now := time.Date(2026, 12, 27, 19, 0, 0, 0, time.UTC)
+	lessons := []ProceduralLessonView{
+		{ID: "l1", RuleKey: "r1", TrustTier: "high", Title: "经验一", AppliesWhen: "场景一", Guidance: "完整指引一" + strings.Repeat("细节一", 18)},
+		{ID: "l2", RuleKey: "r2", TrustTier: "high", Title: "经验二", AppliesWhen: "场景二", Guidance: "完整指引二" + strings.Repeat("细节二", 25)},
+		{ID: "l3", RuleKey: "r3", TrustTier: "high", Title: "经验三", AppliesWhen: "场景三", Guidance: "完整指引三" + strings.Repeat("细节三", 25)},
+	}
+	lessonText, lessonLines, _, capped := FormatProceduralLessons(lessons)
+
+	// 1. 剩余预算仅够放 1 条完整重包装经验：必须保留 <procedural_lessons>、L0 优先声明、完整指引一与闭合标签，不截断经验二
+	fillerPartial := strings.Repeat("记忆占位填充内容。", 170)
+	planPartial := BuildFourZonePrompt(Request{Now: now}, []SectionData{
+		{Section: SectionL5State, Text: "- [m] 正常"},
+		{Section: SectionMemory, Text: fillerPartial, Lines: []string{fillerPartial}},
+		{Section: SectionProceduralLessons, Text: lessonText, Lines: lessonLines, Payload: capped},
+	}, FourZoneAuthState{Active: true})
+	if planPartial.Zone4Tokens > MaxDynamicSuffixTokens {
+		t.Fatalf("部分保留经验后 Zone 4 超出 900 tokens：%d", planPartial.Zone4Tokens)
+	}
+	for _, want := range []string{ProceduralLessonsOpenTag, ProceduralLessonsDisclaimer, "完整指引一", ProceduralLessonsCloseTag} {
+		if !strings.Contains(planPartial.Zone4Dynamic, want) {
+			t.Fatalf("经验重包装丢失关键边界或完整指引 %q：\n%s", want, planPartial.Zone4Dynamic)
+		}
+	}
+	if strings.Contains(planPartial.Zone4Dynamic, "完整指引二") || strings.Contains(planPartial.Zone4Dynamic, "细节二") {
+		t.Fatalf("放不下的第 2 条经验不得半截残留：\n%s", planPartial.Zone4Dynamic)
+	}
+
+	// 2. 剩余预算连完整包装后的第 1 条也放不下：必须整段舍弃，严禁输出裸 Lines 或截断指引
+	fillerTight := strings.Repeat("紧缩记忆占位填充。", 184)
+	planDropped := BuildFourZonePrompt(Request{Now: now}, []SectionData{
+		{Section: SectionL5State, Text: "- [m] 正常"},
+		{Section: SectionMemory, Text: fillerTight, Lines: []string{fillerTight}},
+		{Section: SectionProceduralLessons, Text: lessonText, Lines: lessonLines, Payload: capped},
+	}, FourZoneAuthState{Active: true})
+	if planDropped.Zone4Tokens > MaxDynamicSuffixTokens {
+		t.Fatalf("整段舍弃经验后 Zone 4 超出 900 tokens：%d", planDropped.Zone4Tokens)
+	}
+	for _, forbidden := range []string{ProceduralLessonsOpenTag, ProceduralLessonsCloseTag, "经验一", "完整指引一", "## 程序性经验参考"} {
+		if strings.Contains(planDropped.Zone4Dynamic, forbidden) {
+			t.Fatalf("放不下第 1 条完整经验时必须整段舍弃，不得残留 %q：\n%s", forbidden, planDropped.Zone4Dynamic)
+		}
 	}
 }

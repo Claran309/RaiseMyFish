@@ -512,25 +512,36 @@ func (recentProvider) Section() corecontext.Section { return corecontext.Section
 
 func (p recentProvider) Provide(_ context.Context, req corecontext.Request) (corecontext.SectionData, error) {
 	start := 0
-	if len(req.Scene.Recent) > 14 {
+	if p.dep.GrowthPrompt == nil && len(req.Scene.Recent) > 14 {
 		start = len(req.Scene.Recent) - 14
 	}
 	turns := make([]corecontext.RecentTurn, 0, len(req.Scene.Recent)-start)
 	lines := make([]string, 0, len(turns))
 	items := make([]corecontext.ItemRef, 0, len(turns))
 	for _, ref := range req.Scene.Recent[start:] {
-		if !event.Visible(ref.Scope, ref.ActorID, req.Audience) {
+		isSelf := (p.dep.SelfID != "" && ref.ActorID == p.dep.SelfID) || ref.Kind == event.KindActionSent
+		ownerID := ref.ActorID
+		if isSelf && ref.Scope == event.ScopeUserPrivate {
+			ownerID = ref.AddresseeID
+		}
+		if !event.Visible(ref.Scope, ownerID, req.Audience) {
 			continue
 		}
 		name := ref.ActorName
 		if name == "" {
 			name = ref.ActorID
 		}
+		clipped := truncateRunes(ref.Text, 120)
+		turnText := ref.Text
+		if p.dep.GrowthPrompt != nil {
+			turnText = clipped
+		}
 		turns = append(turns, corecontext.RecentTurn{
 			EventID: ref.ID, ActorID: ref.ActorID, ActorName: name,
-			Text: ref.Text, At: ref.At, Self: ref.ActorID == p.dep.SelfID,
+			AddresseeID: ref.AddresseeID, Scope: ref.Scope, Kind: ref.Kind,
+			Text: turnText, At: ref.At, Self: isSelf,
 		})
-		lines = append(lines, fmt.Sprintf("%s：%s", name, truncateRunes(ref.Text, 120)))
+		lines = append(lines, fmt.Sprintf("%s：%s", name, clipped))
 		items = append(items, corecontext.ItemRef{Kind: "event", ID: ref.ID})
 	}
 	return corecontext.SectionData{

@@ -47,12 +47,14 @@
   4. `L3_RELATION` 账本删除、墓碑驳回、内容修改或私密快照版本变化（`RelationVersion`、`RelationsDigest` 或 `PrivateSnapshotID` 变化）；
   5. 读取错误时严格 fail-closed 并清理旧缓存，或超过有界 TTL / 触发 LRU 淘汰。
 
-## 4. Zone 4 动态尾注硬上限、编译器一致性与安全保底
+## 4. Zone 3 受预算结构化历史、Zone 4 硬上限与安全保底
 
-- 严格消费编译器预算与过滤后的 `included` 段，**严禁**以原始未过滤段绕过编译器预算/裁剪/过滤。
-- 常量 `MaxDynamicSuffixTokens = 900`：Zone 4 动态尾注（含段标题、分隔符、当前时间、M3.5 自状态栏、`L5_STATE` 与本轮 Top-K 召回）总估算 token 必须满足 `EstimateTokens(Zone4Dynamic) <= 900`。
-- 关键安全内容（`SectionSafety`、`SectionConstitution`、`SectionPinned`、`SectionPolicy`）与当前用户请求（`SectionTrigger` 及任务指令）**严禁**因 Zone 4 900 token 上限被截断或丢弃。
-- 真实请求与快照留证统一：启用 4-Zone 时 `Snapshot.Rendered` 统一输出 `PromptPlan.RenderCanonical()`；未启用 `GrowthPrompt` 的旧路径保持 `DefaultRenderer` 与原 `[System, User]` 协议 100% 兼容。
+- **独立授权（fail-closed）**：`Compiler.Compile` 在预算裁剪前捕获 `FourZoneAuthState`，独立于段文本与预算剔除；启用 4-Zone 时若关系段查询失败、未复核或预算剔除导致未获 `ScopeChecked && PrivateVerified`，默认拒绝 `user_private` 历史，绝不降级绕过。
+- **Zone 3 受预算结构化历史与显式换代**：严禁直接读取未受预算控制的 `Scene.Recent`；Zone 3 仅消费经编译器预算与过滤后的 `SectionRecent`（`[]RecentTurn`），按固定代次容量 `HistoryEpochSize = 48`（覆盖 >= 20 轮完整对话）与单代次上限 `MaxZone3HistoryTokens = 2400` 显式换代（记录 `Zone3Epoch`），并对私聊会话强制跨用户隔离（仅放行本人入站与明确发往本人的自发回复）。
+- **Zone 4 动态尾注硬上限**：严格消费编译器预算与过滤后的 `included` 段，`EstimateTokens(Zone4Dynamic) <= 900`（`MaxDynamicSuffixTokens = 900`）。
+- **程序性经验完整包装**：`SectionProceduralLessons` 超出 Zone 4 剩余预算时，必须逐条通过 `<procedural_lessons>` 标签与 L0 优先声明重新包装，放不下完整第 1 条时整段舍弃，严禁输出裸条目或截断指引。
+- **关键安全与当前请求保底**：`SectionSafety`、`SectionConstitution`、`SectionPinned`、`SectionPolicy` 与当前用户请求（`SectionTrigger` 及任务指令）严禁因 Zone 4 900 token 上限被截断或丢弃。
+- **真实请求与快照留证统一**：启用 4-Zone 时 `Snapshot.Rendered` 统一输出 `PromptPlan.RenderCanonical()`；未启用 `GrowthPrompt` 的旧路径保持 `DefaultRenderer` 与原 `[System, User]` 协议 100% 兼容。
 
 ## 5. PostgreSQL 17 仓储与隐私隔离（`internal/adapters/postgres/growth_prompt.go`）
 

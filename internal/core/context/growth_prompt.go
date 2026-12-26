@@ -18,8 +18,12 @@ import (
 const (
 	// MaxDynamicSuffixTokens 是 Zone 4 动态尾注（时间 + M3.5 状态栏 + L5_STATE + Top-K 召回）的硬性 token 上限。
 	MaxDynamicSuffixTokens = 900
-	// MaxAppendOnlyHistoryMessages 是 Zone 3 追加历史的保留消息上限，足以覆盖 >= 20 轮连续对话不发生前部淘汰。
-	MaxAppendOnlyHistoryMessages = 64
+	// HistoryEpochSize 是 Zone 3 固定窗口代次容量（48 条 = 24 轮完整对话，保证 >= 20 轮严格追加不换代）。
+	HistoryEpochSize = 48
+	// MaxAppendOnlyHistoryMessages 是 Zone 3 单代次追加历史消息上限，与 HistoryEpochSize 对齐。
+	MaxAppendOnlyHistoryMessages = HistoryEpochSize
+	// MaxZone3HistoryTokens 是 Zone 3 单代次结构化历史的 token 硬上限。
+	MaxZone3HistoryTokens = 2400
 	// DefaultSessionRelationCacheMaxEntries 是 Zone 2 会话冻结关系缓存的默认有界容量上限。
 	DefaultSessionRelationCacheMaxEntries = 512
 	// DefaultSessionRelationCacheTTL 是 Zone 2 会话冻结关系缓存的默认过期时长。
@@ -383,12 +387,26 @@ type CacheBreakpoint struct {
 	PrefixSHA256 string `json:"prefix_sha256"`
 }
 
+// FourZoneAuthState 表示独立于段文本与预算裁剪的 4-Zone 受众复核结果。
+// 启用 4-Zone 时仅当 ScopeChecked && PrivateVerified 同时为 true 才允许读取私聊历史；
+// 查询失败、未复核或预算剔除均严格 fail-closed 拒绝私聊历史。
+type FourZoneAuthState struct {
+	Active          bool
+	ScopeChecked    bool
+	PrivateVerified bool
+	Scope           GrowthScopeState
+	CacheHit        bool
+}
+
 // FourZonePrompt 表示 V4-M4 §4 四区 Prompt Cache 的完整结构化编排结果。
 type FourZonePrompt struct {
 	Active               bool              `json:"active,omitempty"`
 	Zone1Static          string            `json:"zone1_static"`
 	Zone2Session         string            `json:"zone2_session,omitempty"`
 	Zone3History         []HistoryMessage  `json:"zone3_history,omitempty"`
+	Zone3Epoch           int               `json:"zone3_epoch,omitempty"`
+	Zone3Tokens          int               `json:"zone3_tokens,omitempty"`
+	Zone3Budget          int               `json:"zone3_budget,omitempty"`
 	Zone4Dynamic         string            `json:"zone4_dynamic,omitempty"`
 	Zone4Tokens          int               `json:"zone4_tokens"`
 	Zone4Budget          int               `json:"zone4_budget"`
@@ -536,37 +554,44 @@ func (p *FourZonePrompt) BuildFlatUserPrompt(taskSuffix string) string {
 	return strings.Join(parts, "\n\n")
 }
 
-// BuildFourZonePrompt 严格基于编译器预算与过滤后的 included 段构建 V4-M4 §4 四区 Prompt Cache 布局。
+// BuildFourZonePrompt 严格基于编译器预算与过滤后的 included 段及独立授权状态构建 V4-M4 §4 四区布局。
 // 严禁读取绕过编译器预算/裁剪/过滤的原始段数据；
 // 保证：
-// 1. Zone 1 静态冻结（Safety/Constitution/Persona/PersonaSnapshot/ChannelRules/ToolSchemas）不含时间戳与动态状态；
-// 2. Zone 2 会话冻结关系（L3_RELATION）经受众与版本指纹校验；
-// 3. Zone 3 严格追加可见历史（撤权后强制降级受众）且排除本轮触发事件，不注入相对时间戳；
-// 4. Zone 4 动态尾注（当前时间 + M3.5 自状态栏 + L5_STATE + Top-K 召回）总计硬上限 <= 900 tokens；
-// 5. 关键安全段（Safety/Constitution/Pinned/Policy）与当前用户请求（Trigger）永不因 Zone 4 900 token 裁剪而被截断。
-func BuildFourZonePrompt(req Request, included []SectionData) *FourZonePrompt {
+// 1. 授权复核独立于段文本与预算裁剪：启用 4-Zone 时未复核或查询失败一律 fail-closed 拒绝私聊历史；
+// 2. Zone 1 静态冻结（Safety/Constitution/Persona/PersonaSnapshot/ChannelRules/ToolSchemas）不含时间戳与动态状态；
+// 3. Zone 2 会话冻结关系（L3_RELATION）经受众与版本指纹校验；
+// 4. Zone 3 仅消费受编译器预算控制的 SectionRecent 结构化历史，按显式窗口换代（HistoryEpochSize）与 token 预算控制且跨用户严格隔离；
+// 5. Zone 4 动态尾注（当前时间 + M3.5 自状态栏 + L5_STATE + Top-K 召回）总计硬上限 <= 900 tokens，程序性经验逐条重包装或整段舍弃；
+// 6. 关键安全段（Safety/Constitution/Pinned/Policy）与当前用户请求（Trigger）永不因 Zone 4 900 token 裁剪而被截断。
+func BuildFourZonePrompt(req Request, included []SectionData, auth FourZoneAuthState) *FourZonePrompt {
 	includedBySection := make(map[Section]SectionData, len(included))
 	for _, d := range included {
 		includedBySection[d.Section] = d
 	}
 
 	plan := &FourZonePrompt{
-		Zone4Budget: MaxDynamicSuffixTokens,
+		Active:        auth.Active,
+		Zone3Budget:   MaxZone3HistoryTokens,
+		Zone4Budget:   MaxDynamicSuffixTokens,
+		SessionScope:  auth.Scope,
+		Zone2CacheHit: auth.CacheHit,
 	}
 
-	hasScope := false
-	if _, ok := includedBySection[SectionPersonaSnapshot]; ok {
-		if d := includedBySection[SectionPersonaSnapshot]; strings.TrimSpace(d.Text) != "" {
-			plan.Active = true
-		}
+	if d, ok := includedBySection[SectionPersonaSnapshot]; ok && strings.TrimSpace(d.Text) != "" {
+		plan.Active = true
 	}
 	if relData, ok := includedBySection[SectionSessionRelation]; ok {
 		if payload, ok := relData.Payload.(SessionRelationPayload); ok {
-			plan.SessionScope = payload.Scope
-			plan.Zone2CacheHit = payload.CacheHit
+			if !auth.ScopeChecked && (payload.Active || strings.TrimSpace(relData.Text) != "") {
+				auth.ScopeChecked = true
+				auth.Scope = payload.Scope
+				auth.PrivateVerified = payload.Scope.PrivateVerified
+				auth.CacheHit = payload.CacheHit
+				plan.SessionScope = payload.Scope
+				plan.Zone2CacheHit = payload.CacheHit
+			}
 			if payload.Active {
 				plan.Active = true
-				hasScope = true
 			}
 		}
 		if strings.TrimSpace(relData.Text) != "" {
@@ -606,8 +631,15 @@ func BuildFourZonePrompt(req Request, included []SectionData) *FourZonePrompt {
 	}
 	plan.Zone1Static = strings.Join(z1Parts, "\n\n")
 
-	// Zone 3: Append-Only History（若受众复核表明私聊未授权/已撤权，强制关闭 Private 阻止历史私聊泄露）
-	plan.Zone3History = buildAppendOnlyHistory(req, hasScope, plan.SessionScope)
+	// Zone 3: 受编译器预算与过滤控制的结构化历史（独立授权 fail-closed + 显式窗口换代 + 跨用户隔离）
+	allowPrivateHistory := !plan.Active || (auth.ScopeChecked && auth.PrivateVerified)
+	var budgetedTurns []RecentTurn
+	if recentData, ok := includedBySection[SectionRecent]; ok {
+		if turns, ok := recentData.Payload.([]RecentTurn); ok {
+			budgetedTurns = turns
+		}
+	}
+	plan.Zone3History, plan.Zone3Epoch, plan.Zone3Tokens = buildAppendOnlyHistory(req, budgetedTurns, allowPrivateHistory, MaxZone3HistoryTokens)
 
 	// Zone 4: Dynamic Suffix（严格基于 included 段组装，时间 + M3.5 状态栏 + L5_STATE + 召回总计 <= 900 tokens）
 	plan.Zone4Dynamic, plan.Zone4Tokens, plan.Zone4Truncated = buildZone4Dynamic(req, includedBySection, MaxDynamicSuffixTokens)
@@ -653,12 +685,12 @@ func formatPromptSection(sec Section, text string) string {
 	return "## " + sectionTitle(sec) + "\n" + strings.TrimSpace(text)
 }
 
-func buildAppendOnlyHistory(req Request, hasScope bool, scope GrowthScopeState) []HistoryMessage {
-	if len(req.Scene.Recent) == 0 {
-		return nil
+func buildAppendOnlyHistory(req Request, turns []RecentTurn, allowPrivate bool, tokenBudget int) ([]HistoryMessage, int, int) {
+	if len(turns) == 0 {
+		return nil, 0, 0
 	}
 	aud := req.Audience
-	if hasScope && !scope.PrivateVerified {
+	if !allowPrivate {
 		aud.Private = false
 	}
 	triggerIDs := make(map[string]struct{})
@@ -674,55 +706,110 @@ func buildAppendOnlyHistory(req Request, hasScope bool, scope GrowthScopeState) 
 			}
 		}
 	}
-	history := make([]HistoryMessage, 0, min(len(req.Scene.Recent), MaxAppendOnlyHistoryMessages))
-	for _, ref := range req.Scene.Recent {
-		if ref.ID != "" {
-			if _, isTrigger := triggerIDs[ref.ID]; isTrigger {
+	eligible := make([]HistoryMessage, 0, len(turns))
+	for _, turn := range turns {
+		if turn.EventID != "" {
+			if _, isTrigger := triggerIDs[turn.EventID]; isTrigger {
 				continue
 			}
 		}
-		text := strings.TrimSpace(ref.Text)
+		text := strings.TrimSpace(turn.Text)
 		if text == "" {
 			continue
 		}
-		if ref.Kind != "" && ref.Kind != event.KindMessage && ref.Kind != event.KindActionSent {
+		if turn.Kind != "" && turn.Kind != event.KindMessage && turn.Kind != event.KindActionSent {
 			continue
 		}
-		isSelf := (req.SelfID != "" && ref.ActorID == req.SelfID) || ref.Kind == event.KindActionSent
-		ownerID := ref.ActorID
-		if isSelf && ref.Scope == event.ScopeUserPrivate {
-			// 自发私聊消息归属目标收件人而非机器人自身；仅在私聊已授权且目标严格匹配当前受众时可见。
-			ownerID = ref.AddresseeID
+		isSelf := turn.Self || (req.SelfID != "" && turn.ActorID == req.SelfID) || turn.Kind == event.KindActionSent
+		scope := turn.Scope
+		if scope == "" {
+			if req.Audience.Private {
+				scope = event.ScopeUserPrivate
+			} else {
+				scope = event.ScopeRoom
+			}
 		}
-		if !event.Visible(ref.Scope, ownerID, aud) {
+		ownerID := turn.ActorID
+		if isSelf && scope == event.ScopeUserPrivate {
+			ownerID = turn.AddresseeID
+		}
+		if !event.Visible(scope, ownerID, aud) {
 			continue
+		}
+		// 私聊会话跨用户严格隔离：仅允许当前受众本人消息与明确发给当前受众的自发回复进入 Zone 3。
+		if aud.Private && aud.ActorID != "" {
+			if isSelf {
+				if turn.AddresseeID != aud.ActorID {
+					continue
+				}
+			} else if turn.ActorID != aud.ActorID {
+				continue
+			}
 		}
 		if isSelf {
-			history = append(history, HistoryMessage{
-				EventID: ref.ID,
+			eligible = append(eligible, HistoryMessage{
+				EventID: turn.EventID,
 				Role:    "assistant",
 				Content: text,
 			})
 			continue
 		}
-		name := strings.TrimSpace(ref.ActorName)
+		name := strings.TrimSpace(turn.ActorName)
 		if name == "" {
-			name = strings.TrimSpace(ref.ActorID)
+			name = strings.TrimSpace(turn.ActorID)
 		}
 		content := text
 		if name != "" {
 			content = name + "：" + text
 		}
-		history = append(history, HistoryMessage{
-			EventID: ref.ID,
+		eligible = append(eligible, HistoryMessage{
+			EventID: turn.EventID,
 			Role:    "user",
 			Content: content,
 		})
 	}
-	if len(history) > MaxAppendOnlyHistoryMessages {
-		history = append([]HistoryMessage(nil), history[len(history)-MaxAppendOnlyHistoryMessages:]...)
+	if len(eligible) == 0 {
+		return nil, 0, 0
 	}
-	return history
+
+	// 显式固定窗口换代（HistoryEpochSize）：同代次内严格追加不发生逐轮前移漂移，超上限整代次切换。
+	epoch := 0
+	if len(eligible) > HistoryEpochSize {
+		epoch = (len(eligible) - 1) / HistoryEpochSize
+		eligible = eligible[epoch*HistoryEpochSize:]
+	}
+	if tokenBudget <= 0 {
+		tokenBudget = MaxZone3HistoryTokens
+	}
+	tokens := historyMessagesTokens(eligible)
+	if tokens > tokenBudget {
+		// 若单代次总 token 仍超出上限，整批换代至可容纳的最新后缀，避免单条截断破坏语义。
+		epoch++
+		kept := make([]HistoryMessage, 0, len(eligible))
+		used := 0
+		for i := len(eligible) - 1; i >= 0; i-- {
+			cost := EstimateTokens(eligible[i].Content) + 2
+			if used+cost > tokenBudget {
+				break
+			}
+			kept = append(kept, eligible[i])
+			used += cost
+		}
+		for i, j := 0, len(kept)-1; i < j; i, j = i+1, j-1 {
+			kept[i], kept[j] = kept[j], kept[i]
+		}
+		eligible = kept
+		tokens = historyMessagesTokens(eligible)
+	}
+	return eligible, epoch, tokens
+}
+
+func historyMessagesTokens(msgs []HistoryMessage) int {
+	total := 0
+	for _, m := range msgs {
+		total += EstimateTokens(m.Content) + 2
+	}
+	return total
 }
 
 var utc8Location = time.FixedZone("UTC+8", 8*3600)
@@ -792,7 +879,12 @@ func buildZone4Dynamic(req Request, includedBySection map[Section]SectionData, b
 			anyTruncated = true
 		}
 	}
-	for _, sec := range []Section{SectionProceduralLessons, SectionHistory, SectionParticipants, SectionKnowledge} {
+	if d, ok := includedBySection[SectionProceduralLessons]; ok && strings.TrimSpace(d.Text) != "" {
+		if _, trunc := appendZone4ProceduralLessons(&b, d, budget); trunc {
+			anyTruncated = true
+		}
+	}
+	for _, sec := range []Section{SectionHistory, SectionParticipants, SectionKnowledge} {
 		if d, ok := includedBySection[sec]; ok && strings.TrimSpace(d.Text) != "" {
 			if _, trunc := appendZone4Block(&b, sectionTitle(sec), d.Text, d.Lines, budget); trunc {
 				anyTruncated = true
@@ -808,6 +900,55 @@ func buildZone4Dynamic(req Request, includedBySection map[Section]SectionData, b
 		anyTruncated = true
 	}
 	return out, tokens, anyTruncated
+}
+
+// appendZone4ProceduralLessons 在 Zone 4 剩余预算内逐条以完整 <procedural_lessons> 标签与 L0 优先声明重新包装；
+// 若连完整包装后的第 1 条也放不下，则整段舍弃，严禁输出裸 Lines 或截断参考指引。
+func appendZone4ProceduralLessons(b *strings.Builder, d SectionData, budget int) (added bool, truncated bool) {
+	if budget <= 0 {
+		return false, true
+	}
+	prefix := "## " + sectionTitle(SectionProceduralLessons) + "\n"
+	if b.Len() > 0 {
+		prefix = "\n\n" + prefix
+	}
+	base := b.String()
+
+	lines := d.Lines
+	if len(lines) == 0 {
+		if views, ok := d.Payload.([]ProceduralLessonView); ok && len(views) > 0 {
+			_, lines, _, _ = FormatProceduralLessons(views)
+		}
+	}
+	if len(lines) == 0 {
+		body := strings.TrimSpace(d.Text)
+		if body == "" {
+			return false, false
+		}
+		if EstimateTokens(base+prefix+body) <= budget {
+			b.WriteString(prefix)
+			b.WriteString(body)
+			return true, false
+		}
+		return false, true
+	}
+
+	var best string
+	keptCount := 0
+	for k := 1; k <= len(lines); k++ {
+		wrapped := wrapProceduralLessonsBlock(lines[:k])
+		if EstimateTokens(base+prefix+wrapped) > budget {
+			break
+		}
+		best = wrapped
+		keptCount = k
+	}
+	if keptCount == 0 {
+		return false, true
+	}
+	b.WriteString(prefix)
+	b.WriteString(best)
+	return true, keptCount < len(lines)
 }
 
 func appendZone4Block(b *strings.Builder, title, text string, lines []string, budget int) (added bool, truncated bool) {
