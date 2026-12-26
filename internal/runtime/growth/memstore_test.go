@@ -1,0 +1,301 @@
+package growth_test
+
+import (
+	"context"
+	"encoding/json"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	c "RaiseMyFish/internal/core/cognition"
+	"RaiseMyFish/internal/core/event"
+)
+
+type memGrowthStore struct {
+	mu          sync.Mutex
+	jobs        map[string]*c.GrowthExtractionJob
+	jobOrder    []string
+	leases      map[string]*c.GrowthConsolidationLease
+	ledger      []c.PersonaLedgerEntry
+	renewCount  int
+	preemptNext bool
+}
+
+func newMemGrowthStore() *memGrowthStore {
+	return &memGrowthStore{
+		jobs:   make(map[string]*c.GrowthExtractionJob),
+		leases: make(map[string]*c.GrowthConsolidationLease),
+	}
+}
+
+func leaseKey(owner, scope string) string { return owner + "|" + scope }
+
+func (m *memGrowthStore) EnqueueExtractionJob(_ context.Context, job c.GrowthExtractionJob) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cp := job
+	if cp.Status == "" {
+		cp.Status = c.GrowthJobPending
+	}
+	if cp.CreatedAt.IsZero() {
+		cp.CreatedAt = time.Now().UTC()
+	}
+	m.jobs[cp.ID] = &cp
+	m.jobOrder = append(m.jobOrder, cp.ID)
+	return nil
+}
+
+func (m *memGrowthStore) ClaimPhase1Job(_ context.Context, ownerToken string, leaseTTL time.Duration) (*c.GrowthJobClaim, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now().UTC()
+	for _, id := range m.jobOrder {
+		j := m.jobs[id]
+		claimable := (j.Status == c.GrowthJobPending && (j.NextRetryAt == nil || !j.NextRetryAt.After(now))) ||
+			(j.Status == c.GrowthJobFailed && (j.NextRetryAt == nil || !j.NextRetryAt.After(now))) ||
+			(j.Status == c.GrowthJobRunning && j.LeaseUntil != nil && !j.LeaseUntil.After(now))
+		if !claimable {
+			continue
+		}
+		j.Status = c.GrowthJobRunning
+		j.FencingToken++
+		j.OwnershipToken = ownerToken
+		lu := now.Add(leaseTTL)
+		j.LeaseUntil = &lu
+		j.Attempts++
+		cp := *j
+		return &c.GrowthJobClaim{
+			Job:            cp,
+			FencingToken:   j.FencingToken,
+			OwnershipToken: j.OwnershipToken,
+			LeaseUntil:     lu,
+		}, nil
+	}
+	return nil, nil
+}
+
+func (m *memGrowthStore) CompletePhase1Job(_ context.Context, jobID string, fencingToken int64, ownerToken string, res c.GrowthExtractionResult) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	j, ok := m.jobs[jobID]
+	if !ok || j.Status != c.GrowthJobRunning || j.FencingToken != fencingToken || j.OwnershipToken != ownerToken {
+		return c.ErrFencingTokenMismatch
+	}
+	if res.Status == "noop" {
+		j.Status = c.GrowthJobNoop
+		j.NoopReason = res.Reason
+	} else {
+		j.Status = c.GrowthJobExtracted
+	}
+	raw, _ := json.Marshal(res)
+	j.ExtractedJSON = raw
+	now := time.Now().UTC()
+	j.ExtractedAt = &now
+	j.LeaseUntil = nil
+	return nil
+}
+
+func (m *memGrowthStore) FailPhase1Job(_ context.Context, jobID string, fencingToken int64, ownerToken, errMsg string, nextRetryAt *time.Time, deadLetter bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	j, ok := m.jobs[jobID]
+	if !ok || j.Status != c.GrowthJobRunning || j.FencingToken != fencingToken || j.OwnershipToken != ownerToken {
+		return c.ErrFencingTokenMismatch
+	}
+	if deadLetter {
+		j.Status = c.GrowthJobDeadLetter
+	} else {
+		j.Status = c.GrowthJobFailed
+	}
+	j.LastError = errMsg
+	j.NextRetryAt = nextRetryAt
+	j.LeaseUntil = nil
+	return nil
+}
+
+func (m *memGrowthStore) AcquirePhase2Lease(_ context.Context, ownerPersonID, consolidationScope, ownerToken string, leaseTTL time.Duration) (*c.GrowthLeaseClaim, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now().UTC()
+	k := leaseKey(ownerPersonID, consolidationScope)
+	l, ok := m.leases[k]
+	if !ok {
+		l = &c.GrowthConsolidationLease{
+			OwnerPersonID:      ownerPersonID,
+			ConsolidationScope: consolidationScope,
+			Status:             c.GrowthLeaseIdle,
+		}
+		m.leases[k] = l
+	}
+	if l.Status == c.GrowthLeaseDeadLetter {
+		return nil, nil
+	}
+	canAcquire := l.Status == c.GrowthLeaseIdle ||
+		(l.Status == c.GrowthLeaseBackoff && (l.NextRetryAt == nil || !l.NextRetryAt.After(now))) ||
+		(l.Status == c.GrowthLeaseRunning && l.LeaseUntil != nil && !l.LeaseUntil.After(now))
+	if !canAcquire {
+		return nil, nil
+	}
+	l.Status = c.GrowthLeaseRunning
+	l.FencingToken++
+	l.OwnershipToken = ownerToken
+	lu := now.Add(leaseTTL)
+	l.LeaseUntil = &lu
+	hb := now
+	l.HeartbeatAt = &hb
+	cp := *l
+	return &c.GrowthLeaseClaim{
+		Lease:          cp,
+		FencingToken:   l.FencingToken,
+		OwnershipToken: l.OwnershipToken,
+		LeaseUntil:     lu,
+	}, nil
+}
+
+func (m *memGrowthStore) RenewPhase2Lease(_ context.Context, ownerPersonID, consolidationScope string, fencingToken int64, ownerToken string, leaseTTL time.Duration) (time.Time, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	l, ok := m.leases[leaseKey(ownerPersonID, consolidationScope)]
+	if !ok || l.Status != c.GrowthLeaseRunning || l.FencingToken != fencingToken || l.OwnershipToken != ownerToken {
+		return time.Time{}, c.ErrFencingTokenMismatch
+	}
+	if m.preemptNext {
+		m.preemptNext = false
+		l.FencingToken++
+		l.OwnershipToken = "preempting-worker"
+		return time.Time{}, c.ErrFencingTokenMismatch
+	}
+	now := time.Now().UTC()
+	lu := now.Add(leaseTTL)
+	l.LeaseUntil = &lu
+	l.HeartbeatAt = &now
+	m.renewCount++
+	return lu, nil
+}
+
+func (m *memGrowthStore) ListPendingExtractions(_ context.Context, ownerPersonID, consolidationScope string, limit int) ([]c.GrowthExtractionJob, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []c.GrowthExtractionJob
+	for _, id := range m.jobOrder {
+		j := m.jobs[id]
+		if j.Status != c.GrowthJobExtracted || j.ConsolidatedAt != nil {
+			continue
+		}
+		if j.ConsolidationScope != consolidationScope {
+			continue
+		}
+		if c.IsPrivateDMScope(consolidationScope) && j.OwnerPersonID != ownerPersonID {
+			continue
+		}
+		out = append(out, *j)
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
+}
+
+func (m *memGrowthStore) CommitPhase2Consolidation(_ context.Context, ownerPersonID, consolidationScope string, fencingToken int64, ownerToken string, consumedJobIDs []string, entries []c.PersonaLedgerEntry) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	l, ok := m.leases[leaseKey(ownerPersonID, consolidationScope)]
+	if !ok || l.Status != c.GrowthLeaseRunning || l.FencingToken != fencingToken || l.OwnershipToken != ownerToken {
+		return c.ErrFencingTokenMismatch
+	}
+	now := time.Now().UTC()
+	m.ledger = append(m.ledger, entries...)
+	for _, id := range consumedJobIDs {
+		if j, exists := m.jobs[id]; exists {
+			j.Status = c.GrowthJobConsolidated
+			j.ConsolidatedAt = &now
+		}
+	}
+	l.Status = c.GrowthLeaseIdle
+	l.LeaseUntil = nil
+	l.LastConsolidatedAt = &now
+	l.ConsecutiveFailures = 0
+	l.NextRetryAt = nil
+	l.LastError = ""
+	return nil
+}
+
+func (m *memGrowthStore) FailPhase2Lease(_ context.Context, ownerPersonID, consolidationScope string, fencingToken int64, ownerToken, errMsg string, nextRetryAt *time.Time, deadLetter bool, deadPayload json.RawMessage) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	l, ok := m.leases[leaseKey(ownerPersonID, consolidationScope)]
+	if !ok || l.Status != c.GrowthLeaseRunning || l.FencingToken != fencingToken || l.OwnershipToken != ownerToken {
+		return c.ErrFencingTokenMismatch
+	}
+	l.ConsecutiveFailures++
+	l.LeaseUntil = nil
+	l.LastError = errMsg
+	l.NextRetryAt = nextRetryAt
+	l.DeadLetterPayload = deadPayload
+	if deadLetter {
+		l.Status = c.GrowthLeaseDeadLetter
+	} else {
+		l.Status = c.GrowthLeaseBackoff
+	}
+	return nil
+}
+
+func (m *memGrowthStore) ReleasePhase2Lease(_ context.Context, ownerPersonID, consolidationScope string, fencingToken int64, ownerToken string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	l, ok := m.leases[leaseKey(ownerPersonID, consolidationScope)]
+	if !ok || l.Status != c.GrowthLeaseRunning || l.FencingToken != fencingToken || l.OwnershipToken != ownerToken {
+		return c.ErrFencingTokenMismatch
+	}
+	l.Status = c.GrowthLeaseIdle
+	l.LeaseUntil = nil
+	return nil
+}
+
+type extractorFunc func(context.Context, c.GrowthExtractRequest) (c.GrowthExtractionResult, error)
+
+func (f extractorFunc) Extract(ctx context.Context, req c.GrowthExtractRequest) (c.GrowthExtractionResult, error) {
+	return f(ctx, req)
+}
+
+type consolidatorFunc func(context.Context, c.GrowthConsolidateStepRequest) (c.GrowthStepResult, error)
+
+func (f consolidatorFunc) ConsolidateStep(ctx context.Context, req c.GrowthConsolidateStepRequest) (c.GrowthStepResult, error) {
+	return f(ctx, req)
+}
+
+type staticPressure struct {
+	degrade bool
+	reason  string
+}
+
+func (p staticPressure) ShouldDegrade(context.Context) (bool, string) { return p.degrade, p.reason }
+
+type recordingMaint struct {
+	calls atomic.Int32
+}
+
+func (r *recordingMaint) RunDeterministicMaintenance(context.Context, string, string) error {
+	r.calls.Add(1)
+	return nil
+}
+
+func seedReadyPhase2Jobs(t *testing.T, store *memGrowthStore, owner, consScope string, scope event.Scope) {
+	t.Helper()
+	t0 := time.Now().UTC().Add(-45 * time.Minute)
+	for i := 0; i < 5; i++ {
+		ts := t0.Add(time.Duration(i) * time.Minute)
+		if err := store.EnqueueExtractionJob(context.Background(), c.GrowthExtractionJob{
+			ID:                 "ext-" + string(rune('a'+i)),
+			OwnerPersonID:      owner,
+			Scope:              scope,
+			ConsolidationScope: consScope,
+			Status:             c.GrowthJobExtracted,
+			ExtractedAt:        &ts,
+			CreatedAt:          ts,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
