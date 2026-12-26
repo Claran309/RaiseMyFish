@@ -43,14 +43,15 @@ func (in ExperienceInput) Valid() bool {
 		return false
 	}
 	e := in.ExperienceEvent
-	if e.Scope == GrowthScopeSelf {
+	switch e.Scope {
+	case GrowthScopeSelf:
 		if e.PersonID != person.OwnerID || e.OwnerPersonID != "" {
 			return false
 		}
 		// 仅在副本上复用内部主人身份与来源校验，不扩大普通 Access.Valid 的可见域。
 		e.Scope = event.ScopeSystem
 		e.OwnerPersonID = person.OwnerID
-	} else if e.Scope == event.ScopeSystem {
+	case event.ScopeSystem:
 		return false
 	}
 	return e.Valid()
