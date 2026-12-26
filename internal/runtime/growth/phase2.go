@@ -40,11 +40,27 @@ func (s *Service) RunPhase2Once(ctx context.Context, ownerPersonID, consolidatio
 	}
 	out := Phase2Outcome{Acquired: true}
 
-	jobs, err := s.store.ListPendingExtractions(ctx, canonOwner, canonScope, s.cfg.Phase2BatchLimit)
-	if err != nil {
-		return s.handlePhase2Failure(ctx, claim, nil, out, err)
+	var jobs []c.GrowthExtractionJob
+	if retryIDs := extractOriginalRetryBatchIDs(claim.Lease); len(retryIDs) > 0 {
+		// 精确按原失败批次 ID 复查是否仍有合法待巩固任务（不受分页 LIMIT 截断）。
+		jobs, err = s.store.ListPendingExtractionsByIDs(ctx, canonOwner, canonScope, retryIDs)
+		if err != nil {
+			return s.handlePhase2Failure(ctx, claim, nil, out, err)
+		}
+		if len(jobs) == 0 {
+			// 原失败批次已全部真正失效：按租约 CAS 清零失败计数并释放回 idle，避免新健康批次继承旧失败计数。
+			if resetErr := s.store.ResetPhase2LeaseFailures(ctx, canonOwner, canonScope, claim.FencingToken, claim.OwnershipToken); resetErr != nil {
+				return out, resetErr
+			}
+			out.Reason = "retry_batch_invalidated_reset"
+			return out, nil
+		}
+	} else {
+		jobs, err = s.store.ListPendingExtractions(ctx, canonOwner, canonScope, s.cfg.Phase2BatchLimit)
+		if err != nil {
+			return s.handlePhase2Failure(ctx, claim, nil, out, err)
+		}
 	}
-	jobs = filterOriginalRetryBatch(claim.Lease, jobs)
 	shouldRun, reason := c.ShouldRunPhase2(s.cfg.Clock().UTC(), claim.Lease.LastConsolidatedAt, jobs)
 	if !shouldRun {
 		_ = s.store.ReleasePhase2Lease(ctx, canonOwner, canonScope, claim.FencingToken, claim.OwnershipToken)
@@ -291,30 +307,23 @@ func (s *Service) handlePhase2Failure(ctx context.Context, claim *c.GrowthLeaseC
 	return out, cause
 }
 
-func filterOriginalRetryBatch(lease c.GrowthConsolidationLease, jobs []c.GrowthExtractionJob) []c.GrowthExtractionJob {
-	if lease.ConsecutiveFailures <= 0 || len(lease.DeadLetterPayload) == 0 || len(jobs) == 0 {
-		return jobs
+func extractOriginalRetryBatchIDs(lease c.GrowthConsolidationLease) []string {
+	if lease.ConsecutiveFailures <= 0 || len(lease.DeadLetterPayload) == 0 {
+		return nil
 	}
 	var meta struct {
 		RetryJobIDs []string `json:"retry_job_ids"`
 	}
 	if err := json.Unmarshal(lease.DeadLetterPayload, &meta); err != nil || len(meta.RetryJobIDs) == 0 {
-		return jobs
+		return nil
 	}
-	allowed := make(map[string]struct{}, len(meta.RetryJobIDs))
+	out := make([]string, 0, len(meta.RetryJobIDs))
 	for _, id := range meta.RetryJobIDs {
-		allowed[id] = struct{}{}
-	}
-	filtered := make([]c.GrowthExtractionJob, 0, len(meta.RetryJobIDs))
-	for _, j := range jobs {
-		if _, ok := allowed[j.ID]; ok {
-			filtered = append(filtered, j)
+		if trimmed := strings.TrimSpace(id); trimmed != "" {
+			out = append(out, trimmed)
 		}
 	}
-	if len(filtered) == 0 {
-		return jobs
-	}
-	return filtered
+	return out
 }
 
 func buildValidatedEntries(ownerPersonID, consolidationScope string, proposals []c.GrowthCandidate) ([]c.PersonaLedgerEntry, error) {

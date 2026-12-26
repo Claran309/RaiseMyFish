@@ -706,6 +706,12 @@ func (staticConsolidator) ConsolidateStep(_ context.Context, req c.GrowthConsoli
 	}, nil
 }
 
+type failingConsolidator struct{ err error }
+
+func (f failingConsolidator) ConsolidateStep(context.Context, c.GrowthConsolidateStepRequest) (c.GrowthStepResult, error) {
+	return c.GrowthStepResult{}, f.err
+}
+
 func TestPG17GrowthTriggersAndEndToEndCycle(t *testing.T) {
 	store, shadow := openSingleConnIsolatedPGForRLS(t)
 	ctx := t.Context()
@@ -805,6 +811,38 @@ func TestPG17GrowthTriggersAndEndToEndCycle(t *testing.T) {
 	}
 	if len(trigs4) != 0 {
 		t.Fatalf("所有就绪分区入队后再次轮询应返回 0 条（防重复巩固及漏排未静默/system），实际: %+v", trigs4)
+	}
+
+	// 反例：向已消费旧信号（experience/state/intent 三类均已消费）的未静默分区追加新消息但不更新 0014 信号，
+	// 旧 last_signal_key 绝不可对新增未静默消息提前触发提取；仅当写入新信号后才触发该新消息。
+	seedTrigExp("trig-exp-l2-new", 307, now.Add(-5*time.Minute), p.Access{Scope: event.ScopeRoom, Channel: event.ChannelQQ, ThreadID: "qq:group:l2sig"}, "旧信号后新增的未静默消息")
+	trigsStale, err := store.Growth.PollGrowthTriggers(simCtx, now, 6*time.Hour, 10)
+	if err != nil {
+		t.Fatalf("旧信号下新增消息轮询失败: %v", err)
+	}
+	if len(trigsStale) != 0 {
+		t.Fatalf("未静默且无新信号时旧 last_signal_key（含同轮多 trigger_kind）不得触发新增消息，实际: %+v", trigsStale)
+	}
+	if err := pg.WithSystemTxOptions(ctx, store.DB, pg.ScopedTxOptions{Actor: "operator"}, func(tx *gorm.DB) error {
+		return tx.Exec(`
+			UPDATE cog_consolidation_trigger_state
+			SET last_signal_key = '307', updated_at = now()
+			WHERE scope = 'room' AND owner_person_id = '' AND thread_id = 'qq:group:l2sig' AND channel = 'qq' AND level = 'l2' AND trigger_kind = 'experience'`).Error
+	}); err != nil {
+		t.Fatalf("更新 0014 新信号失败: %v", err)
+	}
+	trigsFresh, err := store.Growth.PollGrowthTriggers(simCtx, now, 6*time.Hour, 10)
+	if err != nil {
+		t.Fatalf("新信号轮询失败: %v", err)
+	}
+	if len(trigsFresh) != 1 || len(trigsFresh[0].SourceExperienceIDs) != 1 || trigsFresh[0].SourceExperienceIDs[0] != "trig-exp-l2-new" {
+		t.Fatalf("写入新 0014 信号后应仅触发新增消息 trig-exp-l2-new，实际: %+v", trigsFresh)
+	}
+	if enq, err := svc.SubmitTrigger(simCtx, trigsFresh[0]); err != nil || !enq {
+		t.Fatalf("新信号触发应成功入队: enq=%v err=%v", enq, err)
+	}
+	if trigsAfterFresh, err := store.Growth.PollGrowthTriggers(simCtx, now, 6*time.Hour, 10); err != nil || len(trigsAfterFresh) != 0 {
+		t.Fatalf("新信号入队消费后再次轮询应归零，实际 trigs=%+v err=%v", trigsAfterFresh, err)
 	}
 
 	// 推进 +24h 后触发 Phase 2 巩固
@@ -1035,5 +1073,97 @@ func TestPG17GrowthPrivateAuthRevocationAndReadyScopes(t *testing.T) {
 	}
 	if len(readyAfterBackoff) != 2 || readyAfterBackoff[0].ConsolidationScope != c.PrivateDMScope(uBackoff.PersonID) {
 		t.Fatalf("退避到期后应返回 uBackoff 与 uReady 共 2 个就绪作用域，实际: %+v", readyAfterBackoff)
+	}
+
+	// === 反例 C：原失败批次全部因撤权失效时按租约 CAS 清零失败计数并重调度，新健康批次首次失败不转死信 ===
+	uRetryOwner := createPrivUser("重试清零主号", true)
+	accRetrySub := p.Account{Channel: event.ChannelDM, ExternalUserID: "重试清零副号"}
+	identRetrySub, err := shadow.ResolveOrCreate(ctx, accRetrySub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identRetrySub, err = shadow.Bind(ctx, p.Change{Account: accRetrySub, Version: identRetrySub.Version, Operator: p.OwnerID, Reason: "副号同主体授权", At: t0}, uRetryOwner.PersonID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revRetryJobIDs := make([]string, 0, 5)
+	for i := 0; i < 5; i++ {
+		ts := now.Add(-2*time.Hour + time.Duration(i)*time.Minute)
+		expID := fmt.Sprintf("exp-retry-rev-%d", i)
+		recordPrivExp(identRetrySub, expID, ts)
+		jid := fmt.Sprintf("job-retry-rev-%d", i)
+		revRetryJobIDs = append(revRetryJobIDs, jid)
+		if err := store.Growth.EnqueueExtractionJob(pg.WithSimNow(ctx, ts), c.GrowthExtractionJob{
+			ID:                  jid,
+			OwnerPersonID:       uRetryOwner.PersonID,
+			Scope:               event.ScopeUserPrivate,
+			WindowStart:         ts,
+			WindowEnd:           ts,
+			SourceExperienceIDs: []string{expID},
+			Status:              c.GrowthJobExtracted,
+			RawPayload:          "将被撤权的原失败批次",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < 5; i++ {
+		ts := now.Add(-time.Hour + time.Duration(i)*time.Minute)
+		expID := fmt.Sprintf("exp-retry-ok-%d", i)
+		recordPrivExp(uRetryOwner, expID, ts)
+		if err := store.Growth.EnqueueExtractionJob(pg.WithSimNow(ctx, ts), c.GrowthExtractionJob{
+			ID:                  fmt.Sprintf("job-retry-ok-%d", i),
+			OwnerPersonID:       uRetryOwner.PersonID,
+			Scope:               event.ScopeUserPrivate,
+			WindowStart:         ts,
+			WindowEnd:           ts,
+			SourceExperienceIDs: []string{expID},
+			Status:              c.GrowthJobExtracted,
+			RawPayload:          "同主体合法健康批次",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 预置租约处于第 3 次失败后到期退避状态（retry_job_ids 指向副号批次），随后撤权副号使原失败批次全部失效
+	retryScope := c.PrivateDMScope(uRetryOwner.PersonID)
+	if err := pg.WithSystemTxOptions(simCtx, store.DB, pg.ScopedTxOptions{Actor: "operator"}, func(tx *gorm.DB) error {
+		return tx.Exec(`
+			INSERT INTO growth_consolidation_leases (
+				owner_person_id, consolidation_scope, scope, status, consecutive_failures, next_retry_at, dead_letter_payload
+			) VALUES (?, ?, 'user_private', 'backoff', 3, ?, ?::jsonb)`,
+			uRetryOwner.PersonID, retryScope, now.Add(-time.Minute),
+			fmt.Sprintf(`{"retry_job_ids":["%s"]}`, strings.Join(revRetryJobIDs, `","`)),
+		).Error
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := shadow.Bind(ctx, p.Change{Account: accRetrySub, Version: identRetrySub.Version, Operator: p.OwnerID, Reason: "撤权副号使原失败批次失效", At: now.Add(-time.Minute)}, uRetryOwner.PersonID, false); err != nil {
+		t.Fatal(err)
+	}
+
+	boomPG := errors.New("pg_transient_failure")
+	svcReset := growth.NewService(growth.Config{
+		WorkerID: "pg-retry-reset-worker",
+		Clock:    func() time.Time { return now },
+	}, store.Growth, nil, failingConsolidator{err: boomPG}, nil, nil)
+
+	// 首次运行：精确按 ID 复查确认原批次全部失效 -> CAS 清零失败计数并释放租约
+	outReset, err := svcReset.RunPhase2Once(simCtx, uRetryOwner.PersonID, retryScope)
+	if err != nil || outReset.Reason != "retry_batch_invalidated_reset" {
+		t.Fatalf("原失败批次撤权失效后应清零失败计数并重调度，实际 out=%+v err=%v", outReset, err)
+	}
+	// 第二次运行：新健康批次首次失败只能进入退避（consecutive_failures=1），绝不得继承旧计数=3 立刻死信
+	outFreshFail, err := svcReset.RunPhase2Once(simCtx, uRetryOwner.PersonID, retryScope)
+	if !errors.Is(err, boomPG) || outFreshFail.DeadLetter {
+		t.Fatalf("清零后新健康批次首次失败不得直接转死信，实际 out=%+v err=%v", outFreshFail, err)
+	}
+	var failCountAfter int
+	if err := pg.WithGrowthTx(simCtx, store.DB, nil, func(tx *gorm.DB) error {
+		return tx.Raw(`SELECT consecutive_failures FROM growth_consolidation_leases WHERE owner_person_id = ? AND consolidation_scope = ?`, uRetryOwner.PersonID, retryScope).Row().Scan(&failCountAfter)
+	}); err != nil || failCountAfter != 1 {
+		t.Fatalf("新健康批次首次失败后 consecutive_failures 应为 1，实际 %d err=%v", failCountAfter, err)
+	}
+	// 校验 ResetPhase2LeaseFailures 对错 fencing_token 拒绝
+	if err := store.Growth.ResetPhase2LeaseFailures(simCtx, uRetryOwner.PersonID, retryScope, 9999, "wrong-owner"); !errors.Is(err, c.ErrFencingTokenMismatch) {
+		t.Fatalf("错 fencing_token 调用 ResetPhase2LeaseFailures 必须返回 ErrFencingTokenMismatch，实际: %v", err)
 	}
 }

@@ -506,6 +506,21 @@ func BuildJobFromTrigger(now time.Time, quietWindow time.Duration, trig GrowthTr
 	}
 	sum := sha256.Sum256([]byte(strings.Join(hashParts, "|")))
 	jobID := "gjob:" + hex.EncodeToString(sum[:12])
+
+	sigKeys := make([]string, 0, len(trig.TriggerSignalKeys)+1)
+	for _, k := range trig.TriggerSignalKeys {
+		if trimmed := strings.TrimSpace(k); trimmed != "" {
+			sigKeys = append(sigKeys, trimmed)
+		}
+	}
+	if trig.Source == GrowthTriggerL2Signal && len(sigKeys) == 0 && strings.TrimSpace(trig.SignalKey) != "" {
+		sigKeys = append(sigKeys, FormatL2TriggerSignalToken(
+			trig.Scope, owner, trig.Channel, strings.TrimSpace(trig.ThreadID), trig.TriggerKind, strings.TrimSpace(trig.SignalKey),
+		))
+	}
+	slices.Sort(sigKeys)
+	sigKeys = slices.Compact(sigKeys)
+
 	return GrowthExtractionJob{
 		ID:                  jobID,
 		OwnerPersonID:       owner,
@@ -516,9 +531,22 @@ func BuildJobFromTrigger(now time.Time, quietWindow time.Duration, trig GrowthTr
 		WindowStart:         winStart,
 		WindowEnd:           winEnd,
 		SourceExperienceIDs: append([]string(nil), trig.SourceExperienceIDs...),
+		TriggerSignalKeys:   sigKeys,
 		RawPayload:          trig.RawPayload,
 		Status:              GrowthJobPending,
 	}, true, nil
+}
+
+// FormatL2TriggerSignalToken 构造 0014 L2 触发状态的持久化消费标记（与 SQL 侧格式一致）。
+func FormatL2TriggerSignalToken(scope event.Scope, ownerPersonID string, channel event.Channel, threadID string, kind TriggerKind, signalKey string) string {
+	return "l2:" + strings.Join([]string{
+		string(scope),
+		strings.TrimSpace(ownerPersonID),
+		string(channel),
+		strings.TrimSpace(threadID),
+		string(kind),
+		strings.TrimSpace(signalKey),
+	}, "|")
 }
 
 // GrowthTriggerFromConsolidationCommit 将既有 consolidation.go 的提交事件桥接为 Phase 1 触发输入。

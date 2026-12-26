@@ -235,6 +235,46 @@ func (m *memGrowthStore) ListPendingExtractions(_ context.Context, ownerPersonID
 	return out, nil
 }
 
+func (m *memGrowthStore) ListPendingExtractionsByIDs(_ context.Context, ownerPersonID, consolidationScope string, jobIDs []string) ([]c.GrowthExtractionJob, error) {
+	canonOwner, canonScope, err := c.CanonicalizePhase2Scope(ownerPersonID, consolidationScope)
+	if err != nil {
+		return nil, err
+	}
+	if len(jobIDs) == 0 {
+		return nil, nil
+	}
+	want := make(map[string]struct{}, len(jobIDs))
+	for _, raw := range jobIDs {
+		if id := strings.TrimSpace(raw); id != "" {
+			want[id] = struct{}{}
+		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []c.GrowthExtractionJob
+	for _, id := range m.jobOrder {
+		if _, ok := want[id]; !ok {
+			continue
+		}
+		j := m.jobs[id]
+		if j.Status != c.GrowthJobExtracted || j.ConsolidatedAt != nil {
+			continue
+		}
+		if j.Scope == event.ScopeSystem || j.ConsolidationScope != canonScope {
+			continue
+		}
+		if c.IsPrivateDMScope(canonScope) {
+			if j.Scope != event.ScopeUserPrivate || j.OwnerPersonID != canonOwner {
+				continue
+			}
+		} else if j.Scope != event.ScopePublic && j.Scope != event.ScopeRoom && j.Scope != c.GrowthScopeSelf {
+			continue
+		}
+		out = append(out, *j)
+	}
+	return out, nil
+}
+
 func (m *memGrowthStore) ListReadyPhase2Scopes(_ context.Context, limit int) ([]c.GrowthScopeTarget, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -424,6 +464,28 @@ func (m *memGrowthStore) FailPhase2Lease(_ context.Context, ownerPersonID, conso
 	l.NextRetryAt = nextRetryAt
 	l.DeadLetterPayload = deadPayload
 	l.Status = c.GrowthLeaseBackoff
+	return nil
+}
+
+func (m *memGrowthStore) ResetPhase2LeaseFailures(_ context.Context, ownerPersonID, consolidationScope string, fencingToken int64, ownerToken string) error {
+	canonOwner, canonScope, err := c.CanonicalizePhase2Scope(ownerPersonID, consolidationScope)
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now().UTC()
+	l, ok := m.leases[leaseKey(canonOwner, canonScope)]
+	if !ok || l.Status != c.GrowthLeaseRunning || l.FencingToken != fencingToken || l.OwnershipToken != ownerToken ||
+		l.LeaseUntil == nil || !l.LeaseUntil.After(now) {
+		return c.ErrFencingTokenMismatch
+	}
+	l.Status = c.GrowthLeaseIdle
+	l.LeaseUntil = nil
+	l.ConsecutiveFailures = 0
+	l.NextRetryAt = nil
+	l.LastError = ""
+	l.DeadLetterPayload = nil
 	return nil
 }
 

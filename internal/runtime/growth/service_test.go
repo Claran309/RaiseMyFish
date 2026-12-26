@@ -322,3 +322,130 @@ func TestGrowthBudgetCapStepLimitHookStripAndDegradation(t *testing.T) {
 		}
 	})
 }
+
+func TestGrowthPhase2InvalidatedRetryBatchResetAndPaginationSafety(t *testing.T) {
+	// 1. 原失败批次全部真正失效（如撤权过滤）时，按租约 CAS 清零失败计数并重新调度，新健康批次绝不继承旧失败计数
+	synctest.Test(t, func(t *testing.T) {
+		store := newMemGrowthStore()
+		seedReadyPhase2Jobs(t, store) // ext-a..ext-e
+
+		boom := errors.New("transient_llm_error")
+		svc := growth.NewService(growth.Config{WorkerID: "worker-reset"}, store, nil,
+			consolidatorFunc(func(context.Context, c.GrowthConsolidateStepRequest) (c.GrowthStepResult, error) {
+				return c.GrowthStepResult{}, boom
+			}), nil, nil)
+
+		// 失败 3 次（consecutive_failures=3，下一次若继承将立刻转死信）
+		for i, wait := range []time.Duration{5 * time.Minute, 30 * time.Minute, 2 * time.Hour} {
+			if _, err := svc.RunPhase2Once(context.Background(), "person:owner", c.ConsolidationScopeGlobal); !errors.Is(err, boom) {
+				t.Fatalf("第 %d 次预期失败，实际: %v", i+1, err)
+			}
+			time.Sleep(wait)
+		}
+
+		// 模拟原失败批次 ext-a..ext-e 全部失效（如被撤权/撤回不再处于 extracted），同时同作用域存在新健康批次
+		for i := 0; i < 5; i++ {
+			store.jobs["ext-"+string(rune('a'+i))].Status = c.GrowthJobNoop
+		}
+		tNew := time.Now().UTC().Add(-45 * time.Minute)
+		for i := 0; i < 5; i++ {
+			ts := tNew.Add(time.Duration(i) * time.Minute)
+			if err := store.EnqueueExtractionJob(context.Background(), c.GrowthExtractionJob{
+				ID:                 "fresh-" + string(rune('a'+i)),
+				Scope:              c.GrowthScopeSelf,
+				ConsolidationScope: c.ConsolidationScopeGlobal,
+				Status:             c.GrowthJobExtracted,
+				ExtractedAt:        &ts,
+				CreatedAt:          ts,
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		// 本轮应检测到原失败批次真正失效，按 CAS 清零失败状态并释放租约回 idle
+		resetOut, err := svc.RunPhase2Once(context.Background(), "person:owner", c.ConsolidationScopeGlobal)
+		if err != nil || resetOut.Reason != "retry_batch_invalidated_reset" {
+			t.Fatalf("原失败批次全部失效时应清零失败状态并重调度，实际 out=%+v err=%v", resetOut, err)
+		}
+		l := store.leases[leaseKey("person:owner", c.ConsolidationScopeGlobal)]
+		if l.Status != c.GrowthLeaseIdle || l.ConsecutiveFailures != 0 || len(l.DeadLetterPayload) != 0 {
+			t.Fatalf("清零后租约应为 idle 且 consecutive_failures=0，实际: %+v", l)
+		}
+
+		// 下一轮新健康批次首次失败只能进入 5m backoff（consecutive_failures=1），绝不得继承旧计数直接死信
+		freshOut, err := svc.RunPhase2Once(context.Background(), "person:owner", c.ConsolidationScopeGlobal)
+		if !errors.Is(err, boom) || freshOut.DeadLetter {
+			t.Fatalf("新健康批次首次失败不应继承旧失败计数转死信，实际 out=%+v err=%v", freshOut, err)
+		}
+		if l.ConsecutiveFailures != 1 || store.jobs["fresh-a"].Status != c.GrowthJobExtracted {
+			t.Fatalf("新健康批次首次失败后应处于第 1 次退避且作业未被死信，实际 failures=%d status=%s",
+				l.ConsecutiveFailures, store.jobs["fresh-a"].Status)
+		}
+	})
+
+	// 2. 分页防误判：当分页上限较小时（Phase2BatchLimit=5）且前页被更早作业占满，原重试批次仍在库中有效，不得误清零失败计数
+	synctest.Test(t, func(t *testing.T) {
+		store := newMemGrowthStore()
+		tRetry := time.Now().UTC().Add(-40 * time.Minute)
+		for i := 0; i < 5; i++ {
+			ts := tRetry.Add(time.Duration(i) * time.Minute)
+			if err := store.EnqueueExtractionJob(context.Background(), c.GrowthExtractionJob{
+				ID:                 "retry-" + string(rune('a'+i)),
+				Scope:              c.GrowthScopeSelf,
+				ConsolidationScope: c.ConsolidationScopeGlobal,
+				Status:             c.GrowthJobExtracted,
+				ExtractedAt:        &ts,
+				CreatedAt:          ts,
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		boom := errors.New("poison_still_present")
+		svc := growth.NewService(growth.Config{
+			WorkerID:         "worker-page-safe",
+			Phase2BatchLimit: 5,
+		}, store, nil, consolidatorFunc(func(_ context.Context, req c.GrowthConsolidateStepRequest) (c.GrowthStepResult, error) {
+			if len(req.Jobs) != 5 || req.Jobs[0].ID != "retry-a" {
+				t.Errorf("重试应精确命中原失败批次 retry-a..e，实际: %+v", req.Jobs)
+			}
+			return c.GrowthStepResult{}, boom
+		}), nil, nil)
+
+		for i, wait := range []time.Duration{5 * time.Minute, 30 * time.Minute, 2 * time.Hour} {
+			if _, err := svc.RunPhase2Once(context.Background(), "person:owner", c.ConsolidationScopeGlobal); !errors.Is(err, boom) {
+				t.Fatalf("第 %d 次预期失败，实际: %v", i+1, err)
+			}
+			// 在第 1 次退避时向队列头部插入 6 条任务，使分页前 5 条全为 older-* 而非 retry-*
+			if i == 0 {
+				tOlder := tRetry.Add(-2 * time.Hour)
+				oldOrder := make([]string, 0, len(store.jobOrder)+6)
+				for k := 0; k < 6; k++ {
+					id := "older-" + string(rune('a'+k))
+					ts := tOlder.Add(time.Duration(k) * time.Minute)
+					store.jobs[id] = &c.GrowthExtractionJob{
+						ID:                 id,
+						Scope:              c.GrowthScopeSelf,
+						ConsolidationScope: c.ConsolidationScopeGlobal,
+						Status:             c.GrowthJobExtracted,
+						ExtractedAt:        &ts,
+						CreatedAt:          ts,
+					}
+					oldOrder = append(oldOrder, id)
+				}
+				store.jobOrder = append(oldOrder, store.jobOrder...)
+			}
+			time.Sleep(wait)
+		}
+
+		// 第 4 次失败应精确查到原 retry-a..e 并仅将其死信，绝不能因分页前 5 条全是 older-* 而误判失效并清零计数
+		out4, err := svc.RunPhase2Once(context.Background(), "person:owner", c.ConsolidationScopeGlobal)
+		if !errors.Is(err, boom) || !out4.DeadLetter {
+			t.Fatalf("原批次仍有效时第 4 次失败必须正常死信而非因分页误判清零，实际 out=%+v err=%v", out4, err)
+		}
+		if store.jobs["retry-a"].Status != c.GrowthJobDeadLetter || store.jobs["older-a"].Status != c.GrowthJobExtracted {
+			t.Fatalf("应仅死信 retry-* 而保留 older-* 为 extracted: retry=%s older=%s",
+				store.jobs["retry-a"].Status, store.jobs["older-a"].Status)
+		}
+	})
+}

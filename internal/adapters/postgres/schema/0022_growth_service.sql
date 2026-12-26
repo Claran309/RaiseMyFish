@@ -30,6 +30,7 @@ CREATE TABLE growth_extraction_jobs (
     window_start          timestamptz NOT NULL,
     window_end            timestamptz NOT NULL CHECK (window_end >= window_start),
     source_experience_ids text[] NOT NULL DEFAULT '{}',
+    trigger_signal_keys   text[] NOT NULL DEFAULT '{}',
     raw_payload           text NOT NULL DEFAULT '',
     status                text NOT NULL DEFAULT 'pending'
         CHECK (status IN ('pending', 'running', 'extracted', 'noop', 'consolidated', 'failed', 'dead_letter')),

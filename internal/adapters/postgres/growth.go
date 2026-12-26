@@ -57,11 +57,11 @@ func (g *GrowthStore) EnqueueExtractionJob(ctx context.Context, job c.GrowthExtr
 		return tx.Exec(`
 			INSERT INTO growth_extraction_jobs (
 				id, owner_person_id, channel, thread_id, scope, consolidation_scope,
-				window_start, window_end, source_experience_ids, raw_payload, status,
+				window_start, window_end, source_experience_ids, trigger_signal_keys, raw_payload, status,
 				created_at, updated_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?::text[], ?, ?, rmf_now(), rmf_now())`,
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?::text[], ?::text[], ?, ?, rmf_now(), rmf_now())`,
 			job.ID, job.OwnerPersonID, job.Channel, job.ThreadID, string(job.Scope), job.ConsolidationScope,
-			job.WindowStart.UTC(), job.WindowEnd.UTC(), pgTextArray(job.SourceExperienceIDs), job.RawPayload, string(job.Status),
+			job.WindowStart.UTC(), job.WindowEnd.UTC(), pgTextArray(job.SourceExperienceIDs), pgTextArray(job.TriggerSignalKeys), job.RawPayload, string(job.Status),
 		).Error
 	})
 	var pgErr *pgconn.PgError

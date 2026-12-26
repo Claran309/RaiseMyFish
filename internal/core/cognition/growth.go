@@ -182,6 +182,7 @@ type GrowthTriggerEvent struct {
 	WindowEnd           time.Time
 	LastActivityAt      time.Time
 	SourceExperienceIDs []string
+	TriggerSignalKeys   []string
 	RawPayload          string
 	TriggerKind         TriggerKind
 }
@@ -208,6 +209,7 @@ type GrowthExtractionJob struct {
 	WindowStart         time.Time
 	WindowEnd           time.Time
 	SourceExperienceIDs []string
+	TriggerSignalKeys   []string
 	RawPayload          string
 	Status              GrowthJobStatus
 	FencingToken        int64
@@ -349,9 +351,11 @@ type GrowthStore interface {
 	AcquirePhase2Lease(ctx context.Context, ownerPersonID, consolidationScope, ownerToken string, leaseTTL time.Duration) (*GrowthLeaseClaim, error)
 	RenewPhase2Lease(ctx context.Context, ownerPersonID, consolidationScope string, fencingToken int64, ownerToken string, leaseTTL time.Duration) (time.Time, error)
 	ListPendingExtractions(ctx context.Context, ownerPersonID, consolidationScope string, limit int) ([]GrowthExtractionJob, error)
+	ListPendingExtractionsByIDs(ctx context.Context, ownerPersonID, consolidationScope string, jobIDs []string) ([]GrowthExtractionJob, error)
 	ListReadyPhase2Scopes(ctx context.Context, limit int) ([]GrowthScopeTarget, error)
 	CommitPhase2Consolidation(ctx context.Context, ownerPersonID, consolidationScope string, fencingToken int64, ownerToken string, consumedJobIDs []string, entries []PersonaLedgerEntry) error
 	FailPhase2Lease(ctx context.Context, ownerPersonID, consolidationScope string, fencingToken int64, ownerToken string, errMsg string, nextRetryAt *time.Time, deadLetter bool, failedJobIDs []string, deadPayload json.RawMessage) error
+	ResetPhase2LeaseFailures(ctx context.Context, ownerPersonID, consolidationScope string, fencingToken int64, ownerToken string) error
 	ReleasePhase2Lease(ctx context.Context, ownerPersonID, consolidationScope string, fencingToken int64, ownerToken string) error
 }
 

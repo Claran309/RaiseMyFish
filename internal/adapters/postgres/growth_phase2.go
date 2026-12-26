@@ -183,35 +183,93 @@ func (g *GrowthStore) ListPendingExtractions(ctx context.Context, ownerPersonID,
 			return qErr
 		}
 		defer func() { _ = rows.Close() }()
-
-		for rows.Next() {
-			var job c.GrowthExtractionJob
-			var scopeStr, statusStr string
-			var extractedBytes []byte
-			var extractedAt sql.NullTime
-			if err := rows.Scan(
-				&job.ID, &job.OwnerPersonID, &job.Channel, &job.ThreadID, &scopeStr, &job.ConsolidationScope,
-				&job.WindowStart, &job.WindowEnd, &statusStr, &extractedBytes, &extractedAt, &job.CreatedAt,
-			); err != nil {
-				return err
-			}
-			job.Scope = event.Scope(scopeStr)
-			job.Status = c.GrowthJobStatus(statusStr)
-			job.WindowStart = job.WindowStart.UTC()
-			job.WindowEnd = job.WindowEnd.UTC()
-			job.CreatedAt = job.CreatedAt.UTC()
-			if len(extractedBytes) > 0 {
-				job.ExtractedJSON = append(json.RawMessage(nil), extractedBytes...)
-			}
-			if extractedAt.Valid {
-				t := extractedAt.Time.UTC()
-				job.ExtractedAt = &t
-			}
-			out = append(out, job)
-		}
-		return rows.Err()
+		out, err = scanPendingExtractionRows(rows)
+		return err
 	})
 	return out, err
+}
+
+// ListPendingExtractionsByIDs 按明确 jobIDs 精确查询仍合法有效的未巩固提取产物（不受分页 LIMIT 截断），
+// 用于精确判定原失败重试批次是否真正全部失效，避免分页漏选误判。
+func (g *GrowthStore) ListPendingExtractionsByIDs(ctx context.Context, ownerPersonID, consolidationScope string, jobIDs []string) ([]c.GrowthExtractionJob, error) {
+	canonOwner, canonScope, err := c.CanonicalizePhase2Scope(ownerPersonID, consolidationScope)
+	if err != nil {
+		return nil, err
+	}
+	if len(jobIDs) == 0 {
+		return nil, nil
+	}
+	var out []c.GrowthExtractionJob
+	err = WithGrowthTx(ctx, g.db, SimNowFromContext(ctx), func(tx *gorm.DB) error {
+		var rows *sql.Rows
+		var qErr error
+		if c.IsPrivateDMScope(canonScope) {
+			rows, qErr = tx.Raw(`
+				SELECT j.id, j.owner_person_id, j.channel, j.thread_id, j.scope, j.consolidation_scope,
+				       j.window_start, j.window_end, j.status, j.extracted_json, j.extracted_at, j.created_at
+				FROM growth_extraction_jobs j
+				WHERE j.id = ANY(?::text[])
+				  AND j.consolidation_scope = ?
+				  AND j.owner_person_id = ?
+				  AND j.scope = 'user_private'
+				  AND j.status = 'extracted'
+				  AND j.consolidated_at IS NULL
+				  AND `+growthPrivateJobAuthorizedSQL("j")+`
+				ORDER BY j.extracted_at ASC NULLS LAST, j.created_at ASC, j.id ASC`,
+				pgTextArray(jobIDs), canonScope, canonOwner,
+			).Rows()
+		} else {
+			rows, qErr = tx.Raw(`
+				SELECT id, owner_person_id, channel, thread_id, scope, consolidation_scope,
+				       window_start, window_end, status, extracted_json, extracted_at, created_at
+				FROM growth_extraction_jobs
+				WHERE id = ANY(?::text[])
+				  AND consolidation_scope = 'global_self'
+				  AND scope IN ('public', 'room', 'self')
+				  AND status = 'extracted'
+				  AND consolidated_at IS NULL
+				ORDER BY extracted_at ASC NULLS LAST, created_at ASC, id ASC`,
+				pgTextArray(jobIDs),
+			).Rows()
+		}
+		if qErr != nil {
+			return qErr
+		}
+		defer func() { _ = rows.Close() }()
+		out, err = scanPendingExtractionRows(rows)
+		return err
+	})
+	return out, err
+}
+
+func scanPendingExtractionRows(rows *sql.Rows) ([]c.GrowthExtractionJob, error) {
+	var out []c.GrowthExtractionJob
+	for rows.Next() {
+		var job c.GrowthExtractionJob
+		var scopeStr, statusStr string
+		var extractedBytes []byte
+		var extractedAt sql.NullTime
+		if err := rows.Scan(
+			&job.ID, &job.OwnerPersonID, &job.Channel, &job.ThreadID, &scopeStr, &job.ConsolidationScope,
+			&job.WindowStart, &job.WindowEnd, &statusStr, &extractedBytes, &extractedAt, &job.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		job.Scope = event.Scope(scopeStr)
+		job.Status = c.GrowthJobStatus(statusStr)
+		job.WindowStart = job.WindowStart.UTC()
+		job.WindowEnd = job.WindowEnd.UTC()
+		job.CreatedAt = job.CreatedAt.UTC()
+		if len(extractedBytes) > 0 {
+			job.ExtractedJSON = append(json.RawMessage(nil), extractedBytes...)
+		}
+		if extractedAt.Valid {
+			t := extractedAt.Time.UTC()
+			job.ExtractedAt = &t
+		}
+		out = append(out, job)
+	}
+	return out, rows.Err()
 }
 
 // ListReadyPhase2Scopes 返回满足租约可用、冷却结束、双阈值（对齐 ShouldRunPhase2）及私聊授权复核的
@@ -541,6 +599,42 @@ func (g *GrowthStore) FailPhase2Lease(
 			  AND lease_until IS NOT NULL
 			  AND lease_until > rmf_now()`,
 			retryVal, errMsg, payloadStr, canonOwner, canonScope, fencingToken, ownerToken,
+		)
+		if exec.Error != nil {
+			return exec.Error
+		}
+		if exec.RowsAffected == 0 {
+			return c.ErrFencingTokenMismatch
+		}
+		return nil
+	})
+}
+
+// ResetPhase2LeaseFailures 当原失败批次经精确校验确认全部真正失效时，
+// 按租约 CAS（且校验租约未过期）清零连续失败计数与退避载荷并释放回 idle，以便新健康批次干净重调度。
+func (g *GrowthStore) ResetPhase2LeaseFailures(ctx context.Context, ownerPersonID, consolidationScope string, fencingToken int64, ownerToken string) error {
+	canonOwner, canonScope, err := c.CanonicalizePhase2Scope(ownerPersonID, consolidationScope)
+	if err != nil {
+		return err
+	}
+	return WithGrowthTx(ctx, g.db, SimNowFromContext(ctx), func(tx *gorm.DB) error {
+		exec := tx.Exec(`
+			UPDATE growth_consolidation_leases
+			SET status = 'idle',
+			    lease_until = NULL,
+			    consecutive_failures = 0,
+			    next_retry_at = NULL,
+			    last_error = '',
+			    dead_letter_payload = '{}'::jsonb,
+			    updated_at = rmf_now()
+			WHERE owner_person_id = ?
+			  AND consolidation_scope = ?
+			  AND fencing_token = ?
+			  AND ownership_token = ?
+			  AND status = 'running'
+			  AND lease_until IS NOT NULL
+			  AND lease_until > rmf_now()`,
+			canonOwner, canonScope, fencingToken, ownerToken,
 		)
 		if exec.Error != nil {
 			return exec.Error
