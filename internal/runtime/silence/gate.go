@@ -17,6 +17,11 @@ type Snapshot struct {
 	System, Context      string
 	Seq, PeerSeq         int64
 	Direct, PeerResolved bool
+	// TriggerRoomSeq 与 RoomSeq 为同房真实水位/计数（不受跨房全局 event_log.seq 影响），
+	// 用于覆盖“入队 → 首次评估 → 生成提交”全阶段的轻微/严重滚动与倒退检测；
+	// 两者均为 0 时兼容退化为全局 Seq。
+	TriggerRoomSeq int64
+	RoomSeq        int64
 	// 由受众隔离的快照提供近五条已确认发言，包含重启前的历史。
 	RecentSelf []string
 	// CAPA 场景软加权客观信号（零值向后兼容，默认保守公屏泛聊）。
@@ -25,6 +30,21 @@ type Snapshot struct {
 	Familiar        bool
 	ColdRoom        bool
 }
+
+func (x Snapshot) triggerPos() int64 {
+	if x.TriggerRoomSeq > 0 {
+		return x.TriggerRoomSeq
+	}
+	return x.Seq
+}
+
+func (x Snapshot) currentPos() int64 {
+	if x.RoomSeq > 0 {
+		return x.RoomSeq
+	}
+	return x.Seq
+}
+
 type Reader func(context.Context, event.Delivery) (Snapshot, error)
 
 type Result struct {
@@ -253,11 +273,13 @@ func (g *Gate) Evaluate(ctx context.Context, d event.Delivery) (Result, error) {
 	}
 	actorKey := directActorKey(d)
 	var roomBudget s.Budget
+	triggerPos := x.triggerPos()
+	firstPos := x.currentPos()
 	if !private {
 		if x.Direct {
 			// 公屏显式 @她 / 直接点名：跳过 Wait-and-Yield 与普通冷却/房间令牌桶，
-			// 仅走单用户恶意连 @ 限流、独立优先配额与严重过期检查。
-			if s.DirectStale(x.Seq, x.Seq, e.ReceivedAt, g.now()) {
+			// 仅走同房排队滚动/严重过期检查、单用户恶意连 @ 限流与独立优先配额。
+			if s.DirectStale(triggerPos, firstPos, e.ReceivedAt, g.now()) {
 				stage = "optimistic_drop"
 				return stop("stale_context")
 			}
@@ -292,6 +314,8 @@ func (g *Gate) Evaluate(ctx context.Context, d event.Delivery) (Result, error) {
 					if err != nil {
 						return Result{}, err
 					}
+					triggerPos = x.triggerPos()
+					firstPos = x.currentPos()
 				}
 				if x.PeerResolved {
 					return stop("peer_resolved")
@@ -310,6 +334,7 @@ func (g *Gate) Evaluate(ctx context.Context, d event.Delivery) (Result, error) {
 			return stop("fast_unavailable")
 		}
 		v := s.ParseWithContext(raw, capaCtx)
+		capaCtx = s.EffectiveCAPAContext(v, capaCtx)
 		score = v.Utility
 		if v.Emotion > score && capaCtx.AllowsEmotionalResonance() {
 			score = v.Emotion
@@ -358,12 +383,13 @@ func (g *Gate) Evaluate(ctx context.Context, d event.Delivery) (Result, error) {
 		if err != nil {
 			return Result{}, err
 		}
+		latestPos := latest.currentPos()
 		if x.Direct {
-			if s.DirectStale(x.Seq, latest.Seq, e.ReceivedAt, g.now()) {
+			if latest.Seq < x.Seq || latestPos < firstPos || s.DirectStale(triggerPos, latestPos, e.ReceivedAt, g.now()) {
 				stage = "optimistic_drop"
 				return stop("stale_context")
 			}
-		} else if latest.Seq != x.Seq {
+		} else if latest.Seq != x.Seq || latestPos != firstPos {
 			stage = "optimistic_drop"
 			return stop("stale_context")
 		}

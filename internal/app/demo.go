@@ -244,6 +244,12 @@ func NewDemo(ctx context.Context, opts DemoOptions) (*App, error) {
 			LiveRoomProactive: opts.LiveRoomProactive,
 		},
 		ChannelGate: channelModes.roomGate,
+		SilenceGateOwns: func(sc scene.Scene) bool {
+			if cur := appRef.Load(); cur != nil {
+				return cur.silenceGateOwnsScene(sc)
+			}
+			return false
+		},
 	})
 	if err != nil {
 		return nil, err
@@ -373,6 +379,7 @@ func NewDemo(ctx context.Context, opts DemoOptions) (*App, error) {
 		warmDone:    make(chan struct{}),
 		startedDone: make(chan struct{}),
 	}
+	a.configureSilenceSubmit()
 	appRef.Store(a)
 	if err := a.initJobs(); err != nil {
 		return nil, err

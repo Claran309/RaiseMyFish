@@ -410,6 +410,35 @@ func Parse(text string) Score {
 	return ParseWithContext(text, CAPAContext{})
 }
 
+// EffectiveCAPAContext 结合客观现场信号与 Fast 档输出，计算最终生效的 CAPA 场景上下文：
+//  1. 客观高密刷屏或刚连发后（HighBar）拥有最高优先级，绝不允许模型自报场景降级覆盖；
+//  2. Fast 档显式标明 spam_flood 时只收紧不放松；
+//  3. 在非高密、非连发的默认公屏下，允许 Fast 识别的 banter / cold_warmup（及具客观前提的 familiar_vent / private_companion）
+//     生效并贯穿至 Strong 后置检查。
+func EffectiveCAPAContext(v Score, ctx CAPAContext) CAPAContext {
+	effective := ctx
+	scene := strings.ToLower(strings.TrimSpace(v.Scene))
+	if scene == string(SceneSpamFlood) {
+		effective.Scene = SceneSpamFlood
+		return effective
+	}
+	if !effective.HighBar() && effective.Scene == SceneDefault {
+		switch SceneKind(scene) {
+		case SceneBanter, SceneColdWarmup:
+			effective.Scene = SceneKind(scene)
+		case SceneFamiliarVent:
+			if effective.Familiar {
+				effective.Scene = SceneFamiliarVent
+			}
+		case ScenePrivateCompanion:
+			if effective.Private {
+				effective.Scene = ScenePrivateCompanion
+			}
+		}
+	}
+	return effective
+}
+
 // ParseWithContext 按场景软加权解析 CAPA 决策：
 // - 高密刷屏公屏或刚连发后抬高门槛并对纯附和施加重惩罚；
 // - 熟人倾诉、抛梗玩梗、冷场暖场、私聊降低门槛并允许自然短情绪共鸣；
@@ -424,23 +453,7 @@ func ParseWithContext(text string, ctx CAPAContext) Score {
 	v.Proposition = strings.TrimSpace(v.Proposition)
 	v.Scene = strings.ToLower(strings.TrimSpace(v.Scene))
 
-	effective := ctx
-	if v.Scene == string(SceneSpamFlood) {
-		effective.Scene = SceneSpamFlood
-	} else if !effective.HighBar() && effective.Scene == SceneDefault {
-		switch SceneKind(v.Scene) {
-		case SceneBanter, SceneColdWarmup:
-			effective.Scene = SceneKind(v.Scene)
-		case SceneFamiliarVent:
-			if effective.Familiar {
-				effective.Scene = SceneFamiliarVent
-			}
-		case ScenePrivateCompanion:
-			if effective.Private {
-				effective.Scene = ScenePrivateCompanion
-			}
-		}
-	}
+	effective := EffectiveCAPAContext(v, ctx)
 
 	switch v.Action {
 	case "SPEAK":

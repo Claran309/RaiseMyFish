@@ -394,6 +394,31 @@ func TestCAPASoftWeightingAndRingBufferInGate(t *testing.T) {
 	if err != nil || outSpam.Action != "stay_silent" || outSpam.Reason != "low_utility" {
 		t.Fatalf("高密刷屏公屏应拦截纯附和，实际: out=%+v err=%v", outSpam, err)
 	}
+
+	// 4. N1：仅 Fast 识别为 banter 陪伴场景时，生效场景应贯穿 Strong 后置空话检查，放行自然短情绪共鸣
+	d.Event.ID = "evt-fast-only-banter"
+	d.Event.ThreadID = "玩梗小分队"
+	g.opts.Read = func(context.Context, event.Delivery) (Snapshot, error) {
+		return Snapshot{Seq: 9, PeerSeq: 9, System: "静态", Context: "普通公屏抛梗", SceneKind: s.SceneDefault}, nil
+	}
+	f.responses = []string{`{"action":"SPEAK","proposition":"哈哈","utility_score":0.64,"emotion_score":0.78,"scene":"banter"}`}
+	m.responses = []string{"哈哈确实呀！"}
+	outFastBanter, err := g.Evaluate(ctx, d)
+	if err != nil || outFastBanter.Action != "speak" || outFastBanter.Text != "哈哈确实呀！" {
+		t.Fatalf("仅 Fast 识别的 banter 陪伴场景应贯穿 Strong 后置检查放行短共鸣，实际: out=%+v err=%v", outFastBanter, err)
+	}
+
+	// 5. N1 反例：刚连发后（RecentSelfBurst）或高密刷屏时，Fast 自报 scene:"banter" 绝不可覆盖高门槛
+	d.Event.ID = "evt-fast-banter-after-burst"
+	g.now = func() time.Time { return d.Event.ReceivedAt.Add(2*time.Minute + s.Gap + time.Second) }
+	g.opts.Read = func(context.Context, event.Delivery) (Snapshot, error) {
+		return Snapshot{Seq: 10, PeerSeq: 10, System: "静态", Context: "刚连发后的公屏", SceneKind: s.SceneDefault}, nil
+	}
+	f.responses = []string{`{"action":"SPEAK","proposition":"哈哈","utility_score":0.95,"emotion_score":0.95,"scene":"banter"}`}
+	outBurstBlocked, err := g.Evaluate(ctx, d)
+	if err != nil || outBurstBlocked.Action != "stay_silent" || outBurstBlocked.Reason != "low_utility" {
+		t.Fatalf("刚连发后 Fast 自报 banter 绝不可覆盖高门槛，实际: out=%+v err=%v", outBurstBlocked, err)
+	}
 }
 
 type funcModel struct {

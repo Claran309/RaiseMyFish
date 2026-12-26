@@ -106,6 +106,31 @@ func TestIsDirectMentionAndMisidentificationGuards(t *testing.T) {
 			want: false,
 		},
 		{
+			name: "third_person_time_statement_late_rejected",
+			ev:   Event{Channel: ChannelLive, ActorID: "u1", Text: "魔鱼今天又迟到了"},
+			want: false,
+		},
+		{
+			name: "third_person_past_commentary_rejected",
+			ev:   Event{Channel: ChannelLive, ActorID: "u1", Text: "魔鱼刚才说得对"},
+			want: false,
+		},
+		{
+			name: "third_person_embedded_what_statement_rejected",
+			ev:   Event{Channel: ChannelLive, ActorID: "u1", Text: "魔鱼喜欢吃什么我也不知道"},
+			want: false,
+		},
+		{
+			name: "direct_question_tonight_stream_accepted",
+			ev:   Event{Channel: ChannelLive, ActorID: "u1", Text: "魔鱼今晚播吗"},
+			want: true,
+		},
+		{
+			name: "direct_vocative_how_are_you_accepted",
+			ev:   Event{Channel: ChannelLive, ActorID: "u1", Text: "魔鱼，今天怎么样"},
+			want: true,
+		},
+		{
 			name: "self_message_never_direct",
 			ev:   Event{Channel: ChannelLive, ActorID: selfID, AddresseeID: selfID, Text: "@魔鱼"},
 			want: false,

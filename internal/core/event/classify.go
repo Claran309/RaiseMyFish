@@ -78,8 +78,8 @@ func ParseQQAtTargets(text string) []string {
 }
 
 // IsDirectMention 判断一条公屏/群聊对话事件是否为显式 @她 或直接点名提问。
-// 严格遵循：平台显式目标优先 -> CQ:at / @提及边界判定 -> 句首/句尾直呼点名；
-// 禁止将显式指向他人（AddresseeID/reply_to_id/CQ:at/@他人）或第三人称顺带提及误判为直接点名。
+// 严格遵循：平台显式目标优先（显式他人优先否决）-> CQ:at / @提及边界判定 -> 明确呼格或直接问句；
+// 禁止将显式指向他人（AddresseeID/reply_to_id/CQ:at/@他人）或昵称+普通时间/动词的第三人称陈述误判为直接点名。
 func IsDirectMention(e Event, selfID, selfName string) bool {
 	if e.Domain != "" && e.Domain != Conversation {
 		return false
@@ -147,14 +147,14 @@ func mentionsSelf(text, selfName string) bool {
 			return false
 		}
 	}
-	// 2. 经典直接呼叫短语（保持向后兼容）。
-	for _, marker := range []string{selfName + "在吗", selfName + "你好", "叫" + selfName} {
+	// 2. 经典明确直接呼叫短语（保持向后兼容）。
+	for _, marker := range []string{selfName + "在吗", selfName + "在不在", selfName + "你好", selfName + "您好", "叫" + selfName} {
 		if strings.Contains(text, marker) {
 			return true
 		}
 	}
-	// 3. 句首直接点名呼叫或直接点名提问（如“魔鱼，今晚吃啥”“魔鱼今晚看流星吗”），
-	//    不匹配第三人称泛聊（如“我看魔鱼直播好久了”）。
+	// 3. 句首明确呼格或直接问句（如“魔鱼，今天怎么样”“魔鱼今晚播吗”），
+	//    严禁匹配昵称+普通时间/动词的第三人称陈述（如“魔鱼今天又迟到了”“魔鱼刚才说得对”“魔鱼喜欢吃什么我也不知道”）。
 	trimmed := trimLeadingVocative(text)
 	if strings.HasPrefix(trimmed, selfName) {
 		rest := trimmed[len(selfName):]
@@ -165,11 +165,11 @@ func mentionsSelf(text, selfName string) bool {
 		if isDirectBoundaryRune(firstRune) {
 			return true
 		}
-		if isDirectSelfSuffix(rest) || isQuestion(rest) {
+		if isDirectGreeting(rest) || isDirectQuestion(rest) {
 			return true
 		}
 	}
-	// 4. 句尾呼唤（如“晚上好呀，魔鱼！”、“今晚播吗，魔鱼？”）。
+	// 4. 句尾呼格（如“晚上好呀，魔鱼！”、“今晚播吗，魔鱼？”）。
 	cleanTail := strings.TrimRightFunc(text, func(r rune) bool {
 		return unicode.IsSpace(r) || strings.ContainsRune("?!？！。.~～…", r)
 	})
@@ -205,7 +205,7 @@ func scanAtMentions(text, selfName string) (matchedSelf, sawOther bool) {
 		}
 		if strings.HasPrefix(token, selfName) {
 			rest := token[len(selfName):]
-			if isDirectSelfSuffix(rest) {
+			if isDirectGreeting(rest) || isDirectQuestion(rest) {
 				matchedSelf = true
 				continue
 			}
@@ -232,20 +232,53 @@ func isDirectBoundaryRune(r rune) bool {
 	return unicode.IsSpace(r) || strings.ContainsRune(",，。！？!?:：;；、~～()（）[]【】\"'“”‘’", r)
 }
 
-func isDirectSelfSuffix(rest string) bool {
+func isDirectGreeting(rest string) bool {
 	lower := strings.ToLower(strings.TrimSpace(rest))
 	for _, marker := range []string{
-		"在吗", "在不在", "你好", "您好", "早安", "午安", "晚安", "晚上好", "早上好", "下午好",
-		"哈喽", "hello", "hi", "请问", "今晚", "今天", "明天", "刚才", "现在",
-		"怎么", "为什么", "啥时候", "什么时候", "能不能", "可以", "可不可以", "有没有", "是不是",
-		"帮我", "帮", "觉得", "知道", "喜欢", "吃", "开播", "下播", "播",
-		"吗", "呢", "呀", "啊", "啦",
+		"在吗", "在不在", "你好", "您好", "早安", "午安", "晚安",
+		"晚上好", "早上好", "下午好", "哈喽", "hello", "hi", "请问",
 	} {
 		if strings.HasPrefix(lower, marker) {
 			return true
 		}
 	}
 	return false
+}
+
+// isDirectQuestion 判断紧跟在昵称后的内容是否为直接向她发问（排除内嵌疑问词的第三人称陈述句）。
+func isDirectQuestion(rest string) bool {
+	s := strings.TrimSpace(rest)
+	if s == "" {
+		return false
+	}
+	if strings.HasSuffix(s, "?") || strings.HasSuffix(s, "？") {
+		return true
+	}
+	// 排除明确第三人称陈述/评论句（无问号且含陈述性结尾或表达）。
+	for _, decl := range []string{
+		"我也不知道", "不知道", "不清楚", "说得对", "说得好", "又迟到了", "迟到了",
+		"好像", "据说", "听说", "应该不会", "肯定不会",
+	} {
+		if strings.Contains(s, decl) {
+			return false
+		}
+	}
+	trimmed := strings.TrimRightFunc(s, func(r rune) bool {
+		return unicode.IsSpace(r) || strings.ContainsRune("。.~～…!！", r)
+	})
+	if trimmed == "" {
+		return false
+	}
+	for _, suffix := range []string{
+		"吗", "嘛", "呢", "么", "吗呀", "吗啊", "呢呀", "呢啊",
+		"怎么样", "咋样", "行不行", "好不好", "对不对", "是不是",
+		"有没有", "能不能", "可不可以", "在不在", "播不播", "来不来", "去不去",
+	} {
+		if strings.HasSuffix(trimmed, suffix) {
+			return true
+		}
+	}
+	return strings.Contains(trimmed, "请问")
 }
 
 func isQuestion(text string) bool {

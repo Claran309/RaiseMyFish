@@ -180,20 +180,23 @@ func runV4M36CalibrationSuite(
 		shadowCheck(t, err)
 		shadowCheck(t, a.Room.Wait(ctx, roomThread))
 
-		// 使用带轻微 seq 滚动 (+2) 的真实 readSilenceSnapshot 包装，验证轻度滚动放行
+		// 使用真实同房 2 条新消息制造轻微同房滚动 (+2)，验证轻度滚动放行
 		reads := 0
 		gateMild, err := gatesilence.New(gatesilence.Options{
 			Fast: fast, Strong: strong, Store: cooldownStore, Audit: audit, Active: true,
 			Read: func(rctx context.Context, d event.Delivery) (gatesilence.Snapshot, error) {
-				snap, rerr := a.readSilenceSnapshot(rctx, d)
-				if rerr != nil {
-					return snap, rerr
-				}
 				reads++
 				if reads == 2 {
-					snap.Seq += 2
+					for i := range 2 {
+						_, _ = a.Ingest(rctx, event.Event{
+							ID: "m36-mild-drift-" + string(rune('a'+i)) + "-" + d.Event.ID, ThreadID: roomThread, Channel: event.ChannelLive,
+							Scope: event.ScopePublic, ActorID: "viewer-chatter", ActorName: "路人",
+							Kind: event.KindMessage, Text: "路过围观", OccurredAt: now.Add(time.Duration(i+1) * time.Millisecond), ReceivedAt: now.Add(time.Duration(i+1) * time.Millisecond),
+						})
+					}
+					_ = a.Room.Wait(rctx, roomThread)
 				}
-				return snap, nil
+				return a.readSilenceSnapshot(rctx, d)
 			},
 		})
 		shadowCheck(t, err)
