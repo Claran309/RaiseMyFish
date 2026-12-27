@@ -161,7 +161,7 @@ func (s *Service) RunPhase2Once(ctx context.Context, ownerPersonID, consolidatio
 		<-hbDone
 	}
 
-	proposals, steps, runErr := s.executePhase2Steps(workCtx, canonOwner, canonScope, jobs, existingRelations, history)
+	proposals, steps, skips, runErr := s.executePhase2Steps(workCtx, canonOwner, canonScope, jobs, existingRelations, history)
 	out.StepsExecuted = steps
 	stopHB()
 
@@ -209,14 +209,13 @@ func (s *Service) RunPhase2Once(ctx context.Context, ownerPersonID, consolidatio
 		return s.handlePhase2Failure(ctx, claim, batchJobIDs, out, err)
 	}
 	written := len(entries)
-	var skips []c.PersonaGateSkip
 	if store, ok := s.store.(interface {
 		CommitPhase2Detailed(context.Context, string, string, int64, string, []string, []c.PersonaLedgerEntry) (c.Phase2CommitResult, error)
 	}); ok {
 		var res c.Phase2CommitResult
 		res, err = store.CommitPhase2Detailed(ctx, canonOwner, canonScope, claim.FencingToken, claim.OwnershipToken, batchJobIDs, entries)
 		written = res.Written
-		skips = res.Skips
+		skips = append(skips, res.Skips...)
 	} else if store, ok := s.store.(interface {
 		CommitPhase2Count(context.Context, string, string, int64, string, []string, []c.PersonaLedgerEntry) (int, error)
 	}); ok {
@@ -312,31 +311,32 @@ func (s *Service) executePhase2Steps(
 	jobs []c.GrowthExtractionJob,
 	existingRelations []c.ActiveRelationSummary,
 	history []c.GrowthCandidate,
-) ([]c.GrowthCandidate, int, error) {
+) ([]c.GrowthCandidate, int, []c.PersonaGateSkip, error) {
 	var collected []c.GrowthCandidate
+	var skips []c.PersonaGateSkip
 	var totalIn, totalOut int
 	stepsExecuted := 0
 
 	for step := 1; step <= s.cfg.Phase2MaxSteps; step++ {
 		if err := workCtx.Err(); err != nil {
-			return nil, stepsExecuted, err
+			return nil, stepsExecuted, nil, err
 		}
 		// 每步预留前复查实时前台压力：升高则释放租约仅跑维护，不记作失败退避。
 		if s.pressure != nil {
 			if degrade, reason := s.pressure.ShouldDegrade(workCtx); degrade {
-				return nil, stepsExecuted, phase2PressureDegradeError{reason: reason}
+				return nil, stepsExecuted, nil, phase2PressureDegradeError{reason: reason}
 			}
 		}
 		// 首步及每步调用前均按真实 wire 载荷保守 UTF-8 字节上界+消息开销估算输入并预留输出，原子锁定日/小时及单轮 40k/8k 硬上限。
 		estIn := estimatePhase2StepInputTokens(ownerPersonID, consolidationScope, step, s.cfg.Phase2MaxSteps, jobs, collected, existingRelations, history...)
 		remOut := s.budget.MaxRunOutput() - totalOut
 		if remOut <= 0 {
-			return nil, stepsExecuted, c.ErrGrowthBudgetExceeded
+			return nil, stepsExecuted, nil, c.ErrGrowthBudgetExceeded
 		}
 		estOut := min(s.cfg.Phase2StepEstOutputTokens, remOut)
 		resv, err := s.budget.Reserve(s.cfg.Clock().UTC(), totalIn, totalOut, estIn, estOut)
 		if err != nil {
-			return nil, stepsExecuted, err
+			return nil, stepsExecuted, nil, err
 		}
 
 		stepCtx, cancelStep := cleanCallContext(workCtx, s.cfg.CallTimeout)
@@ -360,21 +360,36 @@ func (s *Service) executePhase2Steps(
 		totalIn += settledIn
 		totalOut += settledOut
 		if callErr != nil {
-			return nil, stepsExecuted, callErr
+			return nil, stepsExecuted, nil, callErr
 		}
 		if settleErr != nil {
-			return nil, stepsExecuted, settleErr
+			return nil, stepsExecuted, nil, settleErr
 		}
 
-		collected = append(collected, stepRes.Proposals...)
+		// 自定义巩固器可能绕过 JSON 解析，在下一步复用前也必须隔离全局关系。
+		if consolidationScope == c.ConsolidationScopeGlobal {
+			count := stepRes.SkippedGlobalRelations
+			for _, p := range stepRes.Proposals {
+				if p.Layer != c.LayerL3Relation {
+					collected = append(collected, p)
+					continue
+				}
+				count++
+			}
+			for range count {
+				skips = append(skips, c.PersonaGateSkip{Layer: c.LayerL3Relation, Reason: "global_self_l3_forbidden"})
+			}
+		} else {
+			collected = append(collected, stepRes.Proposals...)
+		}
 		if stepRes.Done {
-			return collected, stepsExecuted, nil
+			return collected, stepsExecuted, skips, nil
 		}
 		if step == s.cfg.Phase2MaxSteps {
-			return nil, stepsExecuted, c.ErrGrowthStepLimitExceeded
+			return nil, stepsExecuted, nil, c.ErrGrowthStepLimitExceeded
 		}
 	}
-	return collected, stepsExecuted, nil
+	return collected, stepsExecuted, skips, nil
 }
 
 func estimatePhase2StepInputTokens(
