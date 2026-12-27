@@ -235,7 +235,7 @@ func NewDemo(ctx context.Context, opts DemoOptions) (*App, error) {
 			Memory: memoryRepo, Embedder: opts.Embedder, Profiles: backend.Viewer, Perception: backend.Perception,
 			PerceptionTTL: 2 * time.Hour,
 			Knowledge:     opts.Knowledge, Injections: backend.Injections, ToolEvidence: opts.ToolEvidence,
-			FactGuard: factGuard, Now: opts.Now,
+			FactGuard: factGuard, TimeZone: cfg.SelfPerception.TimeZone, Now: opts.Now,
 		})
 		compiler, err = corecontext.NewCompiler(providers, nil, opts.MaxTokens, opts.Now)
 		if err != nil {

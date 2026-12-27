@@ -68,8 +68,9 @@ func (p selfProvider) Provide(ctx context.Context, req corecontext.Request) (cor
 	}
 
 	// 槽位 1：固定超短核心状态栏（在线态 + 四维状态 + 离线/承诺/表达提示，严格单行封顶）。
+	loc := resolveDisplayLocation(p.dep.TimeZone)
 	lines := make([]string, 0, MaxSelfSummaryLines)
-	lines = append(lines, formatSelfStatusSlot(presence, state, gap, len(commitments)))
+	lines = append(lines, formatSelfStatusSlot(presence, state, gap, len(commitments), loc))
 
 	// 槽位 2：固定超短近期自身动态栏（优先展示 24h 自身感知压缩摘要，无感知事件时回退到单行自述/近动）。
 	var recentLine string
@@ -78,6 +79,8 @@ func (p selfProvider) Provide(ctx context.Context, req corecontext.Request) (cor
 			Now:              now,
 			Channel:          req.Audience.Channel,
 			ThreadID:         req.ThreadID,
+			ActorID:          req.Audience.ActorID,
+			Private:          req.Audience.Private,
 			AllowOwnerSystem: allowInternal,
 		})
 		selected := selectCompactSelfNotes(view.RecentSelf, allowInternal, maxSelfRecentNotes)
@@ -122,10 +125,10 @@ func (p selfProvider) Provide(ctx context.Context, req corecontext.Request) (cor
 	}, nil
 }
 
-func formatSelfStatusSlot(presence self.PresenceInterval, state self.State, gap *self.Gap, openCommitments int) string {
+func formatSelfStatusSlot(presence self.PresenceInterval, state self.State, gap *self.Gap, openCommitments int, loc *time.Location) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "状态：%s｜精力%.1f 心情%.1f 电量%.1f 压力%.1f",
-		onlineText(presence), state.Energy, state.Mood, state.SocialBattery, state.Stress)
+		onlineText(presence, loc), state.Energy, state.Mood, state.SocialBattery, state.Stress)
 	switch {
 	case gap != nil:
 		hours := int(gap.Duration.Hours())
@@ -262,7 +265,7 @@ func (p selfProvider) latestGap(ctx context.Context, now time.Time, allowInterna
 	return nil
 }
 
-func onlineText(p self.PresenceInterval) string {
+func onlineText(p self.PresenceInterval, loc *time.Location) string {
 	if p.ID == 0 {
 		return "无在场记录"
 	}
@@ -270,7 +273,10 @@ func onlineText(p self.PresenceInterval) string {
 		return "在线"
 	}
 	if p.EndedAt != nil {
-		return "离线(" + p.EndedAt.Format("01-02 15:04") + ")"
+		if loc == nil {
+			loc = resolveDisplayLocation("")
+		}
+		return "离线(" + p.EndedAt.In(loc).Format("01-02 15:04") + ")"
 	}
 	return "离线"
 }

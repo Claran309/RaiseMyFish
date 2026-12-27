@@ -221,17 +221,22 @@ type RuntimePerceptionQuery struct {
 	Now              time.Time
 	Channel          event.Channel
 	ThreadID         string
+	ActorID          string
+	Private          bool
 	AllowOwnerSystem bool
 }
 
 // RuntimePerceptionView 承载最近 24h 的精简脱敏自身状态与时间节律，仅注入 PromptTier2Dynamic。
 type RuntimePerceptionView struct {
-	TimeSegmentKey string            `json:"time_segment_key,omitempty"`
-	TimeSegment    string            `json:"time_segment,omitempty"`
-	LocalDate      string            `json:"local_date,omitempty"`
-	TimeZone       string            `json:"timezone,omitempty"`
-	ThreadIdleNote string            `json:"thread_idle_note,omitempty"`
-	RecentSelf     []RuntimeSelfNote `json:"recent_self,omitempty"`
+	TimeSegmentKey           string            `json:"time_segment_key,omitempty"`
+	TimeSegment              string            `json:"time_segment,omitempty"`
+	LocalDate                string            `json:"local_date,omitempty"`
+	LocalTime                string            `json:"local_time,omitempty"`
+	TimeZone                 string            `json:"timezone,omitempty"`
+	ThreadIdleNote           string            `json:"thread_idle_note,omitempty"`
+	LastInteractionAt        time.Time         `json:"last_interaction_at,omitempty"`
+	LastInteractionSameActor bool              `json:"last_interaction_same_actor,omitempty"`
+	RecentSelf               []RuntimeSelfNote `json:"recent_self,omitempty"`
 }
 
 // RuntimePerceptionReader 是 contextproviders 依赖的只读运行时自身/时间感知端口。

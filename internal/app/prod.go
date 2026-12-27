@@ -290,7 +290,7 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 		Persona: pack, SelfID: cfg.Identity.SelfID, Self: stores.Self, SelfPerception: selfPerceptionReader, Memory: stores.Memory,
 		Embedder: embedder, Profiles: stores.Viewer, Perception: stores.Perception,
 		PerceptionTTL: time.Duration(cfg.Watch.ObservationTTLSeconds) * time.Second,
-		Knowledge:     knowledgeProvider, Injections: stores.Injections, FactGuard: factGuard, Now: now,
+		Knowledge:     knowledgeProvider, Injections: stores.Injections, FactGuard: factGuard, TimeZone: cfg.SelfPerception.TimeZone, Now: now,
 	})
 	compiler, err := corecontext.NewCompiler(providers, nil, cfg.Context.MaxPromptTokens, now)
 	if err != nil {

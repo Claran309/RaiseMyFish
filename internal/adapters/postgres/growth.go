@@ -119,23 +119,30 @@ func (g *GrowthStore) ClaimPhase1Job(ctx context.Context, ownerToken string, lea
 			FROM next_job
 			WHERE j.id = next_job.id
 			RETURNING j.id, j.owner_person_id, j.channel, j.thread_id, j.scope, j.consolidation_scope,
-			          j.window_start, j.window_end, `+growthJobPayloadSQL+`, j.status,
-			          j.fencing_token, j.ownership_token, j.lease_until, j.attempts, j.created_at`,
+			          j.window_start, j.window_end, `+growthJobPayloadSQL+`,
+			          COALESCE((SELECT jsonb_agg(e.id ORDER BY e.occurred_at, e.source_seq) FROM cog_experience e WHERE e.id=ANY(j.source_experience_ids)), to_jsonb(j.source_experience_ids)),
+			          j.status, j.fencing_token, j.ownership_token, j.lease_until, j.attempts, j.created_at`,
 			ownerToken, leaseTTL.Milliseconds(),
 		).Row()
 
 		var job c.GrowthExtractionJob
 		var scopeStr, statusStr string
+		var sourceIDs []byte
 		var leaseUntil time.Time
 		if err := row.Scan(
 			&job.ID, &job.OwnerPersonID, &job.Channel, &job.ThreadID, &scopeStr, &job.ConsolidationScope,
-			&job.WindowStart, &job.WindowEnd, &job.RawPayload, &statusStr,
+			&job.WindowStart, &job.WindowEnd, &job.RawPayload, &sourceIDs, &statusStr,
 			&job.FencingToken, &job.OwnershipToken, &leaseUntil, &job.Attempts, &job.CreatedAt,
 		); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return nil
 			}
 			return err
+		}
+		if len(sourceIDs) > 0 {
+			if err := json.Unmarshal(sourceIDs, &job.SourceExperienceIDs); err != nil {
+				return err
+			}
 		}
 		job.Scope = event.Scope(scopeStr)
 		job.Status = c.GrowthJobStatus(statusStr)

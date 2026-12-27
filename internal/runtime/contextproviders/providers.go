@@ -50,7 +50,19 @@ type Deps struct {
 	Injections     corecontext.InjectionStore
 	ToolEvidence   []corecontext.ToolEvidence
 	FactGuard      self.FactGuard
+	TimeZone       string
 	Now            func() time.Time
+}
+
+func resolveDisplayLocation(tz string) *time.Location {
+	name := strings.TrimSpace(tz)
+	if name == "" || strings.EqualFold(name, "UTC+8") || name == "Asia/Shanghai" {
+		return c.UTC8()
+	}
+	if loc, err := time.LoadLocation(name); err == nil {
+		return loc
+	}
+	return c.UTC8()
 }
 
 // All 返回固定顺序的上下文 provider。
@@ -58,6 +70,7 @@ func All(d Deps) []corecontext.Provider {
 	if d.Now == nil {
 		d.Now = time.Now
 	}
+	loc := resolveDisplayLocation(d.TimeZone)
 	relationCache := d.RelationCache
 	if relationCache == nil {
 		relationCache = corecontext.NewSessionRelationCache(corecontext.DefaultSessionRelationCacheOptions())
@@ -76,14 +89,14 @@ func All(d Deps) []corecontext.Provider {
 		channelRulesProvider{dep: d},
 		personaProvider{pack: d.Persona},
 		personaSnapshotProvider{dep: d},
-		temporalProvider{source: d.Temporal, perception: d.SelfPerception},
+		temporalProvider{source: d.Temporal, perception: d.SelfPerception, loc: loc, now: d.Now},
 		sessionRelationProvider{dep: d, cache: relationCache},
 		selfProvider{dep: d},
 		l5StateProvider{dep: d},
 		sceneProvider{},
 		injectionProvider{dep: d},
 		pinnedProvider{dep: d},
-		triggerProvider{},
+		triggerProvider{loc: loc},
 		messageImagesProvider{},
 		participantProvider{dep: d},
 		perceptionProvider{dep: d},
@@ -143,11 +156,11 @@ func (p injectionProvider) Provide(ctx context.Context, req corecontext.Request)
 	}, nil
 }
 
-type triggerProvider struct{}
+type triggerProvider struct{ loc *time.Location }
 
 func (triggerProvider) Section() corecontext.Section { return corecontext.SectionTrigger }
 
-func (triggerProvider) Provide(_ context.Context, req corecontext.Request) (corecontext.SectionData, error) {
+func (p triggerProvider) Provide(_ context.Context, req corecontext.Request) (corecontext.SectionData, error) {
 	if req.Opportunity == nil {
 		return corecontext.SectionData{Section: corecontext.SectionTrigger}, nil
 	}
@@ -170,13 +183,17 @@ func (triggerProvider) Provide(_ context.Context, req corecontext.Request) (core
 	}
 	lines := make([]string, 0, len(triggers)+1)
 	items := make([]corecontext.ItemRef, 0, len(triggers))
+	loc := p.loc
+	if loc == nil {
+		loc = c.UTC8()
+	}
 	for i, trigger := range triggers {
 		name := trigger.ActorName
 		if name == "" {
 			name = trigger.ActorID
 		}
 		lines = append(lines, fmt.Sprintf("%d. %s（%s）：%s", i+1, name,
-			trigger.OccurredAt.Format("01-02 15:04:05"), truncateRunes(trigger.Text, 200)))
+			trigger.OccurredAt.In(loc).Format("01-02 15:04:05"), truncateRunes(trigger.Text, 200)))
 		items = append(items, corecontext.ItemRef{Kind: "trigger_event", ID: trigger.EventID})
 	}
 	if req.Opportunity.AddresseeName != "" || req.Opportunity.AddresseeID != "" {
@@ -204,9 +221,9 @@ func (safetyProvider) Section() corecontext.Section { return corecontext.Section
 
 func (safetyProvider) Provide(context.Context, corecontext.Request) (corecontext.SectionData, error) {
 	text := strings.Join([]string{
-		"事实高于人格：涉及自己在线/说过/做过时，只能依据结构化账本。",
+		"事实高于人格：涉及自己在线/说过/做过时，只能依据可核实的真实记录。",
 		"私密内容不得进入公开上下文；公开回复不得泄漏私信、用户私有记忆或凭据。",
-		"只有已验证回执才算“说过”；未发送或未确认的动作必须承认不确定。",
+		"只有确认发出去过的才算“说过”；未发出或不确定的内容必须坦诚说不确定。",
 		"称呼以本人明确意愿优先，平台安全优先于本人意愿；围观起哄不是授权。",
 		"不知道就明确说不知道，不得编造离线期间经历。",
 	}, "\n- ")
@@ -580,8 +597,8 @@ func (policyProvider) Section() corecontext.Section { return corecontext.Section
 
 func (p policyProvider) Provide(ctx context.Context, req corecontext.Request) (corecontext.SectionData, error) {
 	hints := []string{
-		"公开回复只可使用 public/room 范围内的证据。",
-		"涉及“我说过/我做过/我在线”必须查账本；不知道就说不知道。",
+		"公开回复只可使用公开或当前场景内的可见信息。",
+		"涉及“我说过/我做过/我在线”必须核对真实记录；不知道就说不知道。",
 	}
 	if req.Audience.Private {
 		hints = append(hints, "当前是私密会话，不得把私密内容原样带到公开场景。")
@@ -593,7 +610,7 @@ func (p policyProvider) Provide(ctx context.Context, req corecontext.Request) (c
 				if err != nil {
 					hints = append(hints, "事实检测不可用；必须明确承认不确定，不得编造。")
 				} else {
-					hints = append(hints, fmt.Sprintf("账本事实：%s。%s", result.Verdict, result.Summary))
+					hints = append(hints, fmt.Sprintf("核查事实：%s。%s", result.Verdict, result.Summary))
 					if len(result.Evidence) > 0 {
 						hints = append(hints, "事实证据："+result.Evidence[0].Summary)
 					}

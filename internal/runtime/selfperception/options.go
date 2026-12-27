@@ -260,12 +260,21 @@ func (s *Service) RuntimeView(ctx context.Context, q self.RuntimePerceptionQuery
 
 // RecordInteraction 记录房间或私聊新互动，立即重置静默阶梯并在该线程已有历史记录时持久化清除静默提示。
 func (s *Service) RecordInteraction(ctx context.Context, ch event.Channel, threadID string, at time.Time) error {
+	return s.RecordInteractionWithActor(ctx, ch, threadID, "", at)
+}
+
+// RecordInteractionWithActor 记录带发言者身份（仅作单向哈希隔离）的房间或私聊新互动，
+// 重置静默阶梯并保留上一次互动时间戳供同作用域间隔查询。
+func (s *Service) RecordInteractionWithActor(ctx context.Context, ch event.Channel, threadID, actorID string, at time.Time) error {
 	if at.IsZero() {
 		at = s.opts.Now().UTC()
 	} else {
 		at = at.UTC()
 	}
-	hadPrev, errIdle := s.Idle.recordInteraction(ctx, ch, threadID, at)
+	hadPrev, snapState, errIdle := s.Idle.recordInteraction(ctx, ch, threadID, actorID, at)
+	if errIdle == nil {
+		s.Ingestor.RecordThreadInteraction(ch, threadID, snapState, actorID, at)
+	}
 	var errClear error
 	if hadPrev || s.Ingestor.HasThreadIdle(ch, threadID) {
 		errClear = s.Ingestor.ClearThreadIdle(ctx, ch, threadID, at)

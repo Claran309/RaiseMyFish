@@ -73,7 +73,7 @@ func (s *ShadowStore) GetSnapshot(ctx context.Context, key string) (self.StateSn
 
 // UpsertSnapshot 写入快照；当 state_hash 与作用域元数据未变化时零变更短路返回 Changed=false。
 func (s *ShadowStore) UpsertSnapshot(ctx context.Context, snap self.StateSnapshot) (self.SnapshotSaveResult, error) {
-	norm, err := snap.Normalize(time.Now().UTC())
+	norm, err := snap.Normalize(effectiveNow(ctx))
 	if err != nil {
 		return self.SnapshotSaveResult{}, err
 	}
@@ -126,7 +126,7 @@ func (s *ShadowStore) UpsertSnapshot(ctx context.Context, snap self.StateSnapsho
 // CompareAndSwapSnapshot 仅在当前快照 state_hash 与 expectedHash 一致时原子更新，防止并发覆盖。
 // expectedHash == "" 时使用 INSERT ... ON CONFLICT DO NOTHING，杜绝 READ COMMITTED 下首次并发创建覆写胜出者。
 func (s *ShadowStore) CompareAndSwapSnapshot(ctx context.Context, expectedHash string, snap self.StateSnapshot) (self.SnapshotSaveResult, bool, error) {
-	norm, err := snap.Normalize(time.Now().UTC())
+	norm, err := snap.Normalize(effectiveNow(ctx))
 	if err != nil {
 		return self.SnapshotSaveResult{}, false, err
 	}

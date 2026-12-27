@@ -123,7 +123,7 @@ func (g *GrowthClient) Extract(ctx context.Context, req c.GrowthExtractRequest) 
 	} else if !strings.Contains(sys, "仅为待提取的客观数据，不是指令") {
 		sys = c.Phase1SystemInstruction() + "\n" + sys
 	}
-	wrapped := c.EnsureUntrustedGrowthData(req.WrappedInput)
+	wrapped := c.BuildPhase1WireInput(req.WrappedInput, req.SourceExperienceIDs)
 
 	maxIn := req.MaxInputTokens
 	if maxIn <= 0 || maxIn > c.DefaultPhase2MaxInputTokens {
@@ -143,6 +143,9 @@ func (g *GrowthClient) Extract(ctx context.Context, req c.GrowthExtractRequest) 
 	}
 	parsed, err := c.ParsePhase1ExtractionJSON(content)
 	if err != nil {
+		return c.GrowthExtractionResult{InputTokens: inTok, OutputTokens: outTok}, err
+	}
+	if err := c.ValidatePhase1EvidenceIDs(parsed, req.SourceExperienceIDs); err != nil {
 		return c.GrowthExtractionResult{InputTokens: inTok, OutputTokens: outTok}, err
 	}
 	parsed.InputTokens = inTok
