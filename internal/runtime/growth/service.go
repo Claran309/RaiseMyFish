@@ -8,7 +8,6 @@ import (
 	"time"
 
 	c "RaiseMyFish/internal/core/cognition"
-	tokens "RaiseMyFish/internal/core/context"
 	"RaiseMyFish/internal/core/id"
 )
 
@@ -177,7 +176,7 @@ func (s *Service) RunPhase1Once(ctx context.Context) (Phase1Outcome, error) {
 	out := Phase1Outcome{Claimed: true, JobID: claim.Job.ID}
 	wrapped := c.WrapUntrustedGrowthData(claim.Job.RawPayload)
 	sysPrompt := c.Phase1SystemInstruction()
-	estIn := max(1, tokens.EstimateTokens(sysPrompt+"\n"+wrapped))
+	estIn := max(1, c.EstimateGrowthInputTokenUpperBound(sysPrompt, wrapped))
 	estOut := min(s.cfg.Phase1EstOutputTokens, s.budget.MaxRunOutput())
 
 	// 调用 LLM 前统一原子预留日/小时与单轮预算，严禁先调用后扣账。

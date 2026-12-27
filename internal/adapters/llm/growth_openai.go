@@ -14,8 +14,14 @@ import (
 	"time"
 
 	c "RaiseMyFish/internal/core/cognition"
-	tokens "RaiseMyFish/internal/core/context"
 )
+
+// hookStrippedContext 嵌入父级 context 以继承取消与截止时间，同时屏蔽全部外部 Value（零外部对话 Hook 继承）。
+type hookStrippedContext struct {
+	context.Context
+}
+
+func (hookStrippedContext) Value(any) any { return nil }
 
 // GrowthClient 哨兵错误（均不包含原始响应正文或凭据）。
 var (
@@ -119,8 +125,7 @@ func (g *GrowthClient) Extract(ctx context.Context, req c.GrowthExtractRequest) 
 	if maxIn <= 0 || maxIn > c.DefaultPhase2MaxInputTokens {
 		maxIn = c.DefaultPhase2MaxInputTokens
 	}
-	if c.EstimateGrowthInputTokenUpperBound(sys, wrapped) > c.DefaultPhase2MaxInputTokens ||
-		tokens.EstimateTokens(sys+"\n"+wrapped) > maxIn {
+	if c.EstimateGrowthInputTokenUpperBound(sys, wrapped) > maxIn {
 		return c.GrowthExtractionResult{}, c.ErrGrowthBudgetExceeded
 	}
 	maxOut := req.MaxOutputTokens
@@ -217,18 +222,8 @@ func (g *GrowthClient) callJSON(parent context.Context, systemPrompt, userPrompt
 		return "", 0, 0, err
 	}
 	// 剥离所有外部 Context Value，仅继承取消与超时，保证零外部 Hook 继承。
-	timeout := g.timeout
-	if deadline, ok := parent.Deadline(); ok {
-		if rem := time.Until(deadline); rem > 0 && rem < timeout {
-			timeout = rem
-		}
-	}
-	cleanCtx, cancel := context.WithTimeout(context.Background(), timeout)
-	stop := context.AfterFunc(parent, cancel)
-	defer func() {
-		stop()
-		cancel()
-	}()
+	cleanCtx, cancel := context.WithTimeout(hookStrippedContext{Context: parent}, g.timeout)
+	defer cancel()
 
 	if maxOutputTokens <= 0 || maxOutputTokens > c.DefaultPhase2MaxOutputTokens {
 		maxOutputTokens = c.DefaultPhase2MaxOutputTokens

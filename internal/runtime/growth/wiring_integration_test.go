@@ -71,7 +71,7 @@ func (g *gatedMemGrowthStore) CommitPhase2Count(ctx context.Context, ownerPerson
 			approved = append(approved, *change.Insert)
 		}
 	}
-	if err := g.memGrowthStore.CommitPhase2Consolidation(ctx, canonOwner, canonScope, fencingToken, ownerToken, consumedJobIDs, approved); err != nil {
+	if err := g.CommitPhase2Consolidation(ctx, canonOwner, canonScope, fencingToken, ownerToken, consumedJobIDs, approved); err != nil {
 		return 0, err
 	}
 	if len(approved) > 0 {
@@ -506,25 +506,25 @@ func TestGrowthPhase2BatchShrinkingSinglePoisonIsolationAndTransientBudget(t *te
 		}
 	}
 
-	// 3. 瞬时剩余额度不足（物理可装下但当前小时剩余不足）必须释放租约降级，绝不得当毒丸增加失败计数
+	// 3. 瞬时剩余额度不足（固定容量 10k 小时可装下，但当前小时剩余仅 205）必须释放租约降级，绝不得当毒丸增加失败计数
 	storeTrans := newMemGrowthStore()
 	seedReadyPhase2Jobs(t, storeTrans)
 	maintTrans := &recordingMaint{}
 	svcTrans := growth.NewService(growth.Config{
 		WorkerID:               "worker-transient-budget",
-		TotalDailyTokenBudget:  100_000,
-		TotalHourlyTokenBudget: 20_000, // hourlyCap = 3000
+		TotalDailyTokenBudget:  1_000_000,
+		TotalHourlyTokenBudget: 66_700, // hourlyCap = 10,005
 		Clock:                  func() time.Time { return baseNow },
 	}, storeTrans, nil, consolidatorFunc(func(context.Context, c.GrowthConsolidateStepRequest) (c.GrowthStepResult, error) {
 		t.Fatal("瞬时剩余额度不足不应调 LLM")
 		return c.GrowthStepResult{}, nil
 	}), nil, maintTrans)
-	// 先消耗 2800，剩余 200（>0 但不足一次 Phase 2 预留）
-	rPre, err := svcTrans.Budget().Reserve(baseNow, 0, 0, 2000, 800)
+	// 先消耗 9800，剩余 205（>0 但不足一次 Phase 2 预留）
+	rPre, err := svcTrans.Budget().Reserve(baseNow, 0, 0, 7800, 2000)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := svcTrans.Budget().Settle(rPre, 0, 0, 2000, 800, false); err != nil {
+	if _, _, err := svcTrans.Budget().Settle(rPre, 0, 0, 7800, 2000, false); err != nil {
 		t.Fatal(err)
 	}
 	outTrans, errTrans := svcTrans.RunPhase2Once(context.Background(), c.ConsolidationGlobalOwner, c.ConsolidationScopeGlobal)
@@ -534,6 +534,104 @@ func TestGrowthPhase2BatchShrinkingSinglePoisonIsolationAndTransientBudget(t *te
 	lTrans := storeTrans.leases[leaseKey(c.ConsolidationGlobalOwner, c.ConsolidationScopeGlobal)]
 	if lTrans.Status != c.GrowthLeaseIdle || lTrans.ConsecutiveFailures != 0 {
 		t.Fatalf("瞬时剩余额度不足不得记失败计数或进入 backoff: lease=%+v", lTrans)
+	}
+
+	// 4. 10k 小时固定上限 + 15k 批次：多条合计 15k 按固定容量(10005-2048=7957)缩批成功，单条 15k 毒丸隔离且不阻塞后续健康 scope
+	store10k := newMemGrowthStore()
+	text3k := strings.Repeat("b", 3000) // 5 条合计 ~15k > 7957，单条 ~3k 可装下
+	for i := 0; i < 5; i++ {
+		id := "cap10k-" + string(rune('a'+i))
+		if err := store10k.EnqueueExtractionJob(context.Background(), c.GrowthExtractionJob{
+			ID: id, Scope: c.GrowthScopeSelf, ConsolidationScope: c.ConsolidationScopeGlobal,
+			Status: c.GrowthJobExtracted, SourceExperienceIDs: []string{"ep-" + id},
+			ExtractedJSON: []byte(`{"status":"extracted","summary":"` + text3k + `"}`),
+			ExtractedAt:   &extAt, CreatedAt: extAt,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var seen10k int
+	svc10k := growth.NewService(growth.Config{
+		WorkerID:               "worker-10k-shrink",
+		TotalDailyTokenBudget:  1_000_000,
+		TotalHourlyTokenBudget: 66_700, // hourlyCap = 10,005 -> fixedCap = 7,957
+		Clock:                  func() time.Time { return baseNow },
+	}, store10k, nil, consolidatorFunc(func(_ context.Context, req c.GrowthConsolidateStepRequest) (c.GrowthStepResult, error) {
+		seen10k = len(req.Jobs)
+		return c.GrowthStepResult{Done: true, InputTokens: 3500, OutputTokens: 200}, nil
+	}), nil, nil)
+	out10k, err := svc10k.RunPhase2Once(context.Background(), c.ConsolidationGlobalOwner, c.ConsolidationScopeGlobal)
+	if err != nil || !out10k.Committed || seen10k <= 0 || seen10k >= 5 || out10k.ConsumedJobs != seen10k {
+		t.Fatalf("10k 小时上限下 15k 批次应按固定容量缩批提交: out=%+v seen=%d err=%v", out10k, seen10k, err)
+	}
+
+	// 4b. 10k 小时固定上限下，单条 15k 无法装下 -> 毒丸隔离该 scope 且不阻塞后续健康 scope
+	store10kPoison := newMemGrowthStore()
+	text15k := strings.Repeat("c", 15000)
+	if err := store10kPoison.EnqueueExtractionJob(context.Background(), c.GrowthExtractionJob{
+		ID: "cap10k-poison", Scope: c.GrowthScopeSelf, ConsolidationScope: c.ConsolidationScopeGlobal,
+		Status: c.GrowthJobExtracted, SourceExperienceIDs: []string{"ep-15k"},
+		ExtractedJSON: []byte(`{"status":"extracted","summary":"` + text15k + `"}`),
+		ExtractedAt:   &extAt, CreatedAt: extAt,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 4; i++ {
+		id := "cap10k-ok-" + string(rune('a'+i))
+		if err := store10kPoison.EnqueueExtractionJob(context.Background(), c.GrowthExtractionJob{
+			ID: id, Scope: c.GrowthScopeSelf, ConsolidationScope: c.ConsolidationScopeGlobal,
+			Status: c.GrowthJobExtracted, SourceExperienceIDs: []string{"ep-" + id},
+			ExtractedJSON: []byte(`{"status":"extracted","summary":"ok"}`),
+			ExtractedAt:   &extAt, CreatedAt: extAt,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < 5; i++ {
+		id := "cap10k-dm-" + string(rune('a'+i))
+		if err := store10kPoison.EnqueueExtractionJob(context.Background(), c.GrowthExtractionJob{
+			ID: id, OwnerPersonID: "person:healthy", Scope: event.ScopeUserPrivate,
+			ConsolidationScope: c.PrivateDMScope("person:healthy"),
+			Status:             c.GrowthJobExtracted, SourceExperienceIDs: []string{"ep-" + id},
+			ExtractedJSON: []byte(`{"status":"extracted","summary":"健康私聊"}`),
+			ExtractedAt:   &extAt, CreatedAt: extAt,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	svc10kPoison := growth.NewService(growth.Config{
+		WorkerID:               "worker-10k-poison",
+		TotalDailyTokenBudget:  1_000_000,
+		TotalHourlyTokenBudget: 66_700, // hourlyCap = 10,005
+		Clock:                  func() time.Time { return baseNow },
+	}, store10kPoison, nil, consolidatorFunc(func(_ context.Context, req c.GrowthConsolidateStepRequest) (c.GrowthStepResult, error) {
+		return c.GrowthStepResult{Done: true, InputTokens: 600, OutputTokens: 100}, nil
+	}), nil, nil)
+	cyc10k, _ := svc10kPoison.RunCycle(context.Background())
+	if cyc10k.Phase2Committed != 1 {
+		t.Fatalf("10k 小时上限单条 15k 退避不得阻塞后续健康 scope: out=%+v", cyc10k)
+	}
+
+	// 5. 全局极小预算连首步输出都放不下：只释放租约跑维护，绝不得将队列死信或记失败计数
+	storeTiny := newMemGrowthStore()
+	seedReadyPhase2Jobs(t, storeTiny)
+	maintTiny := &recordingMaint{}
+	svcTiny := growth.NewService(growth.Config{
+		WorkerID:                  "worker-tiny-budget",
+		TotalDailyTokenBudget:     10_000, // dailyCap = 1500 < Phase2StepEstOutputTokens(2048)
+		Phase2StepEstOutputTokens: 2048,
+		Clock:                     func() time.Time { return baseNow },
+	}, storeTiny, nil, consolidatorFunc(func(context.Context, c.GrowthConsolidateStepRequest) (c.GrowthStepResult, error) {
+		t.Fatal("极小预算不应调 LLM")
+		return c.GrowthStepResult{}, nil
+	}), nil, maintTiny)
+	outTiny, errTiny := svcTiny.RunPhase2Once(context.Background(), c.ConsolidationGlobalOwner, c.ConsolidationScopeGlobal)
+	if !errors.Is(errTiny, c.ErrGrowthBudgetExceeded) || !outTiny.Degraded || !outTiny.SkippedLLM || outTiny.DeadLetter || maintTiny.calls.Load() != 1 {
+		t.Fatalf("全局极小预算应只跑维护并释放租约: out=%+v maint=%d err=%v", outTiny, maintTiny.calls.Load(), errTiny)
+	}
+	lTiny := storeTiny.leases[leaseKey(c.ConsolidationGlobalOwner, c.ConsolidationScopeGlobal)]
+	if lTiny.Status != c.GrowthLeaseIdle || lTiny.ConsecutiveFailures != 0 {
+		t.Fatalf("全局极小预算不得记毒丸失败或死信队列: lease=%+v", lTiny)
 	}
 }
 

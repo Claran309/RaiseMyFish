@@ -270,8 +270,8 @@ func (f *fakeAppGrowthStore) FailPhase2Lease(_ context.Context, owner, scope str
 	return nil
 }
 
-func (f *fakeAppGrowthStore) ResetPhase2LeaseFailures(_ context.Context, owner, scope string, fencingToken int64, ownerToken string) error {
-	return f.ReleasePhase2Lease(context.Background(), owner, scope, fencingToken, ownerToken)
+func (f *fakeAppGrowthStore) ResetPhase2LeaseFailures(ctx context.Context, owner, scope string, fencingToken int64, ownerToken string) error {
+	return f.ReleasePhase2Lease(ctx, owner, scope, fencingToken, ownerToken)
 }
 
 func (f *fakeAppGrowthStore) ReleasePhase2Lease(_ context.Context, owner, scope string, fencingToken int64, ownerToken string) error {

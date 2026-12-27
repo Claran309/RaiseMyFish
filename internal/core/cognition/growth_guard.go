@@ -51,16 +51,15 @@ func RedactGrowthSecrets(raw string) string {
 }
 
 func hasGrowthSecretMarker(raw string) bool {
-	if strings.IndexAny(raw, ":=\\{") >= 0 {
+	if strings.ContainsAny(raw, ":=\\{") {
 		return true
 	}
-	return strings.Contains(raw, "sk-") ||
+	return strings.Contains(raw, "-----") ||
+		strings.Contains(raw, "sk-") ||
 		strings.Contains(raw, "ghp_") ||
 		strings.Contains(raw, "github_pat_") ||
 		strings.Contains(raw, "AKIA") ||
-		strings.Contains(raw, "Bearer") ||
-		strings.Contains(raw, "PRIVATE KEY") ||
-		strings.Contains(raw, "private key")
+		strings.Contains(raw, "Bearer")
 }
 
 func redactGrowthSecretsDepth(raw string, depth int) string {

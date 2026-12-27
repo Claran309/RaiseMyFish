@@ -90,9 +90,25 @@ func (s *Service) RunPhase2Once(ctx context.Context, ownerPersonID, consolidatio
 		return out, nil
 	}
 
-	// 仅按单轮物理输入硬上限（<=40k 保守 UTF-8 上界）缩批，不因瞬时剩余额度不足将正常任务判为毒丸：
-	// 若单条本身永远放不下，仅对该单条走既有 5m/30m/2h/dead_letter 隔离，绝不污染同作用域正常任务。
-	selectedJobs, singleOversize := selectPhase2Batch(canonOwner, canonScope, s.cfg.Phase2MaxSteps, jobs, s.budget.MaxRunInput())
+	// 按固定容量上限 min(MaxRunInput, DailyCap-首步输出预留, HourlyCap-首步输出预留) 缩批，
+	// 严禁受瞬时剩余额度影响误判毒丸；若全局极小预算连首步输出与基础框架都放不下，则释放租约仅跑维护，绝不死信队列。
+	firstStepEstOut := min(s.cfg.Phase2StepEstOutputTokens, s.budget.MaxRunOutput())
+	fixedCap := min(
+		int64(s.budget.MaxRunInput()),
+		min(s.budget.DailyCap()-int64(firstStepEstOut), s.budget.HourlyCap()-int64(firstStepEstOut)),
+	)
+	minBaseInput := estimatePhase2StepInputTokens(canonOwner, canonScope, 1, s.cfg.Phase2MaxSteps, nil, nil)
+	if fixedCap < int64(minBaseInput) {
+		_ = s.store.ReleasePhase2Lease(ctx, canonOwner, canonScope, claim.FencingToken, claim.OwnershipToken)
+		out.Degraded = true
+		out.SkippedLLM = true
+		out.Reason = "budget_exceeded"
+		if s.maintenance != nil {
+			_ = s.maintenance.RunDeterministicMaintenance(ctx, canonOwner, canonScope)
+		}
+		return out, c.ErrGrowthBudgetExceeded
+	}
+	selectedJobs, singleOversize := selectPhase2Batch(canonOwner, canonScope, s.cfg.Phase2MaxSteps, jobs, int(fixedCap))
 	if singleOversize {
 		out.SkippedLLM = true
 		cause := fmt.Errorf("%w: single_job_exceeds_max_input", c.ErrGrowthBudgetExceeded)

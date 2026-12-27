@@ -313,16 +313,27 @@ func TestGrowthClientHTTPNestedSecretRedactionAndConservativeByteCap(t *testing.
 		t.Fatal(err)
 	}
 
-	// 1. Phase 1 HTTP 请求体严禁明文外发嵌套 JSON 字符串密钥
-	nestedPayload := `{"message":"{\"password\":\"HTTP_NESTED_CANARY_1\"}"}`
+	// 1. Phase 1 HTTP 请求体严禁明文外发嵌套 JSON 字符串密钥与混合大小写/多空白 PEM 私钥
+	mixedPEM := "-----BeGiN   Ec   " + "PrIvAtE   KeY-----\nMIIE_MIXED_PEM_CANARY\n-----EnD   Ec   " + "PrIvAtE   KeY-----"
+	nestedPayload := `{"message":"{\"password\":\"HTTP_NESTED_CANARY_1\"}"}` + "\n" + mixedPEM
 	if _, err := client.Extract(context.Background(), c.GrowthExtractRequest{
 		JobID: "j-nested-1", Scope: event.ScopePublic, ConsolidationScope: c.ConsolidationScopeGlobal,
 		WrappedInput: nestedPayload, MaxInputTokens: 40000, MaxOutputTokens: 512,
 	}); err != nil {
 		t.Fatalf("Phase 1 嵌套脱敏请求失败: %v", err)
 	}
-	if len(seenBodies) != 1 || strings.Contains(seenBodies[0], "HTTP_NESTED_CANARY_1") || !strings.Contains(seenBodies[0], "[REDACTED_SECRET]") {
-		t.Fatalf("Phase 1 HTTP 外发正文未脱敏嵌套 JSON 密钥: %v", seenBodies)
+	if len(seenBodies) != 1 || strings.Contains(seenBodies[0], "HTTP_NESTED_CANARY_1") ||
+		strings.Contains(seenBodies[0], "MIIE_MIXED_PEM_CANARY") || !strings.Contains(seenBodies[0], "[REDACTED_SECRET]") {
+		t.Fatalf("Phase 1 HTTP 外发正文未脱敏嵌套 JSON 或混合大小写私钥: %v", seenBodies)
+	}
+
+	// 1b. Phase 1 低预算按保守 UTF-8 字节上界拦截（即使 4 字符估算放得下也 0 外呼）
+	callsBeforeP1Low := len(seenBodies)
+	if _, err := client.Extract(context.Background(), c.GrowthExtractRequest{
+		JobID: "j-p1-low-cap", Scope: event.ScopePublic, ConsolidationScope: c.ConsolidationScopeGlobal,
+		WrappedInput: strings.Repeat("茶", 400), MaxInputTokens: 1000, MaxOutputTokens: 512,
+	}); !errors.Is(err, c.ErrGrowthBudgetExceeded) || len(seenBodies) != callsBeforeP1Low {
+		t.Fatalf("Phase 1 保守字节上界超限时应 0 外呼拦截: err=%v httpCalls=%d", err, len(seenBodies)-callsBeforeP1Low)
 	}
 
 	// 2. Phase 2 HTTP 请求体同样严禁明文外发嵌套 JSON 字符串密钥

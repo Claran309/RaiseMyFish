@@ -110,7 +110,7 @@ func TestGrowthBudgetAtomicReservationHourlyCapAndConcurrency(t *testing.T) {
 			}
 		}
 
-		// 小时预算 1005（每日 15000），Phase 1 预留 estIn + estOut(512) > 600 -> 并发只能放行 1 个在途 LLM 调用
+		// 小时预算 3000（每日 15000），Phase 1 保守字节预留 estIn(~1800) + estOut(512) > 2000 -> 并发只能放行 1 个在途 LLM 调用
 		started := make(chan struct{}, 3)
 		unblock := make(chan struct{})
 		var llmCalls atomic.Int32
@@ -118,7 +118,7 @@ func TestGrowthBudgetAtomicReservationHourlyCapAndConcurrency(t *testing.T) {
 		svc = growth.NewService(growth.Config{
 			WorkerID:               "worker-p1-budget",
 			TotalDailyTokenBudget:  100_000, // 15% = 15,000
-			TotalHourlyTokenBudget: 6_700,   // 15% = 1,005
+			TotalHourlyTokenBudget: 20_000,  // 15% = 3,000
 			Phase1EstOutputTokens:  512,
 		}, store, extractorFunc(func(ctx context.Context, req c.GrowthExtractRequest) (c.GrowthExtractionResult, error) {
 			llmCalls.Add(1)
