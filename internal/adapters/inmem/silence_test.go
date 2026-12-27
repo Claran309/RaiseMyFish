@@ -49,4 +49,20 @@ func TestGateContracts(t *testing.T) {
 	if err != nil || !ok || b.Check(now.Add(2*s.Gap), 1) != "self_turns" {
 		t.Fatal(b, ok, err)
 	}
+	// 普通冷却期间，RecordDirect 放宽普通冷却与令牌桶，且保留既有冷却退避并单调推进水位。
+	cd, err := st.Feedback(ctx, k, now.Add(2*s.Gap), true)
+	if err != nil || cd.Check(now.Add(2*s.Gap+time.Second), 3) != "cooldown" {
+		t.Fatal(cd, err)
+	}
+	if _, ok, err := st.Reserve(ctx, k, now.Add(2*s.Gap+time.Second), 3, 3); ok || err != nil {
+		t.Fatalf("普通冷却期内 Reserve 应被拦截: ok=%v err=%v", ok, err)
+	}
+	directB, err := st.RecordDirect(ctx, k, now.Add(2*s.Gap+time.Second), 5, 5)
+	if err != nil || directB.RoomSeq != 5 || !directB.CooldownUntil.Equal(cd.CooldownUntil) {
+		t.Fatalf("RecordDirect 应放行直呼并保留普通冷却: %+v err=%v", directB, err)
+	}
+	directOlderSeq, err := st.RecordDirect(ctx, k, now.Add(2*s.Gap+2*time.Second), 4, 4)
+	if err != nil || directOlderSeq.RoomSeq != 5 {
+		t.Fatalf("RecordDirect 水位不得倒退: %+v err=%v", directOlderSeq, err)
+	}
 }

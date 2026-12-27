@@ -58,7 +58,30 @@ func TestPG17GateBudget(t *testing.T) {
 	if _, ok, err := q.Reserve(ctx, k, now.Add(13*time.Second), 2, 2); ok || err != nil {
 		t.Fatal(ok, err)
 	}
-	if b, ok, err := q.Reserve(ctx, k, now.Add(40*time.Second), 2, 2); !ok || err != nil || b.Tokens != 2 {
+	// 显式 @她 直呼在普通冷却期内经 RecordDirect 放行，保留普通冷却且单调推进水位，并发安全。
+	directB, err := q.RecordDirect(ctx, k, now.Add(13*time.Second), 4, 4)
+	if err != nil || directB.RoomSeq != 4 || !directB.CooldownUntil.Equal(restored.CooldownUntil) {
+		t.Fatalf("PG17 RecordDirect 异常: got=%+v restored=%+v err=%v", directB, restored, err)
+	}
+	var directWG sync.WaitGroup
+	for i := range 8 {
+		seq := int64(3 + i)
+		directWG.Go(func() {
+			if _, derr := q.RecordDirect(ctx, k, now.Add(14*time.Second), seq, seq); derr != nil {
+				t.Error(derr)
+			}
+		})
+	}
+	directWG.Wait()
+	afterDirect, err := q.Load(ctx, k)
+	if err != nil || afterDirect.RoomSeq != 10 || !afterDirect.CooldownUntil.Equal(restored.CooldownUntil) {
+		t.Fatalf("PG17 并发 RecordDirect 后水位或冷却异常: %+v err=%v", afterDirect, err)
+	}
+	// 普通冷却期仍在，公屏泛聊 Reserve 仍被拦截；待冷却结束后（且跳过 min_gap）泛聊恢复正常。
+	if _, ok, err := q.Reserve(ctx, k, now.Add(15*time.Second), 11, 11); ok || err != nil {
+		t.Fatalf("直呼后普通冷却期内泛聊仍应拦截: ok=%v err=%v", ok, err)
+	}
+	if b, ok, err := q.Reserve(ctx, k, now.Add(40*time.Second), 11, 11); !ok || err != nil || b.Tokens < 1 {
 		t.Fatal(b, ok, err)
 	}
 }

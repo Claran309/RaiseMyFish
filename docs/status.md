@@ -1,11 +1,8 @@
 # RaiseMyFish · 项目实时状态页（Status）
 
-> **状态**：`Active Ledger` · 最后更新：2026-12-22
-> **当前分支与基线**：
-> - 远端主干：`origin/master @ 67d51a2df0d93983db9205b9e8bcbfa1358e97a1`（**Roadmap V4.0 M3 已通过 PR #16 以 `--merge` 正式合入 `master`**，PR CI Run `50857527218` 与合并后 `master` CI Run `50858057842` 均一次性 **4/4 `SUCCESS`**；生产独立运行 **`v2.0.3 LIVE`**，按 `PD-22` 当前暂缓生产部署与迁移）
-> - 开发集成分支 `stage4/phase2b-integration` 已集成 M3.5 两批任务。
-> - M0–M2 已经 PR #14、#15 合入。M3.5 未合入主干，未部署。
-> **当前工程阶段** M3.5 里程碑 PR 待审，CI 触发后本周停工。未经主人授权不合并，不启动 M4。
+> **状态** `Active Ledger` · 2026-12-27
+> - `origin/master` 为 `ae9ad77e9b1265d9c2d0a23a49c4bd318a412f9d`，M3.5 已通过 PR #17 合入。
+> - `stage4/m4-growth` 已集成 M3.6 与 M4 三个子任务，完成本地离线验收。尚未合入主干，未部署或迁移生产数据。
 
 ---
 
@@ -125,6 +122,29 @@
 - [账号观测契约](../contracts/self-account.md) 覆盖免 WBI 错峰轮询、鉴权暂停、风控单探针恢复、资料差分、粉丝窗口汇总及直播 WS 与 HTTP 兜底。快照保存脱敏待发事件，重启幂等补发。账号事件只更新被动上下文，不授权主动发言。
 - 合并后原生 PG17 共 249 通过、0 跳过（postgres 51、app 147、bilibili 6、inmem 45），含离线连续性端到端。Node 52 通过、0 跳过。gofmt、vet、全仓单测、core/runtime/trace 竞态、构建、架构与迁移检查通过。隐私 904 文件零命中。验证进程的 lint 步骤按里程碑口径运行 v2.15.0 `--new-from-rev=origin/master ./...`，0 issues。全仓历史 lint 债另计。
 - 离线回归覆盖跨重启恢复、投影脱敏与跨渠道 Tier 0、同渠道 Tier 0+1 字节稳定。未验证真实平台、长期运行或 Docker 后端。
+
+### V4-M3.6（2026-12-26，UTC+8 · 陪伴感校准、主动沉默门控装配与安全闭环）
+
+- **实施、异构审查与收敛**：Antigravity `Gemini 4 Neon High` 在独立 Worktree（`task/v4-m3-6`）完成四项陪伴感校准（直呼优先通道与同用户冷却、跨平台 `@`/回复识别与分通道 `SelfID`、同房真实水位防排队过期、CAPA 生效场景软加权与 `self_provider` 摘要封顶）及主动模式默认受控装配。经 **Codex `GPT-6.3 Astra Medium`** 两轮独立只读复审收敛 F1–F4 与 N1 并锁定 F5（承诺真实性校验与显式写入）/F6（直播仅点名与主动接话开关/水位/最终准入复核）两项 P1；前向修复提交 `ba9182ea2820c7142379606595eda4ce7f2e302e` 经独立 **Gemini 4 Neon Medium** R2 增量复审签发 **`APPROVE WITH NOTES`**（F5/F6 全部关闭，P0/P1 = 0；非阻塞备注：新增双后端回归文件 `v4_m3_6_f5_f6_regression_test.go` 579 行略超 500 行软上限，保留原 N2 生成前限流记录）→ 按已审 40 位 SHA `--no-ff` 集成至 `stage4/m4-growth @ a3b00763b128304e13e1b4631f56a0b392dce9b6`。
+- **核心交付与契约同步**：更新 [contracts/brain.md](../contracts/brain.md) 与 [contracts/cognition.md](../contracts/cognition.md)；主动模式（`Enabled && !ShadowMode`）仅接管公屏会话（`ChannelLive` 与非私聊 QQ 群）并复用 `reply:<thread>:<event_id>` 防双发，`ChannelDM`/`ChannelComment`/QQ 私聊完整保留 V2；直呼链路接入可信 `ExecuteExplicit` 与本轮 `SnapshotID` + `VerifyCommitmentReply` 双层防伪；直播泛聊严格继承 `LiveDirectOnly`/`LiveRoomProactive` 开关、`max(re-enable since, silenceLiveStartAt)` 水位与最终 `dmSendGuard`。
+- **合并后全量原生 PG17 门禁与未验证边界**：集成后 `scripts/harness/verify.ps1 -WithPG -PgBackend local -BaseRef 3effa96ccd732c0a4422b751bd0d307e5421ee62` 退出码 `0`（`ALL VERIFICATION GATES PASSED`）：原生 PG17 四包 **257 PASS / 0 SKIP**（`adapters/postgres 51/0`、`internal/app 155/0` 含 `TestOfflineContinuityPostgresEndToEnd=PASS`、`adapters/bilibili 6/0`、`adapters/inmem 45/0`）、Node `52/0`、全仓单测与脚本内 `-race`、构建、架构边界与迁移 `0001..0021` 单调全绿、隐私扫描 `910 / 0 命中`、增量 `golangci-lint v2.15.0` **`0 issues`**。未验证边界：未验证 Docker 后端、远端 CI、真实平台长期运行或生产部署。隔离任务树已按四道门回收。
+
+### V4-M4-1（2026-12-27，两阶段异步巩固、虚拟时钟与租约隔离）
+
+基线 `b1007d2079d14980e04789b5cb200dedad760259`，Astra Medium 独立审查通过 `a61ac34bdbe48948aa970ff28502a122ffbd6e53`，集成 `652a279d2bde57211d87a1b2a842f47c7a189dae`。全仓门禁在 `447c78c6bd64b15ce6a1d43ddee1f3405b3ae500` 跑一次，app 恢复用例首轮失败，单例和剩余包复测通过。原生 PG17 累计 263 通过、0 跳过，Node 52 通过，隐私 926 文件、0 命中。终审仅调整 lint，脱敏测试、PG17 Growth 6 项与增量 lint（0 问题）通过。 合并后 Git 树与终审一致，认知和成长包回归通过。未验证生产运行。
+
+### V4-M4-2（2026-12-27，分日 ACT-R、记忆分层、人格门控与回滚、经历输入和意图投影）
+
+基线 `773edb332cc0ed0a860a2b9cd407b3c85bc94d29`，Astra Medium 独立审查通过 `54c58b22f2f625da56e040debcdc06e48ebdfc4a`，集成 `eb2e2ba374239c09ef59ae2893a60c2be798655f`。全仓门禁在 `e1f42bf9fb0bd0e2fc54a1305b65a702ccec65c5` 通过，原生 PG17 269 通过、0 跳过，Node 52 通过，隐私 941 文件、0 命中。终审仅调整作用域 switch，TestGrowthMemory 与增量 lint（0 问题）通过。 合并后 Git 树与终审一致，认知和成长包回归通过。未验证生产运行。
+
+### V4-M4-3（2026-12-27，四区提示、180 天仿真与漂移审计）
+
+基线 `77d93254b356ab062d14cf9f4f9aba5f3e004947`，Astra Medium 独立复审批准 `d67738834a3e60c6cd228e3cbe847e5f7a544ec2`，集成 `bf28811a723136a823f2c7f9d6ee5872d3a99f88`。合并后文件树与终审一致，9 个受影响包定向回归通过。
+
+- 依据 [M4 规格 §4、§6、§7](research/2026-12-26-v4-m4-growth-service-spec.md)，四区提示接入单步和工具推理。20 轮前缀稳定性、动态尾注上限（按仓内估算器计 900 tokens）、撤权与分代均有回归。六场景用合成数据推进 PG17 虚拟时钟。周度审计以 50 条提示比较基线与候选，红灯按快照版本回滚。
+- 验证分段完成。全仓脚本在模拟凭证字符串处中断，改用运行时构造的合成夹具后从隐私阶段续跑。Node 52 通过，全仓 Go 单测、脚本内竞态测试和构建通过。原生 PG17 的 B 站回放因旧断言按单段文本匹配多条消息失败，改为核对实际 HTTP 消息角色、顺序与正文，保留跨用户隐私及工具证据断言。补跑后四包累计 279 通过、0 跳过（postgres 72、app 156、bilibili 6、inmem 45），另有消息边界反例单测通过。增量 lint 0 问题，隐私 959 文件、0 命中。
+- 以上为离线验证。未实测供应商缓存命中率、线上人格效果、Docker、远端 CI 或生产迁移。未启动生产成长循环，未解冻 Holdout。
+
 ## 二、已验证 vs 未验证边界（严格区分口径，禁止跨版本外推）
 
 ### 2.1 历史治理与里程碑审查台账

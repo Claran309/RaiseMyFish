@@ -71,6 +71,7 @@ type Deps struct {
 	Clock             func() time.Time
 	Options           Options
 	ChannelGate       func(event.Channel) (allowReply bool, autoReplySince time.Time, blockReason string)
+	SilenceGateOwns   func(scene.Scene) bool
 }
 
 // Manager 管理线程 actor 与注意力评估。
@@ -371,6 +372,9 @@ func (m *Manager) Evaluate(ctx context.Context, now time.Time) (TickResult, erro
 			continue
 		}
 		out.Threads++
+		if m.deps.SilenceGateOwns != nil && m.deps.SilenceGateOwns(sc) {
+			continue
+		}
 		allowReply := true
 		var autoReplySince time.Time
 		blockReason := ""

@@ -141,6 +141,10 @@ func isProactiveLiveAction(act action.Action) bool {
 }
 
 func makeLiveProactiveActionCheck(roomRef *atomic.Pointer[room.Manager]) func(action.Action) error {
+	return makeLiveProactiveActionCheckWithStart(roomRef, nil)
+}
+
+func makeLiveProactiveActionCheckWithStart(roomRef *atomic.Pointer[room.Manager], extraSince func() time.Time) func(action.Action) error {
 	return func(act action.Action) error {
 		if !isProactiveLiveAction(act) {
 			return nil
@@ -152,6 +156,11 @@ func makeLiveProactiveActionCheck(roomRef *atomic.Pointer[room.Manager]) func(ac
 		enabled, since := mgr.LiveRoomProactiveState()
 		if !enabled {
 			return &action.Error{Code: "live_room_proactive_disabled", Permanent: true}
+		}
+		if extraSince != nil {
+			if startAt := extraSince(); !startAt.IsZero() && startAt.After(since) {
+				since = startAt
+			}
 		}
 		if !since.IsZero() {
 			var metadata action.LiveRoomReplyMetadata

@@ -28,8 +28,11 @@ const (
 	SectionToolSchemas       Section = "tool_schemas"
 	SectionChannelRules      Section = "channel_rules"
 	SectionPersona           Section = "persona"
+	SectionPersonaSnapshot   Section = "persona_snapshot"
 	SectionTemporal          Section = "temporal"
+	SectionSessionRelation   Section = "session_relation"
 	SectionSelf              Section = "self"
+	SectionL5State           Section = "l5_state"
 	SectionScene             Section = "scene"
 	SectionInjection         Section = "temporary_injection"
 	SectionPinned            Section = "pinned"
@@ -74,10 +77,16 @@ func renderOrder(s Section) int {
 		return 16
 	case SectionPersona:
 		return 10
+	case SectionPersonaSnapshot:
+		return 12
 	case SectionTemporal:
 		return 17
+	case SectionSessionRelation:
+		return 18
 	case SectionSelf:
 		return 20
+	case SectionL5State:
+		return 22
 	case SectionScene:
 		return 30
 	case SectionInjection:
@@ -249,12 +258,15 @@ type ParticipantCard struct {
 
 // RecentTurn 是本线程最近原文。
 type RecentTurn struct {
-	EventID   string
-	ActorID   string
-	ActorName string
-	Text      string
-	At        time.Time
-	Self      bool
+	EventID     string
+	ActorID     string
+	ActorName   string
+	AddresseeID string
+	Scope       event.Scope
+	Kind        event.Kind
+	Text        string
+	At          time.Time
+	Self        bool
 }
 
 // ToolEvidence 是本轮允许进入上下文的工具证据。
@@ -328,6 +340,7 @@ type Snapshot struct {
 	Budget            BudgetManifest
 	Manifest          Manifest
 	Rendered          string
+	PromptPlan        *FourZonePrompt
 }
 
 // Compiler 负责聚合、排序、预算与渲染，不持有 repository。
@@ -373,17 +386,23 @@ func (c *Compiler) Compile(ctx context.Context, req Request) (Snapshot, error) {
 	if req.ThreadID == "" {
 		return Snapshot{}, errors.New("上下文线程不能为空")
 	}
+	ctx = WithGrowthCompileMemo(ctx)
 	providerList := append([]Provider(nil), c.providers...)
 	sort.SliceStable(providerList, func(i, j int) bool {
 		return Priority(providerList[i].Section()) < Priority(providerList[j].Section())
 	})
 	datas := make([]SectionData, 0, len(providerList))
 	var failures []ProviderFailure
+	var growthAuth FourZoneAuthState
 	for _, p := range providerList {
 		data, err := p.Provide(ctx, req)
 		if err != nil {
 			if Mandatory(p.Section()) {
 				return Snapshot{}, fmt.Errorf("必需上下文段 %s 失败：%w", p.Section(), err)
+			}
+			// 成长/关系段失败时标记 4-Zone 激活但授权未复核（fail-closed），绝不降级放行私聊历史。
+			if p.Section() == SectionSessionRelation || p.Section() == SectionPersonaSnapshot || p.Section() == SectionL5State {
+				growthAuth.Active = true
 			}
 			failures = append(failures, ProviderFailure{Section: p.Section(), Code: "provider_failed"})
 			continue
@@ -396,6 +415,23 @@ func (c *Compiler) Compile(ctx context.Context, req Request) (Snapshot, error) {
 		}
 		if !data.Mandatory {
 			data.Mandatory = Mandatory(data.Section)
+		}
+		// 授权复核结果与文本/预算完全解耦：在预算裁剪前捕获受众复核状态，避免被丢弃后回退为未复核放行。
+		switch data.Section {
+		case SectionSessionRelation:
+			if payload, ok := data.Payload.(SessionRelationPayload); ok && (payload.Active || strings.TrimSpace(data.Text) != "") {
+				growthAuth.Active = true
+				growthAuth.ScopeChecked = true
+				growthAuth.Scope = payload.Scope
+				growthAuth.PrivateVerified = payload.Scope.PrivateVerified
+				growthAuth.CacheHit = payload.CacheHit
+			} else if strings.TrimSpace(data.Text) != "" {
+				growthAuth.Active = true
+			}
+		case SectionPersonaSnapshot, SectionL5State:
+			if strings.TrimSpace(data.Text) != "" {
+				growthAuth.Active = true
+			}
 		}
 		datas = append(datas, data)
 	}
@@ -519,7 +555,18 @@ func (c *Compiler) Compile(ctx context.Context, req Request) (Snapshot, error) {
 			snap.KnowledgeBrief = data.Text
 		case SectionRecent:
 			if payload, ok := data.Payload.([]RecentTurn); ok {
-				snap.RecentTurns = payload
+				if growthAuth.Active && (!growthAuth.ScopeChecked || !growthAuth.PrivateVerified) {
+					filtered := make([]RecentTurn, 0, len(payload))
+					for _, turn := range payload {
+						if turn.Scope == event.ScopeUserPrivate {
+							continue
+						}
+						filtered = append(filtered, turn)
+					}
+					snap.RecentTurns = filtered
+				} else {
+					snap.RecentTurns = payload
+				}
 			}
 		case SectionTools:
 			if payload, ok := data.Payload.([]ToolEvidence); ok {
@@ -536,7 +583,12 @@ func (c *Compiler) Compile(ctx context.Context, req Request) (Snapshot, error) {
 			}
 		}
 	}
-	snap.Rendered = c.renderer.Render(snap, included)
+	snap.PromptPlan = BuildFourZonePrompt(req, included, growthAuth)
+	if snap.PromptPlan != nil && snap.PromptPlan.UseFourZone() {
+		snap.Rendered = snap.PromptPlan.RenderCanonical()
+	} else {
+		snap.Rendered = c.renderer.Render(snap, included)
+	}
 	return snap, nil
 }
 

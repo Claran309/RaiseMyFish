@@ -61,7 +61,12 @@ func (s *ShadowStore) RecordExperience(ctx context.Context, e c.ExperienceEvent)
 	if !e.Valid() {
 		return errors.New("经历无效")
 	}
-	return s.write(ctx, func(tx *gorm.DB) error {
+	return s.write(ctx, recordExperienceTx(e))
+}
+
+// recordExperienceTx 由持有影子写锁且已校验输入的采集端复用。
+func recordExperienceTx(e c.ExperienceEvent) func(*gorm.DB) error {
+	return func(tx *gorm.DB) error {
 		v, err := identity(tx, e.Original)
 		if err != nil {
 			return err
@@ -103,7 +108,7 @@ func (s *ShadowStore) RecordExperience(ctx context.Context, e c.ExperienceEvent)
 		return tx.Exec("INSERT INTO cog_experience ("+experienceFields+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,COALESCE(?,now()))",
 			e.ID, e.SourceEventID, e.SourceSeq, e.Original.Channel, e.Original.ExternalUserID, e.PersonID, e.BindingVersion, e.Scope, e.OwnerPersonID, e.ThreadID, e.Channel,
 			e.EventAuthenticity, e.ClaimVeracity, e.SourceType, e.Status, e.ReceiptID, e.SupersedesID, e.Body, occurredAt).Error
-	})
+	}
 }
 
 func (s *ShadowStore) Tombstone(ctx context.Context, source string) (c.RedactionTombstone, error) {

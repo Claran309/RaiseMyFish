@@ -6,12 +6,65 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"gorm.io/gorm"
 
 	"RaiseMyFish/internal/core/event"
 	p "RaiseMyFish/internal/core/person"
 )
+
+type txContextKey int
+
+const (
+	txSimNowKey txContextKey = iota + 1
+	txActorKey
+)
+
+// ScopedTxOptions 控制事务级可选仿真时钟（app.sim_now）与执行主体（app.actor）注入。
+// 生产环境下保持零值，事务内均清空为空串（rmf_now() 自动退化为 now()）。
+type ScopedTxOptions struct {
+	SimNow *time.Time
+	Actor  string
+	TxOpts *sql.TxOptions
+}
+
+// WithSimNow 在测试/仿真上下文中附着虚拟时钟，由 WithScopedTx / WithGrowthTx 以事务级 set_config 注入。
+func WithSimNow(ctx context.Context, now time.Time) context.Context {
+	if now.IsZero() {
+		return ctx
+	}
+	u := now.UTC()
+	return context.WithValue(ctx, txSimNowKey, u)
+}
+
+// SimNowFromContext 从上下文读取测试/仿真虚拟时钟（未设置返回 nil）。
+func SimNowFromContext(ctx context.Context) *time.Time {
+	if ctx == nil {
+		return nil
+	}
+	if t, ok := ctx.Value(txSimNowKey).(time.Time); ok && !t.IsZero() {
+		u := t.UTC()
+		return &u
+	}
+	return nil
+}
+
+// WithTxActor 在测试/系统上下文中附着事务级 app.actor 标识。
+func WithTxActor(ctx context.Context, actor string) context.Context {
+	return context.WithValue(ctx, txActorKey, strings.TrimSpace(actor))
+}
+
+// TxActorFromContext 从上下文读取事务级 app.actor（未设置返回空串）。
+func TxActorFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	if v, ok := ctx.Value(txActorKey).(string); ok {
+		return strings.TrimSpace(v)
+	}
+	return ""
+}
 
 // ScopedContext 表示经数据库复核后的事务局部 RLS 受众上下文。
 type ScopedContext struct {
@@ -26,7 +79,12 @@ type ScopedContext struct {
 // 复核通道私聊授权并仅通过 set_config(..., true) 注入事务局部 RLS 上下文。
 // 严禁使用连接级 SET 或 BeforeAcquire，确保连接池复用零跨租户串味。
 func WithScopedTx(ctx context.Context, db *gorm.DB, audience p.Audience, fn func(tx *gorm.DB) error) error {
-	return withScopedTx(ctx, db, audience, nil, func(tx *gorm.DB, _ ScopedContext) error {
+	return WithScopedTxOptions(ctx, db, audience, ScopedTxOptions{}, fn)
+}
+
+// WithScopedTxOptions 在 WithScopedTx 基础上支持可选事务级 app.sim_now 与 app.actor 注入。
+func WithScopedTxOptions(ctx context.Context, db *gorm.DB, audience p.Audience, cfg ScopedTxOptions, fn func(tx *gorm.DB) error) error {
+	return withScopedTxOptions(ctx, db, audience, cfg, func(tx *gorm.DB, _ ScopedContext) error {
 		return fn(tx)
 	})
 }
@@ -36,16 +94,30 @@ func (s *ShadowStore) WithScopedTx(ctx context.Context, audience p.Audience, fn 
 	return WithScopedTx(ctx, s.db, audience, fn)
 }
 
-func (s *ShadowStore) withScopedTx(ctx context.Context, audience p.Audience, opts *sql.TxOptions, fn func(tx *gorm.DB, sc ScopedContext) error) error {
-	return withScopedTx(ctx, s.db, audience, opts, fn)
+// WithScopedTxOptions 在 ShadowStore 连接上开启带可选 sim_now/actor 注入的非特权只读事务。
+func (s *ShadowStore) WithScopedTxOptions(ctx context.Context, audience p.Audience, cfg ScopedTxOptions, fn func(tx *gorm.DB) error) error {
+	return WithScopedTxOptions(ctx, s.db, audience, cfg, fn)
 }
 
-func withScopedTx(ctx context.Context, db *gorm.DB, audience p.Audience, opts *sql.TxOptions, fn func(tx *gorm.DB, sc ScopedContext) error) error {
+func (s *ShadowStore) withScopedTx(ctx context.Context, audience p.Audience, opts *sql.TxOptions, fn func(tx *gorm.DB, sc ScopedContext) error) error {
+	return withScopedTxOptions(ctx, s.db, audience, ScopedTxOptions{TxOpts: opts}, fn)
+}
+
+func withScopedTxOptions(ctx context.Context, db *gorm.DB, audience p.Audience, cfg ScopedTxOptions, fn func(tx *gorm.DB, sc ScopedContext) error) error {
 	if db == nil {
 		return errors.New("数据库未初始化")
 	}
+	opts := cfg.TxOpts
 	if opts == nil {
 		opts = &sql.TxOptions{Isolation: sql.LevelReadCommitted, ReadOnly: true}
+	}
+	simNow := cfg.SimNow
+	if simNow == nil {
+		simNow = SimNowFromContext(ctx)
+	}
+	actor := strings.TrimSpace(cfg.Actor)
+	if actor == "" {
+		actor = TxActorFromContext(ctx)
 	}
 	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Exec("SET LOCAL ROLE companion_app").Error; err != nil {
@@ -55,7 +127,7 @@ func withScopedTx(ctx context.Context, db *gorm.DB, audience p.Audience, opts *s
 		if err != nil {
 			return err
 		}
-		if err := applyScopedContext(tx, sc); err != nil {
+		if err := applyScopedContext(tx, sc, simNow, actor); err != nil {
 			return err
 		}
 		return fn(tx, sc)
@@ -79,17 +151,48 @@ func (s *ShadowStore) withScopedVectorTx(ctx context.Context, audience p.Audienc
 	})
 }
 
-// withSystemTx 在受控后台/维护事务内设置事务局部系统上下文，满足表所有者在 FORCE RLS 下的合法访问。
-func (s *ShadowStore) withSystemTx(ctx context.Context, opts *sql.TxOptions, fn func(tx *gorm.DB) error) error {
+// WithSystemTxOptions 在受控后台/维护事务内设置 app.system_context='shadow_write' 及可选 sim_now/actor。
+func WithSystemTxOptions(ctx context.Context, db *gorm.DB, cfg ScopedTxOptions, fn func(tx *gorm.DB) error) error {
+	if db == nil {
+		return errors.New("数据库未初始化")
+	}
+	opts := cfg.TxOpts
 	if opts == nil {
 		opts = &sql.TxOptions{Isolation: sql.LevelReadCommitted}
 	}
-	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Exec("SELECT set_config('app.system_context','shadow_write',true)").Error; err != nil {
+	simNow := cfg.SimNow
+	if simNow == nil {
+		simNow = SimNowFromContext(ctx)
+	}
+	actor := strings.TrimSpace(cfg.Actor)
+	if actor == "" {
+		actor = TxActorFromContext(ctx)
+	}
+	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec(`SELECT
+ set_config('app.system_context', 'shadow_write', true),
+ set_config('app.sim_now', ?, true),
+ set_config('app.actor', ?, true)`,
+			formatSimNow(simNow), actor,
+		).Error; err != nil {
 			return err
 		}
 		return fn(tx)
 	}, opts)
+}
+
+// WithGrowthTx 在受控成长服务事务内强制设置 app.system_context='shadow_write' 与 app.actor='growth_service'，
+// 触发数据库层 trg_guard_l0_persona 物理保护，并支持可选测试/仿真时钟注入。
+func WithGrowthTx(ctx context.Context, db *gorm.DB, simNow *time.Time, fn func(tx *gorm.DB) error) error {
+	return WithSystemTxOptions(ctx, db, ScopedTxOptions{
+		SimNow: simNow,
+		Actor:  "growth_service",
+	}, fn)
+}
+
+// withSystemTx 在受控后台/维护事务内设置事务局部系统上下文，满足表所有者在 FORCE RLS 下的合法访问。
+func (s *ShadowStore) withSystemTx(ctx context.Context, opts *sql.TxOptions, fn func(tx *gorm.DB) error) error {
+	return WithSystemTxOptions(ctx, s.db, ScopedTxOptions{TxOpts: opts}, fn)
 }
 
 func resolveScopedContext(tx *gorm.DB, audience p.Audience) (ScopedContext, error) {
@@ -123,7 +226,14 @@ func resolveScopedContext(tx *gorm.DB, audience p.Audience) (ScopedContext, erro
 	return sc, nil
 }
 
-func applyScopedContext(tx *gorm.DB, sc ScopedContext) error {
+func formatSimNow(simNow *time.Time) string {
+	if simNow == nil || simNow.IsZero() {
+		return ""
+	}
+	return simNow.UTC().Format(time.RFC3339Nano)
+}
+
+func applyScopedContext(tx *gorm.DB, sc ScopedContext, simNow *time.Time, actor string) error {
 	privateFlag := "false"
 	if sc.PrivateVerified {
 		privateFlag = "true"
@@ -133,7 +243,10 @@ func applyScopedContext(tx *gorm.DB, sc ScopedContext) error {
  set_config('app.scope', ?, true),
  set_config('app.channel', ?, true),
  set_config('app.thread_id', ?, true),
- set_config('app.private_verified', ?, true)`,
+ set_config('app.private_verified', ?, true),
+ set_config('app.sim_now', ?, true),
+ set_config('app.actor', ?, true)`,
 		sc.PersonID, string(sc.Scope), string(sc.Channel), sc.ThreadID, privateFlag,
+		formatSimNow(simNow), strings.TrimSpace(actor),
 	).Error
 }

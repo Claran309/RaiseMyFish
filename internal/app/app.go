@@ -59,6 +59,7 @@ type Stores struct {
 	ChannelModes channel.ModeStore
 	Continuity   channel.ContinuityStore
 	Experiences  cognition.ExperienceRetriever
+	GrowthPrompt corecontext.GrowthPromptSource
 }
 
 // App 是模块化单体的运行装配。
@@ -99,12 +100,14 @@ type App struct {
 	ChannelRetryMax        time.Duration
 	ChannelHealthEvery     time.Duration
 	SilenceSubmit          func(context.Context, event.Delivery, gatesilence.Result) error
+	silenceSubmitDefault   bool
 	SelfPerception         *selfperception.Service
 	selfPoller             *selfperception.SelfPoller
 	selfPerceptionTick     time.Duration
 	silenceMu              sync.RWMutex
 	silenceEnqueueCh       chan silenceEnqueueItem
 	silenceAudit           silenceAuditReader
+	silenceLiveStartAt     time.Time
 	silenceEnqueueOverride func(context.Context, string, event.Event) error
 	silenceQueueCap        int
 	silenceRetryBase       time.Duration

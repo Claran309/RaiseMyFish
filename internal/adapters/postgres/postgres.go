@@ -42,6 +42,7 @@ type Store struct {
 	LegacyImport *LegacyImportStore
 	ChannelModes *ChannelModeStore
 	Continuity   *ContinuityStore
+	Growth       *GrowthStore
 }
 
 // Open 连接 PostgreSQL 17+；错误不包含 DSN。
@@ -117,6 +118,7 @@ func NewStore(db *gorm.DB) *Store {
 		LegacyImport: &LegacyImportStore{db: db},
 		ChannelModes: &ChannelModeStore{db: db},
 		Continuity:   &ContinuityStore{db: db},
+		Growth:       &GrowthStore{db: db},
 	}
 }
 

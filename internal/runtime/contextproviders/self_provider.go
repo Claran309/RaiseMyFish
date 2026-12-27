@@ -8,8 +8,19 @@ import (
 	"time"
 
 	corecontext "RaiseMyFish/internal/core/context"
+	"RaiseMyFish/internal/core/event"
 	"RaiseMyFish/internal/core/scene"
 	"RaiseMyFish/internal/core/self"
+)
+
+const (
+	// MaxSelfSummaryLines 限制 selfProvider 在 PromptTier2Dynamic 中最多输出 2 行固定超短槽位。
+	// 与 temporalProvider 至多 1 行运行时节律槽位合计严格封顶 2–3 行，防止多事件与长文本叠加。
+	MaxSelfSummaryLines = 2
+	maxSelfStatusRunes  = 96
+	maxSelfRecentRunes  = 88
+	maxSelfNoteRunes    = 24
+	maxSelfRecentNotes  = 3
 )
 
 type selfProvider struct{ dep Deps }
@@ -47,42 +58,7 @@ func (p selfProvider) Provide(ctx context.Context, req corecontext.Request) (cor
 		Gap: gap, Narrative: narrative.Text, RecentActions: append([]scene.SelfAction(nil), req.Scene.RecentActions...),
 		Commitments: commitments,
 	}
-	lines := []string{
-		fmt.Sprintf("在线状态：%s", onlineText(presence)),
-		fmt.Sprintf("状态：精力%.2f 心情%.2f 社交电量%.2f 压力%.2f", state.Energy, state.Mood, state.SocialBattery, state.Stress),
-	}
-	if guidance := state.ReplyGuidance(); guidance != "" {
-		lines = append(lines, "表达建议："+guidance)
-	}
-	if narrative.Text != "" {
-		lines = append(lines, "最近自述："+narrative.Text)
-	}
-	if gap != nil {
-		line := fmt.Sprintf("最近离线：约%d小时", int(gap.Duration.Hours()))
-		if gap.PublicText != "" {
-			line += "，公开原因：" + gap.PublicText
-		} else {
-			line += "，公开原因未记录"
-		}
-		if gap.InternalText != "" {
-			line += "，内部原因：" + gap.InternalText
-		}
-		lines = append(lines, line)
-	}
-	if len(card.RecentActions) > 0 {
-		actions := make([]string, 0, 3)
-		for i := len(card.RecentActions) - 1; i >= 0 && len(actions) < 3; i-- {
-			if strings.TrimSpace(card.RecentActions[i].Text) != "" {
-				actions = append(actions, truncateRunes(card.RecentActions[i].Text, 80))
-			}
-		}
-		if len(actions) > 0 {
-			lines = append(lines, "最近已确认动作："+strings.Join(actions, "；"))
-		}
-	}
-	if len(commitments) > 0 {
-		lines = append(lines, fmt.Sprintf("未结清承诺：%d 条", len(commitments)))
-	}
+
 	items := []corecontext.ItemRef{{Kind: "self_state", ID: state.ID}}
 	if presence.ID != 0 {
 		items = append(items, corecontext.ItemRef{Kind: "presence", ID: fmt.Sprint(presence.ID)})
@@ -90,6 +66,13 @@ func (p selfProvider) Provide(ctx context.Context, req corecontext.Request) (cor
 	if narrative.ID != "" {
 		items = append(items, corecontext.ItemRef{Kind: "narrative", ID: narrative.ID})
 	}
+
+	// 槽位 1：固定超短核心状态栏（在线态 + 四维状态 + 离线/承诺/表达提示，严格单行封顶）。
+	lines := make([]string, 0, MaxSelfSummaryLines)
+	lines = append(lines, formatSelfStatusSlot(presence, state, gap, len(commitments)))
+
+	// 槽位 2：固定超短近期自身动态栏（优先展示 24h 自身感知压缩摘要，无感知事件时回退到单行自述/近动）。
+	var recentLine string
 	if p.dep.SelfPerception != nil {
 		view := p.dep.SelfPerception.RuntimeView(ctx, self.RuntimePerceptionQuery{
 			Now:              now,
@@ -97,22 +80,159 @@ func (p selfProvider) Provide(ctx context.Context, req corecontext.Request) (cor
 			ThreadID:         req.ThreadID,
 			AllowOwnerSystem: allowInternal,
 		})
-		if len(view.RecentSelf) > 0 {
-			notes := make([]string, 0, len(view.RecentSelf))
-			for _, note := range view.RecentSelf {
-				if summary := truncateRunes(note.Summary, 64); summary != "" {
+		selected := selectCompactSelfNotes(view.RecentSelf, allowInternal, maxSelfRecentNotes)
+		if len(selected) > 0 {
+			notes := make([]string, 0, len(selected))
+			for _, note := range selected {
+				if summary := truncateSingleLine(note.Summary, maxSelfNoteRunes); summary != "" {
 					notes = append(notes, summary)
 					items = append(items, corecontext.ItemRef{Kind: "self_perception", ID: note.EventID})
 				}
 			}
 			if len(notes) > 0 {
-				lines = append(lines, "近期自身感知："+strings.Join(notes, "；"))
+				recentLine = truncateSingleLine("近期自身感知："+strings.Join(notes, "；"), maxSelfRecentRunes)
 			}
 		}
 	}
+	if recentLine == "" {
+		nar := compactNarrativeSlot(narrative.Text, 72)
+		act := recentActionsSlot(card.RecentActions, 2, 24)
+		switch {
+		case nar != "" && act != "":
+			recentLine = truncateSingleLine("近况："+compactNarrativeSlot(narrative.Text, 40)+"｜近动："+recentActionsSlot(card.RecentActions, 2, 18), maxSelfRecentRunes)
+		case nar != "":
+			recentLine = truncateSingleLine("近况："+nar, maxSelfRecentRunes)
+		case act != "":
+			recentLine = truncateSingleLine("近动："+act, maxSelfRecentRunes)
+		}
+	}
+	if recentLine != "" {
+		lines = append(lines, recentLine)
+	}
+	if len(lines) > MaxSelfSummaryLines {
+		lines = lines[:MaxSelfSummaryLines]
+	}
+
 	return corecontext.SectionData{
-		Section: corecontext.SectionSelf, Text: strings.Join(lines, "\n"), Payload: card, Items: items,
+		Section: corecontext.SectionSelf,
+		Lines:   lines,
+		Text:    strings.Join(lines, "\n"),
+		Payload: card,
+		Items:   items,
 	}, nil
+}
+
+func formatSelfStatusSlot(presence self.PresenceInterval, state self.State, gap *self.Gap, openCommitments int) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "状态：%s｜精力%.1f 心情%.1f 电量%.1f 压力%.1f",
+		onlineText(presence), state.Energy, state.Mood, state.SocialBattery, state.Stress)
+	switch {
+	case gap != nil:
+		hours := int(gap.Duration.Hours())
+		if gap.InternalText != "" {
+			pub := truncateSingleLine(gap.PublicText, 16)
+			intl := truncateSingleLine(gap.InternalText, 40)
+			if pub != "" {
+				fmt.Fprintf(&b, "｜离线%dh %s/内:%s", hours, pub, intl)
+			} else {
+				fmt.Fprintf(&b, "｜离线%dh 内:%s", hours, intl)
+			}
+		} else if pub := truncateSingleLine(gap.PublicText, 24); pub != "" {
+			fmt.Fprintf(&b, "｜离线%dh %s", hours, pub)
+		} else {
+			fmt.Fprintf(&b, "｜离线%dh", hours)
+		}
+	case openCommitments > 0:
+		fmt.Fprintf(&b, "｜待办%d条", openCommitments)
+	default:
+		if guidance := truncateSingleLine(state.ReplyGuidance(), 22); guidance != "" {
+			b.WriteString("｜表达建议：")
+			b.WriteString(guidance)
+		}
+	}
+	return truncateSingleLine(b.String(), maxSelfStatusRunes)
+}
+
+// selectCompactSelfNotes 对最近 24h 自身感知事件按事件类型去重并压至至多 limit 条：
+// 1. 同类事件仅保留最新一条，避免多事件刷屏叠加；
+// 2. 主人可见场景下确保 Severity>=3 告警不被低级事件挤出槽位；
+// 3. 返回结果保持时间正序。
+func selectCompactSelfNotes(notes []self.RuntimeSelfNote, allowOwnerSystem bool, limit int) []self.RuntimeSelfNote {
+	if len(notes) == 0 || limit <= 0 {
+		return nil
+	}
+	// 先从最新向最旧去重同类事件，保证同类多条叠加只留最新一条。
+	seenKind := make(map[event.Kind]struct{}, len(notes))
+	dedupRev := make([]self.RuntimeSelfNote, 0, len(notes))
+	for i := len(notes) - 1; i >= 0; i-- {
+		n := notes[i]
+		if strings.TrimSpace(n.Summary) == "" {
+			continue
+		}
+		if _, exists := seenKind[n.Kind]; exists {
+			continue
+		}
+		seenKind[n.Kind] = struct{}{}
+		dedupRev = append(dedupRev, n)
+	}
+	if len(dedupRev) == 0 {
+		return nil
+	}
+
+	picked := make([]self.RuntimeSelfNote, 0, min(limit, len(dedupRev)))
+	used := make([]bool, len(dedupRev))
+	if allowOwnerSystem {
+		for i, n := range dedupRev {
+			if n.Severity >= 3 {
+				picked = append(picked, n)
+				used[i] = true
+				break
+			}
+		}
+	}
+	for i, n := range dedupRev {
+		if len(picked) >= limit {
+			break
+		}
+		if used[i] {
+			continue
+		}
+		picked = append(picked, n)
+		used[i] = true
+	}
+	// 恢复时间正序（若时间相同按原顺序逆转恢复）。
+	for i, j := 0, len(picked)-1; i < j; i, j = i+1, j-1 {
+		picked[i], picked[j] = picked[j], picked[i]
+	}
+	return picked
+}
+
+func recentActionsSlot(actions []scene.SelfAction, limit, eachRunes int) string {
+	if len(actions) == 0 || limit <= 0 {
+		return ""
+	}
+	parts := make([]string, 0, min(limit, len(actions)))
+	for i := len(actions) - 1; i >= 0 && len(parts) < limit; i-- {
+		if text := truncateSingleLine(actions[i].Text, eachRunes); text != "" {
+			parts = append(parts, text)
+		}
+	}
+	return strings.Join(parts, "；")
+}
+
+func compactNarrativeSlot(text string, maxRunes int) string {
+	s := truncateSingleLine(text, 256)
+	if idx := strings.Index(s, "最近我确实说过："); idx >= 0 {
+		s = s[idx:]
+	}
+	return truncateRunes(s, maxRunes)
+}
+
+func truncateSingleLine(s string, maxRunes int) string {
+	s = strings.ReplaceAll(s, "\r", " ")
+	s = strings.ReplaceAll(s, "\n", " ")
+	s = strings.Join(strings.Fields(s), " ")
+	return truncateRunes(s, maxRunes)
 }
 
 func (p selfProvider) latestGap(ctx context.Context, now time.Time, allowInternal bool) *self.Gap {
@@ -150,7 +270,7 @@ func onlineText(p self.PresenceInterval) string {
 		return "在线"
 	}
 	if p.EndedAt != nil {
-		return "离线，结束于 " + p.EndedAt.Format("2006-01-02 15:04")
+		return "离线(" + p.EndedAt.Format("01-02 15:04") + ")"
 	}
 	return "离线"
 }

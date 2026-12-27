@@ -67,7 +67,7 @@ func (s *ShadowStore) Nearest(ctx context.Context, unit bool, u p.Audience, valu
 	const rank = visibleShadow + `
  AND d.embedding IS NOT NULL AND vector_norm(d.embedding)>0
  ) ranked WHERE distance BETWEEN 0 AND 2 ORDER BY distance,id LIMIT ?`
-	const experiences = selectDistance + "cog_experience d WHERE true" + rank
+	const experiences = selectDistance + "cog_experience d WHERE d.storage_tier='hot'" + rank
 	const units = selectDistance + "cog_unit d WHERE true" + currentUnit + rank
 	query := experiences
 	if unit {

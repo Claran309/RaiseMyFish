@@ -27,14 +27,16 @@ func TestAdaptersMapMentionAndSalience(t *testing.T) {
 	}
 	for _, item := range []struct {
 		meta string
+		text string
 		want string
 	}{
-		{`{"reply_to_id":"123","reply_to_name":"旧昵称"}`, "123"},
-		{`{"reply_to_id":"456","reply_to_name":"鱼"}`, ""},
+		{`{"reply_to_id":"123","reply_to_name":"旧昵称"}`, "你好", "123"},
+		{`{"reply_to_id":"456","reply_to_name":"鱼"}`, "你好", ""},
+		{`{"reply_to_name":"老王"}`, "鱼在吗", ""},
 	} {
-		got := mapLiveEvent(oldevent.Event{Text: "你好", Meta: []byte(item.meta)}, "123", "鱼")
+		got := mapLiveEvent(oldevent.Event{Text: item.text, Meta: []byte(item.meta)}, "123", "鱼")
 		if got.AddresseeID != item.want {
-			t.Fatalf("平台目标 ID 必须优先于昵称：收到 %q，期望 %q", got.AddresseeID, item.want)
+			t.Fatalf("平台目标必须优先于正文昵称（meta=%s text=%s）：收到 %q，期望 %q", item.meta, item.text, got.AddresseeID, item.want)
 		}
 	}
 	gift := mapLiveEvent(oldevent.Event{
@@ -50,6 +52,14 @@ func TestAdaptersMapMentionAndSalience(t *testing.T) {
 	}, "fish", "鱼")
 	if comment.AddresseeID != "fish" || comment.Salience < 0.9 {
 		t.Fatalf("评论直呼映射错误：%+v", comment)
+	}
+	commentReply := mapCommentEvent(oldevent.Event{
+		ID: "comment-2", Session: "99", FromID: "2", FromName: "甲",
+		Text: "谢谢提醒", Meta: []byte(`{"feed":"reply","recv_actor":"fish","comment_type":1,"oid":"99","root":"10","parent":"10"}`),
+		At: now, CollectedAt: now,
+	}, "fish", "鱼")
+	if commentReply.AddresseeID != "fish" || !hasTag(commentReply.Tags, "direct") {
+		t.Fatalf("评论楼层回复自身应映射为直接指向：%+v", commentReply)
 	}
 	dm, keep := mapDMEvent(oldevent.Event{
 		ID: "dm:100:42:9001", Session: "100:42", FromID: "42", FromName: "甲",
