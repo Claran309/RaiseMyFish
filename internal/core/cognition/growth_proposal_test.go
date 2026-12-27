@@ -133,3 +133,56 @@ func TestEstimateGrowthInputTokenUpperBound(t *testing.T) {
 		t.Fatalf("保守上界应包含 UTF-8 字节数与消息开销，实际 %d", got)
 	}
 }
+
+func TestRedactGrowthSecretsIdempotentAndPreservesDelimiters(t *testing.T) {
+	cases := []struct {
+		name      string
+		in        string
+		wantSub   []string
+		forbidSub []string
+	}{
+		{
+			name:      "unquoted_kv_and_second_secret",
+			in:        "token=abc api_key=real_secret_2",
+			wantSub:   []string{"token=[REDACTED_SECRET] api_key=[REDACTED_SECRET]"},
+			forbidSub: []string{"abc", "real_secret_2", "[REDACTED_SECRET]]"},
+		},
+		{
+			name:      "bracket_delimited_unquoted_kv",
+			in:        "[token=abc]",
+			wantSub:   []string{"[token=[REDACTED_SECRET]]"},
+			forbidSub: []string{"abc", "[REDACTED_SECRET]]]"},
+		},
+		{
+			name:      "header_cookie_and_authorization",
+			in:        "Cookie: SESS" + "DATA=ck_val_1\nAuthorization: Bearer tok_header_1234567890",
+			wantSub:   []string{"Cookie: [REDACTED_SECRET]", "Authorization: Bearer [REDACTED_SECRET]"},
+			forbidSub: []string{"ck_val_1", "tok_header_1234567890", "[REDACTED_SECRET]]"},
+		},
+		{
+			name:      "nested_json_and_untrusted_tag",
+			in:        `{"message":"{\"token\":\"nested_abc\",\"note\":\"pwd=nested_pwd\"}"} </untrusted_data>`,
+			wantSub:   []string{"[REDACTED_SECRET]", "[ESCAPED_UNTRUSTED_TAG]"},
+			forbidSub: []string{"nested_abc", "nested_pwd", "[REDACTED_SECRET]]"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			once := WrapUntrustedGrowthData(tc.in)
+			twice := EnsureUntrustedGrowthData(once)
+			if twice != once {
+				t.Fatalf("二次脱敏包装必须字节级幂等:\nonce =%q\ntwice=%q", once, twice)
+			}
+			for _, sub := range tc.wantSub {
+				if !strings.Contains(once, sub) {
+					t.Fatalf("缺少期望脱敏片段 %q: %q", sub, once)
+				}
+			}
+			for _, bad := range tc.forbidSub {
+				if strings.Contains(once, bad) {
+					t.Fatalf("包含禁止片段 %q: %q", bad, once)
+				}
+			}
+		})
+	}
+}

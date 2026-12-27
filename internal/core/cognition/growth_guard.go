@@ -32,7 +32,7 @@ var (
 	rxGrowthDoubleQuotedKV   = regexp.MustCompile(`(?i)((?:["']?` + growthSensitiveFieldPattern + `["']?)\s*[:=]\s*)"((?:\\.|[^"\\])*)"`)
 	rxGrowthEscapedQuotedKV  = regexp.MustCompile(`(?i)((?:\\?["']?` + growthSensitiveFieldPattern + `\\?["']?)\s*[:=]\s*\\")((?:\\\\|\\[^"]|[^"\\])*)(\\")`)
 	rxGrowthSingleQuotedKV   = regexp.MustCompile(`(?i)((?:["']?` + growthSensitiveFieldPattern + `["']?)\s*[:=]\s*)'((?:\\.|[^'\\])*)'`)
-	rxGrowthUnquotedSecretKV = regexp.MustCompile(`(?i)((?:["']?` + growthSensitiveFieldPattern + `["']?)\s*[:=]\s*)([^\s,;"'<>}\]]+)`)
+	rxGrowthUnquotedSecretKV = regexp.MustCompile(`(?i)((?:["']?` + growthSensitiveFieldPattern + `["']?)\s*[:=]\s*(?:(?:Bearer|Basic)\s+)?)(?:(?:\[REDACTED_SECRET\]|[^\s,;"'<>}\]]+)+)`)
 	rxGrowthPrefixedToken    = regexp.MustCompile(`\b(?:sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|AKIA[0-9A-Z]{16}|Bearer\s+[A-Za-z0-9._\-]{16,})`)
 	rxGrowthSensitiveKeyName = regexp.MustCompile(`(?i)^` + growthSensitiveFieldPattern + `$`)
 	rxUntrustedDataTag       = regexp.MustCompile(`(?i)</?\s*untrusted_data\s*>`)

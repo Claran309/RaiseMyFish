@@ -705,3 +705,69 @@ func TestGrowthPhase2MidStepPressureDegradesCleanlyAndNoKeyRunCycleSkipsFeed(t *
 type pressureFunc func(context.Context) (bool, string)
 
 func (f pressureFunc) ShouldDegrade(ctx context.Context) (bool, string) { return f(ctx) }
+
+func TestGrowthServicePhase1TokenKVIdempotentRedactionHTTPAccounting(t *testing.T) {
+	fakeKey := "sk-" + "syntheticTokenKVTestKey12345"
+	var httpCount atomic.Int32
+	var seenUser string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		httpCount.Add(1)
+		var body struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("解码请求失败: %v", err)
+		}
+		if len(body.Messages) == 2 {
+			seenUser = body.Messages[1].Content
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"kv1","model":"m","choices":[{"message":{"role":"assistant","content":"{\"status\":\"noop\",\"reason\":\"含脱敏占位普通对话\"}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":145,"completion_tokens":25}}`))
+	}))
+	defer srv.Close()
+
+	client, err := llm.NewGrowthClient(llm.GrowthClientOptions{
+		BaseURL: srv.URL + "/v1",
+		APIKey:  fakeKey,
+		Model:   "m",
+		Timeout: time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().UTC().Truncate(time.Second)
+	store := newMemGrowthStore()
+	if err := store.EnqueueExtractionJob(context.Background(), c.GrowthExtractionJob{
+		ID:                  "p1-token-kv",
+		Scope:               event.ScopePublic,
+		RawPayload:          "用户提到了 token=abc 以及 [api_key=xyz]",
+		SourceExperienceIDs: []string{"ep-kv-1"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	svc := growth.NewService(growth.Config{
+		WorkerID:              "worker-token-kv",
+		TotalDailyTokenBudget: 1_000_000,
+		Clock:                 func() time.Time { return now },
+	}, store, client, nil, nil, nil)
+
+	out, err := svc.RunPhase1Once(context.Background())
+	if err != nil || out.Degraded || out.SkippedLLM || out.Status != c.GrowthJobNoop {
+		t.Fatalf("Phase 1 含 token=abc 输入应正常完成而非超预留降级: out=%+v err=%v", out, err)
+	}
+	if httpCount.Load() != 1 {
+		t.Fatalf("应精确发起 1 次 HTTP 请求，实际 %d", httpCount.Load())
+	}
+	if !strings.Contains(seenUser, "token=[REDACTED_SECRET] 以及 [api_key=[REDACTED_SECRET]]") ||
+		strings.Contains(seenUser, "abc") || strings.Contains(seenUser, "xyz") || strings.Contains(seenUser, "[REDACTED_SECRET]]]") {
+		t.Fatalf("HTTP 正文脱敏结果异常: %q", seenUser)
+	}
+	if got := svc.Budget().Used(now); got != 170 {
+		t.Fatalf("预算应按响应精确计费 170 tokens，实际 %d", got)
+	}
+}
