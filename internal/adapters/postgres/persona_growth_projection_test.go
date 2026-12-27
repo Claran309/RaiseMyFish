@@ -64,8 +64,13 @@ func TestPG17PersonaPhase2TargetsAndCuriosity(t *testing.T) {
 		now := end.Add(day)
 		svc := growth.NewService(growth.Config{Clock: func() time.Time { return now }}, store.Growth, nil, proposals, nil, nil)
 		out, err := svc.RunPhase2Once(pg.WithSimNow(ctx, now), p.OwnerID, c.ConsolidationScopeGlobal)
-		if err != nil || !out.Committed || out.WrittenLedger != len(proposals) {
+		if err != nil || !out.Committed || out.WrittenLedger != 1 || out.SkippedProposals != len(proposals)-1 {
 			t.Fatalf("第 %d 轮巩固 %+v，错误 %v", round, out, err)
+		}
+		for _, skip := range out.SkipReasons {
+			if skip.Layer != c.LayerL3Relation || skip.Reason != "global_self_l3_forbidden" {
+				t.Fatalf("意外的门控结果 %+v", skip)
+			}
 		}
 		return now
 	}
@@ -74,6 +79,15 @@ func TestPG17PersonaPhase2TargetsAndCuriosity(t *testing.T) {
 		relations = append(relations, c.GrowthCandidate{Layer: c.LayerL3Relation, CanonicalKey: "teafriend", Statement: "一起聊茶", TargetPersonID: u.PersonID, EvidenceEpisodeIDs: []string{fmt.Sprintf("persona-exp-0-%d", i)}})
 	}
 	first := run(0, relations)
+	// 全局巩固不得写入个人关系。独立预置历史行，继续验证不同对象可共用键、同一对象不可重复活跃。
+	for _, rel := range relations {
+		if err := store.Growth.InsertPersonaLedgerAsOperator(ctx, c.PersonaLedgerEntry{
+			Scope: c.GrowthScopeSelf, Layer: rel.Layer, CanonicalKey: rel.CanonicalKey,
+			TargetPersonID: rel.TargetPersonID, Statement: rel.Statement, Version: 1,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	var targets int
 	if err := pg.WithGrowthTx(ctx, store.DB, nil, func(tx *gorm.DB) error {
 		return tx.Raw(`SELECT count(DISTINCT target_person_id) FROM persona_ledger
