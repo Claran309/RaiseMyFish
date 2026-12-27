@@ -213,7 +213,7 @@ type growthChatRequest struct {
 
 func (g *GrowthClient) callJSON(parent context.Context, systemPrompt, userPrompt string, maxOutputTokens int) (string, int, int, error) {
 	if parent == nil {
-		parent = context.Background()
+		return "", 0, 0, errors.New("growth llm context is nil")
 	}
 	if err := parent.Err(); err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
