@@ -261,6 +261,7 @@ type Request struct {
 	Scope          Scope
 	Tier           Tier
 	MaxSteps       int
+	MaxTokens      int
 	ToolWallBudget time.Duration
 	PromptPlan     *corecontext.FourZonePrompt
 }
@@ -511,7 +512,10 @@ func (l *Loop) Run(ctx context.Context, req Request) Result {
 }
 
 func (l *Loop) runNative(ctx context.Context, req Request, native reasoner.ToolReasoner, result Result) (Result, bool) {
-	const maxTokens = 300
+	maxTokens := req.MaxTokens
+	if maxTokens <= 0 {
+		maxTokens = 300
+	}
 	messages, breakpoints := initialMessagesWithPlan(req)
 	systemPrompt := effectiveSystemPrompt(req)
 	maxSteps := l.effectiveMaxSteps(req)
@@ -741,7 +745,10 @@ type decision struct {
 }
 
 func (l *Loop) next(ctx context.Context, req Request, evidence []Evidence) (decision, usage, StepUsage, error) {
-	const maxTokens = 320
+	maxTokens := req.MaxTokens
+	if maxTokens <= 0 {
+		maxTokens = 320
+	}
 	purpose := stepPurpose("tool_react", req.Tier)
 	modelReq := reasoner.Request{
 		System: req.System, User: l.jsonPrompt(req, evidence), Purpose: "tool_react",
@@ -847,7 +854,10 @@ func parseDecision(raw string) (decision, error) {
 }
 
 func (l *Loop) fallback(ctx context.Context, req Request, result Result, reason string) Result {
-	const maxTokens = 300
+	maxTokens := req.MaxTokens
+	if maxTokens <= 0 {
+		maxTokens = 300
+	}
 	result.Degraded = true
 	result.Reason = reason
 	task := fallbackTaskPrompt(req, result.Evidence)

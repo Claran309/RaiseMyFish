@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -16,19 +17,21 @@ import (
 
 // OpenAIOptions 是 OpenAI 兼容客户端配置。
 type OpenAIOptions struct {
-	BaseURL string
-	APIKey  string
-	Model   string
-	Timeout time.Duration
-	Client  *http.Client
+	BaseURL            string
+	APIKey             string
+	Model              string
+	StructuredThinking string
+	Timeout            time.Duration
+	Client             *http.Client
 }
 
 // OpenAI 实现 reasoner.Reasoner；日志与错误不包含 prompt 或响应正文。
 type OpenAI struct {
-	endpoint string
-	apiKey   string
-	model    string
-	client   *http.Client
+	endpoint           string
+	apiKey             string
+	model              string
+	structuredThinking string
+	client             *http.Client
 }
 
 // NewOpenAI 构造客户端。
@@ -39,6 +42,10 @@ func NewOpenAI(opts OpenAIOptions) (*OpenAI, error) {
 	}
 	if opts.Model == "" {
 		return nil, errors.New("LLM 模型不能为空")
+	}
+	thinkingMode, err := normalizeThinkingMode(opts.StructuredThinking)
+	if err != nil {
+		return nil, err
 	}
 	if opts.Timeout <= 0 {
 		opts.Timeout = 60 * time.Second
@@ -51,7 +58,67 @@ func NewOpenAI(opts OpenAIOptions) (*OpenAI, error) {
 	if !strings.HasSuffix(endpoint, "/chat/completions") {
 		endpoint += "/chat/completions"
 	}
-	return &OpenAI{endpoint: endpoint, apiKey: opts.APIKey, model: opts.Model, client: client}, nil
+	return &OpenAI{
+		endpoint:           endpoint,
+		apiKey:             opts.APIKey,
+		model:              opts.Model,
+		structuredThinking: thinkingMode,
+		client:             client,
+	}, nil
+}
+
+type thinkingOption struct {
+	Type string `json:"type"`
+}
+
+func normalizeThinkingMode(mode string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "", "auto":
+		return "auto", nil
+	case "disabled", "enabled", "omit":
+		return strings.ToLower(strings.TrimSpace(mode)), nil
+	default:
+		return "", errors.New("thinking 模式无效，仅允许 auto/disabled/enabled/omit")
+	}
+}
+
+func supportsDeepSeekThinking(endpoint, model string) bool {
+	host := ""
+	if u, err := url.Parse(strings.TrimSpace(endpoint)); err == nil && u != nil {
+		host = strings.ToLower(strings.TrimSpace(u.Hostname()))
+	}
+	if host == "api.deepseek.com" || strings.HasSuffix(host, ".deepseek.com") {
+		return true
+	}
+	if host == "api.openai.com" || strings.HasSuffix(host, ".openai.com") {
+		return false
+	}
+	return strings.Contains(strings.ToLower(strings.TrimSpace(model)), "deepseek")
+}
+
+func resolveStructuredThinking(mode, endpoint, model string) *thinkingOption {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "omit":
+		return nil
+	case "disabled":
+		return &thinkingOption{Type: "disabled"}
+	case "enabled":
+		return &thinkingOption{Type: "enabled"}
+	default:
+		if supportsDeepSeekThinking(endpoint, model) {
+			return &thinkingOption{Type: "disabled"}
+		}
+		return nil
+	}
+}
+
+func isStructuredReasonerPurpose(purpose string) bool {
+	switch strings.ToLower(strings.TrimSpace(purpose)) {
+	case "gate_fast", "tool_react", "tool_react_fast", "tool_react_strong":
+		return true
+	default:
+		return false
+	}
 }
 
 // Endpoint 返回客户端实际连接的接口地址，供账本构建稳定的供应商命名空间。
@@ -65,12 +132,13 @@ func (c *OpenAI) Endpoint() string {
 const maxErrorResponseBytes = 64 << 10
 
 type chatRequest struct {
-	Model       string        `json:"model"`
-	Messages    []chatMessage `json:"messages"`
-	MaxTokens   int           `json:"max_tokens,omitempty"`
-	Temperature float64       `json:"temperature,omitempty"`
-	Tools       []toolSpec    `json:"tools,omitempty"`
-	ToolChoice  string        `json:"tool_choice,omitempty"`
+	Model       string          `json:"model"`
+	Messages    []chatMessage   `json:"messages"`
+	MaxTokens   int             `json:"max_tokens,omitempty"`
+	Temperature float64         `json:"temperature,omitempty"`
+	Thinking    *thinkingOption `json:"thinking,omitempty"`
+	Tools       []toolSpec      `json:"tools,omitempty"`
+	ToolChoice  string          `json:"tool_choice,omitempty"`
 }
 
 type chatMessage struct {
@@ -347,6 +415,9 @@ func (c *OpenAI) Generate(ctx context.Context, req reasoner.Request) (reasoner.R
 		Model:     model,
 		Messages:  messages,
 		MaxTokens: req.MaxTokens, Temperature: req.Temperature,
+	}
+	if isStructuredReasonerPurpose(req.Purpose) {
+		body.Thinking = resolveStructuredThinking(c.structuredThinking, c.endpoint, model)
 	}
 	raw, err := json.Marshal(body)
 	if err != nil {

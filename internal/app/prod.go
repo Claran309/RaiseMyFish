@@ -302,7 +302,8 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 	if cfg.LLM.Enabled {
 		openai, err := llm.NewOpenAI(llm.OpenAIOptions{
 			BaseURL: cfg.LLM.BaseURL, APIKey: cfg.LLMKey(), Model: cfg.LLM.Model,
-			Timeout: time.Duration(cfg.LLM.TimeoutSeconds) * time.Second,
+			StructuredThinking: cfg.EffectiveStructuredThinking(),
+			Timeout:            time.Duration(cfg.LLM.TimeoutSeconds) * time.Second,
 		})
 		if err != nil {
 			_ = closer()
@@ -312,7 +313,9 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 		if cfg.HasStrongLLM() {
 			sBaseURL, sModel, sAPIKey, sTimeout := cfg.EffectiveStrongLLM()
 			strongOpenAI, err := llm.NewOpenAI(llm.OpenAIOptions{
-				BaseURL: sBaseURL, APIKey: sAPIKey, Model: sModel, Timeout: sTimeout,
+				BaseURL: sBaseURL, APIKey: sAPIKey, Model: sModel,
+				StructuredThinking: cfg.EffectiveStructuredThinking(),
+				Timeout:            sTimeout,
 			})
 			if err != nil {
 				_ = closer()
@@ -417,8 +420,9 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 		SelfID: cfg.Identity.SelfID, SelfName: cfg.Identity.SelfName, OwnerIDs: cfg.Identity.OwnerIDs, Workers: cfg.Worker.Count,
 		Queue: cfg.Worker.Queue, MaxLiveRunes: cfg.Worker.FastMaxRunes,
 		MaxDeepRunes: cfg.Worker.DeepMaxRunes, Metrics: metrics, Usage: usageRecorder,
-		MaxReplyTokens: cfg.LLM.MaxTokens,
-		DefaultModel:   defaultModel, ProviderScope: llmProviderScope,
+		MaxReplyTokens:        cfg.LLM.MaxTokens,
+		MaxPrivateReplyTokens: cfg.EffectivePrivateMaxTokens(),
+		DefaultModel:          defaultModel, ProviderScope: llmProviderScope,
 		StrongModel: strongModelName, StrongProviderScope: strongProviderScope,
 		Logger: workerLogger, Now: now,
 		ToolLoop:          toolLoop,

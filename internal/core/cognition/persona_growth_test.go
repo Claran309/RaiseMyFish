@@ -1,6 +1,7 @@
 package cognition
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -203,5 +204,46 @@ func TestPersonaOwnershipAndSessions(t *testing.T) {
 	}
 	if x.Evidence["0"].session().Day != "2026-01-02" {
 		t.Fatal("UTC+8 跨日失败")
+	}
+}
+
+func TestPersonaM47DeferredGateAndIdempotentL3Replay(t *testing.T) {
+	// 1. L2 不足 3 日/会话返回可识别的 ErrPersonaGateDeferred（与权限/格式硬错误区分）
+	x, p := personaFixture(2)
+	_, err := DecidePersona(x, p)
+	if !strings.Contains(err.Error(), "l2_insufficient_days_or_sessions") {
+		t.Fatalf("期望 l2_insufficient_days_or_sessions，实际: %v", err)
+	}
+	var deferred *PersonaGateDeferredError
+	if !errors.As(err, &deferred) || !errors.Is(err, ErrPersonaGateDeferred) {
+		t.Fatalf("L2 不足 3 日应返回 PersonaGateDeferredError，实际: %T %v", err, err)
+	}
+
+	// 2. 缺失/跨作用域证据绝不降级为 ErrPersonaGateDeferred
+	delete(x.Evidence, "0")
+	_, hardErr := DecidePersona(x, p)
+	if errors.Is(hardErr, ErrPersonaGateDeferred) || !errors.Is(hardErr, ErrGrowthInvalidPayload) {
+		t.Fatalf("缺失证据必须保持硬错误 ErrGrowthInvalidPayload，实际: %v", hardErr)
+	}
+
+	// 3. L3_RELATION 相同文案且证据已收录 -> 幂等跳过，零冗余版本
+	x3, p3 := personaFixture(1)
+	e := x3.Evidence["0"]
+	e.Scope, e.Owner = event.ScopeUserPrivate, e.Person
+	x3.Owner, x3.ConsolidationScope = e.Person, PrivateDMScope(e.Person)
+	p3.Scope, p3.Layer, p3.OwnerPersonID, p3.TargetPersonID = e.Scope, LayerL3Relation, e.Person, e.Person
+	p3.CanonicalKey = "rel.codeword"
+	p3.Statement = "对方说星海起浪时我回小鱼归港"
+	x3.Evidence["0"] = e
+	prev := p3
+	prev.ID = "pl-old-1"
+	prev.Status = "active"
+	prev.CanonicalKey = PersonaKey(p3.CanonicalKey)
+	prev.EvidenceEpisodeIDs = []string{"0"}
+	x3.Previous = &prev
+
+	got, err := DecidePersona(x3, p3)
+	if err != nil || got.Insert != nil || got.Update != nil || got.SkipReason != "idempotent_already_applied" {
+		t.Fatalf("相同文案与已收录证据应幂等跳过，实际 got=%+v err=%v", got, err)
 	}
 }

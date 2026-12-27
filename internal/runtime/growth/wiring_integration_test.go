@@ -42,13 +42,57 @@ func (g *gatedMemGrowthStore) ClaimPhase1Job(ctx context.Context, ownerToken str
 	return g.memGrowthStore.ClaimPhase1Job(ctx, ownerToken, leaseTTL)
 }
 
-func (g *gatedMemGrowthStore) CommitPhase2Count(ctx context.Context, ownerPersonID, consolidationScope string, fencingToken int64, ownerToken string, consumedJobIDs []string, entries []c.PersonaLedgerEntry) (int, error) {
+func (g *gatedMemGrowthStore) ListActiveRelationsForConsolidation(_ context.Context, ownerPersonID, consolidationScope string, limit int) ([]c.ActiveRelationSummary, error) {
 	canonOwner, canonScope, err := c.CanonicalizePhase2Scope(ownerPersonID, consolidationScope)
+	if err != nil {
+		return nil, err
+	}
+	targetScope := c.GrowthScopeSelf
+	targetOwner := ""
+	if c.IsPrivateDMScope(canonScope) {
+		targetScope = event.ScopeUserPrivate
+		targetOwner = canonOwner
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	var out []c.ActiveRelationSummary
+	for _, row := range g.ledger {
+		if row.Status != "active" || row.Layer != c.LayerL3Relation {
+			continue
+		}
+		if row.Scope != targetScope || row.OwnerPersonID != targetOwner {
+			continue
+		}
+		out = append(out, c.ActiveRelationSummary{
+			ID:             row.ID,
+			CanonicalKey:   row.CanonicalKey,
+			TargetPersonID: row.TargetPersonID,
+			Summary:        row.Statement,
+		})
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
+}
+
+func (g *gatedMemGrowthStore) CommitPhase2Count(ctx context.Context, ownerPersonID, consolidationScope string, fencingToken int64, ownerToken string, consumedJobIDs []string, entries []c.PersonaLedgerEntry) (int, error) {
+	res, err := g.CommitPhase2Detailed(ctx, ownerPersonID, consolidationScope, fencingToken, ownerToken, consumedJobIDs, entries)
 	if err != nil {
 		return 0, err
 	}
-	// 运行真实四道确定性 Go 门控
-	var approved []c.PersonaLedgerEntry
+	return res.Written, nil
+}
+
+func (g *gatedMemGrowthStore) CommitPhase2Detailed(ctx context.Context, ownerPersonID, consolidationScope string, fencingToken int64, ownerToken string, consumedJobIDs []string, entries []c.PersonaLedgerEntry) (c.Phase2CommitResult, error) {
+	canonOwner, canonScope, err := c.CanonicalizePhase2Scope(ownerPersonID, consolidationScope)
+	if err != nil {
+		return c.Phase2CommitResult{}, err
+	}
+	// 运行真实四道确定性 Go 门控（与 PG17 applyPersonaGrowth 对齐）
+	var changes []c.PersonaChange
+	var skips []c.PersonaGateSkip
+	seenTargetID := map[string]bool{}
 	for _, entry := range entries {
 		evMap := make(map[string]c.PersonaEvidence, len(entry.EvidenceEpisodeIDs))
 		for _, eid := range entry.EvidenceEpisodeIDs {
@@ -63,22 +107,88 @@ func (g *gatedMemGrowthStore) CommitPhase2Count(ctx context.Context, ownerPerson
 			Evidence:           evMap,
 			Tombstones:         g.tombstones,
 		}
+		g.mu.Lock()
+		if tid := strings.TrimSpace(entry.TargetLedgerID); tid != "" {
+			if seenTargetID[tid] {
+				g.mu.Unlock()
+				return c.Phase2CommitResult{}, c.ErrGrowthInvalidPayload
+			}
+			var matched *c.PersonaLedgerEntry
+			for i := range g.ledger {
+				if g.ledger[i].ID == tid {
+					cp := g.ledger[i]
+					matched = &cp
+					break
+				}
+			}
+			if matched == nil || matched.Layer != c.LayerL3Relation || matched.Status != "active" ||
+				matched.Scope != entry.Scope || matched.OwnerPersonID != entry.OwnerPersonID || matched.TargetPersonID != entry.TargetPersonID {
+				g.mu.Unlock()
+				return c.Phase2CommitResult{}, c.ErrGrowthScopeViolation
+			}
+			seenTargetID[tid] = true
+			entry.CanonicalKey = matched.CanonicalKey
+			entry.Version = matched.Version + 1
+			pctx.Previous = matched
+		} else {
+			key := c.PersonaKey(entry.CanonicalKey)
+			for i := range g.ledger {
+				old := g.ledger[i]
+				if old.Scope == entry.Scope && old.OwnerPersonID == entry.OwnerPersonID &&
+					old.Layer == entry.Layer && c.PersonaKey(old.CanonicalKey) == key && old.TargetPersonID == entry.TargetPersonID {
+					entry.Version = max(entry.Version, old.Version+1)
+					if old.Status == "active" {
+						cp := old
+						pctx.Previous = &cp
+					}
+				}
+			}
+		}
+		g.mu.Unlock()
+
 		change, err := c.DecidePersona(pctx, entry)
 		if err != nil {
-			return 0, err
+			var deferred *c.PersonaGateDeferredError
+			if errors.As(err, &deferred) {
+				skips = append(skips, c.PersonaGateSkip{Layer: deferred.Layer, Reason: deferred.Reason})
+				continue
+			}
+			return c.Phase2CommitResult{}, err
 		}
-		if change.Insert != nil {
-			approved = append(approved, *change.Insert)
+		if change.Insert == nil && change.Update == nil {
+			if change.SkipReason != "" {
+				skips = append(skips, c.PersonaGateSkip{Layer: entry.Layer, Reason: change.SkipReason})
+			}
+			continue
+		}
+		changes = append(changes, change)
+	}
+	var approved []c.PersonaLedgerEntry
+	for _, ch := range changes {
+		if ch.Insert != nil {
+			approved = append(approved, *ch.Insert)
 		}
 	}
 	if err := g.CommitPhase2Consolidation(ctx, canonOwner, canonScope, fencingToken, ownerToken, consumedJobIDs, approved); err != nil {
-		return 0, err
+		return c.Phase2CommitResult{}, err
 	}
+	g.mu.Lock()
+	for _, ch := range changes {
+		if ch.Update != nil {
+			for i := range g.ledger {
+				if g.ledger[i].ID == ch.Update.ID {
+					g.ledger[i].Status = ch.Update.Status
+					g.ledger[i].ConflictEvidenceIDs = ch.Update.ConflictEvidenceIDs
+				}
+			}
+		}
+	}
+	g.mu.Unlock()
 	if len(approved) > 0 {
 		block, sha := c.RenderPersona(g.ledger)
 		g.snapshots = append(g.snapshots, sha+":"+block)
 	}
-	return len(approved), nil
+	return c.Phase2CommitResult{Written: len(changes), Skips: skips}, nil
 }
 
 func TestGrowthRealHTTPPhase1Phase2FourGatesAndBackoff(t *testing.T) {

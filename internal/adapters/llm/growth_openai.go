@@ -14,6 +14,7 @@ import (
 	"time"
 
 	c "RaiseMyFish/internal/core/cognition"
+	"RaiseMyFish/internal/core/reasoner"
 )
 
 // hookStrippedContext 嵌入父级 context 以继承取消与截止时间，同时屏蔽全部外部 Value（零外部对话 Hook 继承）。
@@ -40,11 +41,12 @@ const maxGrowthResponseBytes = 512 << 10
 
 // GrowthClientOptions 配置独立干净的 GrowthService OpenAI 兼容 HTTP 客户端（不继承外部对话 Hook）。
 type GrowthClientOptions struct {
-	BaseURL string
-	APIKey  string
-	Model   string
-	Timeout time.Duration
-	Client  *http.Client
+	BaseURL  string
+	APIKey   string
+	Model    string
+	Thinking string
+	Timeout  time.Duration
+	Client   *http.Client
 }
 
 // GrowthClient 实现 cognition.GrowthExtractor 与 cognition.GrowthConsolidator。
@@ -53,6 +55,7 @@ type GrowthClient struct {
 	endpoint string
 	apiKey   string
 	model    string
+	thinking string
 	timeout  time.Duration
 	client   *http.Client
 }
@@ -73,6 +76,10 @@ func NewGrowthClient(opts GrowthClientOptions) (*GrowthClient, error) {
 	model := strings.TrimSpace(opts.Model)
 	if model == "" {
 		return nil, errors.New("growth LLM 模型不能为空")
+	}
+	thinkingMode, err := normalizeThinkingMode(opts.Thinking)
+	if err != nil {
+		return nil, err
 	}
 	timeout := opts.Timeout
 	if timeout <= 0 {
@@ -97,6 +104,7 @@ func NewGrowthClient(opts GrowthClientOptions) (*GrowthClient, error) {
 		endpoint: endpoint,
 		apiKey:   strings.TrimSpace(opts.APIKey),
 		model:    model,
+		thinking: thinkingMode,
 		timeout:  timeout,
 		client:   &hc,
 	}, nil
@@ -175,8 +183,8 @@ func (g *GrowthClient) ConsolidateStep(ctx context.Context, req c.GrowthConsolid
 		return c.GrowthStepResult{Done: true}, nil
 	}
 
-	sys, wrappedUser, allowedIDs, err := c.BuildPhase2WireInput(
-		canonOwner, canonScope, req.Step, maxSteps, req.Jobs, req.PriorCandidates, true,
+	sys, wrappedUser, allowedIDs, err := c.BuildPhase2WireInputWithRelations(
+		canonOwner, canonScope, req.Step, maxSteps, req.Jobs, req.PriorCandidates, req.ExistingRelations, true,
 	)
 	if err != nil {
 		return c.GrowthStepResult{}, err
@@ -202,6 +210,9 @@ func (g *GrowthClient) ConsolidateStep(ctx context.Context, req c.GrowthConsolid
 	if err != nil {
 		return c.GrowthStepResult{InputTokens: inTok, OutputTokens: outTok}, err
 	}
+	if err := validateProposalRelationTargets(parsed.Proposals, req.ExistingRelations); err != nil {
+		return c.GrowthStepResult{InputTokens: inTok, OutputTokens: outTok}, err
+	}
 	return c.GrowthStepResult{
 		Done:         parsed.Done,
 		Proposals:    parsed.Proposals,
@@ -210,11 +221,35 @@ func (g *GrowthClient) ConsolidateStep(ctx context.Context, req c.GrowthConsolid
 	}, nil
 }
 
+func validateProposalRelationTargets(proposals []c.GrowthProposal, existing []c.ActiveRelationSummary) error {
+	allowed := make(map[string]c.ActiveRelationSummary, len(existing))
+	for _, rel := range existing {
+		if id := strings.TrimSpace(rel.ID); id != "" {
+			allowed[id] = rel
+		}
+	}
+	for i, prop := range proposals {
+		tid := strings.TrimSpace(prop.TargetLedgerID)
+		if tid == "" {
+			continue
+		}
+		rel, ok := allowed[tid]
+		if !ok {
+			return fmt.Errorf("%w: 提案[%d]引用了不在当前作用域活跃关系内的 target_ledger_id", c.ErrGrowthScopeViolation, i)
+		}
+		if rel.TargetPersonID != "" && prop.TargetPersonID != "" && rel.TargetPersonID != prop.TargetPersonID {
+			return fmt.Errorf("%w: 提案[%d]target_ledger_id 与 target_person_id 不匹配", c.ErrGrowthScopeViolation, i)
+		}
+	}
+	return nil
+}
+
 type growthChatRequest struct {
 	Model          string            `json:"model"`
 	Messages       []chatMessage     `json:"messages"`
 	MaxTokens      int               `json:"max_tokens,omitempty"`
 	Temperature    float64           `json:"temperature"`
+	Thinking       *thinkingOption   `json:"thinking,omitempty"`
 	ResponseFormat map[string]string `json:"response_format"`
 }
 
@@ -243,6 +278,7 @@ func (g *GrowthClient) callJSON(parent context.Context, systemPrompt, userPrompt
 		},
 		MaxTokens:      maxOutputTokens,
 		Temperature:    0,
+		Thinking:       resolveStructuredThinking(g.thinking, g.endpoint, g.model),
 		ResponseFormat: map[string]string{"type": "json_object"},
 	}
 	raw, err := json.Marshal(body)
@@ -282,12 +318,15 @@ func (g *GrowthClient) callJSON(parent context.Context, systemPrompt, userPrompt
 	if err := json.Unmarshal(data, &parsed); err != nil {
 		return "", 0, 0, fmt.Errorf("%w: invalid response envelope", c.ErrGrowthInvalidPayload)
 	}
-	_, pTok, cTok := extractChatUsage(parsed.Usage)
+	usage, pTok, cTok := extractChatUsage(parsed.Usage)
 	if parsed.Error != nil {
 		return "", pTok, cTok, ErrGrowthLLMProvider
 	}
 	if len(parsed.Choices) == 0 {
 		return "", pTok, cTok, fmt.Errorf("%w: empty choices", c.ErrGrowthInvalidPayload)
+	}
+	if reasoner.OutputTruncated(parsed.Choices[0].FinishReason, usage, maxOutputTokens) {
+		return "", pTok, cTok, fmt.Errorf("%w: output truncated", c.ErrGrowthOutputTruncated)
 	}
 	content := strings.TrimSpace(parsed.Choices[0].Message.Content)
 	if content == "" {
