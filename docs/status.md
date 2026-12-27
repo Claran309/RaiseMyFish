@@ -2,7 +2,7 @@
 
 > **状态** `Active Ledger` · 2026-12-28
 > - M3.6 与 M4 已通过 PR #18 合入 `master`，M4.5 已通过 PR #19 合入 `master`，M4.6 开发基线 `19ecdbbffbefc2d6f4337e5bc3db17b8d268f8fc`。
-> - `stage4/m4-6-a1-fixes` 已完成 V4-M4.6 两路（`timegrowth` + `delivery`）独立 R3 审查、本地集成与全量原生 PG17 验收，已创建 [PR #20](https://github.com/Claran309/RaiseMyFish/pull/20)。未部署或迁移，M5 未启动。
+> - `stage4/m4-6-a1-fixes` 已完成 V4-M4.6 两路（`timegrowth` + `delivery`）独立 R3 审查、本地集成与全量原生 PG17 验收，已通过 [PR #20](https://github.com/Claran309/RaiseMyFish/pull/20) 合入 master。未部署或迁移，M5 未启动。
 
 ---
 
@@ -159,6 +159,11 @@
 - **集成后全量原生 PG17 门禁与诚实口径边界**：在 `stage4/m4-6-a1-fixes @ b5c14c98a473a62d5e53c34f2b1f68ea21cb8920` 上执行 `scripts/harness/verify.ps1 -WithPG -PgBackend local -BaseRef 19ecdbbffbefc2d6f4337e5bc3db17b8d268f8fc` 退出码 `0`（`ALL VERIFICATION GATES PASSED`）：`gofmt`、`go vet`、架构边界与迁移 `0001..0024` 单调、隐私扫描 `979 文件 / 0 命中`、Node `52/52`、全仓 Go 单测 60 包、脚本内竞态检测 24 包与 `go build ./...` 全绿；原生 PG17 四包 **285 PASS / 0 SKIP**（`adapters/postgres 72/0`、`internal/app 161/0` 含 `TestOfflineContinuityPostgresEndToEnd=PASS`、`adapters/bilibili 7/0`、`adapters/inmem 45/0`）；脚本内 lint 为 `SKIP-TOOL`，另用本机 `golangci-lint v2.15.0` 对比 `19ecdbbffbefc2d6f4337e5bc3db17b8d268f8fc` 执行全仓增量检查，**`0 issues`**。两座隔离任务 Worktree 均已按四道门回收。未验证边界：离线/合成与 Mock HTTP 验收，未实跑真实上游 LLM 线上轨迹（待后续 A1 复测验证）、Docker PG17 后端、远端 CI 或生产部署。
 
 - **2026-12-28 · PR #20 最终审查**：主动直播截断误发、未发送观测嵌入私聊账号两项 P1 已先红后绿。修复 `78aea678b9cf890086dc41076d5212f496e09827` 通过 R3 增量复审（APPROVE WITH NOTES），集成于 `724fc3a748ca89450702f24959de4dbb20855b32`，与已审提交文件树一致。受影响的 silence、worker、obs、web 四包竞态测试及增量 lint 通过。最终 CI 见 PR #20。
+
+### V4-M4.7 · A1 成长预算与门控修复（2026-12-28）
+- 从 `fd01e06b4e33d7737aee5c6d58e41faa6b8a5ada` 切出 `stage4/m4-7-growth-budget-and-gate-polish`。Growth 默认输出 2048/4096，硬上限 8000，支持的 DeepSeek 结构化请求默认关闭 thinking。私聊默认 1024，拒收截断和超长草稿。确定性证据不足按提案跳过，全局 L1/L2 有界补证，同域 L3 复用及同批别名合并。无迁移，未启动 M5。
+- Gemini Neon High 实施，Codex Astra Medium 接续修复及独立 R3 审查。首轮 `0f7f66e23ef506415ec4771ea952cb87b732a106` 拦截三项 P1，二轮 `162822428b0d3a2d4f693fbace48774569f7a523` APPROVE。首轮全仓验证发现退出竞态及测试夹具缺少证据，第三轮 `99425c96d64e2bc7aa049b1447b29e7e388cf005` APPROVE，之后仅补测试来源引用 `99e4ac32e596a604d297fa90cb3d1c2e998c6bd9`（GP 自查）。
+- 集成 `c8a7f411f42d7e810b7fe19c092c4bc3e266838b` 执行 `scripts/harness/verify.ps1 -WithPG -PgBackend local` 通过。格式、vet、架构、全仓单测、核心 race、构建、Node 52/52、原生 PG17 290/290（77+161+7+45，零跳过）、隐私 984 文件零命中。脚本内 lint 未在 PATH，另跑基线增量 lint 0 issues。未实跑新版本真实模型或部署。
 
 ## 二、已验证 vs 未验证边界（严格区分口径，禁止跨版本外推）
 

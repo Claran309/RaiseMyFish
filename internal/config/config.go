@@ -111,6 +111,8 @@ type LLM struct {
 	APIKeyEnv            string  `toml:"api_key_env"`
 	TimeoutSeconds       int     `toml:"timeout_seconds"`
 	MaxTokens            int     `toml:"max_tokens"`
+	PrivateMaxTokens     int     `toml:"private_max_tokens"`
+	StructuredThinking   string  `toml:"structured_thinking"`
 	Temperature          float64 `toml:"temperature"`
 	StrongModel          string  `toml:"strong_model"`
 	StrongBaseURL        string  `toml:"strong_base_url"`
@@ -264,7 +266,7 @@ func Default() Config {
 		Context:   Context{MaxPromptTokens: 12000},
 		Action:    Action{DryRun: true, AutoApproveLive: true},
 		LLM: LLM{BaseURL: "https://api.openai.com/v1", Model: "gpt-4o-mini", APIKeyEnv: "FISH_LLM_KEY",
-			TimeoutSeconds: 60, MaxTokens: 300, Temperature: 0.8},
+			TimeoutSeconds: 60, MaxTokens: 300, PrivateMaxTokens: 1024, StructuredThinking: "auto", Temperature: 0.8},
 		Billing: Billing{Currency: "CNY"},
 		Memory: Memory{
 			EmbeddingDimension: 1024, TopK: 8,
@@ -408,6 +410,36 @@ func (c Config) OperatorToken() string {
 	return strings.TrimSpace(os.Getenv(c.Operator.TokenEnv))
 }
 
+// EffectivePrivateMaxTokens 返回私聊（B 站私信 / QQ 私聊）生效输出 token 预算，确保不低于默认公屏预算。
+func (c Config) EffectivePrivateMaxTokens() int {
+	priv := c.LLM.PrivateMaxTokens
+	if priv <= 0 {
+		priv = 1024
+	}
+	if c.LLM.MaxTokens > priv {
+		return c.LLM.MaxTokens
+	}
+	return priv
+}
+
+// EffectiveStructuredThinking 返回结构化 JSON 任务生效的 thinking 控制模式（auto/disabled/enabled/omit）。
+func (c Config) EffectiveStructuredThinking() string {
+	mode := strings.ToLower(strings.TrimSpace(c.LLM.StructuredThinking))
+	if mode == "" {
+		return "auto"
+	}
+	return mode
+}
+
+func validThinkingMode(mode string) bool {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "", "auto", "disabled", "enabled", "omit":
+		return true
+	default:
+		return false
+	}
+}
+
 // Validate 做结构校验，不读取凭据。
 func (c Config) Validate() error {
 	if !c.ShadowMemory.validSchedule() {
@@ -465,6 +497,12 @@ func (c Config) Validate() error {
 		if c.LLM.TimeoutSeconds <= 0 {
 			return errors.New("llm.timeout_seconds 必须为正")
 		}
+	}
+	if c.LLM.PrivateMaxTokens < 0 {
+		return errors.New("llm.private_max_tokens 不能为负")
+	}
+	if !validThinkingMode(c.LLM.StructuredThinking) {
+		return errors.New("llm.structured_thinking 必须是 auto/disabled/enabled/omit")
 	}
 	if c.LLM.StrongTimeoutSeconds < 0 {
 		return errors.New("llm.strong_timeout_seconds 不能为负")

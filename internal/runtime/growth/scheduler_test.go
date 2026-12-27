@@ -376,7 +376,7 @@ func TestGrowthTriggerQuietWindowSettlementConsolidationAndAsyncLoopE2E(t *testi
 		}), consolidatorFunc(func(_ context.Context, req c.GrowthConsolidateStepRequest) (c.GrowthStepResult, error) {
 			return c.GrowthStepResult{
 				Done:         true,
-				Proposals:    []c.GrowthCandidate{{Layer: c.LayerL2Pref, CanonicalKey: "pref.e2e", Statement: "跨窗口偏好"}},
+				Proposals:    []c.GrowthCandidate{{Layer: c.LayerL2Pref, CanonicalKey: "pref.e2e", Statement: "跨窗口偏好", EvidenceEpisodeIDs: []string{"exp-l2-1"}}},
 				InputTokens:  250,
 				OutputTokens: 100,
 			}, nil

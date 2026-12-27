@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
 	c "RaiseMyFish/internal/core/cognition"
 	"RaiseMyFish/internal/core/id"
+	"go.uber.org/zap"
 )
 
 type phase2PressureDegradeError struct {
@@ -90,6 +92,16 @@ func (s *Service) RunPhase2Once(ctx context.Context, ownerPersonID, consolidatio
 		return out, nil
 	}
 
+	var existingRelations []c.ActiveRelationSummary
+	if relReader, ok := s.store.(c.GrowthActiveRelationReader); ok {
+		rels, relErr := relReader.ListActiveRelationsForConsolidation(ctx, canonOwner, canonScope, c.DefaultPhase2ActiveRelationsLimit)
+		if relErr != nil {
+			releaseErr := s.store.ReleasePhase2Lease(ctx, canonOwner, canonScope, claim.FencingToken, claim.OwnershipToken)
+			return out, errors.Join(relErr, releaseErr)
+		}
+		existingRelations = rels
+	}
+
 	// 按固定容量上限 min(MaxRunInput, DailyCap-首步输出预留, HourlyCap-首步输出预留) 缩批，
 	// 严禁受瞬时剩余额度影响误判毒丸；若全局极小预算连首步输出与基础框架都放不下，则释放租约仅跑维护，绝不死信队列。
 	firstStepEstOut := min(s.cfg.Phase2StepEstOutputTokens, s.budget.MaxRunOutput())
@@ -97,7 +109,7 @@ func (s *Service) RunPhase2Once(ctx context.Context, ownerPersonID, consolidatio
 		int64(s.budget.MaxRunInput()),
 		min(s.budget.DailyCap()-int64(firstStepEstOut), s.budget.HourlyCap()-int64(firstStepEstOut)),
 	)
-	minBaseInput := estimatePhase2StepInputTokens(canonOwner, canonScope, 1, s.cfg.Phase2MaxSteps, nil, nil)
+	minBaseInput := estimatePhase2StepInputTokens(canonOwner, canonScope, 1, s.cfg.Phase2MaxSteps, nil, nil, existingRelations)
 	if fixedCap < int64(minBaseInput) {
 		_ = s.store.ReleasePhase2Lease(ctx, canonOwner, canonScope, claim.FencingToken, claim.OwnershipToken)
 		out.Degraded = true
@@ -108,13 +120,29 @@ func (s *Service) RunPhase2Once(ctx context.Context, ownerPersonID, consolidatio
 		}
 		return out, c.ErrGrowthBudgetExceeded
 	}
-	selectedJobs, singleOversize := selectPhase2Batch(canonOwner, canonScope, s.cfg.Phase2MaxSteps, jobs, int(fixedCap))
+	selectedJobs, singleOversize := selectPhase2Batch(canonOwner, canonScope, s.cfg.Phase2MaxSteps, jobs, existingRelations, int(fixedCap))
 	if singleOversize {
 		out.SkippedLLM = true
 		cause := fmt.Errorf("%w: single_job_exceeds_max_input", c.ErrGrowthBudgetExceeded)
 		return s.handlePhase2Failure(ctx, claim, []string{jobs[0].ID}, out, cause)
 	}
 	jobs = selectedJobs
+
+	// 先保留本批，再按实时剩余额度装入最新历史。历史不进入租约、消费和失败批次。
+	var history []c.GrowthCandidate
+	if reader, ok := s.store.(interface {
+		ListGlobalGrowthHistory(context.Context) ([]c.GrowthCandidate, error)
+	}); ok && canonScope == c.ConsolidationScopeGlobal {
+		history, err = reader.ListGlobalGrowthHistory(ctx)
+		if err != nil {
+			return out, errors.Join(err, s.store.ReleasePhase2Lease(ctx, canonOwner, canonScope, claim.FencingToken, claim.OwnershipToken))
+		}
+		capIn := min(fixedCap, s.budget.Remaining(checkNow)-int64(firstStepEstOut))
+		n := sort.Search(len(history), func(i int) bool {
+			return int64(estimatePhase2StepInputTokens(canonOwner, canonScope, 1, s.cfg.Phase2MaxSteps, jobs, nil, existingRelations, history[:i+1]...)) > capIn
+		})
+		history = history[:n]
+	}
 
 	batchJobIDs := make([]string, 0, len(jobs))
 	for _, j := range jobs {
@@ -133,7 +161,7 @@ func (s *Service) RunPhase2Once(ctx context.Context, ownerPersonID, consolidatio
 		<-hbDone
 	}
 
-	proposals, steps, runErr := s.executePhase2Steps(workCtx, canonOwner, canonScope, jobs)
+	proposals, steps, runErr := s.executePhase2Steps(workCtx, canonOwner, canonScope, jobs, existingRelations, history)
 	out.StepsExecuted = steps
 	stopHB()
 
@@ -172,7 +200,7 @@ func (s *Service) RunPhase2Once(ctx context.Context, ownerPersonID, consolidatio
 		return s.handlePhase2Failure(ctx, claim, batchJobIDs, out, runErr)
 	}
 
-	if err := validateBatchProposalEvidence(jobs, proposals); err != nil {
+	if err := c.ValidatePhase2Evidence(jobs, history, proposals); err != nil {
 		return s.handlePhase2Failure(ctx, claim, batchJobIDs, out, err)
 	}
 
@@ -181,7 +209,15 @@ func (s *Service) RunPhase2Once(ctx context.Context, ownerPersonID, consolidatio
 		return s.handlePhase2Failure(ctx, claim, batchJobIDs, out, err)
 	}
 	written := len(entries)
+	var skips []c.PersonaGateSkip
 	if store, ok := s.store.(interface {
+		CommitPhase2Detailed(context.Context, string, string, int64, string, []string, []c.PersonaLedgerEntry) (c.Phase2CommitResult, error)
+	}); ok {
+		var res c.Phase2CommitResult
+		res, err = store.CommitPhase2Detailed(ctx, canonOwner, canonScope, claim.FencingToken, claim.OwnershipToken, batchJobIDs, entries)
+		written = res.Written
+		skips = res.Skips
+	} else if store, ok := s.store.(interface {
 		CommitPhase2Count(context.Context, string, string, int64, string, []string, []c.PersonaLedgerEntry) (int, error)
 	}); ok {
 		written, err = store.CommitPhase2Count(ctx, canonOwner, canonScope, claim.FencingToken, claim.OwnershipToken, batchJobIDs, entries)
@@ -195,11 +231,44 @@ func (s *Service) RunPhase2Once(ctx context.Context, ownerPersonID, consolidatio
 		return s.handlePhase2Failure(ctx, claim, batchJobIDs, out, err)
 	}
 
+	if len(skips) > 0 {
+		s.logPhase2GateSkips(canonScope, len(batchJobIDs), written, skips)
+	}
 	out.Committed = true
 	out.Reason = reason
 	out.ConsumedJobs = len(batchJobIDs)
 	out.WrittenLedger = written
+	out.SkippedProposals = len(skips)
+	out.SkipReasons = skips
 	return out, nil
+}
+
+func (s *Service) logPhase2GateSkips(canonScope string, consumedJobs, writtenLedger int, skips []c.PersonaGateSkip) {
+	if s.cfg.Logger == nil || len(skips) == 0 {
+		return
+	}
+	scopeKind := c.ConsolidationScopeGlobal
+	if c.IsPrivateDMScope(canonScope) {
+		scopeKind = "private_dm"
+	}
+	counts := make(map[c.PersonaGateSkip]int, len(skips))
+	order := make([]c.PersonaGateSkip, 0, len(skips))
+	for _, item := range skips {
+		if counts[item] == 0 {
+			order = append(order, item)
+		}
+		counts[item]++
+	}
+	for _, item := range order {
+		s.cfg.Logger.Info("Phase 2 提案命中正常确定性门控，已跳过/延后",
+			zap.String("scope_kind", scopeKind),
+			zap.String("layer", string(item.Layer)),
+			zap.String("reason", item.Reason),
+			zap.Int("count", counts[item]),
+			zap.Int("consumed_jobs", consumedJobs),
+			zap.Int("written_ledger", writtenLedger),
+		)
+	}
 }
 
 func (s *Service) runHeartbeatLoop(
@@ -241,6 +310,8 @@ func (s *Service) executePhase2Steps(
 	workCtx context.Context,
 	ownerPersonID, consolidationScope string,
 	jobs []c.GrowthExtractionJob,
+	existingRelations []c.ActiveRelationSummary,
+	history []c.GrowthCandidate,
 ) ([]c.GrowthCandidate, int, error) {
 	var collected []c.GrowthCandidate
 	var totalIn, totalOut int
@@ -257,7 +328,7 @@ func (s *Service) executePhase2Steps(
 			}
 		}
 		// 首步及每步调用前均按真实 wire 载荷保守 UTF-8 字节上界+消息开销估算输入并预留输出，原子锁定日/小时及单轮 40k/8k 硬上限。
-		estIn := estimatePhase2StepInputTokens(ownerPersonID, consolidationScope, step, s.cfg.Phase2MaxSteps, jobs, collected)
+		estIn := estimatePhase2StepInputTokens(ownerPersonID, consolidationScope, step, s.cfg.Phase2MaxSteps, jobs, collected, existingRelations, history...)
 		remOut := s.budget.MaxRunOutput() - totalOut
 		if remOut <= 0 {
 			return nil, stepsExecuted, c.ErrGrowthBudgetExceeded
@@ -275,7 +346,9 @@ func (s *Service) executePhase2Steps(
 			Step:               step,
 			MaxSteps:           s.cfg.Phase2MaxSteps,
 			Jobs:               jobs,
+			History:            history,
 			PriorCandidates:    collected,
+			ExistingRelations:  existingRelations,
 			MaxInputTokens:     resv.EstimatedInput(),
 			MaxOutputTokens:    resv.EstimatedOutput(),
 		})
@@ -309,8 +382,10 @@ func estimatePhase2StepInputTokens(
 	step, maxSteps int,
 	jobs []c.GrowthExtractionJob,
 	prior []c.GrowthCandidate,
+	existingRelations []c.ActiveRelationSummary,
+	history ...c.GrowthCandidate,
 ) int {
-	sys, wrapped, _, err := c.BuildPhase2WireInput(ownerPersonID, consolidationScope, step, maxSteps, jobs, prior, false)
+	sys, wrapped, _, err := c.BuildPhase2WireInputWithRelations(ownerPersonID, consolidationScope, step, maxSteps, jobs, prior, existingRelations, false, history...)
 	if err == nil {
 		return max(1, c.EstimateGrowthInputTokenUpperBound(sys, wrapped))
 	}
@@ -332,22 +407,23 @@ func selectPhase2Batch(
 	ownerPersonID, consolidationScope string,
 	maxSteps int,
 	jobs []c.GrowthExtractionJob,
+	existingRelations []c.ActiveRelationSummary,
 	maxPhysicalIn int,
 ) ([]c.GrowthExtractionJob, bool) {
 	if len(jobs) == 0 {
 		return nil, false
 	}
-	if estimatePhase2StepInputTokens(ownerPersonID, consolidationScope, 1, maxSteps, jobs, nil) <= maxPhysicalIn {
+	if estimatePhase2StepInputTokens(ownerPersonID, consolidationScope, 1, maxSteps, jobs, nil, existingRelations) <= maxPhysicalIn {
 		return jobs, false
 	}
-	if estimatePhase2StepInputTokens(ownerPersonID, consolidationScope, 1, maxSteps, jobs[:1], nil) > maxPhysicalIn {
+	if estimatePhase2StepInputTokens(ownerPersonID, consolidationScope, 1, maxSteps, jobs[:1], nil, existingRelations) > maxPhysicalIn {
 		return nil, true
 	}
 	lo, hi := 1, len(jobs)-1
 	best := 1
 	for lo <= hi {
 		mid := lo + (hi-lo)/2
-		if estimatePhase2StepInputTokens(ownerPersonID, consolidationScope, 1, maxSteps, jobs[:mid], nil) <= maxPhysicalIn {
+		if estimatePhase2StepInputTokens(ownerPersonID, consolidationScope, 1, maxSteps, jobs[:mid], nil, existingRelations) <= maxPhysicalIn {
 			best = mid
 			lo = mid + 1
 		} else {
@@ -428,43 +504,6 @@ func extractOriginalRetryBatchIDs(lease c.GrowthConsolidationLease) []string {
 	return out
 }
 
-func validateBatchProposalEvidence(jobs []c.GrowthExtractionJob, proposals []c.GrowthCandidate) error {
-	if len(proposals) == 0 {
-		return nil
-	}
-	batchIDs := make(map[string]struct{})
-	for _, j := range jobs {
-		for _, rawID := range j.SourceExperienceIDs {
-			if eid := strings.TrimSpace(rawID); eid != "" {
-				batchIDs[eid] = struct{}{}
-			}
-		}
-	}
-	if len(batchIDs) == 0 {
-		return nil
-	}
-	for _, prop := range proposals {
-		if len(prop.EvidenceEpisodeIDs) == 0 {
-			continue
-		}
-		seen := make(map[string]struct{}, len(prop.EvidenceEpisodeIDs))
-		for _, rawID := range prop.EvidenceEpisodeIDs {
-			eid := strings.TrimSpace(rawID)
-			if eid == "" {
-				return c.ErrGrowthInvalidPayload
-			}
-			if _, dup := seen[eid]; dup {
-				return c.ErrGrowthInvalidPayload
-			}
-			if _, ok := batchIDs[eid]; !ok {
-				return c.ErrGrowthInvalidPayload
-			}
-			seen[eid] = struct{}{}
-		}
-	}
-	return nil
-}
-
 func buildValidatedEntries(ownerPersonID, consolidationScope string, proposals []c.GrowthCandidate) ([]c.PersonaLedgerEntry, error) {
 	entries := make([]c.PersonaLedgerEntry, 0, len(proposals))
 	for _, cand := range proposals {
@@ -491,6 +530,7 @@ func buildValidatedEntries(ownerPersonID, consolidationScope string, proposals [
 			Layer:              cand.Layer,
 			CanonicalKey:       strings.TrimSpace(cand.CanonicalKey),
 			TargetPersonID:     targetPerson,
+			TargetLedgerID:     strings.TrimSpace(cand.TargetLedgerID),
 			Statement:          strings.TrimSpace(cand.Statement),
 			Stance:             clampFloat32(cand.DeltaStance, -1, 1),
 			Confidence:         clampFloat32(0.5+cand.DeltaConfidence, 0, 1),

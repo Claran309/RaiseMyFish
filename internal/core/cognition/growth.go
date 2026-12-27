@@ -27,20 +27,21 @@ const ConsolidationScopePrivatePrefix = "private_dm:"
 
 // Phase 1/2 异步巩固引擎默认参数与硬性上限。
 const (
-	DefaultPhase1QuietWindow         = 6 * time.Hour
-	DefaultPhase1LeaseTTL            = 90 * time.Second
-	DefaultPhase2LeaseTTL            = 90 * time.Second
-	DefaultPhase2HeartbeatInterval   = 30 * time.Second
-	DefaultPhase2Cooldown            = 6 * time.Hour
-	DefaultPhase2BatchMinCount       = 5
-	DefaultPhase2BatchMinAge         = 30 * time.Minute
-	DefaultPhase2MaxWaitAge          = 24 * time.Hour
-	DefaultPhase2MaxSteps            = 3
-	DefaultGrowthDailyBudgetShare    = 0.15
-	DefaultPhase2MaxInputTokens      = 40000
-	DefaultPhase2MaxOutputTokens     = 8000
-	DefaultPhase1EstOutputTokens     = 512
-	DefaultPhase2StepEstOutputTokens = 2048
+	DefaultPhase1QuietWindow          = 6 * time.Hour
+	DefaultPhase1LeaseTTL             = 90 * time.Second
+	DefaultPhase2LeaseTTL             = 90 * time.Second
+	DefaultPhase2HeartbeatInterval    = 30 * time.Second
+	DefaultPhase2Cooldown             = 6 * time.Hour
+	DefaultPhase2BatchMinCount        = 5
+	DefaultPhase2BatchMinAge          = 30 * time.Minute
+	DefaultPhase2MaxWaitAge           = 24 * time.Hour
+	DefaultPhase2MaxSteps             = 3
+	DefaultGrowthDailyBudgetShare     = 0.15
+	DefaultPhase2MaxInputTokens       = 40000
+	DefaultPhase2MaxOutputTokens      = 8000
+	DefaultPhase1EstOutputTokens      = 2048
+	DefaultPhase2StepEstOutputTokens  = 4096
+	DefaultPhase2ActiveRelationsLimit = 32
 )
 
 // GrowthService 领域哨兵错误。
@@ -51,6 +52,7 @@ var (
 	ErrGrowthStepLimitExceeded = errors.New("growth reasoning step limit exceeded")
 	ErrGrowthL0Immutable       = errors.New("L0_CORE is immutable for growth_service")
 	ErrGrowthInvalidPayload    = errors.New("growth extraction payload invalid")
+	ErrGrowthOutputTruncated   = errors.New("growth llm output truncated")
 	ErrGrowthConsumeMismatch   = errors.New("growth consumed extraction count mismatch")
 	ErrGrowthDuplicateJob      = errors.New("growth extraction job already exists")
 )
@@ -241,11 +243,21 @@ type GrowthCandidate struct {
 	Layer              PersonaLayer `json:"layer"`
 	CanonicalKey       string       `json:"canonical_key"`
 	TargetPersonID     string       `json:"target_person_id,omitempty"`
+	TargetLedgerID     string       `json:"target_ledger_id,omitempty"`
+	Operation          string       `json:"operation,omitempty"`
 	Statement          string       `json:"statement"`
 	EvidenceEpisodeIDs []string     `json:"evidence_episode_ids,omitempty"`
 	DeltaStance        float32      `json:"delta_stance,omitempty"`
 	DeltaConfidence    float32      `json:"delta_confidence,omitempty"`
 	CuriosityValence   float32      `json:"curiosity_valence,omitempty"`
+}
+
+// ActiveRelationSummary 描述严格同作用域内已存在的活跃 L3_RELATION 脱敏摘要（供 Phase 2 去重更新/强化）。
+type ActiveRelationSummary struct {
+	ID             string `json:"id"`
+	CanonicalKey   string `json:"canonical_key"`
+	TargetPersonID string `json:"target_person_id,omitempty"`
+	Summary        string `json:"summary"`
 }
 
 // GrowthProposal 表示 Phase 2 巩固器产出的结构化人格演进提案（必引实际批次存在的 evidence_episode_ids）。
@@ -307,6 +319,7 @@ type PersonaLedgerEntry struct {
 	Layer               PersonaLayer
 	CanonicalKey        string
 	TargetPersonID      string
+	TargetLedgerID      string
 	Statement           string
 	Stance              float32
 	Confidence          float32
@@ -340,9 +353,22 @@ type GrowthConsolidateStepRequest struct {
 	Step               int
 	MaxSteps           int
 	Jobs               []GrowthExtractionJob
+	History            []GrowthCandidate // 只读历史提取物，不参与本批消费。
 	PriorCandidates    []GrowthCandidate
+	ExistingRelations  []ActiveRelationSummary
 	MaxInputTokens     int
 	MaxOutputTokens    int
+}
+
+// Phase2CommitResult 描述一次 Phase 2 提交后的实际写入条数与提案级确定性门控脱敏跳过原因。
+type Phase2CommitResult struct {
+	Written int
+	Skips   []PersonaGateSkip
+}
+
+// GrowthActiveRelationReader 读取严格同作用域的活跃 L3_RELATION 摘要供 Phase 2 复用与去重。
+type GrowthActiveRelationReader interface {
+	ListActiveRelationsForConsolidation(ctx context.Context, ownerPersonID, consolidationScope string, limit int) ([]ActiveRelationSummary, error)
 }
 
 // GrowthStepResult 表示 Phase 2 单步推理输出。

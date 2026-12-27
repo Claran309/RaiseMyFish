@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"RaiseMyFish/internal/core/action"
 	"RaiseMyFish/internal/core/attention"
@@ -28,49 +29,50 @@ import (
 
 // Deps 是 worker pool 依赖。
 type Deps struct {
-	Temporal            toolruntime.TemporalRuntime
-	Persona             persona.Pack
-	Compiler            *corecontext.Compiler
-	Contexts            corecontext.Store
-	Events              event.Log
-	Perception          perception.Store
-	MessageImages       MessageImageReader
-	Attention           attention.Store
-	Dispatcher          *action.Dispatcher
-	Ingest              event.Ingestor
-	Reasoner            reasoner.Reasoner
-	StrongReasoner      reasoner.Reasoner
-	SelfID              string
-	SelfName            string
-	OwnerIDs            []string
-	Workers             int
-	Queue               int
-	MaxLiveRunes        int
-	MaxDeepRunes        int
-	MaxReplyTokens      int
-	LockIdleTTL         time.Duration
-	MaxAttempts         int
-	RetryBase           time.Duration
-	Metrics             *obs.Metrics
-	Usage               *obs.UsageRecorder
-	DefaultModel        string
-	ProviderScope       string
-	StrongModel         string
-	StrongProviderScope string
-	Logger              *zap.Logger
-	Now                 func() time.Time
-	ToolLoop            *toolruntime.Loop
-	QQFastToolLoop      *toolruntime.Loop
-	FastToolLoop        *toolruntime.Loop
-	StrongToolLoop      *toolruntime.Loop
-	AllowReply          func() bool
-	CheckChannelReply   func(ctx context.Context, op attention.Opportunity, source *event.Event, now time.Time) (bool, string)
-	AllowSelectedDM     func(context.Context, event.Event) bool
-	CheckLiveProactive  func(op attention.Opportunity) (bool, string)
-	ClaimInboundReply   func(ctx context.Context, eventID string, now time.Time) (bool, error)
-	ReleaseInboundReply func(ctx context.Context, eventID, nextStatus, reasonCode, reasonDetail string, now time.Time)
-	OnInboundReplied    func(ctx context.Context, eventID, actionID string, now time.Time)
-	OnInboundUnknown    func(ctx context.Context, eventID, actionID, reasonDetail string, now time.Time)
+	Temporal              toolruntime.TemporalRuntime
+	Persona               persona.Pack
+	Compiler              *corecontext.Compiler
+	Contexts              corecontext.Store
+	Events                event.Log
+	Perception            perception.Store
+	MessageImages         MessageImageReader
+	Attention             attention.Store
+	Dispatcher            *action.Dispatcher
+	Ingest                event.Ingestor
+	Reasoner              reasoner.Reasoner
+	StrongReasoner        reasoner.Reasoner
+	SelfID                string
+	SelfName              string
+	OwnerIDs              []string
+	Workers               int
+	Queue                 int
+	MaxLiveRunes          int
+	MaxDeepRunes          int
+	MaxReplyTokens        int
+	MaxPrivateReplyTokens int
+	LockIdleTTL           time.Duration
+	MaxAttempts           int
+	RetryBase             time.Duration
+	Metrics               *obs.Metrics
+	Usage                 *obs.UsageRecorder
+	DefaultModel          string
+	ProviderScope         string
+	StrongModel           string
+	StrongProviderScope   string
+	Logger                *zap.Logger
+	Now                   func() time.Time
+	ToolLoop              *toolruntime.Loop
+	QQFastToolLoop        *toolruntime.Loop
+	FastToolLoop          *toolruntime.Loop
+	StrongToolLoop        *toolruntime.Loop
+	AllowReply            func() bool
+	CheckChannelReply     func(ctx context.Context, op attention.Opportunity, source *event.Event, now time.Time) (bool, string)
+	AllowSelectedDM       func(context.Context, event.Event) bool
+	CheckLiveProactive    func(op attention.Opportunity) (bool, string)
+	ClaimInboundReply     func(ctx context.Context, eventID string, now time.Time) (bool, error)
+	ReleaseInboundReply   func(ctx context.Context, eventID, nextStatus, reasonCode, reasonDetail string, now time.Time)
+	OnInboundReplied      func(ctx context.Context, eventID, actionID string, now time.Time)
+	OnInboundUnknown      func(ctx context.Context, eventID, actionID, reasonDetail string, now time.Time)
 }
 
 // ErrBusy 表示有界生成队列已满，机会应留待下一 tick。
@@ -123,6 +125,11 @@ func New(ctx context.Context, deps Deps) (*Pool, error) {
 	}
 	if deps.MaxReplyTokens <= 0 {
 		deps.MaxReplyTokens = 300
+	}
+	if deps.MaxPrivateReplyTokens <= 0 {
+		deps.MaxPrivateReplyTokens = max(1024, deps.MaxReplyTokens)
+	} else if deps.MaxPrivateReplyTokens < deps.MaxReplyTokens {
+		deps.MaxPrivateReplyTokens = deps.MaxReplyTokens
 	}
 	if deps.Metrics == nil {
 		deps.Metrics = obs.NewMetrics(0)
@@ -367,6 +374,8 @@ func (p *Pool) process(ctx context.Context, j job) {
 		ActorID: j.opportunity.AddresseeID,
 		Private: j.opportunity.Channel == event.ChannelDM || sc.Kind == scene.KindDM || isPrivateQQThread(j.opportunity.Channel, j.opportunity.ThreadID, sc.Kind),
 	}
+	isPrivateChat := audience.Private || (boundSource != nil && boundSource.Private())
+	replyMaxTokens := p.replyMaxTokens(isPrivateChat)
 	route := SelectRouteTier(j.opportunity, sc.Kind, audience.Private)
 	activeRT := p.runtimeForTier(route.Tier)
 	if j.opportunity.Channel == event.ChannelQQ && route.Tier == toolruntime.TierFast && p.deps.QQFastToolLoop != nil {
@@ -461,7 +470,7 @@ func (p *Pool) process(ctx context.Context, j job) {
 		toolResult := activeRT.toolLoop.Run(ctx, toolruntime.Request{
 			System: p.deps.Persona.SystemPrompt(), Context: snapshot.Rendered,
 			Question: triggerText(j.opportunity), TraceID: j.opportunity.ID, ContextID: snapshot.ID,
-			Tier: route.Tier, MaxSteps: route.MaxSteps,
+			Tier: route.Tier, MaxSteps: route.MaxSteps, MaxTokens: replyMaxTokens,
 			PromptPlan: snapshot.PromptPlan,
 			Scope: toolruntime.Scope{
 				ContextRequest: req, ThreadID: j.opportunity.ThreadID,
@@ -481,7 +490,7 @@ func (p *Pool) process(ctx context.Context, j job) {
 			p.fail(ctx, j, code, retryable, time.Time{})
 			return
 		}
-		if j.opportunity.Channel != event.ChannelLive || !toolResult.TextTruncated {
+		if (j.opportunity.Channel != event.ChannelLive && !isPrivateChat) || !toolResult.TextTruncated {
 			text = toolResult.Text
 		}
 		if route.Tier == toolruntime.TierStrong && strings.TrimSpace(text) == "" && ShouldDegradeStrongToFast(toolResult.LastErr) {
@@ -510,7 +519,7 @@ func (p *Pool) process(ctx context.Context, j job) {
 		}
 	}
 	if strings.TrimSpace(text) == "" {
-		maxTokens := p.deps.MaxReplyTokens
+		maxTokens := replyMaxTokens
 		genRT := activeRT
 		if degradedToFast {
 			genRT = p.runtimeForTier(toolruntime.TierFast)
@@ -558,18 +567,35 @@ func (p *Pool) process(ctx context.Context, j job) {
 			p.deps.Logger.Error("模型生成失败", zap.String("action", "generate_failed"), zap.String("opportunity_id", j.opportunity.ID))
 			return
 		}
-		if j.opportunity.Channel == event.ChannelLive && reasoner.OutputTruncated(resp.FinishReason, resp.EffectiveUsage(), maxTokens) {
-			recordTurn()
-			p.fail(ctx, j, "live_reply_truncated", j.opportunity.Attempts == 0, time.Time{})
-			return
+		if reasoner.OutputTruncated(resp.FinishReason, resp.EffectiveUsage(), maxTokens) {
+			if j.opportunity.Channel == event.ChannelLive {
+				recordTurn()
+				p.fail(ctx, j, "live_reply_truncated", j.opportunity.Attempts == 0, time.Time{})
+				return
+			}
+			if isPrivateChat {
+				recordTurn()
+				p.fail(ctx, j, "private_reply_truncated", j.opportunity.Attempts == 0, time.Time{})
+				return
+			}
 		}
 		text = resp.Text
 	}
 	recordTurn()
 	rawText := text
-	if j.opportunity.Channel == event.ChannelLive {
+	switch {
+	case j.opportunity.Channel == event.ChannelLive:
 		text = fitLiveReply(text, p.deps.MaxLiveRunes)
-	} else {
+	case isPrivateChat:
+		text = normalizeReply(text)
+		if utf8.RuneCountInString(text) > p.deps.MaxDeepRunes {
+			p.fail(ctx, j, "private_reply_truncated", j.opportunity.Attempts == 0, time.Time{})
+			return
+		}
+		if strings.Contains(text, "\x00") {
+			text = ""
+		}
+	default:
 		text = sanitizeReply(text, p.deps.MaxDeepRunes)
 	}
 	if text == "" {
@@ -593,7 +619,7 @@ func (p *Pool) process(ctx context.Context, j job) {
 			return
 		}
 	}
-	text = p.reflectReply(ctx, snapshot, j.opportunity, text, len(evidence) > 0 || (!roomReply && len(j.opportunity.EventIDs) > 1))
+	text = p.reflectReply(ctx, snapshot, j.opportunity, isPrivateChat, text, len(evidence) > 0 || (!roomReply && len(j.opportunity.EventIDs) > 1))
 	text = toolruntime.VerifyCommitmentReply(text, req.SnapshotID, trace)
 	replyTo := ""
 	actionKey := "reply:" + j.opportunity.ThreadID + ":" + strings.Join(j.opportunity.EventIDs, ",")
