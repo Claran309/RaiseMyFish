@@ -211,7 +211,7 @@ func claimsUnverifiedToolCommitment(flat string) bool {
 		"准时叫你", "准时提醒", "按时叫你", "按时提醒",
 		"会提醒你", "我提醒你", "我会叫你", "来提醒你", "叫你起床", "提醒你起床",
 	} {
-		if strings.Contains(flat, phrase) {
+		if containsAffirmativeAction(flat, phrase) {
 			return true
 		}
 	}
@@ -226,16 +226,68 @@ func claimsUnverifiedToolCommitment(flat string) bool {
 		return false
 	}
 	for _, action := range []string{
-		"已设好", "已经设好", "已设置", "设置好了", "设好了",
+		"已设好", "已经设好", "设好了", "设好",
+		"已设置", "设置好了", "设置了",
 		"已设定", "设定好了", "已定好", "定好了",
 		"已创建", "创建好了", "已添加", "添加好了",
 		"已安排", "安排好了",
 		"已记下", "已经记下", "记下了", "帮你记好了",
-		"记进", "加进", "写入", "加入", "记入",
+		"记进", "加进", "加到", "写入", "加入", "记入",
 	} {
-		if strings.Contains(flat, action) {
+		if containsAffirmativeAction(flat, action) {
 			return true
 		}
 	}
 	return false
+}
+
+// containsAffirmativeAction 判断短语是否以肯定陈述出现，排除紧邻否定词或疑问句的误拦截。
+func containsAffirmativeAction(flat, phrase string) bool {
+	offset := 0
+	for {
+		rel := strings.Index(flat[offset:], phrase)
+		if rel < 0 {
+			return false
+		}
+		start := offset + rel
+		end := start + len(phrase)
+		offset = start + len(phrase)
+
+		prefix := flat[:start]
+		if hasLeadingNegationOrModal(prefix) {
+			continue
+		}
+		if isQuestionClause(flat, start, end) {
+			continue
+		}
+		return true
+	}
+}
+
+func hasLeadingNegationOrModal(prefix string) bool {
+	for _, neg := range []string{
+		"没有", "还没", "还未", "没法", "未曾", "不能", "无法", "不要", "不会", "要不要", "能不能", "是否", "能否", "需要",
+		"没", "未", "不", "别",
+	} {
+		if strings.HasSuffix(prefix, neg) {
+			return true
+		}
+	}
+	return false
+}
+
+func isQuestionClause(flat string, start, end int) bool {
+	clauseEnd := len(flat)
+	for i, r := range flat[end:] {
+		if strings.ContainsRune("。！？!?，,；;", r) {
+			clauseEnd = end + i + len(string(r))
+			break
+		}
+	}
+	clause := flat[start:clauseEnd]
+	if strings.HasSuffix(clause, "?") || strings.HasSuffix(clause, "？") {
+		return true
+	}
+	trimmed := strings.TrimRight(clause, "。！!，,；;")
+	return strings.HasSuffix(trimmed, "吗")
 }

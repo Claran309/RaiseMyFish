@@ -435,3 +435,107 @@ func makeSyntheticDirectLiveEvent(id, threadID, actorID, actorName, text string,
 		ReceivedAt:  at,
 	}
 }
+
+// TestV4M46RoomNonDeliveryDedupAcrossRepeatedTicks 验证连续 1 秒 Tick 下，
+// 同一未建机会事件在 room_gate 与 attention 跳过路径只记录一次未发送原因，不放大计数也不刷爆环形缓冲。
+func TestV4M46RoomNonDeliveryDedupAcrossRepeatedTicks(t *testing.T) {
+	ctx := t.Context()
+	now := time.Date(2026, 12, 27, 16, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time { return now }
+
+	t.Run("collect_only_60_ticks_deduped_and_new_event_counted", func(t *testing.T) {
+		a, err := NewDemo(ctx, DemoOptions{
+			SelfID: "fish-self", SelfName: "魔鱼", Now: nowFn,
+			Sender: dryrun.NewWithClock(nowFn),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = a.Close(context.WithoutCancel(ctx)) }()
+
+		if _, err := a.SetChannelMode(ctx, event.ChannelLive, channel.ModeCollectOnly, "owner", "dedup-test"); err != nil {
+			t.Fatal(err)
+		}
+		ev1 := makeSyntheticDirectLiveEvent("ev-dedup-collect-1", "live:dedup-room", "viewer-1", "观众1", "@魔鱼 仅采集测试一", nowFn())
+		if _, err := a.Ingest(ctx, ev1); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.Room.Wait(ctx, ev1.ThreadID); err != nil {
+			t.Fatal(err)
+		}
+		for range 60 {
+			now = now.Add(time.Second)
+			if _, err := a.Tick(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		reasons, recent := a.Metrics.NonDeliverySnapshot()
+		if reasons["channel_mode_blocked:collect_only"] != 1 || len(recent) != 1 {
+			t.Fatalf("60 次连续 Tick 同一事件应仅记录 1 次，实际 reasons=%+v recent_len=%d", reasons, len(recent))
+		}
+
+		// 第二条新事件仍应准确记录 1 次（总计 2 次）
+		ev2 := makeSyntheticDirectLiveEvent("ev-dedup-collect-2", "live:dedup-room", "viewer-2", "观众2", "@魔鱼 仅采集测试二", nowFn())
+		if _, err := a.Ingest(ctx, ev2); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.Room.Wait(ctx, ev2.ThreadID); err != nil {
+			t.Fatal(err)
+		}
+		for range 10 {
+			now = now.Add(time.Second)
+			if _, err := a.Tick(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		reasons, recent = a.Metrics.NonDeliverySnapshot()
+		if reasons["channel_mode_blocked:collect_only"] != 2 || len(recent) != 2 {
+			t.Fatalf("第二条新事件应递增至 2 且不再放大，实际 reasons=%+v recent_len=%d", reasons, len(recent))
+		}
+	})
+
+	t.Run("attention_cooldown_skip_repeated_ticks_deduped", func(t *testing.T) {
+		a, err := NewDemo(ctx, DemoOptions{
+			SelfID: "fish-self", SelfName: "魔鱼", Now: nowFn,
+			Sender: dryrun.NewWithClock(nowFn),
+			Script: func(reasoner.Request) (reasoner.Response, error) {
+				return reasoner.Response{Text: "在呀！", FinishReason: "stop"}, nil
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = a.Close(context.WithoutCancel(ctx)) }()
+
+		ev1 := makeSyntheticDirectLiveEvent("ev-dedup-cool-1", "live:dedup-cool", "viewer-cool", "观众冷却", "@魔鱼 第一句", nowFn())
+		if _, err := a.Ingest(ctx, ev1); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.Room.Wait(ctx, ev1.ThreadID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := a.Tick(ctx); err != nil {
+			t.Fatal(err)
+		}
+
+		// 1 秒后同用户再发一条触发 actor_cooldown，连续 5 次每秒 Tick（均在 8s 冷却窗内）应只记录 1 次
+		now = now.Add(time.Second)
+		ev2 := makeSyntheticDirectLiveEvent("ev-dedup-cool-2", "live:dedup-cool", "viewer-cool", "观众冷却", "@魔鱼 第二句", nowFn())
+		if _, err := a.Ingest(ctx, ev2); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.Room.Wait(ctx, ev2.ThreadID); err != nil {
+			t.Fatal(err)
+		}
+		for range 5 {
+			if _, err := a.Tick(ctx); err != nil {
+				t.Fatal(err)
+			}
+			now = now.Add(time.Second)
+		}
+		reasons, recent := a.Metrics.NonDeliverySnapshot()
+		if reasons["actor_cooldown"] != 1 || len(recent) != 1 {
+			t.Fatalf("冷却窗内连续 5 次 Tick 同一事件应仅记录 1 次 actor_cooldown，实际 reasons=%+v recent_len=%d", reasons, len(recent))
+		}
+	})
+}

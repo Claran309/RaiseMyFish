@@ -18,6 +18,12 @@ func TestVerifyCommitmentReplyPrecision(t *testing.T) {
 		"行，你的新外号我帮你记好了！",
 		"今晚开黑已安排，咱俩一起冲！",
 		"没问题，咱俩拉钩，下回见面接着聊。",
+		"好呀，咱们把暗号设好，咱俩私下玩！",
+		"暗号我设置了，下次直接对！",
+		"这次没有设好提醒，你还没说具体时间。",
+		"还没设好提醒，时间要定几点呀？",
+		"要我帮你设好闹钟吗？",
+		"你想把明早八点加到日程里吗？",
 	}
 	for _, reply := range casualAllowed {
 		if got := VerifyCommitmentReply(reply, turnID, nil); got != reply {
@@ -39,6 +45,9 @@ func TestVerifyCommitmentReplyPrecision(t *testing.T) {
 		"这个定时提醒我记下了，准时提醒你！",
 		"已帮你记进日程里了。",
 		"闹钟定好了，明天八点半。",
+		"明早八点的提醒帮你设好啦！",
+		"我给你设置了明天的闹钟。",
+		"这个日程已经帮你加到日历里了。",
 	}
 	for _, reply := range unverifiedToolClaims {
 		if got := VerifyCommitmentReply(reply, turnID, nil); got != wantNoReceipt {

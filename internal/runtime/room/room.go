@@ -89,6 +89,7 @@ type Manager struct {
 	proactiveMu            sync.RWMutex
 	liveRoomProactive      bool
 	liveRoomProactiveSince time.Time
+	nonDeliveryDedup       *nonDeliveryDedup
 }
 
 // NewManager 构造管理器。
@@ -135,6 +136,7 @@ func NewManager(deps Deps) (*Manager, error) {
 		errCh:             make(chan error, 16),
 		closed:            make(chan struct{}),
 		liveRoomProactive: deps.Options.LiveRoomProactive,
+		nonDeliveryDedup:  newNonDeliveryDedup(maxNonDeliveryDedupEntries),
 	}
 	return m, nil
 }
@@ -409,8 +411,7 @@ func (m *Manager) Evaluate(ctx context.Context, now time.Time) (TickResult, erro
 					if _, handled := existing[mention.EventID]; handled {
 						continue
 					}
-					m.recordNonDelivery("room_gate", reason, sc.Channel, sc.ThreadID, "", now)
-					break
+					m.recordNonDeliveryOnce("room_gate", reason, sc.Channel, sc.ThreadID, mention.EventID, now)
 				}
 			}
 			continue
@@ -528,7 +529,7 @@ func (m *Manager) Evaluate(ctx context.Context, now time.Time) (TickResult, erro
 		out.Deferred += result.Deferred
 		out.Dropped += result.Dropped
 		for _, skip := range result.Skips {
-			m.recordNonDelivery("attention", skip.Reason, sc.Channel, sc.ThreadID, "", now)
+			m.recordNonDeliveryOnce("attention", skip.Reason, sc.Channel, sc.ThreadID, skip.EventID, now)
 		}
 		for _, op := range result.Opportunities {
 			if err := m.deps.Attention.SaveOpportunity(ctx, op); err != nil {
@@ -593,6 +594,62 @@ func (m *Manager) recordNonDelivery(stage, reason string, ch event.Channel, thre
 			At:            at,
 		})
 	}
+}
+
+func (m *Manager) recordNonDeliveryOnce(stage, reason string, ch event.Channel, threadID, eventID string, at time.Time) {
+	if m.nonDeliveryDedup != nil && !m.nonDeliveryDedup.markOnce(stage, reason, eventID) {
+		return
+	}
+	m.recordNonDelivery(stage, reason, ch, threadID, "", at)
+}
+
+const maxNonDeliveryDedupEntries = 512
+
+type nonDeliveryDedupKey struct {
+	stage   string
+	reason  string
+	eventID string
+}
+
+type nonDeliveryDedup struct {
+	mu    sync.Mutex
+	seen  map[nonDeliveryDedupKey]struct{}
+	order []nonDeliveryDedupKey
+	head  int
+	limit int
+}
+
+func newNonDeliveryDedup(limit int) *nonDeliveryDedup {
+	if limit <= 0 {
+		limit = maxNonDeliveryDedupEntries
+	}
+	return &nonDeliveryDedup{
+		seen:  make(map[nonDeliveryDedupKey]struct{}, min(limit, 64)),
+		order: make([]nonDeliveryDedupKey, 0, min(limit, 64)),
+		limit: limit,
+	}
+}
+
+func (d *nonDeliveryDedup) markOnce(stage, reason, eventID string) bool {
+	if d == nil || eventID == "" {
+		return true
+	}
+	key := nonDeliveryDedupKey{stage: stage, reason: reason, eventID: eventID}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if _, exists := d.seen[key]; exists {
+		return false
+	}
+	if len(d.order) < d.limit {
+		d.order = append(d.order, key)
+	} else {
+		evicted := d.order[d.head]
+		delete(d.seen, evicted)
+		d.order[d.head] = key
+		d.head = (d.head + 1) % d.limit
+	}
+	d.seen[key] = struct{}{}
+	return true
 }
 
 func retryBackoff(attempt int) time.Duration {

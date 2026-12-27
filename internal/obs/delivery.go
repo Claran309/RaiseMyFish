@@ -3,10 +3,13 @@ package obs
 import (
 	"strings"
 	"time"
-	"unicode"
 )
 
-const maxRecentNonDeliveries = 50
+const (
+	maxRecentNonDeliveries      = 50
+	maxNonDeliveryReasonBuckets = 64
+	overflowNonDeliveryReason   = "other"
+)
 
 // NonDeliveryEvent 是脱敏后的未发送原因记录，严禁包含消息正文、模型原文或观众 PII。
 type NonDeliveryEvent struct {
@@ -46,7 +49,11 @@ func (m *Metrics) RecordNonDelivery(ev NonDeliveryEvent) {
 	if m.nonDelivery == nil {
 		m.nonDelivery = map[string]int64{}
 	}
-	m.nonDelivery[reason]++
+	bucket := reason
+	if _, exists := m.nonDelivery[bucket]; !exists && len(m.nonDelivery) >= maxNonDeliveryReasonBuckets-1 {
+		bucket = overflowNonDeliveryReason
+	}
+	m.nonDelivery[bucket]++
 	m.recentNonDeliveries = append(m.recentNonDeliveries, clean)
 	if len(m.recentNonDeliveries) > maxRecentNonDeliveries {
 		m.recentNonDeliveries = append([]NonDeliveryEvent(nil), m.recentNonDeliveries[len(m.recentNonDeliveries)-maxRecentNonDeliveries:]...)
@@ -86,12 +93,16 @@ func sanitizeReasonCode(raw, fallback string) string {
 	}
 	var b strings.Builder
 	b.Grow(min(len(trimmed), 64))
-	for _, r := range trimmed {
+	for i := 0; i < len(trimmed); i++ {
 		if b.Len() >= 64 {
 			break
 		}
-		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '-' || r == ':' || r == '.' {
-			b.WriteRune(unicode.ToLower(r))
+		c := trimmed[i]
+		switch {
+		case c >= 'A' && c <= 'Z':
+			b.WriteByte(c + ('a' - 'A'))
+		case (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == ':' || c == '.':
+			b.WriteByte(c)
 		}
 	}
 	if b.Len() == 0 {
