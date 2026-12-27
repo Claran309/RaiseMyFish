@@ -23,6 +23,10 @@ type hookStrippedContext struct {
 
 func (hookStrippedContext) Value(any) any { return nil }
 
+func withoutGrowthHooks(parent context.Context) context.Context {
+	return hookStrippedContext{Context: parent}
+}
+
 // GrowthClient 哨兵错误（均不包含原始响应正文或凭据）。
 var (
 	ErrGrowthLLMTimeout     = errors.New("growth llm request timeout")
@@ -222,7 +226,7 @@ func (g *GrowthClient) callJSON(parent context.Context, systemPrompt, userPrompt
 		return "", 0, 0, err
 	}
 	// 剥离所有外部 Context Value，仅继承取消与超时，保证零外部 Hook 继承。
-	cleanCtx, cancel := context.WithTimeout(hookStrippedContext{Context: parent}, g.timeout)
+	cleanCtx, cancel := context.WithTimeout(withoutGrowthHooks(parent), g.timeout)
 	defer cancel()
 
 	if maxOutputTokens <= 0 || maxOutputTokens > c.DefaultPhase2MaxOutputTokens {
