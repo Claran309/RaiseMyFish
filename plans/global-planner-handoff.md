@@ -3,7 +3,7 @@
 > **接班后调研与验收必查** · [M4 及后续愿景锚点](../docs/research/2026-12-22-rmf-vision-calibration-and-backlog.md) · [四条防线与 BL-01–BL-05 索引](idea-backlog.md#愿景校准与待办索引)
 >
 > **权威层级**：`L2 Active Ledger`（控制面运行与交接真相）
-> **更新日期** 2026-12-27 · **当前开发基线** `stage4/m4-growth` · M3.5 已由 PR #17 合入。M3.6 与 M4 已完成本地集成，待里程碑审阅，未合入主干或部署。
+> **更新日期** 2026-12-27 · M3.6 与 M4 已由 PR #18 合入。V4-M4.5 在 `stage4/m4-5-growth-llm-wiring` 完成[本地验收](../docs/status.md)，待主人确认建 PR。未部署，M5 未获实施授权。
 > **政策继承声明**：本手册严格继承既有 L0 工程宪法（[AGENTS.md](../AGENTS.md)、[harness-playbook.md](../docs/governance/harness-playbook.md)、`.agents/skills/rmf-*/SKILL.md`），不擅自修改既定模型白名单、个人算力预留、R0–R3 审查收敛或生产/开发隔离红线（如涉及 L0 修订，必须先形成草案获主人明确批准）。
 
 ---

@@ -18,6 +18,7 @@ type Config struct {
 	ShadowMemory   ShadowMemory   `toml:"shadow_memory"`
 	SilenceGate    SilenceGate    `toml:"silence_gate"`
 	SelfPerception SelfPerception `toml:"self_perception"`
+	Growth         Growth         `toml:"growth"`
 	ConfigVersion  int            `toml:"config_version"`
 	DB             DB             `toml:"db"`
 	Log            Log            `toml:"log"`
@@ -251,6 +252,7 @@ func Default() Config {
 		ShadowMemory:   ShadowMemory{WorkerConcurrency: 1, BatchSize: 50, QueryTimeoutMS: 3000, TxTimeoutMS: 3000},
 		SilenceGate:    SilenceGate{ShadowMode: true},
 		SelfPerception: defaultSelfPerception(),
+		Growth:         defaultGrowth(),
 		DB: DB{DSNEnv: "FISH_REFACTOR_DSN", TimeoutSeconds: 5, MaxOpen: 20, MaxIdle: 10,
 			ConnMaxLifetimeSeconds: 1800, MigrateOnStart: true},
 		Log:       Log{Level: "info", Dir: "logs"},
@@ -336,6 +338,9 @@ func applyEnv(cfg *Config) {
 	if value, ok := os.LookupEnv("FISH_LLM_STRONG_MODEL"); ok && value != "" {
 		cfg.LLM.StrongModel = value
 	}
+	if value, ok := os.LookupEnv("FISH_GROWTH_MODEL"); ok && value != "" {
+		cfg.Growth.Model = value
+	}
 }
 
 // DSN 从配置指定环境变量解析；错误不包含 DSN。
@@ -412,6 +417,9 @@ func (c Config) Validate() error {
 		return errors.New("shadow_memory 仅支持单消费者、1..500 条及 1..30000ms 超时")
 	}
 	if err := c.SelfPerception.validate(); err != nil {
+		return err
+	}
+	if err := c.Growth.validate(); err != nil {
 		return err
 	}
 	if c.ConfigVersion != 2 {

@@ -247,3 +247,83 @@ func (g *GrowthStore) DecayGrowthMemory(ctx context.Context, after string, limit
 	}
 	return ids, nil
 }
+
+// RunDeterministicMaintenance 执行纯确定性记忆维护（分日 ACT-R 衰减、冷归档与温层汇总，零 LLM 调用）。
+// 按传入的 consolidationScope 精确缩小扫描范围（global_self 仅扫公域/自经历，private_dm:<person> 仅扫该用户私聊，空值才扫全部分区），
+// 避免多作用域降级时重复全库扫描。
+func (g *GrowthStore) RunDeterministicMaintenance(ctx context.Context, ownerPersonID, consolidationScope string) error {
+	const (
+		batchSize  = 50
+		maxBatches = 20
+	)
+	cursor := ""
+	for i := 0; i < maxBatches; i++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		ids, err := g.decayGrowthMemoryScoped(ctx, ownerPersonID, consolidationScope, cursor, batchSize)
+		if err != nil {
+			return err
+		}
+		if len(ids) < batchSize {
+			return nil
+		}
+		cursor = ids[len(ids)-1]
+	}
+	return nil
+}
+
+func (g *GrowthStore) decayGrowthMemoryScoped(ctx context.Context, ownerPersonID, consolidationScope, after string, limit int) ([]string, error) {
+	if consolidationScope == "" {
+		return g.DecayGrowthMemory(ctx, after, limit)
+	}
+	canonOwner, canonScope, err := c.CanonicalizePhase2Scope(ownerPersonID, consolidationScope)
+	if err != nil {
+		return nil, err
+	}
+	if limit < 1 || limit > c.MaxExperienceQueryLimit {
+		return nil, errors.New("维护批量超限")
+	}
+	var ids []string
+	err = WithGrowthTx(ctx, g.db, nil, func(tx *gorm.DB) error {
+		var q *gorm.DB
+		if c.IsPrivateDMScope(canonScope) {
+			q = tx.Raw(`SELECT e.id FROM cog_experience e WHERE e.id>? AND e.status='active' AND e.storage_tier='hot'
+ AND e.scope='user_private' AND e.owner_person_id=? AND e.occurred_at<=rmf_now() AND `+growthBound+`
+ ORDER BY e.id LIMIT ? FOR UPDATE OF e`, after, canonOwner, limit)
+		} else {
+			q = tx.Raw(`SELECT e.id FROM cog_experience e WHERE e.id>? AND e.status='active' AND e.storage_tier='hot'
+ AND e.scope IN ('public','room','self') AND e.occurred_at<=rmf_now() AND `+growthBound+`
+ ORDER BY e.id LIMIT ? FOR UPDATE OF e`, after, limit)
+		}
+		if err := q.Scan(&ids).Error; err != nil {
+			return err
+		}
+		for _, id := range ids {
+			var occurred, now time.Time
+			if err := tx.Raw("SELECT occurred_at,rmf_now() FROM cog_experience WHERE id=?", id).Row().Scan(&occurred, &now); err != nil {
+				return err
+			}
+			archive, err := scoreMemory(tx, id, occurred, now, false)
+			if err != nil {
+				return err
+			}
+			if archive {
+				if err := moveMemory(tx, id, "cold_archive"); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
+
+var (
+	_ c.GrowthStore             = (*GrowthStore)(nil)
+	_ c.GrowthTriggerFeed       = (*GrowthStore)(nil)
+	_ c.GrowthMaintenanceRunner = (*GrowthStore)(nil)
+)

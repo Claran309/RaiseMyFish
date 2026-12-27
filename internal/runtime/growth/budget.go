@@ -240,6 +240,14 @@ func (p *DailyBudgetPool) Settle(res *BudgetReservation, priorRunIn, priorRunOut
 	if unknown {
 		actualIn = res.estIn
 		actualOut = res.estOut
+	} else {
+		// 仅返回单侧正 usage 时，缺失维度按本次预留值保守结算，防止零值漏扣。
+		if actualIn <= 0 {
+			actualIn = res.estIn
+		}
+		if actualOut <= 0 {
+			actualOut = res.estOut
+		}
 	}
 
 	p.mu.Lock()

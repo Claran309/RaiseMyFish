@@ -64,6 +64,36 @@ func (s *Service) RunCycle(ctx context.Context) (CycleOutcome, error) {
 	if s.store == nil {
 		return out, errors.New("growth store 未初始化")
 	}
+	// 高负载、无 key 双客户端均 nil 或预算耗尽时，在拉取触发前直接执行一次全局确定性维护并返回，严禁继续入队或按 scope 重复扫描。
+	if s.pressure != nil {
+		if degrade, _ := s.pressure.ShouldDegrade(ctx); degrade {
+			out.Degraded = true
+			if s.maintenance != nil {
+				if err := s.maintenance.RunDeterministicMaintenance(ctx, "", ""); err != nil {
+					return out, err
+				}
+			}
+			return out, nil
+		}
+	}
+	if s.extractor == nil && s.consolidator == nil {
+		out.Degraded = true
+		if s.maintenance != nil {
+			if err := s.maintenance.RunDeterministicMaintenance(ctx, "", ""); err != nil {
+				return out, err
+			}
+		}
+		return out, nil
+	}
+	if s.budget.Remaining(s.cfg.Clock().UTC()) <= 0 {
+		out.Degraded = true
+		if s.maintenance != nil {
+			if err := s.maintenance.RunDeterministicMaintenance(ctx, "", ""); err != nil {
+				return out, err
+			}
+		}
+		return out, nil
+	}
 
 	if s.triggerFeed != nil {
 		trigs, err := s.triggerFeed.PollGrowthTriggers(ctx, s.cfg.Clock().UTC(), s.cfg.Phase1QuietWindow, s.cfg.Phase1BatchLimit)
@@ -111,7 +141,8 @@ func (s *Service) RunCycle(ctx context.Context) (CycleOutcome, error) {
 		}
 	}
 
-	if s.consolidator != nil {
+	var scopeErrs []error
+	if !out.Degraded && s.consolidator != nil {
 		scopes, err := s.collectPhase2Scopes(ctx)
 		if err != nil {
 			return out, err
@@ -127,14 +158,16 @@ func (s *Service) RunCycle(ctx context.Context) (CycleOutcome, error) {
 				break
 			}
 			if err != nil {
-				return out, err
+				// 单作用域失败（含毒丸退避/隔离）不阻塞同周期其他健康作用域继续巩固。
+				scopeErrs = append(scopeErrs, err)
+				continue
 			}
 			if p2.Committed {
 				out.Phase2Committed++
 			}
 		}
 	}
-	return out, nil
+	return out, errors.Join(scopeErrs...)
 }
 
 // RunLoop 运行显式可注入的异步后台调度循环（支持定时轮询与外部唤醒信号，不自动启用生产）；

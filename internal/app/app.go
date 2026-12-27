@@ -29,6 +29,7 @@ import (
 	"RaiseMyFish/internal/core/viewer"
 	"RaiseMyFish/internal/obs"
 	"RaiseMyFish/internal/operator"
+	"RaiseMyFish/internal/runtime/growth"
 	"RaiseMyFish/internal/runtime/jobs"
 	"RaiseMyFish/internal/runtime/room"
 	"RaiseMyFish/internal/runtime/selfperception"
@@ -41,25 +42,28 @@ import (
 
 // Stores 是 app 组装所需的持久化端口集合。
 type Stores struct {
-	Events       event.Log
-	Scenes       scene.Store
-	Self         self.Repository
-	Memory       memory.Repository
-	Actions      action.Ledger
-	Attention    attention.Store
-	Contexts     corecontext.Store
-	Injections   corecontext.InjectionStore
-	Operator     operator.Store
-	Audit        obs.AuditStore
-	Usage        obs.UsageStore
-	Social       social.Store
-	Viewer       viewer.Store
-	Perception   perception.Store
-	Jobs         jobs.Store
-	ChannelModes channel.ModeStore
-	Continuity   channel.ContinuityStore
-	Experiences  cognition.ExperienceRetriever
-	GrowthPrompt corecontext.GrowthPromptSource
+	Events            event.Log
+	Scenes            scene.Store
+	Self              self.Repository
+	Memory            memory.Repository
+	Actions           action.Ledger
+	Attention         attention.Store
+	Contexts          corecontext.Store
+	Injections        corecontext.InjectionStore
+	Operator          operator.Store
+	Audit             obs.AuditStore
+	Usage             obs.UsageStore
+	Social            social.Store
+	Viewer            viewer.Store
+	Perception        perception.Store
+	Jobs              jobs.Store
+	ChannelModes      channel.ModeStore
+	Continuity        channel.ContinuityStore
+	Experiences       cognition.ExperienceRetriever
+	GrowthPrompt      corecontext.GrowthPromptSource
+	Growth            cognition.GrowthStore
+	GrowthTriggerFeed cognition.GrowthTriggerFeed
+	GrowthMaintenance cognition.GrowthMaintenanceRunner
 }
 
 // App 是模块化单体的运行装配。
@@ -104,6 +108,11 @@ type App struct {
 	SelfPerception         *selfperception.Service
 	selfPoller             *selfperception.SelfPoller
 	selfPerceptionTick     time.Duration
+	Growth                 *growth.Service
+	growthWake             chan struct{}
+	growthTick             time.Duration
+	growthLLMDegraded      bool
+	growthDegradeReason    string
 	silenceMu              sync.RWMutex
 	silenceEnqueueCh       chan silenceEnqueueItem
 	silenceAudit           silenceAuditReader
@@ -515,6 +524,9 @@ func (a *App) startShadow(ctx context.Context) error {
 		return err
 	}
 	if err := a.startSelfPerception(ctx); err != nil {
+		return err
+	}
+	if err := a.startGrowth(ctx); err != nil {
 		return err
 	}
 	if consumer != nil {
