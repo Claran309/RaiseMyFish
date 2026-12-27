@@ -1,8 +1,8 @@
 # RaiseMyFish · 项目实时状态页（Status）
 
-> **状态** `Active Ledger` · 2026-12-27
-> - M3.6 与 M4 已通过 PR #18 合入 `master`，M4.5 已通过 PR #19 合入 `master`，当前主干基线 `19ecdbbffbefc2d6f4337e5bc3db17b8d268f8fc`。
-> - `stage4/m4-6-a1-fixes` 已完成 V4-M4.6 两路（`timegrowth` + `delivery`）独立 R3 审查、本地集成与全量原生 PG17 验收，待主人确认建 PR。未部署或迁移，M5 未启动。
+> **状态** `Active Ledger` · 2026-12-28
+> - M3.6 与 M4 已通过 PR #18 合入 `master`，M4.5 已通过 PR #19 合入 `master`，M4.6 开发基线 `19ecdbbffbefc2d6f4337e5bc3db17b8d268f8fc`。
+> - `stage4/m4-6-a1-fixes` 已完成 V4-M4.6 两路（`timegrowth` + `delivery`）独立 R3 审查、本地集成与全量原生 PG17 验收，已创建 [PR #20](https://github.com/Claran309/RaiseMyFish/pull/20)。未部署或迁移，M5 未启动。
 
 ---
 
@@ -157,6 +157,8 @@
   1. **`V4-M4.6-timegrowth`**：扩展时间节律分段保留 `1..4` 兼容并新增 `afternoon(5)/下午(14:00–17:59)`、`night(6)/晚上(20:00–22:59)`，修复 `RuntimeView` 随虚拟时钟推进、UTC+8 展示、PG `outbox`/`self_snapshot`/`events` 的 `WithSimNow`/`rmf_now()` 链路、同作用域跨时段上一互动间隔（严禁私聊与跨人泄漏）及提示词“账本”工程措辞清理；精修 Growth Phase 1/2 提示词，修复 PG `ClaimPhase1Job` 时序对齐的 `SourceExperienceIDs` 并补齐 `BuildPhase1WireInput`/`ValidatePhase1EvidenceIDs`/`BuildPhase2WireInput` 严格反编造校验，同步 [cognition.md](../contracts/cognition.md)/[event.md](../contracts/event.md)/[growth_service.md](../contracts/growth_service.md)。独立只读 R3 审查一次签发 `APPROVE WITH NOTES`（0 阻塞项），绑定 `b6fce244b48e1488c39873e72545d1996df10d5d` → `--no-ff` 集成至 `dd6667a8a22d92b333c992b7f175141859e03529`。
   2. **`V4-M4.6-delivery`**：升级 `fitLiveReply`/`silence/gate` 为「句末标点→分句/柔尾→有界省略号」平滑适配 `MaxLiveRunes`（保留 `FinishReason="length"`/满额/工具截断拒发与安全/策略/审批/冷却/幂等边界）；补齐未发送结构化原因码（严格 ASCII + 64 桶上限 + `room.Manager` 512 项有界 FIFO 去重防 1s Tick 重复刷屏），同步 `/api/status`、`/api/overview`、`/metrics`、概览页及 `httptest` 与 [brain.md](../contracts/brain.md)；校准 `VerifyCommitmentReply` 承诺护栏，放行设暗号/日常玩梗同时拦截未验证的定时提醒/日程/闹钟与代他人承诺。独立只读 R3 首审抓出 2 条 P1（`TestLiveReplyRejectsPartialModelOutput` 语义对齐与 1s Tick 重复计数刷爆缓冲），原 Worker 前向修复并加固后经独立 R3 增量复审签发 `APPROVE WITH NOTES`，绑定 `c3ce94b693588293fe1103c7a2bdc1515966188d` → `--no-ff` 集成至 `b5c14c98a473a62d5e53c34f2b1f68ea21cb8920`。
 - **集成后全量原生 PG17 门禁与诚实口径边界**：在 `stage4/m4-6-a1-fixes @ b5c14c98a473a62d5e53c34f2b1f68ea21cb8920` 上执行 `scripts/harness/verify.ps1 -WithPG -PgBackend local -BaseRef 19ecdbbffbefc2d6f4337e5bc3db17b8d268f8fc` 退出码 `0`（`ALL VERIFICATION GATES PASSED`）：`gofmt`、`go vet`、架构边界与迁移 `0001..0024` 单调、隐私扫描 `979 文件 / 0 命中`、Node `52/52`、全仓 Go 单测 60 包、脚本内竞态检测 24 包与 `go build ./...` 全绿；原生 PG17 四包 **285 PASS / 0 SKIP**（`adapters/postgres 72/0`、`internal/app 161/0` 含 `TestOfflineContinuityPostgresEndToEnd=PASS`、`adapters/bilibili 7/0`、`adapters/inmem 45/0`）；脚本内 lint 为 `SKIP-TOOL`，另用本机 `golangci-lint v2.15.0` 对比 `19ecdbbffbefc2d6f4337e5bc3db17b8d268f8fc` 执行全仓增量检查，**`0 issues`**。两座隔离任务 Worktree 均已按四道门回收。未验证边界：离线/合成与 Mock HTTP 验收，未实跑真实上游 LLM 线上轨迹（待后续 A1 复测验证）、Docker PG17 后端、远端 CI 或生产部署。
+
+- **2026-12-28 · PR #20 最终审查**：主动直播截断误发、未发送观测嵌入私聊账号两项 P1 已先红后绿。修复 `78aea678b9cf890086dc41076d5212f496e09827` 通过 R3 增量复审（APPROVE WITH NOTES），集成于 `724fc3a748ca89450702f24959de4dbb20855b32`，与已审提交文件树一致。受影响的 silence、worker、obs、web 四包竞态测试及增量 lint 通过。最终 CI 见 PR #20。
 
 ## 二、已验证 vs 未验证边界（严格区分口径，禁止跨版本外推）
 
