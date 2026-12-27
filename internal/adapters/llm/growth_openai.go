@@ -119,7 +119,8 @@ func (g *GrowthClient) Extract(ctx context.Context, req c.GrowthExtractRequest) 
 	if maxIn <= 0 || maxIn > c.DefaultPhase2MaxInputTokens {
 		maxIn = c.DefaultPhase2MaxInputTokens
 	}
-	if tokens.EstimateTokens(sys+"\n"+wrapped) > maxIn {
+	if c.EstimateGrowthInputTokenUpperBound(sys, wrapped) > c.DefaultPhase2MaxInputTokens ||
+		tokens.EstimateTokens(sys+"\n"+wrapped) > maxIn {
 		return c.GrowthExtractionResult{}, c.ErrGrowthBudgetExceeded
 	}
 	maxOut := req.MaxOutputTokens
@@ -173,7 +174,7 @@ func (g *GrowthClient) ConsolidateStep(ctx context.Context, req c.GrowthConsolid
 	if maxIn <= 0 || maxIn > c.DefaultPhase2MaxInputTokens {
 		maxIn = c.DefaultPhase2MaxInputTokens
 	}
-	if tokens.EstimateTokens(sys+"\n"+wrappedUser) > maxIn {
+	if c.EstimateGrowthInputTokenUpperBound(sys, wrappedUser) > maxIn {
 		return c.GrowthStepResult{}, c.ErrGrowthBudgetExceeded
 	}
 	maxOut := req.MaxOutputTokens

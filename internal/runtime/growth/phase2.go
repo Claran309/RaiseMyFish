@@ -4,13 +4,19 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
 	c "RaiseMyFish/internal/core/cognition"
-	tokens "RaiseMyFish/internal/core/context"
 	"RaiseMyFish/internal/core/id"
 )
+
+type phase2PressureDegradeError struct {
+	reason string
+}
+
+func (e phase2PressureDegradeError) Error() string { return e.reason }
 
 // RunPhase2Once 执行一次按规范化 (owner_person_id, consolidation_scope) 隔离的 Phase 2 跨窗口巩固。
 func (s *Service) RunPhase2Once(ctx context.Context, ownerPersonID, consolidationScope string) (Phase2Outcome, error) {
@@ -41,6 +47,7 @@ func (s *Service) RunPhase2Once(ctx context.Context, ownerPersonID, consolidatio
 	out := Phase2Outcome{Acquired: true}
 
 	var jobs []c.GrowthExtractionJob
+	isRetryBatch := false
 	if retryIDs := extractOriginalRetryBatchIDs(claim.Lease); len(retryIDs) > 0 {
 		// 精确按原失败批次 ID 复查是否仍有合法待巩固任务（不受分页 LIMIT 截断）。
 		jobs, err = s.store.ListPendingExtractionsByIDs(ctx, canonOwner, canonScope, retryIDs)
@@ -57,18 +64,41 @@ func (s *Service) RunPhase2Once(ctx context.Context, ownerPersonID, consolidatio
 			out.Reason = "retry_batch_invalidated_reset"
 			return out, nil
 		}
+		isRetryBatch = true
 	} else {
 		jobs, err = s.store.ListPendingExtractions(ctx, canonOwner, canonScope, s.cfg.Phase2BatchLimit)
 		if err != nil {
 			return s.handlePhase2Failure(ctx, claim, nil, out, err)
 		}
 	}
-	shouldRun, reason := c.ShouldRunPhase2(s.cfg.Clock().UTC(), claim.Lease.LastConsolidatedAt, jobs)
+
+	var shouldRun bool
+	var reason string
+	checkNow := s.cfg.Clock().UTC()
+	if isRetryBatch {
+		if claim.Lease.LastConsolidatedAt != nil && checkNow.Sub(*claim.Lease.LastConsolidatedAt) < c.DefaultPhase2Cooldown {
+			shouldRun, reason = false, "cooldown_active"
+		} else {
+			shouldRun, reason = true, "retry_batch"
+		}
+	} else {
+		shouldRun, reason = c.ShouldRunPhase2(checkNow, claim.Lease.LastConsolidatedAt, jobs)
+	}
 	if !shouldRun {
 		_ = s.store.ReleasePhase2Lease(ctx, canonOwner, canonScope, claim.FencingToken, claim.OwnershipToken)
 		out.Reason = reason
 		return out, nil
 	}
+
+	// 仅按单轮物理输入硬上限（<=40k 保守 UTF-8 上界）缩批，不因瞬时剩余额度不足将正常任务判为毒丸：
+	// 若单条本身永远放不下，仅对该单条走既有 5m/30m/2h/dead_letter 隔离，绝不污染同作用域正常任务。
+	selectedJobs, singleOversize := selectPhase2Batch(canonOwner, canonScope, s.cfg.Phase2MaxSteps, jobs, s.budget.MaxRunInput())
+	if singleOversize {
+		out.SkippedLLM = true
+		cause := fmt.Errorf("%w: single_job_exceeds_max_input", c.ErrGrowthBudgetExceeded)
+		return s.handlePhase2Failure(ctx, claim, []string{jobs[0].ID}, out, cause)
+	}
+	jobs = selectedJobs
 
 	batchJobIDs := make([]string, 0, len(jobs))
 	for _, j := range jobs {
@@ -100,6 +130,19 @@ func (s *Service) RunPhase2Once(ctx context.Context, ownerPersonID, consolidatio
 	}
 
 	if runErr != nil {
+		var pressErr phase2PressureDegradeError
+		if errors.As(runErr, &pressErr) {
+			_ = s.store.ReleasePhase2Lease(ctx, canonOwner, canonScope, claim.FencingToken, claim.OwnershipToken)
+			out.Degraded = true
+			out.SkippedLLM = true
+			out.Reason = pressErr.reason
+			if s.maintenance != nil {
+				if mErr := s.maintenance.RunDeterministicMaintenance(ctx, canonOwner, canonScope); mErr != nil {
+					return out, mErr
+				}
+			}
+			return out, nil
+		}
 		if errors.Is(runErr, c.ErrGrowthBudgetExceeded) {
 			_ = s.store.ReleasePhase2Lease(ctx, canonOwner, canonScope, claim.FencingToken, claim.OwnershipToken)
 			out.Degraded = true
@@ -191,7 +234,13 @@ func (s *Service) executePhase2Steps(
 		if err := workCtx.Err(); err != nil {
 			return nil, stepsExecuted, err
 		}
-		// 首步及每步调用前均按真实 wire 载荷（含系统指令、元数据与 <untrusted_data> 包装）估算输入并预留输出，原子锁定日/小时及单轮 40k/8k 硬上限。
+		// 每步预留前复查实时前台压力：升高则释放租约仅跑维护，不记作失败退避。
+		if s.pressure != nil {
+			if degrade, reason := s.pressure.ShouldDegrade(workCtx); degrade {
+				return nil, stepsExecuted, phase2PressureDegradeError{reason: reason}
+			}
+		}
+		// 首步及每步调用前均按真实 wire 载荷保守 UTF-8 字节上界+消息开销估算输入并预留输出，原子锁定日/小时及单轮 40k/8k 硬上限。
 		estIn := estimatePhase2StepInputTokens(ownerPersonID, consolidationScope, step, s.cfg.Phase2MaxSteps, jobs, collected)
 		remOut := s.budget.MaxRunOutput() - totalOut
 		if remOut <= 0 {
@@ -247,11 +296,10 @@ func estimatePhase2StepInputTokens(
 ) int {
 	sys, wrapped, _, err := c.BuildPhase2WireInput(ownerPersonID, consolidationScope, step, maxSteps, jobs, prior, false)
 	if err == nil {
-		return max(1, tokens.EstimateTokens(sys+"\n"+wrapped))
+		return max(1, c.EstimateGrowthInputTokenUpperBound(sys, wrapped))
 	}
 	// 兜底保守估算（仅消费 ExtractedJSON，绝不回退 RawPayload）
 	var b strings.Builder
-	b.WriteString(c.Phase2SystemInstruction(ownerPersonID, consolidationScope))
 	for _, j := range jobs {
 		b.WriteByte('\n')
 		b.WriteString(j.ID)
@@ -259,7 +307,38 @@ func estimatePhase2StepInputTokens(
 			b.Write(j.ExtractedJSON)
 		}
 	}
-	return max(1, tokens.EstimateTokens(b.String()))
+	return max(1, c.EstimateGrowthInputTokenUpperBound(c.Phase2SystemInstruction(ownerPersonID, consolidationScope), b.String()))
+}
+
+// selectPhase2Batch 按单轮物理输入硬上限（maxPhysicalIn <= 40k）寻找最长可装下的前缀批次；
+// 若首条单条即超过单轮物理硬上限，则返回 singleOversize=true 交由毒丸机制仅隔离该单条。
+func selectPhase2Batch(
+	ownerPersonID, consolidationScope string,
+	maxSteps int,
+	jobs []c.GrowthExtractionJob,
+	maxPhysicalIn int,
+) ([]c.GrowthExtractionJob, bool) {
+	if len(jobs) == 0 {
+		return nil, false
+	}
+	if estimatePhase2StepInputTokens(ownerPersonID, consolidationScope, 1, maxSteps, jobs, nil) <= maxPhysicalIn {
+		return jobs, false
+	}
+	if estimatePhase2StepInputTokens(ownerPersonID, consolidationScope, 1, maxSteps, jobs[:1], nil) > maxPhysicalIn {
+		return nil, true
+	}
+	lo, hi := 1, len(jobs)-1
+	best := 1
+	for lo <= hi {
+		mid := lo + (hi-lo)/2
+		if estimatePhase2StepInputTokens(ownerPersonID, consolidationScope, 1, maxSteps, jobs[:mid], nil) <= maxPhysicalIn {
+			best = mid
+			lo = mid + 1
+		} else {
+			hi = mid - 1
+		}
+	}
+	return jobs[:best], false
 }
 
 func (s *Service) degradePhase2(ctx context.Context, ownerPersonID, consolidationScope, reason string) (Phase2Outcome, error) {

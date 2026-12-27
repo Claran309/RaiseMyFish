@@ -277,3 +277,82 @@ func TestGrowthClientPhase2ScopeIsolationEvidenceValidationAndTimeout(t *testing
 		t.Fatalf("超时错误不得泄漏密钥: %v", err)
 	}
 }
+
+func TestGrowthClientHTTPNestedSecretRedactionAndConservativeByteCap(t *testing.T) {
+	fakeKey := "sk-" + "syntheticNestedHTTPKey12345"
+	var seenBodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("解码失败: %v", err)
+		}
+		if len(body.Messages) == 2 {
+			seenBodies = append(seenBodies, body.Messages[1].Content)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if len(seenBodies) == 1 {
+			_, _ = w.Write([]byte(`{"id":"n1","model":"m","choices":[{"message":{"role":"assistant","content":"{\"status\":\"noop\",\"reason\":\"ok\"}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":50,"completion_tokens":10}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":"n2","model":"m","choices":[{"message":{"role":"assistant","content":"{\"done\":true,\"proposals\":[]}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":80,"completion_tokens":20}}`))
+	}))
+	defer srv.Close()
+
+	client, err := NewGrowthClient(GrowthClientOptions{
+		BaseURL: srv.URL + "/v1",
+		APIKey:  fakeKey,
+		Model:   "m",
+		Timeout: time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Phase 1 HTTP 请求体严禁明文外发嵌套 JSON 字符串密钥
+	nestedPayload := `{"message":"{\"password\":\"HTTP_NESTED_CANARY_1\"}"}`
+	if _, err := client.Extract(context.Background(), c.GrowthExtractRequest{
+		JobID: "j-nested-1", Scope: event.ScopePublic, ConsolidationScope: c.ConsolidationScopeGlobal,
+		WrappedInput: nestedPayload, MaxInputTokens: 40000, MaxOutputTokens: 512,
+	}); err != nil {
+		t.Fatalf("Phase 1 嵌套脱敏请求失败: %v", err)
+	}
+	if len(seenBodies) != 1 || strings.Contains(seenBodies[0], "HTTP_NESTED_CANARY_1") || !strings.Contains(seenBodies[0], "[REDACTED_SECRET]") {
+		t.Fatalf("Phase 1 HTTP 外发正文未脱敏嵌套 JSON 密钥: %v", seenBodies)
+	}
+
+	// 2. Phase 2 HTTP 请求体同样严禁明文外发嵌套 JSON 字符串密钥
+	if _, err := client.ConsolidateStep(context.Background(), c.GrowthConsolidateStepRequest{
+		OwnerPersonID: c.ConsolidationGlobalOwner, ConsolidationScope: c.ConsolidationScopeGlobal,
+		Step: 1, MaxSteps: 3, MaxInputTokens: 40000, MaxOutputTokens: 8000,
+		Jobs: []c.GrowthExtractionJob{{
+			ID: "j-nested-2", Scope: event.ScopePublic, ConsolidationScope: c.ConsolidationScopeGlobal,
+			Status: c.GrowthJobExtracted, SourceExperienceIDs: []string{"ep-n1"},
+			ExtractedJSON: []byte(`{"status":"extracted","summary":"{\"message\":\"{\\\"password\\\":\\\"HTTP_NESTED_CANARY_2\\\"}\"}"}`),
+		}},
+	}); err != nil {
+		t.Fatalf("Phase 2 嵌套脱敏请求失败: %v", err)
+	}
+	if len(seenBodies) != 2 || strings.Contains(seenBodies[1], "HTTP_NESTED_CANARY_2") || !strings.Contains(seenBodies[1], "[REDACTED_SECRET]") {
+		t.Fatalf("Phase 2 HTTP 外发正文未脱敏嵌套 JSON 密钥: %v", seenBodies)
+	}
+
+	// 3. Phase 2 发送前按保守 UTF-8 字节上界拦截 45000 字节中文负载（即使 4 字符估算 < 40k 也绝不外发 HTTP）
+	cjkOver := strings.Repeat("茶", 15000) // 45000 UTF-8 bytes
+	callsBefore := len(seenBodies)
+	if _, err := client.ConsolidateStep(context.Background(), c.GrowthConsolidateStepRequest{
+		OwnerPersonID: c.ConsolidationGlobalOwner, ConsolidationScope: c.ConsolidationScopeGlobal,
+		Step: 1, MaxSteps: 3, MaxInputTokens: 40000, MaxOutputTokens: 8000,
+		Jobs: []c.GrowthExtractionJob{{
+			ID: "j-cjk-over", Scope: event.ScopePublic, ConsolidationScope: c.ConsolidationScopeGlobal,
+			Status: c.GrowthJobExtracted, SourceExperienceIDs: []string{"ep-cjk"},
+			ExtractedJSON: []byte(`{"status":"extracted","summary":"` + cjkOver + `"}`),
+		}},
+	}); !errors.Is(err, c.ErrGrowthBudgetExceeded) || len(seenBodies) != callsBefore {
+		t.Fatalf("Phase 2 45000 字节中文负载应被保守字节上界在发送前拦截: err=%v httpCalls=%d", err, len(seenBodies)-callsBefore)
+	}
+}

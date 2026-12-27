@@ -92,3 +92,44 @@ func TestParsePhase2ConsolidationJSON(t *testing.T) {
 		t.Fatalf("错误消息不得泄漏畸形响应正文: %v", err)
 	}
 }
+
+func TestRedactNestedJSONStringAndDepthLimit(t *testing.T) {
+	// 1. 嵌套 JSON 字符串中的敏感字段必须递归脱敏
+	nested := `{"message":"{\"password\":\"NESTED_CANARY_1\",\"nested\":\"{\\\"api_key\\\":\\\"NESTED_CANARY_2\\\"}\"}"}`
+	redacted := RedactGrowthSecrets(nested)
+	for _, canary := range []string{"NESTED_CANARY_1", "NESTED_CANARY_2"} {
+		if strings.Contains(redacted, canary) {
+			t.Fatalf("嵌套 JSON 字符串未脱敏，残留 %q: %s", canary, redacted)
+		}
+	}
+	if !strings.Contains(redacted, "[REDACTED_SECRET]") {
+		t.Fatalf("期望包含 [REDACTED_SECRET]，实际: %s", redacted)
+	}
+
+	// 2. 超过递归深度上限时必须 fail-closed 遮蔽，严禁明文放行
+	deep := `{"password":"DEEP_DEPTH_CANARY"}`
+	for i := 0; i < 12; i++ {
+		escaped := strings.ReplaceAll(deep, `\`, `\\`)
+		escaped = strings.ReplaceAll(escaped, `"`, `\"`)
+		deep = `{"message":"` + escaped + `"}`
+	}
+	redactedDeep := RedactGrowthSecrets(deep)
+	if strings.Contains(redactedDeep, "DEEP_DEPTH_CANARY") {
+		t.Fatalf("超深嵌套 JSON 必须遮蔽，禁止残留明文: %s", redactedDeep)
+	}
+	if !strings.Contains(redactedDeep, "[REDACTED_SECRET]") {
+		t.Fatalf("超深嵌套 JSON 遮蔽结果缺少 [REDACTED_SECRET]: %s", redactedDeep)
+	}
+}
+
+func TestEstimateGrowthInputTokenUpperBound(t *testing.T) {
+	// 15000 个汉字 = 45000 UTF-8 字节，保守上界必须 > 40000（不可被 4 字符估算低估绕过）
+	cjk := strings.Repeat("茶", 15000)
+	got := EstimateGrowthInputTokenUpperBound("sys", cjk)
+	if got <= DefaultPhase2MaxInputTokens {
+		t.Fatalf("保守 UTF-8 上界必须拦截 45000 字节中文负载，期望 >%d，实际 %d", DefaultPhase2MaxInputTokens, got)
+	}
+	if got < len("sys")+len(cjk)+GrowthMessageTokenOverhead {
+		t.Fatalf("保守上界应包含 UTF-8 字节数与消息开销，实际 %d", got)
+	}
+}

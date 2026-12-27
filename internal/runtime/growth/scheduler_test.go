@@ -529,6 +529,9 @@ func TestGrowthListReadyPhase2ScopesSkipsUnreadyNoStarvation(t *testing.T) {
 }
 
 func TestGrowthRunLoopClosedWakeChAndErrorHandling(t *testing.T) {
+	noopExt := extractorFunc(func(context.Context, c.GrowthExtractRequest) (c.GrowthExtractionResult, error) {
+		return c.GrowthExtractionResult{Status: "noop", Reason: "ok", InputTokens: 10, OutputTokens: 5}, nil
+	})
 	// 1. 关闭 wakeCh 不得引起忙循环，且 ticker 与 ctx 取消仍正常工作
 	synctest.Test(t, func(t *testing.T) {
 		store := newMemGrowthStore()
@@ -539,7 +542,7 @@ func TestGrowthRunLoopClosedWakeChAndErrorHandling(t *testing.T) {
 				pollCalls.Add(1)
 				return nil, nil
 			}),
-		}, store, nil, nil, nil, nil)
+		}, store, noopExt, nil, nil, nil)
 
 		loopCtx, cancel := context.WithCancel(context.Background())
 		wakeCh := make(chan struct{})
@@ -577,7 +580,7 @@ func TestGrowthRunLoopClosedWakeChAndErrorHandling(t *testing.T) {
 			TriggerFeed: triggerFeedFunc(func(context.Context, time.Time, time.Duration, int) ([]c.GrowthTriggerEvent, error) {
 				return nil, boom
 			}),
-		}, store, nil, nil, nil, nil)
+		}, store, noopExt, nil, nil, nil)
 
 		if err := svc.RunLoop(context.Background(), time.Minute, nil); !errors.Is(err, boom) {
 			t.Fatalf("未配置 OnLoopError 时 RunLoop 必须返回非取消错误，实际: %v", err)
@@ -603,7 +606,7 @@ func TestGrowthRunLoopClosedWakeChAndErrorHandling(t *testing.T) {
 					observed.Add(1)
 				}
 			},
-		}, store, nil, nil, nil, nil)
+		}, store, noopExt, nil, nil, nil)
 
 		loopCtx, cancel := context.WithCancel(context.Background())
 		done := make(chan error, 1)

@@ -313,3 +313,297 @@ func TestGrowthRealHTTPFailuresFollowPoisonBackoffAndReportTokens(t *testing.T) 
 		t.Fatalf("高负载 RunCycle 应仅执行 1 次维护而非按 scope 重复扫描: out=%+v maint=%d err=%v", cyc, maint.calls.Load(), err)
 	}
 }
+
+func TestGrowthPartialUsageConservativeSettlementAcrossPhasesAndSteps(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	store := newMemGrowthStore()
+
+	// Phase 1：仅返回正 InputTokens（缺 OutputTokens）成功 + 仅返回正 OutputTokens（缺 InputTokens）异常，均按预留保守扣缺失维度
+	if err := store.EnqueueExtractionJob(context.Background(), c.GrowthExtractionJob{
+		ID: "p1-partial-ok", Scope: event.ScopePublic, RawPayload: "普通寒暄", SourceExperienceIDs: []string{"ep-u1"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.EnqueueExtractionJob(context.Background(), c.GrowthExtractionJob{
+		ID: "p1-partial-err", Scope: event.ScopePublic, RawPayload: "普通寒暄2", SourceExperienceIDs: []string{"ep-u2"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var p1Call int
+	var p1EstIn2 int
+	svc := growth.NewService(growth.Config{
+		WorkerID:                  "worker-partial-usage",
+		TotalDailyTokenBudget:     1_000_000,
+		Phase1EstOutputTokens:     200,
+		Phase2StepEstOutputTokens: 300,
+		Clock:                     func() time.Time { return now },
+	}, store, extractorFunc(func(_ context.Context, req c.GrowthExtractRequest) (c.GrowthExtractionResult, error) {
+		p1Call++
+		if p1Call == 1 {
+			// 成功但仅上报输入 111，缺输出 -> 输出应按预留 200 保守扣
+			return c.GrowthExtractionResult{Status: "noop", Reason: "ok", InputTokens: 111, OutputTokens: 0}, nil
+		}
+		// 异常且仅上报输出 77，缺输入 -> 输入应按预留 req.MaxInputTokens 保守扣
+		p1EstIn2 = req.MaxInputTokens
+		return c.GrowthExtractionResult{InputTokens: 0, OutputTokens: 77}, c.ErrGrowthInvalidPayload
+	}), nil, nil, nil)
+
+	if _, err := svc.RunPhase1Once(context.Background()); err != nil {
+		t.Fatalf("Phase 1 部分 usage 成功调用失败: %v", err)
+	}
+	want1 := int64(111 + 200)
+	if got := svc.Budget().Used(now); got != want1 {
+		t.Fatalf("Phase 1 缺输出维度应按预留 200 保守扣，期望 %d，实际 %d", want1, got)
+	}
+	if _, err := svc.RunPhase1Once(context.Background()); !errors.Is(err, c.ErrGrowthInvalidPayload) {
+		t.Fatalf("Phase 1 部分 usage 异常调用应返回错误: %v", err)
+	}
+	want2 := want1 + int64(p1EstIn2+77)
+	if got := svc.Budget().Used(now); got != want2 {
+		t.Fatalf("Phase 1 异常缺输入维度应按预留 %d 保守扣，期望 %d，实际 %d", p1EstIn2, want2, got)
+	}
+
+	// Phase 2 多步：Step 1 缺输出(400,0 -> 400+300)，Step 2 缺输入(0,90 -> estIn2+90)
+	store2 := newMemGrowthStore()
+	seedReadyPhase2Jobs(t, store2)
+	var step2EstIn int
+	svc2 := growth.NewService(growth.Config{
+		WorkerID:                  "worker-p2-partial",
+		TotalDailyTokenBudget:     1_000_000,
+		Phase2StepEstOutputTokens: 300,
+		Clock:                     func() time.Time { return now },
+	}, store2, nil, consolidatorFunc(func(_ context.Context, req c.GrowthConsolidateStepRequest) (c.GrowthStepResult, error) {
+		if req.Step == 1 {
+			return c.GrowthStepResult{Done: false, InputTokens: 400, OutputTokens: 0}, nil
+		}
+		step2EstIn = req.MaxInputTokens
+		return c.GrowthStepResult{Done: true, InputTokens: 0, OutputTokens: 90}, nil
+	}), nil, nil)
+
+	if out, err := svc2.RunPhase2Once(context.Background(), c.ConsolidationGlobalOwner, c.ConsolidationScopeGlobal); err != nil || !out.Committed || out.StepsExecuted != 2 {
+		t.Fatalf("Phase 2 多步部分 usage 应提交: out=%+v err=%v", out, err)
+	}
+	wantP2 := int64(400 + 300 + step2EstIn + 90)
+	if got := svc2.Budget().Used(now); got != wantP2 {
+		t.Fatalf("Phase 2 多步缺失维度保守累计异常: 期望 %d，实际 %d", wantP2, got)
+	}
+}
+
+func TestGrowthPhase2BatchShrinkingSinglePoisonIsolationAndTransientBudget(t *testing.T) {
+	baseNow := time.Now().UTC().Truncate(time.Second)
+
+	// 1. 多条合计 > 40k 字节但单条可装下：按单轮 40k 物理上限缩批，仅消费选中子集 ID
+	storeShrink := newMemGrowthStore()
+	extAt := baseNow.Add(-2 * time.Hour)
+	medText := strings.Repeat("a", 12000) // 每条 ~12k 字节，5 条 ~60k > 40k，前缀 2~3 条可装下
+	for i := 0; i < 5; i++ {
+		id := "med-" + string(rune('a'+i))
+		if err := storeShrink.EnqueueExtractionJob(context.Background(), c.GrowthExtractionJob{
+			ID: id, Scope: c.GrowthScopeSelf, ConsolidationScope: c.ConsolidationScopeGlobal,
+			Status: c.GrowthJobExtracted, SourceExperienceIDs: []string{"ep-" + id},
+			ExtractedJSON: []byte(`{"status":"extracted","summary":"` + medText + `"}`),
+			ExtractedAt:   &extAt, CreatedAt: extAt,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var seenBatchLen int
+	svcShrink := growth.NewService(growth.Config{
+		WorkerID:              "worker-shrink",
+		TotalDailyTokenBudget: 1_000_000,
+		Clock:                 func() time.Time { return baseNow },
+	}, storeShrink, nil, consolidatorFunc(func(_ context.Context, req c.GrowthConsolidateStepRequest) (c.GrowthStepResult, error) {
+		seenBatchLen = len(req.Jobs)
+		return c.GrowthStepResult{Done: true, InputTokens: 1000, OutputTokens: 100}, nil
+	}), nil, nil)
+
+	outShrink, err := svcShrink.RunPhase2Once(context.Background(), c.ConsolidationGlobalOwner, c.ConsolidationScopeGlobal)
+	if err != nil || !outShrink.Committed || seenBatchLen <= 0 || seenBatchLen >= 5 || outShrink.ConsumedJobs != seenBatchLen {
+		t.Fatalf("超大正常批次应缩批并仅消费选中 ID: out=%+v seen=%d err=%v", outShrink, seenBatchLen, err)
+	}
+	unconsumed := 0
+	for i := 0; i < 5; i++ {
+		if storeShrink.jobs["med-"+string(rune('a'+i))].Status == c.GrowthJobExtracted {
+			unconsumed++
+		}
+	}
+	if unconsumed != 5-seenBatchLen {
+		t.Fatalf("未选中作业必须保持 extracted 未消费，期望 %d，实际 %d", 5-seenBatchLen, unconsumed)
+	}
+
+	// 2. 单条永远放不下 (>40k)：走 5m/30m/2h/dead_letter 仅隔离该单条，不污染正常项，且在 RunCycle 不阻塞其他作用域
+	storePoison := newMemGrowthStore()
+	hugeText := strings.Repeat("超", 15000) // 45000 UTF-8 bytes > 40k
+	if err := storePoison.EnqueueExtractionJob(context.Background(), c.GrowthExtractionJob{
+		ID: "poison-huge", Scope: c.GrowthScopeSelf, ConsolidationScope: c.ConsolidationScopeGlobal,
+		Status: c.GrowthJobExtracted, SourceExperienceIDs: []string{"ep-poison"},
+		ExtractedJSON: []byte(`{"status":"extracted","summary":"` + hugeText + `"}`),
+		ExtractedAt:   &extAt, CreatedAt: extAt,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 4; i++ {
+		id := "norm-" + string(rune('a'+i))
+		if err := storePoison.EnqueueExtractionJob(context.Background(), c.GrowthExtractionJob{
+			ID: id, Scope: c.GrowthScopeSelf, ConsolidationScope: c.ConsolidationScopeGlobal,
+			Status: c.GrowthJobExtracted, SourceExperienceIDs: []string{"ep-" + id},
+			ExtractedJSON: []byte(`{"status":"extracted","summary":"正常小条"}`),
+			ExtractedAt:   &extAt, CreatedAt: extAt,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 同时在另一个作用域放入 5 条健康私聊作业，验证 RunCycle 不会被 global_self 的单条毒丸阻塞
+	for i := 0; i < 5; i++ {
+		id := "dm-ok-" + string(rune('a'+i))
+		if err := storePoison.EnqueueExtractionJob(context.Background(), c.GrowthExtractionJob{
+			ID: id, OwnerPersonID: "person:b", Scope: event.ScopeUserPrivate,
+			ConsolidationScope: c.PrivateDMScope("person:b"),
+			Status:             c.GrowthJobExtracted, SourceExperienceIDs: []string{"ep-" + id},
+			ExtractedJSON: []byte(`{"status":"extracted","summary":"私聊正常"}`),
+			ExtractedAt:   &extAt, CreatedAt: extAt,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	svcPoison := growth.NewService(growth.Config{
+		WorkerID:              "worker-single-poison",
+		TotalDailyTokenBudget: 1_000_000,
+		Clock:                 func() time.Time { return baseNow },
+	}, storePoison, nil, consolidatorFunc(func(_ context.Context, req c.GrowthConsolidateStepRequest) (c.GrowthStepResult, error) {
+		return c.GrowthStepResult{Done: true, InputTokens: 200, OutputTokens: 50}, nil
+	}), nil, nil)
+
+	// RunCycle 首轮：global_self 命中单条超大退避，但 private_dm:person:b 仍正常巩固提交（不阻塞其他作用域）
+	cyc, _ := svcPoison.RunCycle(context.Background())
+	if cyc.Phase2Committed != 1 {
+		t.Fatalf("单作用域毒丸不得阻塞其他作用域巩固，期望 committed=1，实际 %+v", cyc)
+	}
+	glLease := storePoison.leases[leaseKey(c.ConsolidationGlobalOwner, c.ConsolidationScopeGlobal)]
+	if glLease.ConsecutiveFailures != 1 || glLease.NextRetryAt == nil || glLease.NextRetryAt.Sub(baseNow) != 5*time.Minute {
+		t.Fatalf("单条超大首败应进入 5m 退避，实际 lease=%+v", glLease)
+	}
+	// 推进剩余 3 次重试（原重试批次仅 1 条仍须推进至 30m -> 2h -> dead_letter，不能被 <5 阈值卡住）
+	for _, wantDelay := range []time.Duration{30 * time.Minute, 2 * time.Hour, 0} {
+		past := time.Now().UTC().Add(-time.Second)
+		glLease.NextRetryAt = &past
+		out, err := svcPoison.RunPhase2Once(context.Background(), c.ConsolidationGlobalOwner, c.ConsolidationScopeGlobal)
+		if !errors.Is(err, c.ErrGrowthBudgetExceeded) || !out.SkippedLLM {
+			t.Fatalf("单条超大重试应返回 ErrGrowthBudgetExceeded: out=%+v err=%v", out, err)
+		}
+		if wantDelay > 0 && (glLease.NextRetryAt == nil || glLease.NextRetryAt.Sub(baseNow) != wantDelay) {
+			t.Fatalf("期望退避 %v，实际 %v", wantDelay, glLease.NextRetryAt)
+		}
+	}
+	if storePoison.jobs["poison-huge"].Status != c.GrowthJobDeadLetter {
+		t.Fatalf("单条超大 4 次后应仅该条转 dead_letter，实际 %s", storePoison.jobs["poison-huge"].Status)
+	}
+	for i := 0; i < 4; i++ {
+		if st := storePoison.jobs["norm-"+string(rune('a'+i))].Status; st != c.GrowthJobExtracted {
+			t.Fatalf("正常项 norm-%c 不得被单条毒丸污染，实际状态 %s", rune('a'+i), st)
+		}
+	}
+
+	// 3. 瞬时剩余额度不足（物理可装下但当前小时剩余不足）必须释放租约降级，绝不得当毒丸增加失败计数
+	storeTrans := newMemGrowthStore()
+	seedReadyPhase2Jobs(t, storeTrans)
+	maintTrans := &recordingMaint{}
+	svcTrans := growth.NewService(growth.Config{
+		WorkerID:               "worker-transient-budget",
+		TotalDailyTokenBudget:  100_000,
+		TotalHourlyTokenBudget: 20_000, // hourlyCap = 3000
+		Clock:                  func() time.Time { return baseNow },
+	}, storeTrans, nil, consolidatorFunc(func(context.Context, c.GrowthConsolidateStepRequest) (c.GrowthStepResult, error) {
+		t.Fatal("瞬时剩余额度不足不应调 LLM")
+		return c.GrowthStepResult{}, nil
+	}), nil, maintTrans)
+	// 先消耗 2800，剩余 200（>0 但不足一次 Phase 2 预留）
+	rPre, err := svcTrans.Budget().Reserve(baseNow, 0, 0, 2000, 800)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := svcTrans.Budget().Settle(rPre, 0, 0, 2000, 800, false); err != nil {
+		t.Fatal(err)
+	}
+	outTrans, errTrans := svcTrans.RunPhase2Once(context.Background(), c.ConsolidationGlobalOwner, c.ConsolidationScopeGlobal)
+	if !errors.Is(errTrans, c.ErrGrowthBudgetExceeded) || !outTrans.Degraded || outTrans.DeadLetter {
+		t.Fatalf("瞬时剩余额度不足应降级释放租约而非毒丸: out=%+v err=%v", outTrans, errTrans)
+	}
+	lTrans := storeTrans.leases[leaseKey(c.ConsolidationGlobalOwner, c.ConsolidationScopeGlobal)]
+	if lTrans.Status != c.GrowthLeaseIdle || lTrans.ConsecutiveFailures != 0 {
+		t.Fatalf("瞬时剩余额度不足不得记失败计数或进入 backoff: lease=%+v", lTrans)
+	}
+}
+
+func TestGrowthPhase2MidStepPressureDegradesCleanlyAndNoKeyRunCycleSkipsFeed(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+
+	// 1. Phase 2 Step 1 正常，Step 2 预留前压力升高 -> 释放租约、仅跑维护、不记失败
+	store := newMemGrowthStore()
+	seedReadyPhase2Jobs(t, store)
+	var highLoad atomic.Bool
+	maint := &recordingMaint{}
+	var stepsCalled atomic.Int32
+	svc := growth.NewService(growth.Config{
+		WorkerID:              "worker-midstep-pressure",
+		TotalDailyTokenBudget: 1_000_000,
+		Clock:                 func() time.Time { return now },
+	}, store, nil, consolidatorFunc(func(_ context.Context, req c.GrowthConsolidateStepRequest) (c.GrowthStepResult, error) {
+		stepsCalled.Add(1)
+		if req.Step == 1 {
+			highLoad.Store(true) // Step 1 结束后前台负载升高
+			return c.GrowthStepResult{Done: false, InputTokens: 200, OutputTokens: 80}, nil
+		}
+		t.Fatal("压力升高后不得再调用 Step 2 LLM")
+		return c.GrowthStepResult{}, nil
+	}), pressureFunc(func(context.Context) (bool, string) {
+		if highLoad.Load() {
+			return true, "foreground_high_load"
+		}
+		return false, ""
+	}), maint)
+
+	out, err := svc.RunPhase2Once(context.Background(), c.ConsolidationGlobalOwner, c.ConsolidationScopeGlobal)
+	if err != nil || !out.Degraded || !out.SkippedLLM || stepsCalled.Load() != 1 || maint.calls.Load() != 1 {
+		t.Fatalf("Step 2 前压力升高应释放租约仅跑维护且不报错: out=%+v steps=%d maint=%d err=%v", out, stepsCalled.Load(), maint.calls.Load(), err)
+	}
+	l := store.leases[leaseKey(c.ConsolidationGlobalOwner, c.ConsolidationScopeGlobal)]
+	if l.Status != c.GrowthLeaseIdle || l.ConsecutiveFailures != 0 {
+		t.Fatalf("中途压力降级不得记为失败退避: lease=%+v", l)
+	}
+
+	// 2. 双客户端 nil（无 key 降级）在 RunCycle 拉取触发前直接维护且禁入队，但手动触发仍可用
+	storeNoKey := newMemGrowthStore()
+	var feedPolls atomic.Int32
+	maintNoKey := &recordingMaint{}
+	svcNoKey := growth.NewService(growth.Config{
+		WorkerID: "worker-nokey-cycle",
+		Clock:    func() time.Time { return now },
+		TriggerFeed: triggerFeedFunc(func(context.Context, time.Time, time.Duration, int) ([]c.GrowthTriggerEvent, error) {
+			feedPolls.Add(1)
+			return []c.GrowthTriggerEvent{{
+				Source: c.GrowthTriggerSessionSettled, SignalKey: "should-not-poll",
+				Scope: event.ScopePublic, RawPayload: "不应自动入队",
+			}}, nil
+		}),
+	}, storeNoKey, nil, nil, nil, maintNoKey)
+
+	cyc, err := svcNoKey.RunCycle(context.Background())
+	if err != nil || !cyc.Degraded || feedPolls.Load() != 0 || len(storeNoKey.jobs) != 0 || maintNoKey.calls.Load() != 1 {
+		t.Fatalf("无 key 双客户端 nil 时 RunCycle 应在拉取触发前直接维护并禁入队: out=%+v polls=%d jobs=%d maint=%d err=%v",
+			cyc, feedPolls.Load(), len(storeNoKey.jobs), maintNoKey.calls.Load(), err)
+	}
+	// 手动触发语义仍保持可用
+	enq, err := svcNoKey.OnSessionSettled(context.Background(), c.GrowthTriggerEvent{
+		SignalKey: "manual-ok", Scope: event.ScopePublic, RawPayload: "手动触发仍允许入队",
+	})
+	if err != nil || !enq || len(storeNoKey.jobs) != 1 {
+		t.Fatalf("双客户端 nil 时手动触发应保持可用: enq=%v jobs=%d err=%v", enq, len(storeNoKey.jobs), err)
+	}
+}
+
+type pressureFunc func(context.Context) (bool, string)
+
+func (f pressureFunc) ShouldDegrade(ctx context.Context) (bool, string) { return f(ctx) }

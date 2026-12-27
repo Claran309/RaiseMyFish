@@ -331,6 +331,11 @@ func TestAppGrowthWiringDefaultOffNoKeyDegradeHighLoadAndRunShutdown(t *testing.
 	defer noKeySrv.Close()
 
 	gsNoKey := newFakeAppGrowthStore()
+	gsNoKey.triggers = []cognition.GrowthTriggerEvent{{
+		Source: cognition.GrowthTriggerSessionSettled, SignalKey: "nokey-sig",
+		Scope: event.ScopePublic, Channel: event.ChannelQQ, ThreadID: "room-nk",
+		SourceExperienceIDs: []string{"nk-ep-1"}, RawPayload: "无 key 时不得拉取入队",
+	}}
 	cfgNoKey := configv2.Default()
 	cfgNoKey.Persona.Dir = personaDir
 	cfgNoKey.Web.Enabled = false
@@ -359,8 +364,9 @@ func TestAppGrowthWiringDefaultOffNoKeyDegradeHighLoadAndRunShutdown(t *testing.
 	if err := <-runDone1; err != nil {
 		t.Fatalf("无 key 降级模式退出失败: %v", err)
 	}
-	if noKeyHTTPCalls.Load() != 0 {
-		t.Fatalf("无 key 降级模式严禁发起 HTTP LLM 调用，实际 %d", noKeyHTTPCalls.Load())
+	if noKeyHTTPCalls.Load() != 0 || gsNoKey.pollCalls.Load() != 0 || len(gsNoKey.jobs) != 0 {
+		t.Fatalf("无 key 降级模式严禁发起 HTTP 或拉取入队: http=%d polls=%d jobs=%d",
+			noKeyHTTPCalls.Load(), gsNoKey.pollCalls.Load(), len(gsNoKey.jobs))
 	}
 
 	// 3. 完整主链：开启 + key + mock HTTP + 触发拉取 -> Phase 1 -> Phase 2 -> 四道门控落库 + 优雅退出 + 前台高负载降级

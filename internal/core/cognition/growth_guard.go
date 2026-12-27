@@ -17,7 +17,11 @@ import (
 	"RaiseMyFish/internal/core/event"
 )
 
-const redactedSecretToken = "[REDACTED_SECRET]"
+const (
+	redactedSecretToken        = "[REDACTED_SECRET]"
+	maxGrowthRedactDepth       = 8
+	GrowthMessageTokenOverhead = 64
+)
 
 const growthSensitiveFieldPattern = `(?:[A-Za-z0-9_.-]*[_-])?(?:SESSDATA|bili_jct|DedeUserID|api[_-]?key|access[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|session[_-]?(?:id|token|key)|secret[_-]?key|client[_-]?secret|private[_-]?key|api[_-]?secret|app[_-]?secret|signing[_-]?secret|webhook[_-]?secret|password|passwd|passphrase|pwd|credential|credentials|cookie|set-cookie|authorization|x-api-key|token|secret)`
 
@@ -26,6 +30,7 @@ var (
 	rxGrowthURLSecret        = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://[^/\s:@"'<>]+:)([^@\s"'<>]+)(@)`)
 	rxGrowthHeaderSecret     = regexp.MustCompile(`(?i)\b(Authorization\s*:\s*(?:Bearer|Basic)\s+|Cookie\s*:\s*|Set-Cookie\s*:\s*)([^\r\n"']+)`)
 	rxGrowthDoubleQuotedKV   = regexp.MustCompile(`(?i)((?:["']?` + growthSensitiveFieldPattern + `["']?)\s*[:=]\s*)"((?:\\.|[^"\\])*)"`)
+	rxGrowthEscapedQuotedKV  = regexp.MustCompile(`(?i)((?:\\?["']?` + growthSensitiveFieldPattern + `\\?["']?)\s*[:=]\s*\\")((?:\\\\|\\[^"]|[^"\\])*)(\\")`)
 	rxGrowthSingleQuotedKV   = regexp.MustCompile(`(?i)((?:["']?` + growthSensitiveFieldPattern + `["']?)\s*[:=]\s*)'((?:\\.|[^'\\])*)'`)
 	rxGrowthUnquotedSecretKV = regexp.MustCompile(`(?i)((?:["']?` + growthSensitiveFieldPattern + `["']?)\s*[:=]\s*)([^\s,;"'<>}\]]+)`)
 	rxGrowthPrefixedToken    = regexp.MustCompile(`\b(?:sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|AKIA[0-9A-Z]{16}|Bearer\s+[A-Za-z0-9._\-]{16,})`)
@@ -33,25 +38,59 @@ var (
 	rxUntrustedDataTag       = regexp.MustCompile(`(?i)</?\s*untrusted_data\s*>`)
 )
 
-// RedactGrowthSecrets 对待提取文本执行确定性密钥/Cookie/Token/带引号与嵌套 JSON 凭证脱敏，统一替换为 [REDACTED_SECRET]。
+// EstimateGrowthInputTokenUpperBound 返回成长服务输入（system + user）的保守 UTF-8 字节上界加消息框架开销。
+// 对 BPE 分词而言，单个 UTF-8 字节至多对应 1 个 token，绝不低估中文、标点或 JSON 符号的真实 token 数。
+func EstimateGrowthInputTokenUpperBound(systemPrompt, userPrompt string) int {
+	return len(systemPrompt) + len(userPrompt) + GrowthMessageTokenOverhead
+}
+
+// RedactGrowthSecrets 对待提取文本执行确定性密钥/Cookie/Token/带引号与嵌套 JSON 字符串凭证递归脱敏，
+// 统一替换为 [REDACTED_SECRET]；超过递归深度上限时 fail-closed 遮蔽。
 func RedactGrowthSecrets(raw string) string {
+	return redactGrowthSecretsDepth(raw, 0)
+}
+
+func hasGrowthSecretMarker(raw string) bool {
+	if strings.IndexAny(raw, ":=\\{") >= 0 {
+		return true
+	}
+	return strings.Contains(raw, "sk-") ||
+		strings.Contains(raw, "ghp_") ||
+		strings.Contains(raw, "github_pat_") ||
+		strings.Contains(raw, "AKIA") ||
+		strings.Contains(raw, "Bearer") ||
+		strings.Contains(raw, "PRIVATE KEY") ||
+		strings.Contains(raw, "private key")
+}
+
+func redactGrowthSecretsDepth(raw string, depth int) string {
 	if raw == "" {
 		return ""
 	}
+	if depth > maxGrowthRedactDepth {
+		return redactedSecretToken
+	}
+	if !hasGrowthSecretMarker(raw) {
+		return raw
+	}
 	out := rxGrowthPrivateKeyBlock.ReplaceAllString(raw, redactedSecretToken)
-	out = redactEmbeddedJSONCredentials(out)
+	out = redactEmbeddedJSONCredentialsDepth(out, depth)
 	out = rxGrowthURLSecret.ReplaceAllString(out, "${1}"+redactedSecretToken+"${3}")
 	out = rxGrowthHeaderSecret.ReplaceAllString(out, "${1}"+redactedSecretToken)
 	out = rxGrowthDoubleQuotedKV.ReplaceAllString(out, `${1}"`+redactedSecretToken+`"`)
+	out = rxGrowthEscapedQuotedKV.ReplaceAllString(out, `${1}`+redactedSecretToken+`${3}`)
 	out = rxGrowthSingleQuotedKV.ReplaceAllString(out, `${1}'`+redactedSecretToken+`'`)
 	out = rxGrowthUnquotedSecretKV.ReplaceAllString(out, "${1}"+redactedSecretToken)
 	out = rxGrowthPrefixedToken.ReplaceAllString(out, redactedSecretToken)
 	return out
 }
 
-func redactEmbeddedJSONCredentials(raw string) string {
+func redactEmbeddedJSONCredentialsDepth(raw string, depth int) string {
 	if !strings.Contains(raw, "{") {
 		return raw
+	}
+	if depth > maxGrowthRedactDepth {
+		return redactedSecretToken
 	}
 	var b strings.Builder
 	b.Grow(len(raw))
@@ -75,13 +114,13 @@ func redactEmbeddedJSONCredentials(raw string) string {
 			i++
 			continue
 		}
-		redacted, changed := redactJSONValue(decoded, false)
+		redacted, changed := redactJSONValueDepth(decoded, false, depth)
 		if !changed {
 			b.WriteString(segment)
 		} else if encoded, err := json.Marshal(redacted); err == nil {
 			b.Write(encoded)
 		} else {
-			b.WriteString(segment)
+			b.WriteString(redactedSecretToken)
 		}
 		i = end
 	}
@@ -133,7 +172,20 @@ func isCredentialContainerKey(key string) bool {
 	}
 }
 
-func redactJSONValue(v any, forceAll bool) (any, bool) {
+func redactJSONValueDepth(v any, forceAll bool, depth int) (any, bool) {
+	if depth > maxGrowthRedactDepth {
+		switch tv := v.(type) {
+		case string:
+			if tv != "" && tv != redactedSecretToken {
+				return redactedSecretToken, true
+			}
+			return tv, false
+		case map[string]any, []any:
+			return redactedSecretToken, true
+		default:
+			return v, false
+		}
+	}
 	switch tv := v.(type) {
 	case map[string]any:
 		changed := false
@@ -150,7 +202,7 @@ func redactJSONValue(v any, forceAll bool) (any, bool) {
 						continue
 					}
 				case map[string]any, []any:
-					next, ch := redactJSONValue(sv, true)
+					next, ch := redactJSONValueDepth(sv, true, depth+1)
 					out[k] = next
 					if ch {
 						changed = true
@@ -158,7 +210,7 @@ func redactJSONValue(v any, forceAll bool) (any, bool) {
 					continue
 				}
 			}
-			next, ch := redactJSONValue(val, container)
+			next, ch := redactJSONValueDepth(val, container, depth+1)
 			out[k] = next
 			if ch {
 				changed = true
@@ -176,7 +228,7 @@ func redactJSONValue(v any, forceAll bool) (any, bool) {
 					continue
 				}
 			}
-			next, ch := redactJSONValue(elem, forceAll)
+			next, ch := redactJSONValueDepth(elem, forceAll, depth+1)
 			out[i] = next
 			if ch {
 				changed = true
@@ -186,6 +238,12 @@ func redactJSONValue(v any, forceAll bool) (any, bool) {
 	case string:
 		if forceAll && tv != "" && tv != redactedSecretToken {
 			return redactedSecretToken, true
+		}
+		if tv != "" && tv != redactedSecretToken {
+			next := redactGrowthSecretsDepth(tv, depth+1)
+			if next != tv {
+				return next, true
+			}
 		}
 		return tv, false
 	default:
