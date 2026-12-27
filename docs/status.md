@@ -1,8 +1,8 @@
 # RaiseMyFish · 项目实时状态页（Status）
 
 > **状态** `Active Ledger` · 2026-12-27
-> - `origin/master` 为 `ae9ad77e9b1265d9c2d0a23a49c4bd318a412f9d`，M3.5 已通过 PR #17 合入。
-> - `stage4/m4-growth` 已集成 M3.6 与 M4 三个子任务，完成本地离线验收。尚未合入主干，未部署或迁移生产数据。
+> - M3.6 与 M4 已通过 PR #18 合入 `master`，基线 `e9eefe7adf5ec00a7182b8cdbd130cc0af53dbdb`。
+> - `stage4/m4-5-growth-llm-wiring` 已完成 V4-M4.5 本地集成与离线验收，待确认建 PR。未部署或迁移，M5 未启动。
 
 ---
 
@@ -144,6 +144,12 @@
 - 依据 [M4 规格 §4、§6、§7](research/2026-12-26-v4-m4-growth-service-spec.md)，四区提示接入单步和工具推理。20 轮前缀稳定性、动态尾注上限（按仓内估算器计 900 tokens）、撤权与分代均有回归。六场景用合成数据推进 PG17 虚拟时钟。周度审计以 50 条提示比较基线与候选，红灯按快照版本回滚。
 - 验证分段完成。全仓脚本在模拟凭证字符串处中断，改用运行时构造的合成夹具后从隐私阶段续跑。Node 52 通过，全仓 Go 单测、脚本内竞态测试和构建通过。原生 PG17 的 B 站回放因旧断言按单段文本匹配多条消息失败，改为核对实际 HTTP 消息角色、顺序与正文，保留跨用户隐私及工具证据断言。补跑后四包累计 279 通过、0 跳过（postgres 72、app 156、bilibili 6、inmem 45），另有消息边界反例单测通过。增量 lint 0 问题，隐私 959 文件、0 命中。
 - 以上为离线验证。未实测供应商缓存命中率、线上人格效果、Docker、远端 CI 或生产迁移。未启动生产成长循环，未解冻 Holdout。
+
+### V4-M4.5（2026-12-27，GrowthService 两阶段 LLM 装配）
+
+- [装配契约](../contracts/growth_service.md)与[配置说明](config.md)覆盖 Phase 1 提取、Phase 2 分作用域巩固、预算与维护降级。`[growth].enabled` 默认关闭。使用模拟 HTTP 验证，未调用真实模型或使用生产凭据。
+- Neon High 实施，Astra Medium 独立复审。三轮后仅对重复脱敏修复追加一次定向复审，批准 `4966061d9ec364403a2227546d84a1caf985f311`，集成 `62afe37fd22d7d4f006c6ae6f6d28b78c84bdc8b`。无数据库迁移。
+- 该集成提交上一次执行 `scripts/harness/verify.ps1 -WithPG -PgBackend local`（BaseRef 为 PR #18 合并提交）。Go 单测 60 包通过，脚本范围内竞态检测 24 包通过，构建、格式、vet、架构和迁移检查通过。Node 52/52，原生 PG17 四包 281 通过、0 跳过（72 + 157 + 7 + 45），隐私扫描 968 文件、0 命中。脚本内 lint 未在 PATH 找到，另用本机 golangci-lint 对比基线执行全仓增量检查，0 问题。
 
 ## 二、已验证 vs 未验证边界（严格区分口径，禁止跨版本外推）
 
