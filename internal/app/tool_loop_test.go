@@ -201,19 +201,19 @@ func TestReflectionFailureKeepsDraftAndRecordsLatency(t *testing.T) {
 	sender := dryrun.New()
 	a, err := NewDemo(ctx, DemoOptions{
 		SelfID: "fish", SelfName: "鱼", Now: func() time.Time { return now },
-		Backend: backend, Sender: sender, Script: script, AutoApproveDM: true,
+		Backend: backend, Sender: sender, Script: script, AutoApproveComment: true,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer a.Close(ctx)
-	ingest(t, ctx, a, event.MarkDMInboundEligible(event.Event{
-		ID: "reflect-1", ThreadID: "dm:reflect", Channel: event.ChannelDM,
-		ActorID: "u-r", ActorName: "反思", AddresseeID: "u-r",
+	ingest(t, ctx, a, event.Event{
+		ID: "reflect-1", ThreadID: "comment:reflect", Channel: event.ChannelComment,
+		ActorID: "u-r", ActorName: "反思", AddresseeID: "fish",
 		Kind: event.KindMessage, Text: "今天能多聊一会儿吗？",
-		Scope: event.ScopeUserPrivate, OccurredAt: now,
-	}, "fish", "u-r", "reflect-1"))
-	if err := a.Room.Wait(ctx, "dm:reflect"); err != nil {
+		Scope: event.ScopePublic, OccurredAt: now,
+	})
+	if err := a.Room.Wait(ctx, "comment:reflect"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := a.Tick(ctx); err != nil {
