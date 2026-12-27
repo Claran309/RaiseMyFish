@@ -64,6 +64,27 @@ func (s *Service) RunCycle(ctx context.Context) (CycleOutcome, error) {
 	if s.store == nil {
 		return out, errors.New("growth store 未初始化")
 	}
+	// 高负载或预算耗尽时，本周期仅执行一次全局确定性维护并立即返回，避免按 scope 重复扫描全库。
+	if s.pressure != nil {
+		if degrade, _ := s.pressure.ShouldDegrade(ctx); degrade {
+			out.Degraded = true
+			if s.maintenance != nil {
+				if err := s.maintenance.RunDeterministicMaintenance(ctx, "", ""); err != nil {
+					return out, err
+				}
+			}
+			return out, nil
+		}
+	}
+	if (s.extractor != nil || s.consolidator != nil) && s.budget.Remaining(s.cfg.Clock().UTC()) <= 0 {
+		out.Degraded = true
+		if s.maintenance != nil {
+			if err := s.maintenance.RunDeterministicMaintenance(ctx, "", ""); err != nil {
+				return out, err
+			}
+		}
+		return out, nil
+	}
 
 	if s.triggerFeed != nil {
 		trigs, err := s.triggerFeed.PollGrowthTriggers(ctx, s.cfg.Clock().UTC(), s.cfg.Phase1QuietWindow, s.cfg.Phase1BatchLimit)
@@ -83,6 +104,16 @@ func (s *Service) RunCycle(ctx context.Context) (CycleOutcome, error) {
 				out.TriggersEnqueued++
 			}
 		}
+	}
+
+	if s.extractor == nil && s.consolidator == nil {
+		out.Degraded = true
+		if s.maintenance != nil {
+			if err := s.maintenance.RunDeterministicMaintenance(ctx, "", ""); err != nil {
+				return out, err
+			}
+		}
+		return out, nil
 	}
 
 	if s.extractor != nil {
@@ -111,7 +142,7 @@ func (s *Service) RunCycle(ctx context.Context) (CycleOutcome, error) {
 		}
 	}
 
-	if s.consolidator != nil {
+	if !out.Degraded && s.consolidator != nil {
 		scopes, err := s.collectPhase2Scopes(ctx)
 		if err != nil {
 			return out, err

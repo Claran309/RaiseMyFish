@@ -113,6 +113,10 @@ func (s *Service) RunPhase2Once(ctx context.Context, ownerPersonID, consolidatio
 		return s.handlePhase2Failure(ctx, claim, batchJobIDs, out, runErr)
 	}
 
+	if err := validateBatchProposalEvidence(jobs, proposals); err != nil {
+		return s.handlePhase2Failure(ctx, claim, batchJobIDs, out, err)
+	}
+
 	entries, err := buildValidatedEntries(canonOwner, canonScope, proposals)
 	if err != nil {
 		return s.handlePhase2Failure(ctx, claim, batchJobIDs, out, err)
@@ -187,8 +191,8 @@ func (s *Service) executePhase2Steps(
 		if err := workCtx.Err(); err != nil {
 			return nil, stepsExecuted, err
 		}
-		// 首步及每步调用前均按实际负载估算输入并预留输出，原子锁定日/小时及单轮额度。
-		estIn := estimatePhase2StepInputTokens(ownerPersonID, consolidationScope, jobs, collected)
+		// 首步及每步调用前均按真实 wire 载荷（含系统指令、元数据与 <untrusted_data> 包装）估算输入并预留输出，原子锁定日/小时及单轮 40k/8k 硬上限。
+		estIn := estimatePhase2StepInputTokens(ownerPersonID, consolidationScope, step, s.cfg.Phase2MaxSteps, jobs, collected)
 		remOut := s.budget.MaxRunOutput() - totalOut
 		if remOut <= 0 {
 			return nil, stepsExecuted, c.ErrGrowthBudgetExceeded
@@ -237,32 +241,22 @@ func (s *Service) executePhase2Steps(
 
 func estimatePhase2StepInputTokens(
 	ownerPersonID, consolidationScope string,
+	step, maxSteps int,
 	jobs []c.GrowthExtractionJob,
 	prior []c.GrowthCandidate,
 ) int {
+	sys, wrapped, _, err := c.BuildPhase2WireInput(ownerPersonID, consolidationScope, step, maxSteps, jobs, prior, false)
+	if err == nil {
+		return max(1, tokens.EstimateTokens(sys+"\n"+wrapped))
+	}
+	// 兜底保守估算（仅消费 ExtractedJSON，绝不回退 RawPayload）
 	var b strings.Builder
-	b.WriteString(ownerPersonID)
-	b.WriteByte('|')
-	b.WriteString(consolidationScope)
+	b.WriteString(c.Phase2SystemInstruction(ownerPersonID, consolidationScope))
 	for _, j := range jobs {
 		b.WriteByte('\n')
 		b.WriteString(j.ID)
-		if len(j.SourceExperienceIDs) > 0 {
-			if raw, err := json.Marshal(j.SourceExperienceIDs); err == nil {
-				b.Write(raw)
-			}
-		}
-		b.WriteByte(':')
 		if len(j.ExtractedJSON) > 0 {
 			b.Write(j.ExtractedJSON)
-		} else {
-			b.WriteString(j.RawPayload)
-		}
-	}
-	if len(prior) > 0 {
-		if raw, err := json.Marshal(prior); err == nil {
-			b.WriteByte('\n')
-			b.Write(raw)
 		}
 	}
 	return max(1, tokens.EstimateTokens(b.String()))
@@ -280,6 +274,7 @@ func (s *Service) degradePhase2(ctx context.Context, ownerPersonID, consolidatio
 func (s *Service) handlePhase2Failure(ctx context.Context, claim *c.GrowthLeaseClaim, failedJobIDs []string, out Phase2Outcome, cause error) (Phase2Outcome, error) {
 	failures := claim.Lease.ConsecutiveFailures + 1
 	delay, dead := c.NextPoisonBackoff(failures)
+	safeCode := safePersistedErrorCode(cause)
 	var retryAt *time.Time
 	var deadPayload json.RawMessage
 	if !dead {
@@ -288,7 +283,7 @@ func (s *Service) handlePhase2Failure(ctx context.Context, claim *c.GrowthLeaseC
 		deadPayload, _ = json.Marshal(map[string]any{
 			"retry_job_ids":        failedJobIDs,
 			"consecutive_failures": failures,
-			"last_error":           cause.Error(),
+			"last_error":           safeCode,
 		})
 	} else {
 		deadPayload, _ = json.Marshal(map[string]any{
@@ -296,7 +291,7 @@ func (s *Service) handlePhase2Failure(ctx context.Context, claim *c.GrowthLeaseC
 			"consolidation_scope":  claim.Lease.ConsolidationScope,
 			"consecutive_failures": failures,
 			"failed_job_ids":       failedJobIDs,
-			"last_error":           cause.Error(),
+			"last_error":           safeCode,
 		})
 	}
 	failErr := s.store.FailPhase2Lease(
@@ -305,14 +300,14 @@ func (s *Service) handlePhase2Failure(ctx context.Context, claim *c.GrowthLeaseC
 		claim.Lease.ConsolidationScope,
 		claim.FencingToken,
 		claim.OwnershipToken,
-		cause.Error(),
+		safeCode,
 		retryAt,
 		dead,
 		failedJobIDs,
 		deadPayload,
 	)
 	out.DeadLetter = dead
-	out.Reason = cause.Error()
+	out.Reason = safeCode
 	if errors.Is(failErr, c.ErrFencingTokenMismatch) {
 		return out, failErr
 	}
@@ -338,6 +333,43 @@ func extractOriginalRetryBatchIDs(lease c.GrowthConsolidationLease) []string {
 	return out
 }
 
+func validateBatchProposalEvidence(jobs []c.GrowthExtractionJob, proposals []c.GrowthCandidate) error {
+	if len(proposals) == 0 {
+		return nil
+	}
+	batchIDs := make(map[string]struct{})
+	for _, j := range jobs {
+		for _, rawID := range j.SourceExperienceIDs {
+			if eid := strings.TrimSpace(rawID); eid != "" {
+				batchIDs[eid] = struct{}{}
+			}
+		}
+	}
+	if len(batchIDs) == 0 {
+		return nil
+	}
+	for _, prop := range proposals {
+		if len(prop.EvidenceEpisodeIDs) == 0 {
+			continue
+		}
+		seen := make(map[string]struct{}, len(prop.EvidenceEpisodeIDs))
+		for _, rawID := range prop.EvidenceEpisodeIDs {
+			eid := strings.TrimSpace(rawID)
+			if eid == "" {
+				return c.ErrGrowthInvalidPayload
+			}
+			if _, dup := seen[eid]; dup {
+				return c.ErrGrowthInvalidPayload
+			}
+			if _, ok := batchIDs[eid]; !ok {
+				return c.ErrGrowthInvalidPayload
+			}
+			seen[eid] = struct{}{}
+		}
+	}
+	return nil
+}
+
 func buildValidatedEntries(ownerPersonID, consolidationScope string, proposals []c.GrowthCandidate) ([]c.PersonaLedgerEntry, error) {
 	entries := make([]c.PersonaLedgerEntry, 0, len(proposals))
 	for _, cand := range proposals {
@@ -346,8 +378,12 @@ func buildValidatedEntries(ownerPersonID, consolidationScope string, proposals [
 			return nil, err
 		}
 		targetOwner := ""
+		targetPerson := strings.TrimSpace(cand.TargetPersonID)
 		if c.IsPrivateDMScope(consolidationScope) {
 			targetOwner = ownerPersonID
+			if cand.Layer == c.LayerL3Relation && targetPerson == "" {
+				targetPerson = ownerPersonID
+			}
 		}
 		status := "active"
 		if cand.Layer == c.LayerL1Trait {
@@ -359,7 +395,7 @@ func buildValidatedEntries(ownerPersonID, consolidationScope string, proposals [
 			Scope:              targetScope,
 			Layer:              cand.Layer,
 			CanonicalKey:       strings.TrimSpace(cand.CanonicalKey),
-			TargetPersonID:     strings.TrimSpace(cand.TargetPersonID),
+			TargetPersonID:     targetPerson,
 			Statement:          strings.TrimSpace(cand.Statement),
 			Stance:             clampFloat32(cand.DeltaStance, -1, 1),
 			Confidence:         clampFloat32(0.5+cand.DeltaConfidence, 0, 1),

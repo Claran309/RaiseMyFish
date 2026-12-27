@@ -248,6 +248,16 @@ type GrowthCandidate struct {
 	CuriosityValence   float32      `json:"curiosity_valence,omitempty"`
 }
 
+// GrowthProposal 表示 Phase 2 巩固器产出的结构化人格演进提案（必引实际批次存在的 evidence_episode_ids）。
+type GrowthProposal = GrowthCandidate
+
+// GrowthPhase2Response 表示 Phase 2 单步结构化 JSON 输出契约。
+type GrowthPhase2Response struct {
+	Done      bool             `json:"done"`
+	Reason    string           `json:"reason,omitempty"`
+	Proposals []GrowthProposal `json:"proposals,omitempty"`
+}
+
 // GrowthExtractionResult 表示 Phase 1 的 No-Op-First 结构化提取结果。
 type GrowthExtractionResult struct {
 	Status       string            `json:"status"`

@@ -76,12 +76,15 @@ func New(ctx context.Context, cfg configv2.Config) (*App, error) {
 		Actions: store.Actions, Attention: store.Attention, Contexts: store.Contexts,
 		Injections: store.Injections,
 		Operator:   store.Operator, Audit: store.Audit, Usage: store.Usage, Social: store.Social, Jobs: store.Jobs,
-		Viewer:       store.Viewer,
-		Perception:   store.Perception,
-		ChannelModes: store.ChannelModes,
-		Continuity:   store.Continuity,
-		Experiences:  postgres.NewShadowStore(store.DB),
-		GrowthPrompt: store.Growth,
+		Viewer:            store.Viewer,
+		Perception:        store.Perception,
+		ChannelModes:      store.ChannelModes,
+		Continuity:        store.Continuity,
+		Experiences:       postgres.NewShadowStore(store.DB),
+		GrowthPrompt:      store.Growth,
+		Growth:            store.Growth,
+		GrowthTriggerFeed: store.Growth,
+		GrowthMaintenance: store.Growth,
 	}, store.Close, store.Ping)
 }
 
@@ -270,6 +273,11 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 	if err != nil {
 		_ = closer()
 		return nil, fmt.Errorf("装配自身与时间感知服务：%w", err)
+	}
+	growthSvc, growthLLMDegraded, growthDegradeReason, err := buildGrowthService(cfg, stores, metrics, now)
+	if err != nil {
+		_ = closer()
+		return nil, fmt.Errorf("装配成长服务：%w", err)
 	}
 	var selfPerceptionReader self.RuntimePerceptionReader
 	if selfPerceptionSvc != nil {
@@ -504,8 +512,12 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 	a := &App{
 		Stores: stores, Persona: pack, State: stateService, Presence: presenceService,
 		Room: manager, Workers: pool, Dispatcher: dispatcher, Sender: sender, Reasoner: model, StrongReasoner: strongModel,
-		SelfPerception: selfPerceptionSvc,
-		Operator:       operatorService, Tools: tools, FactGuard: factGuard, Metrics: metrics, Usage: usageRecorder,
+		SelfPerception:      selfPerceptionSvc,
+		Growth:              growthSvc,
+		growthWake:          make(chan struct{}, 1),
+		growthLLMDegraded:   growthLLMDegraded,
+		growthDegradeReason: growthDegradeReason,
+		Operator:            operatorService, Tools: tools, FactGuard: factGuard, Metrics: metrics, Usage: usageRecorder,
 		Config: cfg, Web: webServer, Ready: ready, Now: now, Channels: channels,
 		Embedder: embedder, LLMEnabled: cfg.LLM.Enabled,
 		ToolLoop:       toolLoop,

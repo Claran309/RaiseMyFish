@@ -257,8 +257,9 @@ func (s *Service) handlePhase1Failure(ctx context.Context, claim *c.GrowthJobCla
 		t := s.cfg.Clock().UTC().Add(delay)
 		retryAt = &t
 	}
-	failErr := s.store.FailPhase1Job(ctx, claim.Job.ID, claim.FencingToken, claim.OwnershipToken, cause.Error(), retryAt, dead)
-	out := Phase1Outcome{Claimed: true, JobID: claim.Job.ID, Status: c.GrowthJobFailed, Reason: cause.Error()}
+	safeCode := safePersistedErrorCode(cause)
+	failErr := s.store.FailPhase1Job(ctx, claim.Job.ID, claim.FencingToken, claim.OwnershipToken, safeCode, retryAt, dead)
+	out := Phase1Outcome{Claimed: true, JobID: claim.Job.ID, Status: c.GrowthJobFailed, Reason: safeCode}
 	if dead {
 		out.Status = c.GrowthJobDeadLetter
 	}
@@ -266,6 +267,47 @@ func (s *Service) handlePhase1Failure(ctx context.Context, claim *c.GrowthJobCla
 		return out, failErr
 	}
 	return out, cause
+}
+
+// safePersistedErrorCode 将运行时错误收敛为闭集安全错误码再落库，严禁透传上游自定义 code、未知字段名或响应原文。
+func safePersistedErrorCode(err error) string {
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, c.ErrGrowthL0Immutable):
+		return "l0_immutable"
+	case errors.Is(err, c.ErrGrowthScopeViolation):
+		return "scope_violation"
+	case errors.Is(err, c.ErrGrowthInvalidPayload):
+		return "invalid_payload"
+	case errors.Is(err, c.ErrGrowthBudgetExceeded):
+		return "budget_exceeded"
+	case errors.Is(err, c.ErrGrowthStepLimitExceeded):
+		return "step_limit_exceeded"
+	case errors.Is(err, c.ErrFencingTokenMismatch):
+		return "fencing_token_mismatch"
+	case errors.Is(err, c.ErrGrowthConsumeMismatch):
+		return "consume_mismatch"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	}
+	msg := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(msg, "rate limited") || strings.Contains(msg, "http 429"):
+		return "rate_limited"
+	case strings.Contains(msg, "timeout"):
+		return "timeout"
+	case strings.Contains(msg, "http error") || strings.Contains(msg, "http "):
+		return "http_error"
+	case strings.Contains(msg, "provider error"):
+		return "provider_error"
+	case strings.Contains(msg, "network error"):
+		return "network_error"
+	default:
+		return "growth_execution_failed"
+	}
 }
 
 // cleanCallContext 构造剥离全部父级 Context Value（外部对话 Hook/回调）的干净调用上下文，同时透传取消与超时。
