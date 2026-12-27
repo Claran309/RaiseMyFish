@@ -321,4 +321,70 @@ func TestPG17M48BatchL3RelationMergeAndGuardrails(t *testing.T) {
 	}); err != nil || activeCnt != 2 {
 		t.Fatalf("不同主题应严格落库 2 条 active，实际 active=%d err=%v", activeCnt, err)
 	}
+
+	// 4. 反序回归：历史已存在活跃暗号 L_old，同批 entries[0] 为无 target_ledger_id 且与 L_old 满足 PersonaStatementVerySimilar
+	// 的新别名 key，entries[1] 为显式携带 TargetLedgerID=L_old.ID 的更新 -> 不撞 seen[k] 误拒，旧行 superseded，仅 1 条 active
+	t2 := t1.Add(7 * time.Hour)
+	seedPriv(azhe, "exp-m48-s5", 1025, t2, "再次强调星海起浪回小鱼归港并保密")
+	seedPriv(azhe, "exp-m48-s6", 1026, t2.Add(time.Minute), "确认不外泄星海起浪回小鱼归港")
+	sim2 := pg.WithSimNow(ctx, t2.Add(2*time.Minute))
+	if err := store.Growth.EnqueueExtractionJob(sim2, c.GrowthExtractionJob{
+		ID: "job-m48-rev-sim", OwnerPersonID: azhe.PersonID, Scope: event.ScopeUserPrivate,
+		WindowStart: t2, WindowEnd: t2.Add(time.Minute),
+		SourceExperienceIDs: []string{"exp-m48-s5", "exp-m48-s6"}, Status: c.GrowthJobExtracted,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	leaseRev, err := store.Growth.AcquirePhase2Lease(sim2, azhe.PersonID, c.PrivateDMScope(azhe.PersonID), "w-m48-rev-sim", time.Minute)
+	if err != nil || leaseRev == nil {
+		t.Fatalf("获取反序回归租约失败: %v", err)
+	}
+	relsBeforeRev, err := store.Growth.ListActiveRelationsForConsolidation(sim2, azhe.PersonID, c.PrivateDMScope(azhe.PersonID), 16)
+	if err != nil || len(relsBeforeRev) != 1 {
+		t.Fatalf("反序回归前应仅存在 1 条活跃暗号: rels=%+v err=%v", relsBeforeRev, err)
+	}
+	similarNewStmt := codewordStmt + "（再次确认，严格保密）"
+	if !c.PersonaStatementVerySimilar(relsBeforeRev[0].Summary, similarNewStmt) {
+		t.Fatalf("回归夹具必须与历史活跃行满足 PersonaStatementVerySimilar: old=%q new=%q", relsBeforeRev[0].Summary, similarNewStmt)
+	}
+	resRev, err := store.Growth.CommitPhase2Detailed(sim2, azhe.PersonID, c.PrivateDMScope(azhe.PersonID), leaseRev.FencingToken, leaseRev.OwnershipToken,
+		[]string{"job-m48-rev-sim"},
+		[]c.PersonaLedgerEntry{
+			{
+				ID: "pl-m48-rev-sim-first", OwnerPersonID: azhe.PersonID, Scope: event.ScopeUserPrivate,
+				Layer: c.LayerL3Relation, CanonicalKey: "rel.azhe.similar_alias_first", TargetPersonID: azhe.PersonID,
+				Statement: similarNewStmt, EvidenceEpisodeIDs: []string{"exp-m48-s5", "exp-m48-s6"}, Confidence: 0.6,
+			},
+			{
+				ID: "pl-m48-rev-explicit-second", OwnerPersonID: azhe.PersonID, Scope: event.ScopeUserPrivate,
+				Layer: c.LayerL3Relation, CanonicalKey: relsBeforeRev[0].CanonicalKey, TargetPersonID: azhe.PersonID,
+				TargetLedgerID: relsBeforeRev[0].ID, Statement: codewordStmt + "（第三次确认）",
+				EvidenceEpisodeIDs: []string{"exp-m48-s5"}, Confidence: 0.65,
+			},
+		},
+	)
+	if err != nil || resRev.Written != 1 {
+		t.Fatalf("相似新建在前+显式 TargetLedgerID 更新在后应成功归并，实际 res=%+v err=%v", resRev, err)
+	}
+	if err := pg.WithGrowthTx(sim2, store.DB, nil, func(tx *gorm.DB) error {
+		if err := tx.Raw(`SELECT count(*) FILTER (WHERE status='active'), count(*) FILTER (WHERE status='superseded')
+			FROM persona_ledger WHERE scope='user_private' AND owner_person_id=? AND layer='L3_RELATION'`, azhe.PersonID).
+			Row().Scan(&activeCnt, &supersededCnt); err != nil {
+			return err
+		}
+		return tx.Raw(`SELECT statement, COALESCE(supersedes_id,''), to_json(evidence_episode_ids)
+			FROM persona_ledger WHERE scope='user_private' AND owner_person_id=? AND layer='L3_RELATION' AND status='active'`, azhe.PersonID).
+			Row().Scan(&activeStmt, &activeSupersedes, &activeEvRaw)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(activeEvRaw, &mergedEv); err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(mergedEv)
+	wantAllEv := []string{"exp-m48-s1", "exp-m48-s2", "exp-m48-s3", "exp-m48-s4", "exp-m48-s5", "exp-m48-s6"}
+	if activeCnt != 1 || supersededCnt != 2 || activeSupersedes != relsBeforeRev[0].ID || !strings.Contains(activeStmt, "星海起浪") || !strings.Contains(activeStmt, "小鱼归港") || !slices.Equal(mergedEv, wantAllEv) {
+		t.Fatalf("反序回归后状态异常: active=%d superseded=%d supersedes=%q stmt=%q ev=%v",
+			activeCnt, supersededCnt, activeSupersedes, activeStmt, mergedEv)
+	}
 }

@@ -354,7 +354,7 @@ func MergePersonaEvidenceIDs(existing, incoming []string) []string {
 var (
 	rxRelationCodewordCue  = regexp.MustCompile("暗号|口令|密语|暗语|接头|codeword|passphrase|secretcode")
 	rxRelationSecrecyCue   = regexp.MustCompile("保密|秘密|不外泄|不透露|不告诉|别告诉|不要告诉|守口如瓶|严守|秘而不宣|仅两人|仅限两人|只限两人|两人之间|私下约定|confidential|secrecy|keepsecret|secret")
-	rxRelationDirectionCue = regexp.MustCompile("(?:回复|回应|应答|答复|上句|下句|->|→|=>|(?:说|发|提|问|喊).{1,24}(?:我回|他回|她回|回|接|答))")
+	rxRelationDirectionCue = regexp.MustCompile("(?:回复|回应|应答|答复|上句|下句|->|→|=>|(?:说|发|提|问|喊).{1,24}(?:我回|他回|她回|回|接|回答|答复))")
 	rxRelationDietTopic    = regexp.MustCompile("过敏|忌口|饮食禁忌|不吃|不能吃|海鲜|花生|芒果|香菜|牛奶|辣椒|allergy|diet")
 	rxRelationNameTopic    = regexp.MustCompile("外号|昵称|称呼|叫我|喊我|称作|nickname|alias")
 )
@@ -433,18 +433,22 @@ func sameSecretAgreementTheme(a, b PersonaLedgerEntry) bool {
 
 func hasPairedCodewordQuotes(s string) bool {
 	for _, pair := range [][2]string{{"「", "」"}, {"『", "』"}, {"“", "”"}, {"《", "》"}, {"\"", "\""}} {
-		start := strings.Index(s, pair[0])
-		if start < 0 {
-			continue
-		}
-		rest := s[start+len(pair[0]):]
-		end := strings.Index(rest, pair[1])
-		if end <= 0 {
-			continue
-		}
-		inner := PersonaKey(rest[:end])
-		if len([]rune(inner)) >= 2 && inner != "暗号" && inner != "秘密" && inner != "口令" && inner != "密语" && inner != "约定" {
-			return true
+		rest := s
+		for {
+			start := strings.Index(rest, pair[0])
+			if start < 0 {
+				break
+			}
+			afterOpen := rest[start+len(pair[0]):]
+			end := strings.Index(afterOpen, pair[1])
+			if end < 0 {
+				break
+			}
+			inner := PersonaKey(afterOpen[:end])
+			if len([]rune(inner)) >= 2 && inner != "暗号" && inner != "秘密" && inner != "口令" && inner != "密语" && inner != "约定" {
+				return true
+			}
+			rest = afterOpen[end+len(pair[1]):]
 		}
 	}
 	return false

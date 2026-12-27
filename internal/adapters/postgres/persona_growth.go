@@ -133,6 +133,26 @@ func applyPersonaGrowth(tx *gorm.DB, owner, scope string, jobs []string, entries
 	}
 	seen := map[[3]string]bool{}
 	seenTargetID := map[string]bool{}
+	explicitKeys := map[[3]string]bool{}
+	explicitTargetIDs := map[string]bool{}
+	for _, e := range entries {
+		if k := c.PersonaKey(e.CanonicalKey); k != "" {
+			explicitKeys[[3]string{string(e.Layer), k, e.TargetPersonID}] = true
+		}
+		if tid := strings.TrimSpace(e.TargetLedgerID); tid != "" {
+			explicitTargetIDs[tid] = true
+			if e.Layer == c.LayerL3Relation {
+				for i := range ledger {
+					old := ledger[i]
+					if old.ID == tid && old.Layer == c.LayerL3Relation && old.Status == "active" &&
+						old.TargetPersonID == e.TargetPersonID && old.Scope == e.Scope && old.OwnerPersonID == e.OwnerPersonID {
+						explicitKeys[[3]string{string(old.Layer), c.PersonaKey(old.CanonicalKey), old.TargetPersonID}] = true
+						break
+					}
+				}
+			}
+		}
+	}
 	var changes []c.PersonaChange
 	type batchRelationRef struct {
 		changeIdx     int
@@ -192,7 +212,8 @@ func applyPersonaGrowth(tx *gorm.DB, owner, scope string, jobs []string, entries
 				}
 				if simCount == 1 && simMatch != nil {
 					simKey := c.PersonaKey(simMatch.CanonicalKey)
-					if !seen[[3]string{string(p.Layer), simKey, p.TargetPersonID}] {
+					simTuple := [3]string{string(p.Layer), simKey, p.TargetPersonID}
+					if !seen[simTuple] && !explicitKeys[simTuple] && !explicitTargetIDs[simMatch.ID] {
 						p.CanonicalKey = simMatch.CanonicalKey
 						key = simKey
 						ctx.Previous = simMatch

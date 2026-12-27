@@ -184,6 +184,22 @@ func TestM48BatchL3RelationOverlapThemeAndMerge(t *testing.T) {
 	if got := SelectPreferredRelationStatement(baseCodeword.Statement, secrecyNote.Statement); got != baseCodeword.Statement {
 		t.Fatalf("正序应保留具体暗号文案，实际: %q", got)
 	}
+	// 3b. 精修边界：“阿哲说这个暗号要保密，我答应了”不应误判含应答方向；首对引号为“暗号”时仍能识别后续真正引号“星海起浪”
+	secrecyPromise := "阿哲说这个暗号要保密，我答应了"
+	multiQuoteCodeword := "约定“暗号”为“星海起浪”，对方说星海起浪我回小鱼归港"
+	multiQuoteOnly := "约定“暗号”为“星海起浪”"
+	if rxRelationDirectionCue.MatchString(secrecyPromise) {
+		t.Fatalf("纯保密承诺不应误判含应答方向: %q", secrecyPromise)
+	}
+	if !hasPairedCodewordQuotes(multiQuoteOnly) {
+		t.Fatalf("首对引号为“暗号”时应继续识别后续具体暗号引号: %q", multiQuoteOnly)
+	}
+	if got := SelectPreferredRelationStatement(secrecyPromise, multiQuoteOnly); got != multiQuoteOnly {
+		t.Fatalf("含具体暗号引号文案应优先于纯保密承诺，实际: %q", got)
+	}
+	if got := SelectPreferredRelationStatement(secrecyPromise, multiQuoteCodeword); got != multiQuoteCodeword {
+		t.Fatalf("含后续暗号引号与应答方向文案应优先于纯保密承诺，实际: %q", got)
+	}
 
 	// 4. MergeBatchL3RelationChange：新建在前 + 更新历史行在后 -> 以更新历史行为宿主，保留 Update/SupersedesID/具体暗号与合并证据
 	oldRow := PersonaLedgerEntry{ID: "pl-old-1", Status: "superseded", Layer: LayerL3Relation, CanonicalKey: "relazhecodeword", TargetPersonID: "person:azhe"}
