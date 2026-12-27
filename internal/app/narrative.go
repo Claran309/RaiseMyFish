@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"RaiseMyFish/internal/core/cognition"
 	"RaiseMyFish/internal/core/event"
 	"RaiseMyFish/internal/core/memory"
 	"RaiseMyFish/internal/core/reasoner"
@@ -195,7 +196,7 @@ func (a *App) reflectOnce(ctx context.Context) error {
 		actionText = strings.Join(actions, "；")
 	}
 	prompt := fmt.Sprintf("现在时间：%s\n在场：%s\n最近已确认发言：%s\n请只用这些事实写一段第一人称自我反思，不超过160字；不要编造未发生经历，不要提私密内容。",
-		now.Format("2006-01-02 15:04"), presenceText, actionText)
+		now.In(cognition.UTC8()).Format("2006-01-02 15:04"), presenceText, actionText)
 	traceID := "reflection-" + now.Format("2006010215")
 	callStart := time.Now()
 	resp, err := a.Reasoner.Generate(ctx, reasoner.Request{

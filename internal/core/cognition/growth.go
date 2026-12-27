@@ -323,13 +323,14 @@ type PersonaLedgerEntry struct {
 
 // GrowthExtractRequest 封装 Phase 1 干净、已脱敏且带边界包裹的提取请求。
 type GrowthExtractRequest struct {
-	JobID              string
-	Scope              event.Scope
-	ConsolidationScope string
-	SystemPrompt       string
-	WrappedInput       string
-	MaxInputTokens     int
-	MaxOutputTokens    int
+	JobID               string
+	Scope               event.Scope
+	ConsolidationScope  string
+	SourceExperienceIDs []string
+	SystemPrompt        string
+	WrappedInput        string
+	MaxInputTokens      int
+	MaxOutputTokens     int
 }
 
 // GrowthConsolidateStepRequest 封装 Phase 2 单步推理请求（不含外部对话 Hook）。

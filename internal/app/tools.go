@@ -213,9 +213,9 @@ func buildTools(deps toolDeps) []toolruntime.Tool {
 					if interval.Online && interval.EndedAt == nil {
 						state = "在线"
 					}
-					line := fmt.Sprintf("%s %s", state, interval.StartedAt.Format("01-02 15:04"))
+					line := fmt.Sprintf("%s %s", state, interval.StartedAt.In(retrievalDisplayTZ).Format("01-02 15:04"))
 					if interval.EndedAt != nil {
-						line += " → " + interval.EndedAt.Format("01-02 15:04")
+						line += " → " + interval.EndedAt.In(retrievalDisplayTZ).Format("01-02 15:04")
 					}
 					if interval.PublicText != "" {
 						line += "，公开原因：" + interval.PublicText

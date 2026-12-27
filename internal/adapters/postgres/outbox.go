@@ -43,7 +43,7 @@ func (s *EventStore) AppendQueued(ctx context.Context, owner string, input event
 
 // Enqueue 同一分区先串行化。被折叠的行仍作为幂等凭据和审计事实保留。
 func (s *ShadowStore) Enqueue(ctx context.Context, owner string, input event.Event) error {
-	now := time.Now().UTC()
+	now := effectiveNow(ctx)
 	e, err := input.Normalize(now)
 	if err != nil {
 		return err
@@ -69,7 +69,7 @@ func (s *ShadowStore) Enqueue(ctx context.Context, owner string, input event.Eve
 				return err
 			}
 		}
-		batch = event.NewBatch(e, time.Now().UTC())
+		batch = event.NewBatch(e, effectiveNow(ctx))
 		data, err := json.Marshal(batch)
 		if err != nil {
 			return err
@@ -145,10 +145,10 @@ func (s *ShadowStore) ClaimDomains(ctx context.Context, domains ...event.Domain)
 		var queryErr error
 		if len(domains) == 0 {
 			queryErr = tx.Raw(`WITH head AS (
- SELECT id FROM event_outbox WHERE (status='pending' AND available_at<=now())
- OR (status='processing' AND lease_until<=now())
+ SELECT id FROM event_outbox WHERE (status='pending' AND available_at<=rmf_now())
+ OR (status='processing' AND lease_until<=rmf_now())
  ORDER BY available_at,id LIMIT 1 FOR UPDATE SKIP LOCKED)
- UPDATE event_outbox o SET status='processing',lease_until=now()+interval '2 minutes',lease_token=?
+ UPDATE event_outbox o SET status='processing',lease_until=rmf_now()+interval '2 minutes',lease_token=?
  FROM head WHERE o.id=head.id RETURNING envelope,owner_person_id,reconsider`, token).Scan(&row).Error
 		} else {
 			vals := make([]string, 0, len(domains))
@@ -157,10 +157,10 @@ func (s *ShadowStore) ClaimDomains(ctx context.Context, domains ...event.Domain)
 			}
 			queryErr = tx.Raw(`WITH head AS (
  SELECT id FROM event_outbox WHERE domain = ANY(?::text[])
- AND ((status='pending' AND available_at<=now())
- OR (status='processing' AND lease_until<=now()))
+ AND ((status='pending' AND available_at<=rmf_now())
+ OR (status='processing' AND lease_until<=rmf_now()))
  ORDER BY available_at,id LIMIT 1 FOR UPDATE SKIP LOCKED)
- UPDATE event_outbox o SET status='processing',lease_until=now()+interval '2 minutes',lease_token=?
+ UPDATE event_outbox o SET status='processing',lease_until=rmf_now()+interval '2 minutes',lease_token=?
  FROM head WHERE o.id=head.id RETURNING envelope,owner_person_id,reconsider`, stringArray(vals), token).Scan(&row).Error
 		}
 		if queryErr != nil {
@@ -173,7 +173,7 @@ func (s *ShadowStore) ClaimDomains(ctx context.Context, domains ...event.Domain)
 		if err := json.Unmarshal(row.Envelope, &b); err != nil {
 			return err
 		}
-		e, err := b.Event.Normalize(time.Now())
+		e, err := b.Event.Normalize(effectiveNow(ctx))
 		if err != nil {
 			return err
 		}
@@ -196,10 +196,10 @@ func (s *ShadowStore) ClaimSelf(ctx context.Context) (event.Delivery, error) {
 		if err := tx.Raw(`WITH head AS (
  SELECT id FROM event_outbox
  WHERE domain IN ('system', 'account', 'environment')
-   AND ((self_status='pending' AND available_at<=now())
-     OR (self_status='processing' AND self_lease_until<=now()))
+   AND ((self_status='pending' AND available_at<=rmf_now())
+     OR (self_status='processing' AND self_lease_until<=rmf_now()))
  ORDER BY available_at,id LIMIT 1 FOR UPDATE SKIP LOCKED)
- UPDATE event_outbox o SET self_status='processing',self_lease_until=now()+interval '2 minutes',self_lease_token=?
+ UPDATE event_outbox o SET self_status='processing',self_lease_until=rmf_now()+interval '2 minutes',self_lease_token=?
  FROM head WHERE o.id=head.id RETURNING envelope,owner_person_id`, token).Scan(&row).Error; err != nil {
 			return err
 		}
@@ -210,7 +210,7 @@ func (s *ShadowStore) ClaimSelf(ctx context.Context) (event.Delivery, error) {
 		if err := json.Unmarshal(row.Envelope, &b); err != nil {
 			return err
 		}
-		e, err := b.Event.Normalize(time.Now())
+		e, err := b.Event.Normalize(effectiveNow(ctx))
 		if err != nil {
 			return err
 		}
@@ -224,7 +224,7 @@ func (s *ShadowStore) ClaimSelf(ctx context.Context) (event.Delivery, error) {
 func (s *ShadowStore) FinishSelf(ctx context.Context, d event.Delivery) error {
 	return s.withSystemTx(ctx, nil, func(tx *gorm.DB) error {
 		r := tx.Exec(`UPDATE event_outbox SET self_status='done',self_lease_token=NULL,self_lease_until=NULL
- WHERE id=? AND self_status='processing' AND self_lease_token=? AND self_lease_until>now()`,
+ WHERE id=? AND self_status='processing' AND self_lease_token=? AND self_lease_until>rmf_now()`,
 			d.Event.ID, d.Token)
 		if r.Error != nil {
 			return r.Error
@@ -244,7 +244,7 @@ func (s *ShadowStore) Finish(ctx context.Context, d event.Delivery, again time.T
 		}
 		r := tx.Exec(`UPDATE event_outbox SET status=?,lease_token=NULL,lease_until=NULL,
  available_at=CASE WHEN ? THEN ? ELSE available_at END,reconsider=reconsider OR ?
- WHERE id=? AND status='processing' AND lease_token=? AND lease_until>now() AND (NOT reconsider OR ?)`,
+ WHERE id=? AND status='processing' AND lease_token=? AND lease_until>rmf_now() AND (NOT reconsider OR ?)`,
 			status, !again.IsZero(), again, !again.IsZero(), d.Event.ID, d.Token, again.IsZero())
 		if r.Error != nil {
 			return r.Error
@@ -306,13 +306,13 @@ func (s *ShadowStore) NextDueDomains(ctx context.Context, domains ...event.Domai
 	var next time.Time
 	err := s.withSystemTx(ctx, nil, func(tx *gorm.DB) error {
 		if len(domains) == 0 {
-			return tx.Raw("SELECT coalesce(min(available_at),now()+interval '5 seconds') FROM event_outbox WHERE status='pending'").Row().Scan(&next)
+			return tx.Raw("SELECT coalesce(min(available_at),rmf_now()+interval '5 seconds') FROM event_outbox WHERE status='pending'").Row().Scan(&next)
 		}
 		vals := make([]string, 0, len(domains))
 		for _, dom := range domains {
 			vals = append(vals, string(dom))
 		}
-		return tx.Raw("SELECT coalesce(min(available_at),now()+interval '5 seconds') FROM event_outbox WHERE status='pending' AND domain = ANY(?::text[])", stringArray(vals)).Row().Scan(&next)
+		return tx.Raw("SELECT coalesce(min(available_at),rmf_now()+interval '5 seconds') FROM event_outbox WHERE status='pending' AND domain = ANY(?::text[])", stringArray(vals)).Row().Scan(&next)
 	})
 	return next, err
 }
@@ -321,7 +321,7 @@ func (s *ShadowStore) NextDueDomains(ctx context.Context, domains ...event.Domai
 func (s *ShadowStore) NextDueSelf(ctx context.Context) (time.Time, error) {
 	var next time.Time
 	err := s.withSystemTx(ctx, nil, func(tx *gorm.DB) error {
-		return tx.Raw("SELECT coalesce(min(available_at),now()+interval '5 seconds') FROM event_outbox WHERE domain IN ('system','account','environment') AND self_status='pending'").Row().Scan(&next)
+		return tx.Raw("SELECT coalesce(min(available_at),rmf_now()+interval '5 seconds') FROM event_outbox WHERE domain IN ('system','account','environment') AND self_status='pending'").Row().Scan(&next)
 	})
 	return next, err
 }

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 )
 
 // M3.5 自身与时间感知一等公民事件类型（与既有 M3 事件类型并存，100% 向后兼容）。
@@ -32,12 +33,36 @@ const (
 )
 
 // 时间段闭集编码（用于 environment.time_segment_changed 的 Delta 字段，杜绝外部自由文本拼接）。
+// 保留既有 1..4 编码兼容，新增 5(afternoon/下午) 与 6(night/晚上)。
 const (
 	TimeSegmentMorning   int64 = 1
 	TimeSegmentNoon      int64 = 2
 	TimeSegmentEvening   int64 = 3
 	TimeSegmentLateNight int64 = 4
+	TimeSegmentAfternoon int64 = 5
+	TimeSegmentNight     int64 = 6
 )
+
+// SegmentForLocalTime 按本地时钟将一天划分为：
+// morning(06:00-11:59) / noon(12:00-13:59) / afternoon(14:00-17:59) /
+// evening(18:00-19:59) / night(20:00-22:59) / late_night(23:00-05:59)。
+func SegmentForLocalTime(local time.Time) (key string, code int64) {
+	hour := local.Hour()
+	switch {
+	case hour >= 6 && hour < 12:
+		return "morning", TimeSegmentMorning
+	case hour >= 12 && hour < 14:
+		return "noon", TimeSegmentNoon
+	case hour >= 14 && hour < 18:
+		return "afternoon", TimeSegmentAfternoon
+	case hour >= 18 && hour < 20:
+		return "evening", TimeSegmentEvening
+	case hour >= 20 && hour < 23:
+		return "night", TimeSegmentNight
+	default:
+		return "late_night", TimeSegmentLateNight
+	}
+}
 
 // TimeSegmentCode 将规范时间段名映射为闭集整数编码。
 func TimeSegmentCode(name string) int64 {
@@ -46,8 +71,12 @@ func TimeSegmentCode(name string) int64 {
 		return TimeSegmentMorning
 	case "noon":
 		return TimeSegmentNoon
+	case "afternoon":
+		return TimeSegmentAfternoon
 	case "evening":
 		return TimeSegmentEvening
+	case "night":
+		return TimeSegmentNight
 	case "late_night":
 		return TimeSegmentLateNight
 	default:
@@ -62,8 +91,12 @@ func TimeSegmentName(code int64) string {
 		return "morning"
 	case TimeSegmentNoon:
 		return "noon"
+	case TimeSegmentAfternoon:
+		return "afternoon"
 	case TimeSegmentEvening:
 		return "evening"
+	case TimeSegmentNight:
+		return "night"
 	case TimeSegmentLateNight:
 		return "late_night"
 	default:
@@ -78,8 +111,12 @@ func TimeSegmentLabel(code int64) string {
 		return "早上"
 	case TimeSegmentNoon:
 		return "中午"
+	case TimeSegmentAfternoon:
+		return "下午"
 	case TimeSegmentEvening:
 		return "傍晚"
+	case TimeSegmentNight:
+		return "晚上"
 	case TimeSegmentLateNight:
 		return "深夜"
 	default:

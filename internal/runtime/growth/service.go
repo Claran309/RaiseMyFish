@@ -174,7 +174,7 @@ func (s *Service) RunPhase1Once(ctx context.Context) (Phase1Outcome, error) {
 	}
 
 	out := Phase1Outcome{Claimed: true, JobID: claim.Job.ID}
-	wrapped := c.WrapUntrustedGrowthData(claim.Job.RawPayload)
+	wrapped := c.BuildPhase1WireInput(claim.Job.RawPayload, claim.Job.SourceExperienceIDs)
 	sysPrompt := c.Phase1SystemInstruction()
 	estIn := max(1, c.EstimateGrowthInputTokenUpperBound(sysPrompt, wrapped))
 	estOut := min(s.cfg.Phase1EstOutputTokens, s.budget.MaxRunOutput())
@@ -199,13 +199,14 @@ func (s *Service) RunPhase1Once(ctx context.Context) (Phase1Outcome, error) {
 	defer cancel()
 
 	res, callErr := s.extractor.Extract(callCtx, c.GrowthExtractRequest{
-		JobID:              claim.Job.ID,
-		Scope:              claim.Job.Scope,
-		ConsolidationScope: claim.Job.ConsolidationScope,
-		SystemPrompt:       sysPrompt,
-		WrappedInput:       wrapped,
-		MaxInputTokens:     resv.EstimatedInput(),
-		MaxOutputTokens:    resv.EstimatedOutput(),
+		JobID:               claim.Job.ID,
+		Scope:               claim.Job.Scope,
+		ConsolidationScope:  claim.Job.ConsolidationScope,
+		SourceExperienceIDs: claim.Job.SourceExperienceIDs,
+		SystemPrompt:        sysPrompt,
+		WrappedInput:        wrapped,
+		MaxInputTokens:      resv.EstimatedInput(),
+		MaxOutputTokens:     resv.EstimatedOutput(),
 	})
 
 	unknownUsage := res.InputTokens <= 0 && res.OutputTokens <= 0
@@ -227,6 +228,9 @@ func (s *Service) RunPhase1Once(ctx context.Context) (Phase1Outcome, error) {
 
 	normalized, err := normalizeExtractionResult(res)
 	if err != nil {
+		return s.handlePhase1Failure(ctx, claim, err)
+	}
+	if err := c.ValidatePhase1EvidenceIDs(normalized, claim.Job.SourceExperienceIDs); err != nil {
 		return s.handlePhase1Failure(ctx, claim, err)
 	}
 

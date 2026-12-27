@@ -250,7 +250,7 @@ func (a *App) recordSelfPerceptionInteraction(ctx context.Context, res event.App
 	}
 	opCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	_ = a.SelfPerception.RecordInteraction(opCtx, res.Event.Channel, res.Event.ThreadID, res.Event.OccurredAt)
+	_ = a.SelfPerception.RecordInteractionWithActor(opCtx, res.Event.Channel, res.Event.ThreadID, res.Event.ActorID, res.Event.OccurredAt)
 }
 
 func (a *App) notifySelfPerceptionChannelDisconnected(ctx context.Context, ch event.Channel, rawDetail string) {

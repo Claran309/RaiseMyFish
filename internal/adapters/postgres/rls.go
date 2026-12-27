@@ -50,6 +50,14 @@ func SimNowFromContext(ctx context.Context) *time.Time {
 	return nil
 }
 
+// effectiveNow 返回上下文虚拟时钟（若存在），否则回退为真实 UTC 当前时间。
+func effectiveNow(ctx context.Context) time.Time {
+	if t := SimNowFromContext(ctx); t != nil {
+		return t.UTC()
+	}
+	return time.Now().UTC()
+}
+
 // WithTxActor 在测试/系统上下文中附着事务级 app.actor 标识。
 func WithTxActor(ctx context.Context, actor string) context.Context {
 	return context.WithValue(ctx, txActorKey, strings.TrimSpace(actor))

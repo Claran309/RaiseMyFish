@@ -65,7 +65,7 @@ func TestScenarioHumorThenFactFrame(t *testing.T) {
 	clock := func() time.Time { return now }
 	sender := dryrun.New()
 	script := llm.RuleReplier([]llm.Rule{
-		{Contains: "账本事实：unknown", Reply: "账本里没记录，我不敢乱说。"},
+		{Contains: "核查事实：unknown", Reply: "记录里没有这一条，我不敢乱说。"},
 	}, "先接住梗。")
 	a, err := NewDemo(ctx, DemoOptions{SelfID: "fish", SelfName: "鱼", Now: clock,
 		Sender: sender, Script: script, AutoApproveDM: true, AutoApproveComment: true})
@@ -96,7 +96,7 @@ func TestScenarioHumorThenFactFrame(t *testing.T) {
 		t.Fatalf("缺少上下文：%v", err)
 	}
 	joined := strings.Join(snaps[0].PolicyHints, "\n")
-	if !strings.Contains(joined, "账本事实：unknown") {
+	if !strings.Contains(joined, "核查事实：unknown") {
 		t.Fatalf("认真求证时应切事实帧：%s", joined)
 	}
 	if sender.Stats().Sent != 1 {

@@ -210,7 +210,7 @@ func TestToolSchemasCannotDisplacePinnedOrTrigger(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "## 必须遵守的结构化事实\n" + pinned + "\n\n## 本轮触发\n" + trigger
+	want := "## 必须遵守的事实与约定\n" + pinned + "\n\n## 本轮触发\n" + trigger
 	if s.Rendered != want || len(s.Budget.Dropped) != 1 || s.Budget.Dropped[0] != SectionToolSchemas {
 		t.Fatalf("应完整保留事实和触发，整段舍弃工具定义：%q dropped=%v", s.Rendered, s.Budget.Dropped)
 	}

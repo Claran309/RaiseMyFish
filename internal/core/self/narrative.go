@@ -39,6 +39,8 @@ type NarrativeInput struct {
 	Now             time.Time
 }
 
+var narrativeDisplayTZ = time.FixedZone("UTC+8", 8*3600)
+
 // BuildNarrative 生成不依赖 LLM 的第一人称叙事；所有事实必须来自输入。
 func BuildNarrative(in NarrativeInput) Narrative {
 	now := in.Now
@@ -50,13 +52,13 @@ func BuildNarrative(in NarrativeInput) Narrative {
 		name = "我"
 	}
 	parts := make([]string, 0, 5)
-	parts = append(parts, fmt.Sprintf("现在是%s，%s在这里。", now.Format("2006-01-02 15:04"), name))
+	parts = append(parts, fmt.Sprintf("现在是%s，%s在这里。", now.In(narrativeDisplayTZ).Format("2006-01-02 15:04"), name))
 	if in.Gap != nil && in.Gap.Duration >= time.Minute {
 		hours := int(in.Gap.Duration.Hours())
 		if in.Gap.Known && strings.TrimSpace(in.Gap.PublicText) != "" {
 			parts = append(parts, fmt.Sprintf("我离线了约%d小时，原因是：%s", hours, strings.TrimSpace(in.Gap.PublicText)))
 		} else {
-			parts = append(parts, fmt.Sprintf("我离线了约%d小时，账本里没有明确原因。", hours))
+			parts = append(parts, fmt.Sprintf("我离线了约%d小时，目前没有记录明确原因。", hours))
 		}
 	}
 	if in.Presence.Online {
