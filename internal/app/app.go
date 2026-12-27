@@ -457,6 +457,10 @@ func (a *App) Run(ctx context.Context, tick time.Duration) error {
 			_ = a.RefreshNarrative(runCtx)
 		case <-ticker.C:
 			if _, err := a.Evaluate(runCtx); err != nil {
+				// Tick 与退出信号可能同时就绪，运行上下文自身取消与 Done 分支一致。
+				if runCtx.Err() != nil && errors.Is(err, runCtx.Err()) {
+					return nil
+				}
 				return fmt.Errorf("注意力评估失败：%w", err)
 			}
 		}
