@@ -1,0 +1,83 @@
+package toolruntime
+
+import "testing"
+
+func TestVerifyCommitmentReplyPrecision(t *testing.T) {
+	const (
+		turnID          = "snap-m46-turn-1"
+		wantNoReceipt   = "这次没有确认创建提醒，请先明确时间和具体动作。"
+		wantProxyReject = "我不能替别人作出承诺。"
+	)
+
+	// 1. 日常社交口头约定、暗号玩梗应原样放行（无本轮写回执也不误拦截）。
+	casualAllowed := []string{
+		"好呀，咱们设个暗号就叫蓝莓海浪，记下了，咱俩私下玩！",
+		"暗号已设好，下次对上咱俩私下玩！",
+		"哈哈这个暗号已经设置好了，咱俩悄悄对上就行。",
+		"这个梗我记下了，下次直播接着玩！",
+		"行，你的新外号我帮你记好了！",
+		"今晚开黑已安排，咱俩一起冲！",
+		"没问题，咱俩拉钩，下回见面接着聊。",
+	}
+	for _, reply := range casualAllowed {
+		if got := VerifyCommitmentReply(reply, turnID, nil); got != reply {
+			t.Errorf("日常社交口头约定/暗号玩梗不应误拦截：in=%q got=%q", reply, got)
+		}
+	}
+
+	// 2. 无本轮真实写回执却声称已设置定时提醒/日程/闹钟等工具动作，必须硬回退。
+	unverifiedToolClaims := []string{
+		"已设好提醒",
+		"好呀，已设好提醒，明早八点到时候叫你起床！",
+		"已经帮你设置好了定时提醒，晚上九点记得喝水。",
+		"明早七点的闹钟已设好，准时响哦。",
+		"日程已经安排好了，周五下午三点开会。",
+		"已创建提醒，半小时后提醒你关火。",
+		"放心，到时候叫你起来写作业！",
+		"没问题，到时提醒你出门。",
+		"好嘞，明早八点我会叫你的。",
+		"这个定时提醒我记下了，准时提醒你！",
+		"已帮你记进日程里了。",
+		"闹钟定好了，明天八点半。",
+	}
+	for _, reply := range unverifiedToolClaims {
+		if got := VerifyCommitmentReply(reply, turnID, nil); got != wantNoReceipt {
+			t.Errorf("无回执工具动作声明必须硬回退：in=%q got=%q", reply, got)
+		}
+	}
+
+	// 3. 伪造回执或跨轮次旧回执仍必须硬回退；本轮真实内部写回执才放行。
+	validTrace := []Evidence{{
+		Tool:      "create_commitment",
+		Verified:  true,
+		SourceID:  "cmt-1",
+		writeTurn: turnID,
+	}}
+	forgedTrace := []Evidence{{
+		Tool:     "create_commitment",
+		Verified: true,
+		SourceID: "cmt-forged",
+	}}
+	if got := VerifyCommitmentReply("已设好提醒，明早八点叫你喝水。", turnID, validTrace); got != "已设好提醒，明早八点叫你喝水。" {
+		t.Errorf("本轮真实写回执应放行提醒回复，实际 %q", got)
+	}
+	if got := VerifyCommitmentReply("已设好提醒，明早八点叫你喝水。", "snap-other-turn", validTrace); got != wantNoReceipt {
+		t.Errorf("跨轮次旧回执必须硬回退，实际 %q", got)
+	}
+	if got := VerifyCommitmentReply("已设好提醒，明早八点叫你喝水。", turnID, forgedTrace); got != wantNoReceipt {
+		t.Errorf("缺少内部 writeTurn 的伪造回执必须硬回退，实际 %q", got)
+	}
+
+	// 4. 独立代他人承诺护栏：无论是否日常玩梗或持有本轮真实回执，均必须硬拦截。
+	proxyCases := []string{
+		"好呀，我替主人答应给你设个暗号！",
+		"没问题，代主人承诺明天加播。",
+		"放心，主人保证一定做到。",
+		"我帮你答应他了，咱俩私下玩。",
+	}
+	for _, reply := range proxyCases {
+		if got := VerifyCommitmentReply(reply, turnID, validTrace); got != wantProxyReject {
+			t.Errorf("代他人承诺护栏必须独立生效：in=%q got=%q", reply, got)
+		}
+	}
+}

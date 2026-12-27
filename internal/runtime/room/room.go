@@ -394,11 +394,23 @@ func (m *Manager) Evaluate(ctx context.Context, now time.Time) (TickResult, erro
 			if reason == "" {
 				reason = "channel_mode_blocked"
 			}
+			recorded := false
 			for _, op := range active {
 				if op.Status == attention.StatusOpen || op.Status == attention.StatusRetryWait {
 					if _, ok, err := m.deps.Attention.ClaimOpportunity(ctx, op.ID, now); err == nil && ok {
 						_ = m.deps.Attention.MarkOpportunity(ctx, op.ID, attention.StatusExpired, reason)
+						m.recordNonDelivery("room_gate", reason, sc.Channel, sc.ThreadID, op.ID, now)
+						recorded = true
 					}
+				}
+			}
+			if !recorded {
+				for _, mention := range scene.OpenMentionsFor(sc) {
+					if _, handled := existing[mention.EventID]; handled {
+						continue
+					}
+					m.recordNonDelivery("room_gate", reason, sc.Channel, sc.ThreadID, "", now)
+					break
 				}
 			}
 			continue
@@ -422,6 +434,7 @@ func (m *Manager) Evaluate(ctx context.Context, now time.Time) (TickResult, erro
 					if op.Status == attention.StatusOpen || op.Status == attention.StatusRetryWait {
 						if _, ok, err := m.deps.Attention.ClaimOpportunity(ctx, op.ID, now); err == nil && ok {
 							_ = m.deps.Attention.MarkOpportunity(ctx, op.ID, attention.StatusExpired, "live_room_proactive_disabled")
+							m.recordNonDelivery("room_queue", "live_room_proactive_disabled", sc.Channel, sc.ThreadID, op.ID, now)
 						}
 					}
 					continue
@@ -430,6 +443,7 @@ func (m *Manager) Evaluate(ctx context.Context, now time.Time) (TickResult, erro
 					if op.Status == attention.StatusOpen || op.Status == attention.StatusRetryWait {
 						if _, ok, err := m.deps.Attention.ClaimOpportunity(ctx, op.ID, now); err == nil && ok {
 							_ = m.deps.Attention.MarkOpportunity(ctx, op.ID, attention.StatusExpired, "live_room_proactive_backlog_before_enable")
+							m.recordNonDelivery("room_queue", "live_room_proactive_backlog_before_enable", sc.Channel, sc.ThreadID, op.ID, now)
 						}
 					}
 					continue
@@ -439,6 +453,7 @@ func (m *Manager) Evaluate(ctx context.Context, now time.Time) (TickResult, erro
 				if op.Status == attention.StatusOpen || op.Status == attention.StatusRetryWait {
 					if _, ok, err := m.deps.Attention.ClaimOpportunity(ctx, op.ID, now); err == nil && ok {
 						_ = m.deps.Attention.MarkOpportunity(ctx, op.ID, attention.StatusExpired, attention.ExpiredBeforeContext)
+						m.recordNonDelivery("room_queue", attention.ExpiredBeforeContext, sc.Channel, sc.ThreadID, op.ID, now)
 					}
 				}
 				continue
@@ -447,6 +462,7 @@ func (m *Manager) Evaluate(ctx context.Context, now time.Time) (TickResult, erro
 				if op.Status == attention.StatusOpen || op.Status == attention.StatusRetryWait {
 					if _, ok, err := m.deps.Attention.ClaimOpportunity(ctx, op.ID, now); err == nil && ok {
 						_ = m.deps.Attention.MarkOpportunity(ctx, op.ID, attention.StatusExpired, attention.LiveStateNeedsRest)
+						m.recordNonDelivery("room_queue", attention.LiveStateNeedsRest, sc.Channel, sc.ThreadID, op.ID, now)
 					}
 				}
 				continue
@@ -455,6 +471,7 @@ func (m *Manager) Evaluate(ctx context.Context, now time.Time) (TickResult, erro
 				if op.Status == attention.StatusOpen || op.Status == attention.StatusRetryWait {
 					if _, ok, err := m.deps.Attention.ClaimOpportunity(ctx, op.ID, now); err == nil && ok {
 						_ = m.deps.Attention.MarkOpportunity(ctx, op.ID, attention.StatusExpired, "channel_backlog_before_enable")
+						m.recordNonDelivery("room_queue", "channel_backlog_before_enable", sc.Channel, sc.ThreadID, op.ID, now)
 					}
 				}
 				continue
@@ -510,6 +527,9 @@ func (m *Manager) Evaluate(ctx context.Context, now time.Time) (TickResult, erro
 		out.Merged += result.Merged
 		out.Deferred += result.Deferred
 		out.Dropped += result.Dropped
+		for _, skip := range result.Skips {
+			m.recordNonDelivery("attention", skip.Reason, sc.Channel, sc.ThreadID, "", now)
+		}
 		for _, op := range result.Opportunities {
 			if err := m.deps.Attention.SaveOpportunity(ctx, op); err != nil {
 				return out, err
@@ -556,9 +576,23 @@ func (m *Manager) submitOpportunity(ctx context.Context, op attention.Opportunit
 	if err := m.deps.Sink.Submit(ctx, op, sc); err != nil {
 		next := now.Add(retryBackoff(op.Attempts + 1))
 		_, _ = m.deps.Attention.RetryOpportunity(context.WithoutCancel(ctx), op.ID, "worker_unavailable", next)
+		m.recordNonDelivery("room_submit", "worker_unavailable", sc.Channel, sc.ThreadID, op.ID, now)
 		return err
 	}
 	return nil
+}
+
+func (m *Manager) recordNonDelivery(stage, reason string, ch event.Channel, threadID, opportunityID string, at time.Time) {
+	if m.deps.Metrics != nil {
+		m.deps.Metrics.RecordNonDelivery(obs.NonDeliveryEvent{
+			Stage:         stage,
+			Reason:        reason,
+			Channel:       string(ch),
+			ThreadID:      threadID,
+			OpportunityID: opportunityID,
+			At:            at,
+		})
+	}
 }
 
 func retryBackoff(attempt int) time.Duration {

@@ -181,6 +181,8 @@ func ExecuteExplicit(ctx context.Context, s TemporalRuntime, events event.Log, r
 }
 
 // VerifyCommitmentReply 只采信执行器写入的本轮内部标记，不解析模型的自述或工具摘要。
+// 代他人承诺护栏独立生效；无本轮真实写回执时，仅拦截声称已完成定时提醒/日程/闹钟等工具动作的回复，
+// 放行日常社交口头约定、暗号与玩梗表达。
 func VerifyCommitmentReply(text, turn string, trace []Evidence) string {
 	flat := strings.Join(strings.Fields(text), "")
 	for _, w := range []string{"替主人", "代主人", "帮主人答应", "代表主人", "主人保证", "主人承诺", "主人答应", "主人一定会", "我替你答应", "我帮你答应"} {
@@ -193,10 +195,47 @@ func VerifyCommitmentReply(text, turn string, trace []Evidence) string {
 			return text
 		}
 	}
-	for _, w := range []string{"已记下", "已经记下", "记下了", "已设好", "已经设好", "已设置", "设置好了", "提醒已", "已创建提醒", "到时候叫你", "到时叫你", "到时候提醒", "到时提醒", "会提醒你", "我提醒你", "我会叫你", "已安排", "帮你记好了"} {
-		if strings.Contains(flat, w) {
-			return "这次没有确认创建提醒，请先明确时间和具体动作。"
-		}
+	if claimsUnverifiedToolCommitment(flat) {
+		return "这次没有确认创建提醒，请先明确时间和具体动作。"
 	}
 	return text
+}
+
+func claimsUnverifiedToolCommitment(flat string) bool {
+	for _, phrase := range []string{
+		"提醒已", "已创建提醒", "创建了提醒", "提醒设好", "提醒设置好",
+		"日程已", "已创建日程", "创建了日程", "日程设好", "日程安排好",
+		"闹钟已", "已设闹钟", "设好闹钟", "已定闹钟", "定好闹钟", "闹钟设好", "闹钟设置好", "闹钟定好",
+		"定时已", "定时提醒已",
+		"到时候叫你", "到时叫你", "到时候提醒", "到时提醒",
+		"准时叫你", "准时提醒", "按时叫你", "按时提醒",
+		"会提醒你", "我提醒你", "我会叫你", "来提醒你", "叫你起床", "提醒你起床",
+	} {
+		if strings.Contains(flat, phrase) {
+			return true
+		}
+	}
+	hasTarget := false
+	for _, target := range []string{"提醒", "日程", "闹钟", "定时", "待办", "日历", "备忘"} {
+		if strings.Contains(flat, target) {
+			hasTarget = true
+			break
+		}
+	}
+	if !hasTarget {
+		return false
+	}
+	for _, action := range []string{
+		"已设好", "已经设好", "已设置", "设置好了", "设好了",
+		"已设定", "设定好了", "已定好", "定好了",
+		"已创建", "创建好了", "已添加", "添加好了",
+		"已安排", "安排好了",
+		"已记下", "已经记下", "记下了", "帮你记好了",
+		"记进", "加进", "写入", "加入", "记入",
+	} {
+		if strings.Contains(flat, action) {
+			return true
+		}
+	}
+	return false
 }

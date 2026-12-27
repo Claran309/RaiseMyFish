@@ -134,9 +134,23 @@ func (s *Server) retryDead(r *http.Request) map[string]any {
 	if s.deps.Attention != nil {
 		if values, err := s.deps.Attention.ListOpportunities(r.Context(), attention.StatusRetryWait, 1000); err == nil {
 			out["opportunity_retry"] = len(values)
+			if len(values) > 0 {
+				last := values[0]
+				out["latest_retry_opportunity"] = map[string]any{
+					"id": last.ID, "thread_id": last.ThreadID, "kind": last.Kind,
+					"reason": last.LastError,
+				}
+			}
 		}
 		if values, err := s.deps.Attention.ListOpportunities(r.Context(), attention.StatusDead, 1000); err == nil {
 			out["opportunity_dead"] = len(values)
+			if len(values) > 0 {
+				last := values[0]
+				out["latest_dead_opportunity"] = map[string]any{
+					"id": last.ID, "thread_id": last.ThreadID, "kind": last.Kind,
+					"reason": last.LastError,
+				}
+			}
 		}
 		if values, err := s.deps.Attention.ListOpportunities(r.Context(), attention.StatusExpired, 1000); err == nil {
 			out["opportunity_expired"] = len(values)
@@ -147,6 +161,15 @@ func (s *Server) retryDead(r *http.Request) map[string]any {
 					"deadline": last.Deadline, "reason": last.LastError,
 				}
 			}
+		}
+	}
+	if s.deps.Metrics != nil {
+		reasons, recent := s.deps.Metrics.NonDeliverySnapshot()
+		if len(reasons) > 0 {
+			out["non_delivery_reasons"] = reasons
+		}
+		if len(recent) > 0 {
+			out["recent_non_deliveries"] = recent
 		}
 	}
 	if lister, ok := s.deps.Actions.(action.Lister); ok {

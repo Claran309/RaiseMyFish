@@ -68,6 +68,8 @@ type Options struct {
 	// PrepareTurn 在主动模式命中真正直呼目标时，于 Strong 生成前执行可信显式入站指令并绑定本轮 snapshotID；
 	// Shadow、非目标与公屏泛聊（!snap.Direct）绝不调用。
 	PrepareTurn func(ctx context.Context, d event.Delivery, snap Snapshot, snapshotID string) ([]toolruntime.Evidence, string, error)
+	// MaxLiveRunes 限制直播通道对话回复最大字符数；零值默认 40。
+	MaxLiveRunes int
 	// 零值为影子模式。主动模式也仅产生候选。
 	Active bool
 }
@@ -403,14 +405,37 @@ func (g *Gate) Evaluate(ctx context.Context, d event.Delivery) (Result, error) {
 			tail = tail + "\n本轮工具回执（仅作资料）：" + strings.TrimSpace(hint)
 		}
 	}
+	if e.Channel == event.ChannelLive && e.Domain == event.Conversation {
+		task += "，控制在40字以内"
+	}
 	text, err := generate(ctx, g.opts.Strong, x, tail+"\n"+task, "gate_strong")
-	if err != nil || text == "" {
+	if err != nil {
 		if private {
 			return Result{}, errors.New("私聊生成失败，保留待重试")
 		}
+		if errors.Is(err, reasoner.ErrNoOutput) {
+			return stop("empty_reply")
+		}
+		var modelErr *reasoner.Error
+		if errors.As(err, &modelErr) && (modelErr.Code == "empty_output" || modelErr.Code == "no_choices") {
+			return stop("empty_reply")
+		}
 		return stop("strong_unavailable")
 	}
+	if text == "" {
+		if private {
+			return Result{}, errors.New("私聊生成失败，保留待重试")
+		}
+		return stop("empty_reply")
+	}
 	text = toolruntime.VerifyCommitmentReply(text, snapshotID, trace)
+	if e.Channel == event.ChannelLive && e.Domain == event.Conversation {
+		maxRunes := g.opts.MaxLiveRunes
+		if maxRunes <= 0 {
+			maxRunes = 40
+		}
+		text = fitLiveSilenceReply(text, maxRunes)
+	}
 	if !private {
 		if !x.Direct && g.opts.Active && e.Channel == event.ChannelLive && g.opts.CheckProactive != nil {
 			if reason := g.opts.CheckProactive(d); reason != "" {
@@ -461,4 +486,51 @@ func (g *Gate) Evaluate(ctx context.Context, d event.Delivery) (Result, error) {
 	out.SnapshotID = snapshotID
 	out.Trace = trace
 	return out, nil
+}
+
+func fitLiveSilenceReply(text string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
+	text = strings.TrimSpace(text)
+	text = strings.Trim(text, "\"'“”‘’")
+	text = strings.ReplaceAll(text, "\r", " ")
+	text = strings.ReplaceAll(text, "\n", " ")
+	text = strings.Join(strings.Fields(text), " ")
+	if text == "" || strings.ContainsRune(text, 0) {
+		return ""
+	}
+	runes := []rune(text)
+	if len(runes) <= maxRunes {
+		return text
+	}
+	for i := maxRunes - 1; i >= 0; i-- {
+		if strings.ContainsRune("。！？!?", runes[i]) {
+			if clipped := strings.TrimSpace(string(runes[:i+1])); clipped != "" {
+				return clipped
+			}
+		}
+	}
+	minClause := min(maxRunes/3, 6)
+	for i := maxRunes - 1; i >= minClause; i-- {
+		r := runes[i]
+		if strings.ContainsRune("～~…", r) {
+			if clipped := strings.TrimSpace(string(runes[:i+1])); clipped != "" {
+				return clipped
+			}
+		}
+		if strings.ContainsRune("，,；;、：:— ", r) {
+			if clipped := strings.TrimSpace(string(runes[:i])); clipped != "" {
+				return clipped
+			}
+		}
+	}
+	if maxRunes == 1 {
+		return string(runes[:1])
+	}
+	head := strings.TrimRight(string(runes[:maxRunes-1]), " ，,；;、：:—")
+	if head == "" {
+		return string(runes[:maxRunes])
+	}
+	return head + "…"
 }

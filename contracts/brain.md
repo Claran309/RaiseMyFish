@@ -71,3 +71,16 @@ V4 独立管道以最新受众隔离快照和已脱敏事件为输入。快照�
 - **直播主动接话运行时准入与水位防积压（F6）**：主动沉默门控严格继承 V2 `LiveDirectOnly` 与 `LiveRoomProactive` 运行时开关及防补发水位，明确区分直播真正直呼（`Direct=true`，保留 `AddresseeID`/`ReplyToEventID`）与直播主动接话/普通泛聊（`Direct=false`，必须保持 `AddresseeID=""` 与 `ReplyToEventID=""` 并写入携带原始事件触发时间的 `action.LiveRoomReplyMetadata`）。直播主动接话在生成前、生成中切换后（提交前）、`SubmitSilenceDecision` 及最终发送门控（`dmSendGuard` / `makeLiveProactiveActionCheck`）均受 `LiveRoomProactive` 开关与启动/重新启用水位约束，禁止关闭期间或重启前旧积压借重启或重新开启放行；关闭主动接话时直播泛聊零发送，真正直呼仍正常回复。
 - **公屏显式 `@她` / 直接点名优先通道与同房真实水位**：`app/silence_gate.go` 按通道可信配置解析自身账号（优先通道专属 `Channels.QQ/Live/Comment/DM.SelfID`，仅在通道未单独配置时回退 `Identity.SelfID`，避免跨通道账号混用或误判他人）。真实通道适配器与 `IsDirectMention` 严格限定为可信平台目标（显式他人优先否决）、显式 `@`、明确呼格或直接问句，禁止将昵称加普通时间词/动词的第三人称陈述（如「魔鱼今天又迟到了」「魔鱼刚才说得对」「魔鱼喜欢吃什么我也不知道」）误判为点名。公屏显式点名走独立优先配额（`DirectBudget`），跳过 Wait-and-Yield 与 `PeerResolved`，放宽普通冷却、房间令牌桶、连发上限；过期校验使用**同房真实水位/计数**（`TriggerRoomSeq` / `RoomSeq`，不受跨房全局 `event_log.seq` 干扰）贯通「入队 → 首次评估 → 生成提交」全阶段，容忍同房轻微滚动（`<= DirectMaxSeqDrift`），对同房严重滚动（`> DirectMaxSeqDrift`）、水位倒退或超 `DirectMaxStaleAge` 仍命中 `optimistic_drop / stale_context`；保留单用户恶意连 `@` 独立限流（`direct_user_rate_limit`）。`Store.RecordDirect` 在 PG17 与 `inmem` 对称记录直呼发言时间与水位供泛聊感知，不受普通冷却与令牌桶阻断。私聊继续保留代价倒置（不经公屏冷却/CAPA 拦截，仅自然收尾静默）。
 - **CAPA 场景软加权**：取消“无新命题/纯附和一律 SILENT”的一刀切硬规则，改为 `ParseWithContext` 场景软加权。高密刷屏公屏或刚连发后抬高门槛并对纯附和施加重惩罚（客观信号压倒模型自报场景）；熟人倾诉（`familiar_vent`）、抛梗玩梗（`banter`）、冷场暖场（`cold_warmup`）与私聊（`private_companion`）降低门槛并允许自然短情绪共鸣，且 Fast 生效的陪伴场景（经 `EffectiveCAPAContext` 计算，绝不覆盖高密刷屏或刚连发）贯穿 Strong 后置空话检查；保留 10 分钟环缓冲（`Echo`）与近期确认发言防机械复读。
+
+### V4-M4.6 投递可靠化、未发送原因码与承诺护栏校准
+
+- **直播弹幕长度平滑适配（消除公屏定向 `@mention` 超长误丢弃）**：
+  - Worker 在 `ChannelLive` 场景下提示模型控制字数，并通过 `fitLiveReply` 按「句末标点（`。！？!?`）→ 分句/停顿或柔尾边界（`～~…，,；;、：:— `）→ 有界省略号裁剪（`MaxLiveRunes`）」平滑适配超长有效回复，不再将无句末标点的合法长句误判为 `empty_reply` 静默丢入重试；真正空输出（`empty_reply`）与非法控制字符/全引号清空（`invalid_reply_text`）保持明确区分。
+  - 主动沉默门控（`internal/runtime/silence`）在直播对话场景同样执行安全长度适配，防止合法长回复在下游策略层被 `live_too_long` 误拒；保留 `OutputTruncated`（`live_reply_truncated`）、安全/禁用词、审批、冷却、幂等与主动沉默全部真实边界。
+- **全链路结构化未发送原因码与脱敏可观测**：
+  - `attention.Evaluate` 输出可选结构化 `Skips`（如 `actor_cooldown`、`max_opportunities_reached`、`overloaded_low_salience`、`live_optional_expired`、`low_question_score`、`before_auto_reply_since`、`stale_dm`）。
+  - `room.Manager` 与 `worker.Pool` 在每次未进入已确认发送（`StatusAcked`）的路径上，必须将安全原因码写入机会 `LastError`（含 `StatusDead`/`StatusRejected`/`StatusUnknown` 终态与 `StatusWaitingApproval` 策略码），并通过 `obs.Metrics.RecordNonDelivery` 记录脱敏聚合计数（`non_delivery_reasons`）与有界最近记录（`recent_non_deliveries`，仅含 `stage`/`reason`/`channel`/`thread_id`/`opportunity_id`/`action_id`/`at`，严禁包含消息正文、模型原文、用户名或任何 PII）。
+  - 运维面板同步暴露未发送原因观测：`/api/status` 与 `/api/overview` 在 `retry_dead` 与 `metrics` 中提供 `non_delivery_reasons`、`recent_non_deliveries` 及最近重试/死信/过期机会原因码，`/metrics` 导出 `fish_non_delivery_total{reason=...}`，概览页展示未发送原因分布。
+- **`VerifyCommitmentReply` 工具动作精确护栏**：
+  - 代他人承诺护栏保持最高优先级且独立于本轮工具回执校验（命中即返回 `"我不能替别人作出承诺。"`）。
+  - 无本轮 `create_commitment` 真实内部写回执（`writeTurn == turn`）时，仅对声称已设置/创建/安排定时提醒、日程、闹钟、待办等工具动作或到期准时提醒承诺的回复执行硬回退；放行日常社交口头约定、暗号与玩梗表达（如设个暗号、记下梗、咱俩私下玩）。
