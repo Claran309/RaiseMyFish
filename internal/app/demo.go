@@ -300,7 +300,7 @@ func NewDemo(ctx context.Context, opts DemoOptions) (*App, error) {
 		Perception: backend.Perception, MessageImages: opts.MessageImages,
 		Attention: backend.Attention, Dispatcher: dispatcher, Ingest: ingestor, Reasoner: model,
 		SelfID: opts.SelfID, SelfName: opts.SelfName, OwnerIDs: opts.OwnerIDs, Workers: opts.Workers, Queue: opts.Queue,
-		MaxLiveRunes: opts.MaxLiveRunes, Metrics: opts.Metrics, Usage: usageRecorder, DefaultModel: "fake",
+		MaxLiveRunes: opts.MaxLiveRunes, MaxPrivateReplyTokens: cfg.EffectivePrivateMaxTokens(), Metrics: opts.Metrics, Usage: usageRecorder, DefaultModel: "fake",
 		ProviderScope: llmProviderScope, Logger: opts.Logger, Now: opts.Now,
 		ToolLoop:          toolLoop,
 		AllowReply:        allowGlobal,

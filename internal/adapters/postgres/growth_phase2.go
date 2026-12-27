@@ -367,17 +367,117 @@ func (g *GrowthStore) CommitPhase2Consolidation(
 	return err
 }
 
+// ListActiveRelationsForConsolidation 读取严格同作用域的活跃 L3_RELATION 脱敏摘要供 Phase 2 复用与去重。
+// global_self 仅读取 scope='self' AND owner_person_id=”；private_dm:<person_id> 仅读取该主体的 user_private 行并复核授权与墓碑。
+func (g *GrowthStore) ListActiveRelationsForConsolidation(ctx context.Context, ownerPersonID, consolidationScope string, limit int) ([]c.ActiveRelationSummary, error) {
+	canonOwner, canonScope, err := c.CanonicalizePhase2Scope(ownerPersonID, consolidationScope)
+	if err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		limit = c.DefaultPhase2ActiveRelationsLimit
+	}
+	if limit > 64 {
+		limit = 64
+	}
+	targetScope := string(c.GrowthScopeSelf)
+	targetOwner := ""
+	if c.IsPrivateDMScope(canonScope) {
+		targetScope = string(event.ScopeUserPrivate)
+		targetOwner = canonOwner
+	}
+	var out []c.ActiveRelationSummary
+	err = WithSystemTxOptions(ctx, g.db, ScopedTxOptions{
+		SimNow: SimNowFromContext(ctx),
+		Actor:  c.GrowthActor,
+		TxOpts: &sql.TxOptions{Isolation: sql.LevelReadCommitted, ReadOnly: true},
+	}, func(tx *gorm.DB) error {
+		rows, qErr := tx.Raw(`
+			SELECT pl.id, pl.canonical_key, pl.target_person_id, pl.statement
+			FROM persona_ledger pl
+			WHERE pl.scope = ?
+			  AND pl.owner_person_id = ?
+			  AND pl.channel = ''
+			  AND pl.thread_id = ''
+			  AND pl.layer = 'L3_RELATION'
+			  AND pl.status = 'active'
+			  AND (? <> 'user_private' OR pl.target_person_id = '' OR pl.target_person_id = ?)
+			  AND NOT EXISTS (
+			      SELECT 1 FROM persona_tombstones pt
+			      WHERE pt.scope = pl.scope
+			        AND pt.owner_person_id = pl.owner_person_id
+			        AND pt.channel = pl.channel
+			        AND pt.thread_id = pl.thread_id
+			        AND pt.layer = 'L3_RELATION'
+			        AND pt.canonical_key = pl.canonical_key
+			        AND pt.target_person_id = pl.target_person_id
+			  )
+			  AND (
+			      pl.scope <> 'user_private'
+			      OR cardinality(pl.evidence_episode_ids) = 0
+			      OR NOT EXISTS (
+			          SELECT 1 FROM unnest(pl.evidence_episode_ids) AS src(eid)
+			          WHERE NOT EXISTS (
+			              SELECT 1 FROM cog_experience e
+			              JOIN person_channel_identity i
+			                ON i.channel = e.original_channel
+			               AND i.external_user_id = e.external_user_id
+			              WHERE e.id = src.eid
+			                AND e.status = 'active'
+			                AND e.scope = 'user_private'
+			                AND e.owner_person_id = pl.owner_person_id
+			                AND i.person_id = e.person_id
+			                AND i.version = e.binding_version
+			                AND i.allow_private_channel
+			          )
+			      )
+			  )
+			ORDER BY pl.updated_at DESC, pl.canonical_key ASC, pl.id ASC
+			LIMIT ?`,
+			targetScope, targetOwner, targetScope, targetOwner, limit,
+		).Rows()
+		if qErr != nil {
+			return qErr
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var item c.ActiveRelationSummary
+			var stmt string
+			if err := rows.Scan(&item.ID, &item.CanonicalKey, &item.TargetPersonID, &stmt); err != nil {
+				return err
+			}
+			summary := strings.TrimSpace(c.RedactGrowthSecrets(stmt))
+			if runes := []rune(summary); len(runes) > 120 {
+				summary = string(runes[:119]) + "…"
+			}
+			item.Summary = summary
+			out = append(out, item)
+		}
+		return rows.Err()
+	})
+	return out, err
+}
+
 // CommitPhase2Count 与原提交共用事务，返回真正通过门控的变更条数。
 func (g *GrowthStore) CommitPhase2Count(ctx context.Context, ownerPersonID, consolidationScope string, fencingToken int64, ownerToken string, consumedJobIDs []string, entries []c.PersonaLedgerEntry) (int, error) {
-	var written int
-	err := g.commitPhase2(ctx, ownerPersonID, consolidationScope, fencingToken, ownerToken, consumedJobIDs, entries, &written)
+	res, err := g.CommitPhase2Detailed(ctx, ownerPersonID, consolidationScope, fencingToken, ownerToken, consumedJobIDs, entries)
 	if err != nil {
 		return 0, err
 	}
-	return written, nil
+	return res.Written, nil
 }
 
-func (g *GrowthStore) commitPhase2(ctx context.Context, ownerPersonID, consolidationScope string, fencingToken int64, ownerToken string, consumedJobIDs []string, entries []c.PersonaLedgerEntry, written *int) error {
+// CommitPhase2Detailed 与原提交共用事务，返回实际写入数及提案级确定性门控跳过原因（脱敏）。
+func (g *GrowthStore) CommitPhase2Detailed(ctx context.Context, ownerPersonID, consolidationScope string, fencingToken int64, ownerToken string, consumedJobIDs []string, entries []c.PersonaLedgerEntry) (c.Phase2CommitResult, error) {
+	var res c.Phase2CommitResult
+	err := g.commitPhase2(ctx, ownerPersonID, consolidationScope, fencingToken, ownerToken, consumedJobIDs, entries, &res.Written, &res.Skips)
+	if err != nil {
+		return c.Phase2CommitResult{}, err
+	}
+	return res, nil
+}
+
+func (g *GrowthStore) commitPhase2(ctx context.Context, ownerPersonID, consolidationScope string, fencingToken int64, ownerToken string, consumedJobIDs []string, entries []c.PersonaLedgerEntry, written *int, skips *[]c.PersonaGateSkip) error {
 	canonOwner, canonScope, err := c.CanonicalizePhase2Scope(ownerPersonID, consolidationScope)
 	if err != nil {
 		return err
@@ -455,7 +555,7 @@ func (g *GrowthStore) commitPhase2(ctx context.Context, ownerPersonID, consolida
 		}
 
 		if len(entries) > 0 {
-			if err := applyPersonaGrowth(tx, canonOwner, canonScope, consumedJobIDs, entries, written); err != nil {
+			if err := applyPersonaGrowth(tx, canonOwner, canonScope, consumedJobIDs, entries, written, skips); err != nil {
 				return fmt.Errorf("人格巩固失败: %w", err)
 			}
 		}
@@ -770,4 +870,54 @@ func insertPersonaLedgerRow(tx *gorm.DB, entry c.PersonaLedgerEntry) error {
 		return fmt.Errorf("写入 persona_ledger 失败: %w", err)
 	}
 	return nil
+}
+
+// ListGlobalGrowthHistory 仅读最近全局窗口的提取物。整窗复核当前绑定及来源，避免混入已撤权内容。
+func (g *GrowthStore) ListGlobalGrowthHistory(ctx context.Context) ([]c.GrowthCandidate, error) {
+	const limit = 32
+	var out []c.GrowthCandidate
+	err := WithGrowthTx(ctx, g.db, SimNowFromContext(ctx), func(tx *gorm.DB) error {
+		rows, err := tx.Raw(`SELECT j.extracted_json,to_json(j.source_experience_ids)
+ FROM (SELECT id,scope,channel,thread_id,owner_person_id,window_start,window_end,consolidated_at,extracted_json,source_experience_ids
+       FROM growth_extraction_jobs WHERE consolidation_scope='global_self' AND status='consolidated'
+       AND scope IN ('public','room','self') AND owner_person_id='' AND window_end<=rmf_now() AND consolidated_at<=rmf_now()
+       ORDER BY consolidated_at DESC,id DESC LIMIT ?) j
+ WHERE cardinality(j.source_experience_ids)>0 AND NOT EXISTS (
+   SELECT 1 FROM unnest(j.source_experience_ids) src(eid) WHERE NOT EXISTS (
+     SELECT 1 `+personaBindingSQL+`
+     AND x.id=src.eid AND (x.scope,x.channel,x.thread_id,x.owner_person_id)=(j.scope,j.channel,j.thread_id,j.owner_person_id)
+     AND x.occurred_at BETWEEN j.window_start AND j.window_end))
+ ORDER BY j.consolidated_at DESC,j.id DESC`, limit).Rows()
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var raw, src []byte
+			if err := rows.Scan(&raw, &src); err != nil {
+				return err
+			}
+			var ext c.GrowthExtractionResult
+			var ids []string
+			if err := json.Unmarshal(src, &ids); err != nil {
+				return err
+			}
+			if err := json.Unmarshal(raw, &ext); err != nil {
+				return err
+			}
+			if err := c.ValidatePhase1EvidenceIDs(ext, ids); err != nil {
+				return err
+			}
+			for _, h := range ext.Candidates {
+				if (h.Layer == c.LayerL1Trait || h.Layer == c.LayerL2Pref) && len(h.EvidenceEpisodeIDs) > 0 {
+					out = append(out, h)
+					if len(out) == limit {
+						return nil
+					}
+				}
+			}
+		}
+		return rows.Err()
+	})
+	return out, err
 }

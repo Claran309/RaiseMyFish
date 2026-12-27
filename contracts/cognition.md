@@ -129,4 +129,10 @@ Dev 固定 S/M/L 各 5/4/3 条，12 条轨迹仅用于阶段性有效性验证�
 - Phase 2 沿用 CommitPhase2Consolidation。事务内消费成功后逐 ID 回查活跃经历、当前账号绑定和同分区作业来源，至少一条一手证据来自本批，其余可追溯到同域已巩固作业。以 UTC+8 日期、原渠道和线程区分会话，L1 分母取证据首日至当前全部合法活跃会话。user_claim / owner_direct 与已核验回执按一手处理，推断不能独立成案。
 - L2 至少三日或三会话。L1 仅待批，跨度至少 30 天、至少十会话且超过三成、至少两个上下文、偏移至多 0.05。候选 stance 与 confidence 按既有零点 0 / 0.5 表达增量，同键每批一次，限幅 0.15 / 0.20。反向先 contested，后续新会话且时间窗口不重叠的一手反证才能替代。私聊只归本人 L3。过滤助手腔，L4 按置信度、最近命中、ID 留十二条。
 - 0023 保护快照正文及版本清单。按分区串行生成初始基线和变更快照，仅渲染活跃 L0/L1/L2/L4。RollbackPersonaSnapshot 按预期当前 ID 回退父版本并恢复状态和冲突证据。TombstonePersona 供授权控制面按条目 ID 遗忘、删除或驳回，规范化键及近似文本永久拦截，禁止回滚跨越遗忘边界。
-- 对齐 0024 的 modality 与自主经历归属。self 要求 person_id 为已授权的 person:owner，owner_person_id 为空。system_obs 仅在真实自主观看、沙盒或计算观察时计为一手，self_reflect 不计。两条待消费查询都返回来源 ID，运行时计入输入预算并通过可选 CommitPhase2Count 取得实际变更数。原提交签名保留，InsertPersonaLedgerAsGrowth 只保留 L0 触发器探针。
+- 对齐 0024 的 modality 与自主经历归属。self 要求 person_id 为已授权的 person:owner，owner_person_id 为空。system_obs 仅在真实自主观看、沙盒或计算观察时计为一手，self_reflect 不计。两条待消费查询都返回来源 ID，运行时计入输入预算并通过可选 CommitPhase2Count / CommitPhase2Detailed 取得实际变更数与确定性门控跳过清单。原提交签名保留，InsertPersonaLedgerAsGrowth 只保留 L0 触发器探针。
+
+## V4-M4.7 · 预算硬上限收敛、确定性门控降噪与同作用域 `L3_RELATION` 去重
+
+- GrowthService 单轮输出预算硬上限保持 `8000` tokens，Phase 1/Phase 2 默认预留与调用预算提升至至少 `2048` / `4096` tokens；结构化提取/巩固在支持的 DeepSeek/OpenAI 兼容接口下默认显式关闭 thinking（可配置 `auto`/`disabled`/`enabled`/`omit`，不向不支持的接口发送未知参数），对 `finish_reason=length|max_tokens` 或缺失结束原因但满额消耗输出预算的响应直接拒收且不落库。
+- `DecidePersona` 明确区分证据完整性/权限/作用域硬错误与正常确定性成熟度/阈值门控（如 `L2_PREF` 不足 3 个自然日/会话、`L1_TRAIT` 不足 30 天/10 会话/覆盖率/多上下文/步长上限），后者返回 `PersonaGateDeferredError`（`ErrPersonaGateDeferred`）。事务内 `applyPersonaGrowth` 对正常门控执行提案级跳过/延后并保留累积、正常消费批次且不触发退避死信，混合批次内合法提案照常落账；坏格式、未授权、跨作用域与网络/截断异常仍走退避死信且不放松任何证据权限校验。
+- Phase 2 通过 `GrowthActiveRelationReader` 仅注入严格同作用域的活跃 `L3_RELATION` 摘要（ID/`canonical_key`/脱敏摘要），允许提案以 `operation="update"|"reinforce"` 与 `target_ledger_id` 定向更新/强化同主题关系事实或暗号；事务内校验目标行归属同分区且仍处于活跃态、证据与目标主体一致，统一 `canonical_key` 演化版本链并合并去重证据，对同文案且证据已收录的重放幂等跳过，杜绝同主题重复 `active` 行。

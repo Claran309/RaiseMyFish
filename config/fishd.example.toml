@@ -58,12 +58,15 @@ enabled = false # 默认关闭；开启后运行两阶段异步成长提取与�
 tick_seconds = 60
 model = "" # 留空自动复用 [llm].model；可独立配置模型名（始终复用 [llm].base_url）
 api_key_env = "" # 留空自动复用 [llm].api_key_env；缺 key 时优雅降级仅跑确定性维护
+thinking = "" # 可选 auto/disabled/enabled/omit；留空继承 [llm].structured_thinking（支持的 DeepSeek 接口默认显式关 thinking）
 timeout_seconds = 60
 daily_token_budget = 1000000
 hourly_token_budget = 0
 daily_budget_share = 0.15 # 硬上限 <= 0.15
 max_run_input_tokens = 40000 # 单轮输入硬上限 <= 40000
 max_run_output_tokens = 8000 # 单轮输出硬上限 <= 8000
+phase1_max_tokens = 2048 # Phase 1 默认输出预算（>=2048，硬上限 <= 8000）
+phase2_max_tokens = 4096 # Phase 2 默认单步输出预算（>=4096，硬上限 <= 8000）
 phase2_max_steps = 3 # Phase 2 推理步数硬上限 <= 3
 phase1_quiet_seconds = 21600
 foreground_queue_threshold = 0 # 0 表示按 worker.queue/4 自动判定前台高负载让路
@@ -79,6 +82,8 @@ model = "gpt-4o-mini"
 api_key_env = "FISH_LLM_KEY"
 timeout_seconds = 60
 max_tokens = 300
+private_max_tokens = 1024 # B 站私信 / QQ 私聊输出预算（不削弱公屏等既有 max_tokens 边界）
+structured_thinking = "auto" # auto/disabled/enabled/omit；auto 仅对支持的 DeepSeek 兼容接口为结构化任务显式关 thinking
 temperature = 0.8
 
 [billing]

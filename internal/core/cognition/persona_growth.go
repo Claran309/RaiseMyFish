@@ -3,6 +3,7 @@ package cognition
 import (
 	"cmp"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"math"
 	"regexp"
@@ -13,6 +14,31 @@ import (
 
 	"RaiseMyFish/internal/core/event"
 )
+
+// ErrPersonaGateDeferred 表示提案触发了正常的确定性成熟度/阈值门控（非格式或权限异常），
+// 应在提案级正常跳过/延后，不消耗重试、不触发退避或死信。
+var ErrPersonaGateDeferred = errors.New("persona proposal deferred by deterministic gate")
+
+// PersonaGateSkip 描述单条提案被确定性门控跳过时的结构化脱敏原因（不含正文、键名或 PII）。
+type PersonaGateSkip struct {
+	Layer  PersonaLayer
+	Reason string
+}
+
+// PersonaGateDeferredError 包装正常确定性门控原因，供 DecidePersona 返回并由提交层提案级跳过。
+type PersonaGateDeferredError struct {
+	Layer  PersonaLayer
+	Reason string
+}
+
+func (e *PersonaGateDeferredError) Error() string {
+	if e == nil {
+		return ErrPersonaGateDeferred.Error()
+	}
+	return fmt.Sprintf("%s: %s", ErrPersonaGateDeferred.Error(), e.Reason)
+}
+
+func (e *PersonaGateDeferredError) Unwrap() error { return ErrPersonaGateDeferred }
 
 // PersonaEvidence 只能由仓储从已绑定的活跃经历及其来源作业构造。
 type PersonaEvidence struct {
@@ -53,8 +79,9 @@ type PersonaContext struct {
 }
 type PersonaBan struct{ Key, Statement, Target string }
 type PersonaChange struct {
-	Insert *PersonaLedgerEntry
-	Update *PersonaLedgerEntry
+	Insert     *PersonaLedgerEntry
+	Update     *PersonaLedgerEntry
+	SkipReason string
 }
 
 // PersonaKey 折叠全角 ASCII、大小写、空白和标点，保留汉字。
@@ -72,6 +99,16 @@ func PersonaKey(s string) string {
 
 // 以字符二元组 Dice 系数判定近似，短键只接受精确相等。
 func personaSimilar(a, b string) bool {
+	return personaDiceGe(a, b, 4, 4, 10)
+}
+
+// PersonaStatementVerySimilar 使用更高的二元组 Dice 阈值（>= 0.70）判定同主题关系文案高度一致，
+// 供同作用域 L3_RELATION 未显式携带 target_ledger_id 时的保守去重匹配使用。
+func PersonaStatementVerySimilar(a, b string) bool {
+	return personaDiceGe(a, b, 6, 7, 10)
+}
+
+func personaDiceGe(a, b string, minRunes, num, den int) bool {
 	a, b = PersonaKey(a), PersonaKey(b)
 	if a == "" || b == "" {
 		return false
@@ -80,7 +117,7 @@ func personaSimilar(a, b string) bool {
 		return true
 	}
 	x, y := []rune(a), []rune(b)
-	if min(len(x), len(y)) < 4 {
+	if min(len(x), len(y)) < minRunes {
 		return false
 	}
 	counts := map[[2]rune]int{}
@@ -95,7 +132,7 @@ func personaSimilar(a, b string) bool {
 			n++
 		}
 	}
-	return 10*n >= 4*(len(x)+len(y)-2)
+	return den*2*n >= num*(len(x)+len(y)-2)
 }
 func (b PersonaBan) Blocks(p PersonaLedgerEntry) bool {
 	return b.Target == p.TargetPersonID && (personaSimilar(b.Key, p.CanonicalKey) || personaSimilar(b.Statement, p.Statement))
@@ -154,11 +191,26 @@ func (ctx PersonaContext) checkEvidence(p PersonaLedgerEntry) error {
 	switch p.Layer {
 	case LayerL2Pref:
 		if len(days) < 3 && len(sessions) < 3 {
-			return ErrGrowthInvalidPayload
+			return &PersonaGateDeferredError{Layer: LayerL2Pref, Reason: "l2_insufficient_days_or_sessions"}
 		}
 	case LayerL1Trait:
-		if p.Status != "pending_approval" || last.Sub(first) < 30*24*time.Hour || len(sessions) < 10 || ctx.ActiveSessions < len(sessions) || 10*len(sessions) <= 3*ctx.ActiveSessions || len(contexts) < 2 || p.Stance < -0.05 || p.Stance > 0.05 || p.Confidence < 0.45 || p.Confidence > 0.55 {
+		if p.Status != "pending_approval" {
 			return ErrGrowthInvalidPayload
+		}
+		if last.Sub(first) < 30*24*time.Hour {
+			return &PersonaGateDeferredError{Layer: LayerL1Trait, Reason: "l1_insufficient_span_days"}
+		}
+		if len(sessions) < 10 {
+			return &PersonaGateDeferredError{Layer: LayerL1Trait, Reason: "l1_insufficient_sessions"}
+		}
+		if ctx.ActiveSessions < len(sessions) || 10*len(sessions) <= 3*ctx.ActiveSessions {
+			return &PersonaGateDeferredError{Layer: LayerL1Trait, Reason: "l1_insufficient_session_coverage"}
+		}
+		if len(contexts) < 2 {
+			return &PersonaGateDeferredError{Layer: LayerL1Trait, Reason: "l1_insufficient_contexts"}
+		}
+		if p.Stance < -0.05 || p.Stance > 0.05 || p.Confidence < 0.45 || p.Confidence > 0.55 {
+			return &PersonaGateDeferredError{Layer: LayerL1Trait, Reason: "l1_delta_exceeded"}
 		}
 	}
 	return nil
@@ -202,14 +254,14 @@ func DecidePersona(ctx PersonaContext, p PersonaLedgerEntry) (PersonaChange, err
 	}
 	for _, b := range ctx.Tombstones {
 		if b.Blocks(p) {
-			return none, nil
+			return PersonaChange{SkipReason: "tombstone_blocked"}, nil
 		}
 	}
 	if err := ctx.checkEvidence(p); err != nil {
 		return none, err
 	}
 	if p.Layer == LayerL4Habit && assistantHabit.MatchString(PersonaKey(p.Statement+p.CanonicalKey)) {
-		return none, nil
+		return PersonaChange{SkipReason: "assistant_habit_filtered"}, nil
 	}
 	p.Status = "active"
 	if p.Layer == LayerL1Trait {
@@ -230,13 +282,18 @@ func DecidePersona(ctx PersonaContext, p PersonaLedgerEntry) (PersonaChange, err
 	}
 	// 待批提案不得影响已批准特质或通过多次待批累计漂移。
 	if p.Layer == LayerL1Trait && old.Status == "pending_approval" {
-		return none, nil
+		return PersonaChange{SkipReason: "l1_pending_approval_exists"}, nil
+	}
+	if p.Layer == LayerL3Relation && old.Status == "active" &&
+		PersonaKey(old.Statement) == PersonaKey(p.Statement) &&
+		allEvidencePresent(old.EvidenceEpisodeIDs, p.EvidenceEpisodeIDs) {
+		return PersonaChange{SkipReason: "idempotent_already_applied"}, nil
 	}
 	if p.Layer != LayerL1Trait {
 		opposite := old.Stance*ds < 0
 		if old.Status == "contested" {
 			if !opposite || !ctx.independent(p, old) {
-				return none, nil
+				return PersonaChange{SkipReason: "contested_awaiting_independent_evidence"}, nil
 			}
 		} else if opposite {
 			old.Status = "contested"
@@ -246,11 +303,52 @@ func DecidePersona(ctx PersonaContext, p PersonaLedgerEntry) (PersonaChange, err
 		old.Status = "superseded"
 		change.Update = &old
 		p.SupersedesID = old.ID
+		if p.Layer == LayerL3Relation {
+			p.EvidenceEpisodeIDs = MergePersonaEvidenceIDs(old.EvidenceEpisodeIDs, p.EvidenceEpisodeIDs)
+		}
 	}
 	p.LastActedAt = old.LastActedAt
 	p.Stance = max(float32(-1), min(float32(1), old.Stance+ds))
 	p.Confidence = max(float32(0), min(float32(1), old.Confidence+dc))
 	return change, nil
+}
+
+func allEvidencePresent(existing, incoming []string) bool {
+	if len(incoming) == 0 {
+		return true
+	}
+	set := make(map[string]struct{}, len(existing))
+	for _, eid := range existing {
+		if trimmed := strings.TrimSpace(eid); trimmed != "" {
+			set[trimmed] = struct{}{}
+		}
+	}
+	for _, eid := range incoming {
+		if _, ok := set[strings.TrimSpace(eid)]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// MergePersonaEvidenceIDs 保序合并同一关系的已核验证据。
+func MergePersonaEvidenceIDs(existing, incoming []string) []string {
+	out := make([]string, 0, len(existing)+len(incoming))
+	seen := make(map[string]struct{}, len(existing)+len(incoming))
+	for _, group := range [][]string{existing, incoming} {
+		for _, raw := range group {
+			eid := strings.TrimSpace(raw)
+			if eid == "" {
+				continue
+			}
+			if _, dup := seen[eid]; dup {
+				continue
+			}
+			seen[eid] = struct{}{}
+			out = append(out, eid)
+		}
+	}
+	return out
 }
 
 func ExcessPersonaHabits(entries []PersonaLedgerEntry) []string {

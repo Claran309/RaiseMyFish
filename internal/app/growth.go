@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"os"
 	"strings"
 	"time"
 
@@ -11,6 +12,8 @@ import (
 	"RaiseMyFish/internal/core/id"
 	"RaiseMyFish/internal/obs"
 	"RaiseMyFish/internal/runtime/growth"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 )
 
 const defaultGrowthTick = 60 * time.Second
@@ -67,10 +70,11 @@ func buildGrowthService(
 		degradeReason = "missing_api_key"
 	} else {
 		client, err := llm.NewGrowthClient(llm.GrowthClientOptions{
-			BaseURL: baseURL,
-			APIKey:  apiKey,
-			Model:   model,
-			Timeout: timeout,
+			BaseURL:  baseURL,
+			APIKey:   apiKey,
+			Model:    model,
+			Thinking: cfg.EffectiveGrowthThinking(),
+			Timeout:  timeout,
 		})
 		if err != nil {
 			return nil, false, "", err
@@ -89,18 +93,26 @@ func buildGrowthService(
 	}
 
 	quietWin := time.Duration(cfg.Growth.Phase1QuietSeconds) * time.Second
+	growthLogger := zap.New(zapcore.NewCore(
+		zapcore.NewJSONEncoder(zap.NewProductionEncoderConfig()),
+		zapcore.Lock(os.Stderr),
+		zap.InfoLevel,
+	))
 	svc := growth.NewService(growth.Config{
-		WorkerID:               id.New("growth-worker"),
-		Phase1QuietWindow:      quietWin,
-		CallTimeout:            timeout,
-		TotalDailyTokenBudget:  cfg.Growth.DailyTokenBudget,
-		TotalHourlyTokenBudget: cfg.Growth.HourlyTokenBudget,
-		DailyBudgetShare:       cfg.Growth.DailyBudgetShare,
-		MaxRunInputTokens:      cfg.Growth.MaxRunInputTokens,
-		MaxRunOutputTokens:     cfg.Growth.MaxRunOutputTokens,
-		Phase2MaxSteps:         cfg.Growth.Phase2MaxSteps,
-		TriggerFeed:            feed,
-		Clock:                  now,
+		WorkerID:                  id.New("growth-worker"),
+		Phase1QuietWindow:         quietWin,
+		CallTimeout:               timeout,
+		TotalDailyTokenBudget:     cfg.Growth.DailyTokenBudget,
+		TotalHourlyTokenBudget:    cfg.Growth.HourlyTokenBudget,
+		DailyBudgetShare:          cfg.Growth.DailyBudgetShare,
+		MaxRunInputTokens:         cfg.Growth.MaxRunInputTokens,
+		MaxRunOutputTokens:        cfg.Growth.MaxRunOutputTokens,
+		Phase1EstOutputTokens:     cfg.Growth.Phase1MaxTokens,
+		Phase2StepEstOutputTokens: cfg.Growth.Phase2MaxTokens,
+		Phase2MaxSteps:            cfg.Growth.Phase2MaxSteps,
+		TriggerFeed:               feed,
+		Logger:                    growthLogger,
+		Clock:                     now,
 		OnLoopError: func(error) {
 			if metrics != nil {
 				metrics.IncFailed()

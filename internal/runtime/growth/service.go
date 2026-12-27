@@ -9,6 +9,7 @@ import (
 
 	c "RaiseMyFish/internal/core/cognition"
 	"RaiseMyFish/internal/core/id"
+	"go.uber.org/zap"
 )
 
 // Config 配置 GrowthService 两阶段异步引擎参数（自动钳位所有安全与预算硬上限）。
@@ -32,6 +33,7 @@ type Config struct {
 	TriggerFeed               c.GrowthTriggerFeed
 	Phase2Scopes              []c.GrowthScopeTarget
 	OnLoopError               func(error)
+	Logger                    *zap.Logger
 	Clock                     func() time.Time
 }
 
@@ -47,15 +49,17 @@ type Phase1Outcome struct {
 
 // Phase2Outcome 描述单次 Phase 2 巩固调度结果。
 type Phase2Outcome struct {
-	Acquired      bool
-	Committed     bool
-	Degraded      bool
-	SkippedLLM    bool
-	DeadLetter    bool
-	Reason        string
-	ConsumedJobs  int
-	WrittenLedger int
-	StepsExecuted int
+	Acquired         bool
+	Committed        bool
+	Degraded         bool
+	SkippedLLM       bool
+	DeadLetter       bool
+	Reason           string
+	ConsumedJobs     int
+	WrittenLedger    int
+	SkippedProposals int
+	SkipReasons      []c.PersonaGateSkip
+	StepsExecuted    int
 }
 
 // Service 编排 Phase 1 轻量提取、Phase 2 跨窗口巩固及可注入触发调度链路。
@@ -126,6 +130,9 @@ func NewService(
 	}
 	if cfg.Clock == nil {
 		cfg.Clock = time.Now
+	}
+	if cfg.Logger == nil {
+		cfg.Logger = zap.NewNop()
 	}
 	return &Service{
 		cfg:          cfg,
@@ -283,6 +290,8 @@ func safePersistedErrorCode(err error) string {
 		return "scope_violation"
 	case errors.Is(err, c.ErrGrowthInvalidPayload):
 		return "invalid_payload"
+	case errors.Is(err, c.ErrGrowthOutputTruncated):
+		return "output_truncated"
 	case errors.Is(err, c.ErrGrowthBudgetExceeded):
 		return "budget_exceeded"
 	case errors.Is(err, c.ErrGrowthStepLimitExceeded):

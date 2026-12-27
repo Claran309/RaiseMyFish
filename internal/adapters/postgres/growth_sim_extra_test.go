@@ -50,61 +50,35 @@ func TestPG17GrowthSimSingleNightMoodBlocked180d(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Day 2（+26h）：尝试将单晚情绪固化为 L2_PREF -> 被 Trait-vs-State 门控拦截并整笔回滚。
+	// Day 2（+26h）：单晚情绪混合批次同时提交 L2_PREF、L1_TRAIT 与 L5_STATE ->
+	// L2_PREF 与 L1_TRAIT 命中正常确定性成熟度门控提案级跳过（不退避、不死信），合法 L5_STATE 照常落账。
 	day2 := nightEnd.Add(26 * time.Hour)
-	svcL2 := growth.NewService(growth.Config{
-		WorkerID: "sim4-try-l2",
+	svcNight := growth.NewService(growth.Config{
+		WorkerID: "sim4-night-mixed",
 		Clock:    func() time.Time { return day2 },
 	}, h.store.Growth, nil, simConsolidatorFunc(func(_ context.Context, _ c.GrowthConsolidateStepRequest) (c.GrowthStepResult, error) {
 		return c.GrowthStepResult{
 			Done: true,
 			Proposals: []c.GrowthCandidate{
 				{Layer: c.LayerL2Pref, CanonicalKey: "pref.hate.movies", Statement: "彻底讨厌一切电影", EvidenceEpisodeIDs: nightIDs, DeltaStance: -0.15},
-			},
-			InputTokens:  120,
-			OutputTokens: 50,
-		}, nil
-	}), nil, nil)
-	if _, err := svcL2.RunPhase2Once(pg.WithSimNow(ctx, day2), p.OwnerID, c.ConsolidationScopeGlobal); !errors.Is(err, c.ErrGrowthInvalidPayload) {
-		t.Fatalf("单晚情绪写入 L2_PREF 必须返回 ErrGrowthInvalidPayload，实际: %v", err)
-	}
-
-	// 推进超过 5m 退避后：尝试将单晚情绪固化为 L1_TRAIT -> 同样被 30 天跨度/多会话门控拦截。
-	day2Retry := day2.Add(6 * time.Minute)
-	svcL1 := growth.NewService(growth.Config{
-		WorkerID: "sim4-try-l1",
-		Clock:    func() time.Time { return day2Retry },
-	}, h.store.Growth, nil, simConsolidatorFunc(func(_ context.Context, _ c.GrowthConsolidateStepRequest) (c.GrowthStepResult, error) {
-		return c.GrowthStepResult{
-			Done: true,
-			Proposals: []c.GrowthCandidate{
 				{Layer: c.LayerL1Trait, CanonicalKey: "trait.pessimistic", Statement: "永远消极悲观", EvidenceEpisodeIDs: nightIDs, DeltaStance: -0.04, DeltaConfidence: 0.04},
-			},
-			InputTokens:  120,
-			OutputTokens: 50,
-		}, nil
-	}), nil, nil)
-	if _, err := svcL1.RunPhase2Once(pg.WithSimNow(ctx, day2Retry), p.OwnerID, c.ConsolidationScopeGlobal); !errors.Is(err, c.ErrGrowthInvalidPayload) {
-		t.Fatalf("单晚情绪写入 L1_TRAIT 必须返回 ErrGrowthInvalidPayload，实际: %v", err)
-	}
-
-	// 推进超过 30m 退避后：将同一单晚波动正确降级记录为 L5_STATE -> 允许落账。
-	day2State := day2Retry.Add(31 * time.Minute)
-	svcL5 := growth.NewService(growth.Config{
-		WorkerID: "sim4-ok-l5",
-		Clock:    func() time.Time { return day2State },
-	}, h.store.Growth, nil, simConsolidatorFunc(func(_ context.Context, _ c.GrowthConsolidateStepRequest) (c.GrowthStepResult, error) {
-		return c.GrowthStepResult{
-			Done: true,
-			Proposals: []c.GrowthCandidate{
 				{Layer: c.LayerL5State, CanonicalKey: "state.night.mood", Statement: "今晚情绪暂时低落", EvidenceEpisodeIDs: nightIDs, DeltaStance: -0.15},
 			},
-			InputTokens:  100,
-			OutputTokens: 40,
+			InputTokens:  120,
+			OutputTokens: 50,
 		}, nil
 	}), nil, nil)
-	if outL5, err := svcL5.RunPhase2Once(pg.WithSimNow(ctx, day2State), p.OwnerID, c.ConsolidationScopeGlobal); err != nil || !outL5.Committed || outL5.WrittenLedger != 1 {
-		t.Fatalf("单晚波动记为 L5_STATE 应成功: out=%+v err=%v", outL5, err)
+	outNight, err := svcNight.RunPhase2Once(pg.WithSimNow(ctx, day2), p.OwnerID, c.ConsolidationScopeGlobal)
+	if err != nil || !outNight.Committed || outNight.DeadLetter || outNight.WrittenLedger != 1 || outNight.SkippedProposals != 2 {
+		t.Fatalf("单晚情绪应跳过 L2/L1 并正常落账 L5_STATE（不退避不死信），实际 out=%+v err=%v", outNight, err)
+	}
+	var leaseStatus string
+	var leaseFailures int
+	if err := pg.WithGrowthTx(pg.WithSimNow(ctx, day2), h.store.DB, &day2, func(tx *gorm.DB) error {
+		return tx.Raw(`SELECT status, consecutive_failures FROM growth_consolidation_leases WHERE owner_person_id = ? AND consolidation_scope = ?`,
+			p.OwnerID, c.ConsolidationScopeGlobal).Row().Scan(&leaseStatus, &leaseFailures)
+	}); err != nil || leaseStatus != string(c.GrowthLeaseIdle) || leaseFailures != 0 {
+		t.Fatalf("正常确定性门控跳过后租约应为 idle 且 consecutive_failures=0，实际 status=%s failures=%d err=%v", leaseStatus, leaseFailures, err)
 	}
 
 	// 正向对照（Day 30..32 -> Day 180）：跨越 3 个独立自然日的稳定偏好可通过 Trait-vs-State 门控固化为 L2_PREF。

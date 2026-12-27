@@ -158,15 +158,16 @@ func (a *App) startSilenceGate(ctx context.Context) error {
 		startAt = a.Now().UTC()
 	}
 	gate, err := gatesilence.New(gatesilence.Options{
-		Fast:           a.Reasoner,
-		Strong:         strong,
-		Store:          deps.store,
-		Audit:          deps.audit,
-		Read:           a.readSilenceSnapshot,
-		Now:            a.Now,
-		CheckProactive: a.checkSilenceProactiveDelivery,
-		PrepareTurn:    a.prepareSilenceTurn,
-		Active:         active,
+		Fast:             a.Reasoner,
+		Strong:           strong,
+		Store:            deps.store,
+		Audit:            deps.audit,
+		Read:             a.readSilenceSnapshot,
+		Now:              a.Now,
+		CheckProactive:   a.checkSilenceProactiveDelivery,
+		PrepareTurn:      a.prepareSilenceTurn,
+		PrivateMaxTokens: a.Config.EffectivePrivateMaxTokens(),
+		Active:           active,
 	})
 	if err != nil {
 		_ = deps.closeFn()

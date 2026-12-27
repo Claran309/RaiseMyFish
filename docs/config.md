@@ -85,15 +85,23 @@ enabled = false # 默认关闭；开启后启动 V4-M4 两阶段异步成长提�
 tick_seconds = 60
 model = "" # 留空复用 [llm].model；支持指定独立模型名（始终复用 [llm].base_url 防主密钥跨主机外发）
 api_key_env = "" # 留空复用 [llm].api_key_env；缺 key 时优雅降级为纯确定性维护（不报错、不外呼）
+thinking = "" # 可选 auto/disabled/enabled/omit；留空继承 [llm].structured_thinking（支持的 DeepSeek 兼容接口默认显式关闭 thinking）
 timeout_seconds = 60
 daily_token_budget = 1000000
 hourly_token_budget = 0
 daily_budget_share = 0.15 # 硬上限 <= 0.15
 max_run_input_tokens = 40000 # 单轮硬上限 <= 40000
 max_run_output_tokens = 8000 # 单轮硬上限 <= 8000
+phase1_max_tokens = 2048 # Phase 1 默认输出预算（硬上限 <= 8000）
+phase2_max_tokens = 4096 # Phase 2 默认单步输出预算（硬上限 <= 8000）
 phase2_max_steps = 3 # 硬上限 <= 3
 phase1_quiet_seconds = 21600
 foreground_queue_threshold = 0 # 前台队列达到阈值时暂停成长 LLM，仅执行确定性维护
+
+[llm]
+max_tokens = 300 # 公屏/默认输出预算
+private_max_tokens = 1024 # B 站私信与 QQ 私聊输出预算（不削弱公屏边界）
+structured_thinking = "auto" # auto/disabled/enabled/omit；auto 仅对支持的 DeepSeek 兼容接口为结构化 JSON 任务显式关闭 thinking
 
 [billing]
 currency = "CNY"

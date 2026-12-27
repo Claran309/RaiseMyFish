@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -26,7 +27,7 @@ const personaPartitionSQL = ` scope=? AND owner_person_id=? AND channel='' AND t
 
 func (p personaPartition) ledger(tx *gorm.DB) ([]c.PersonaLedgerEntry, error) {
 	rows, err := tx.Raw(`SELECT id,layer,canonical_key,target_person_id,statement,stance,confidence,curiosity_valence,status,
- version,last_acted_at,to_json(conflict_evidence_ids) FROM persona_ledger WHERE `+personaPartitionSQL+`
+ version,last_acted_at,to_json(evidence_episode_ids),to_json(conflict_evidence_ids) FROM persona_ledger WHERE `+personaPartitionSQL+`
  ORDER BY layer,canonical_key,target_person_id,version FOR UPDATE`, p.scope, p.owner).Rows()
 	if err != nil {
 		return nil, err
@@ -35,8 +36,11 @@ func (p personaPartition) ledger(tx *gorm.DB) ([]c.PersonaLedgerEntry, error) {
 	var out []c.PersonaLedgerEntry
 	for rows.Next() {
 		e := c.PersonaLedgerEntry{Scope: event.Scope(p.scope), OwnerPersonID: p.owner}
-		var conflicts []byte
-		if err := rows.Scan(&e.ID, &e.Layer, &e.CanonicalKey, &e.TargetPersonID, &e.Statement, &e.Stance, &e.Confidence, &e.CuriosityValence, &e.Status, &e.Version, &e.LastActedAt, &conflicts); err != nil {
+		var evidence, conflicts []byte
+		if err := rows.Scan(&e.ID, &e.Layer, &e.CanonicalKey, &e.TargetPersonID, &e.Statement, &e.Stance, &e.Confidence, &e.CuriosityValence, &e.Status, &e.Version, &e.LastActedAt, &evidence, &conflicts); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(evidence, &e.EvidenceEpisodeIDs); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal(conflicts, &e.ConflictEvidenceIDs); err != nil {
@@ -113,7 +117,7 @@ func livePersona(status string) bool {
 	return status == "active" || status == "contested" || status == "pending_approval" || status == "tentative"
 }
 
-func applyPersonaGrowth(tx *gorm.DB, owner, scope string, jobs []string, entries []c.PersonaLedgerEntry, written *int) error {
+func applyPersonaGrowth(tx *gorm.DB, owner, scope string, jobs []string, entries []c.PersonaLedgerEntry, written *int, skips *[]c.PersonaGateSkip) error {
 	part, err := lockPersona(tx, owner, scope)
 	if err != nil {
 		return err
@@ -127,22 +131,78 @@ func applyPersonaGrowth(tx *gorm.DB, owner, scope string, jobs []string, entries
 		return err
 	}
 	seen := map[[3]string]bool{}
+	seenTargetID := map[string]bool{}
 	var changes []c.PersonaChange
+	firstRelations := map[[2]string]*c.PersonaLedgerEntry{}
+	var skipped []c.PersonaGateSkip
 	for _, p := range entries {
+		ctx := c.PersonaContext{Owner: owner, ConsolidationScope: scope, Tombstones: bans}
+		targetID := strings.TrimSpace(p.TargetLedgerID)
+		if targetID != "" {
+			if p.Layer != c.LayerL3Relation {
+				return c.ErrGrowthScopeViolation
+			}
+			if seenTargetID[targetID] {
+				return c.ErrGrowthInvalidPayload
+			}
+			var matched *c.PersonaLedgerEntry
+			for i := range ledger {
+				if ledger[i].ID == targetID {
+					matched = &ledger[i]
+					break
+				}
+			}
+			// 目标行必须严格归属当前已锁分区、为活跃 L3_RELATION 且主体完全一致，杜绝跨域或伪造 target_ledger_id。
+			if matched == nil || matched.Layer != c.LayerL3Relation || matched.Status != "active" ||
+				matched.TargetPersonID != p.TargetPersonID || matched.Scope != p.Scope || matched.OwnerPersonID != p.OwnerPersonID {
+				return c.ErrGrowthScopeViolation
+			}
+			seenTargetID[targetID] = true
+			p.CanonicalKey = matched.CanonicalKey
+			ctx.Previous = matched
+		}
 		key := c.PersonaKey(p.CanonicalKey)
+		if ctx.Previous == nil && p.Layer == c.LayerL3Relation {
+			hasExact := false
+			for i := range ledger {
+				old := ledger[i]
+				if old.Layer == p.Layer && c.PersonaKey(old.CanonicalKey) == key && old.TargetPersonID == p.TargetPersonID {
+					hasExact = true
+					break
+				}
+			}
+			if !hasExact {
+				var simMatch *c.PersonaLedgerEntry
+				simCount := 0
+				for i := range ledger {
+					old := ledger[i]
+					if old.Layer != c.LayerL3Relation || old.Status != "active" || old.TargetPersonID != p.TargetPersonID {
+						continue
+					}
+					if c.PersonaStatementVerySimilar(old.Statement, p.Statement) {
+						simMatch = &ledger[i]
+						simCount++
+					}
+				}
+				if simCount == 1 && simMatch != nil {
+					p.CanonicalKey = simMatch.CanonicalKey
+					key = c.PersonaKey(p.CanonicalKey)
+					ctx.Previous = simMatch
+				}
+			}
+		}
 		k := [3]string{string(p.Layer), key, p.TargetPersonID}
 		if seen[k] {
 			return c.ErrGrowthInvalidPayload
 		}
 		seen[k] = true
-		ctx := c.PersonaContext{Owner: owner, ConsolidationScope: scope, Tombstones: bans}
 		p.Version = 1
 		for i, old := range ledger {
 			if old.Layer != p.Layer || c.PersonaKey(old.CanonicalKey) != key || old.TargetPersonID != p.TargetPersonID {
 				continue
 			}
 			p.Version = max(p.Version, old.Version+1)
-			if livePersona(old.Status) {
+			if ctx.Previous == nil && livePersona(old.Status) {
 				ctx.Previous = &ledger[i]
 			}
 		}
@@ -151,13 +211,44 @@ func applyPersonaGrowth(tx *gorm.DB, owner, scope string, jobs []string, entries
 		}
 		change, err := c.DecidePersona(ctx, p)
 		if err != nil {
+			var deferred *c.PersonaGateDeferredError
+			if errors.As(err, &deferred) {
+				skipped = append(skipped, c.PersonaGateSkip{
+					Layer:  deferred.Layer,
+					Reason: deferred.Reason,
+				})
+				continue
+			}
 			return err
 		}
-		if change.Insert != nil || change.Update != nil {
-			changes = append(changes, change)
+		if change.Insert == nil && change.Update == nil {
+			if change.SkipReason != "" {
+				skipped = append(skipped, c.PersonaGateSkip{
+					Layer:  p.Layer,
+					Reason: change.SkipReason,
+				})
+			}
+			continue
 		}
+		// 仅合并已逐条通过 DecidePersona 的首次关系，保留首条键与单次增量。
+		if p.Layer == c.LayerL3Relation && ctx.Previous == nil && change.Insert != nil {
+			statement := c.PersonaKey(p.Statement)
+			if statement == "" {
+				statement = strings.TrimSpace(p.Statement)
+			}
+			alias := [2]string{p.TargetPersonID, statement}
+			if first := firstRelations[alias]; first != nil {
+				first.EvidenceEpisodeIDs = c.MergePersonaEvidenceIDs(first.EvidenceEpisodeIDs, p.EvidenceEpisodeIDs)
+				continue
+			}
+			firstRelations[alias] = change.Insert
+		}
+		changes = append(changes, change)
 	}
 	*written = len(changes)
+	if skips != nil {
+		*skips = skipped
+	}
 	if len(changes) == 0 {
 		return nil
 	}

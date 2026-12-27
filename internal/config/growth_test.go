@@ -36,19 +36,31 @@ func TestGrowthConfigDefaultsReuseAndValidation(t *testing.T) {
 		t.Fatalf("独立 growth 路由解析错误: base=%s model=%s key=%s timeout=%v", baseURL, model, apiKey, timeout)
 	}
 
-	// 超限预算/步数校验必须拦截
+	// 超限预算/步数与非法 thinking 校验必须拦截
 	for name, mutate := range map[string]func(*Config){
-		"share_over_15pct": func(c *Config) { c.Growth.DailyBudgetShare = 0.25 },
-		"input_over_40k":   func(c *Config) { c.Growth.MaxRunInputTokens = 40001 },
-		"output_over_8k":   func(c *Config) { c.Growth.MaxRunOutputTokens = 8001 },
-		"steps_over_3":     func(c *Config) { c.Growth.Phase2MaxSteps = 4 },
-		"negative_budget":  func(c *Config) { c.Growth.DailyTokenBudget = -1 },
+		"share_over_15pct":    func(c *Config) { c.Growth.DailyBudgetShare = 0.25 },
+		"input_over_40k":      func(c *Config) { c.Growth.MaxRunInputTokens = 40001 },
+		"output_over_8k":      func(c *Config) { c.Growth.MaxRunOutputTokens = 8001 },
+		"p1_over_8k":          func(c *Config) { c.Growth.Phase1MaxTokens = 8001 },
+		"p2_over_8k":          func(c *Config) { c.Growth.Phase2MaxTokens = 8001 },
+		"steps_over_3":        func(c *Config) { c.Growth.Phase2MaxSteps = 4 },
+		"negative_budget":     func(c *Config) { c.Growth.DailyTokenBudget = -1 },
+		"invalid_growth_th":   func(c *Config) { c.Growth.Thinking = "weird" },
+		"invalid_llm_th":      func(c *Config) { c.LLM.StructuredThinking = "weird" },
+		"negative_priv_token": func(c *Config) { c.LLM.PrivateMaxTokens = -1 },
 	} {
 		bad := Default()
 		mutate(&bad)
 		if err := bad.Validate(); err == nil {
 			t.Fatalf("%s 应被 Validate 拒绝", name)
 		}
+	}
+
+	if cfg.Growth.Phase1MaxTokens < 2048 || cfg.Growth.Phase2MaxTokens < 4096 || cfg.Growth.MaxRunOutputTokens != 8000 {
+		t.Fatalf("growth 默认输出预算异常: p1=%d p2=%d cap=%d", cfg.Growth.Phase1MaxTokens, cfg.Growth.Phase2MaxTokens, cfg.Growth.MaxRunOutputTokens)
+	}
+	if cfg.EffectivePrivateMaxTokens() < 1024 || cfg.EffectiveGrowthThinking() != "auto" {
+		t.Fatalf("默认私聊预算或 thinking 模式异常: priv=%d thinking=%q", cfg.EffectivePrivateMaxTokens(), cfg.EffectiveGrowthThinking())
 	}
 }
 

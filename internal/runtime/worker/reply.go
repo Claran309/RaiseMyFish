@@ -75,12 +75,22 @@ func toolEvidence(values []toolruntime.Evidence) []corecontext.ToolEvidence {
 	return out
 }
 
-func (p *Pool) reflectReply(ctx context.Context, snapshot corecontext.Snapshot, op attention.Opportunity, draft string, toolsUsed bool) string {
+func (p *Pool) replyMaxTokens(isPrivate bool) int {
+	if isPrivate {
+		return max(p.deps.MaxPrivateReplyTokens, p.deps.MaxReplyTokens)
+	}
+	return p.deps.MaxReplyTokens
+}
+
+func (p *Pool) reflectReply(ctx context.Context, snapshot corecontext.Snapshot, op attention.Opportunity, isPrivateChat bool, draft string, toolsUsed bool) string {
 	if !shouldReflect(op, draft, toolsUsed) {
 		return draft
 	}
 	start := p.deps.Now().UTC()
-	const maxTokens = 220
+	maxTokens := 220
+	if isPrivateChat {
+		maxTokens = max(maxTokens, p.replyMaxTokens(true))
+	}
 	reflectCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	resp, err := p.deps.Reasoner.Generate(reflectCtx, reasoner.Request{
 		System: p.deps.Persona.SystemPrompt(),
@@ -93,8 +103,15 @@ func (p *Pool) reflectReply(ctx context.Context, snapshot corecontext.Snapshot, 
 	elapsed := p.deps.Now().UTC().Sub(start)
 	p.deps.Metrics.Observe("reflection", elapsed)
 	p.recordReasonerUsage(ctx, "reply_reflection", snapshot.ID, snapshot.ID, resp, err, elapsed)
-	if err != nil || (op.Channel == event.ChannelLive && reasoner.OutputTruncated(resp.FinishReason, resp.EffectiveUsage(), maxTokens)) {
+	if err != nil || ((op.Channel == event.ChannelLive || isPrivateChat) && reasoner.OutputTruncated(resp.FinishReason, resp.EffectiveUsage(), maxTokens)) {
 		return draft
+	}
+	if isPrivateChat {
+		reflected := normalizeReply(resp.Text)
+		if reflected == "" || strings.Contains(reflected, "\x00") || utf8.RuneCountInString(reflected) > p.deps.MaxDeepRunes {
+			return draft
+		}
+		return reflected
 	}
 	limit := utf8.RuneCountInString(draft)
 	var reflected string
