@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -339,6 +340,16 @@ func (s *Server) handleMetrics(w http.ResponseWriter, _ *http.Request) {
 		_, _ = fmt.Fprintf(w, "fish_llm_cached_prompt_tokens_total{purpose=%q} %d\n", purpose, usage.CachedPrompt)
 		_, _ = fmt.Fprintf(w, "fish_llm_completion_tokens_total{purpose=%q} %d\n", purpose, usage.Completion)
 		_, _ = fmt.Fprintf(w, "fish_llm_unknown_usage_calls_total{purpose=%q} %d\n", purpose, usage.UnknownCalls)
+	}
+	if len(snap.NonDeliveryReasons) > 0 {
+		reasons := make([]string, 0, len(snap.NonDeliveryReasons))
+		for reason := range snap.NonDeliveryReasons {
+			reasons = append(reasons, reason)
+		}
+		sort.Strings(reasons)
+		for _, reason := range reasons {
+			_, _ = fmt.Fprintf(w, "fish_non_delivery_total{reason=%q} %d\n", reason, snap.NonDeliveryReasons[reason])
+		}
 	}
 }
 

@@ -141,6 +141,13 @@ type Request struct {
 	RecentRoomObservations map[string]struct{}
 }
 
+// SkipReason 记录注意力评估阶段跳过、延后或丢弃候选的结构化原因码（不含正文）。
+type SkipReason struct {
+	Reason   string `json:"reason"`
+	EventID  string `json:"event_id,omitempty"`
+	ThreadID string `json:"thread_id,omitempty"`
+}
+
 // Result 是注意力 tick 的输出与可观测数据。
 type Result struct {
 	Opportunities []Opportunity
@@ -148,6 +155,7 @@ type Result struct {
 	Merged        int
 	Deferred      int
 	Dropped       int
+	Skips         []SkipReason
 }
 
 // Evaluate 是纯函数；不写 SQL、不调用 LLM、不阻塞场景 actor。
@@ -168,6 +176,10 @@ func Evaluate(req Request) Result {
 	candidates := make([]candidate, 0, 16)
 	directOnly := req.LiveDirectOnly && req.Scene.Channel == event.ChannelLive
 	examined, merged, dropped := 0, 0, 0
+	var skips []SkipReason
+	addSkip := func(reason, eventID string) {
+		skips = append(skips, SkipReason{Reason: reason, EventID: eventID, ThreadID: req.Scene.ThreadID})
+	}
 	dmHistoryIDs := map[string]struct{}{}
 	dmOfflineResumedIDs := map[string]struct{}{}
 	commentHistoryIDs := map[string]struct{}{}
@@ -196,10 +208,17 @@ func Evaluate(req Request) Result {
 	}
 	for _, mention := range scene.OpenMentionsFor(req.Scene) {
 		examined++
+		if req.ExistingEventIDs != nil {
+			if _, ok := req.ExistingEventIDs[mention.EventID]; ok {
+				continue
+			}
+		}
 		if beforeAutoReplySince(mention.At, req.AutoReplySince) {
+			addSkip("before_auto_reply_since", mention.EventID)
 			continue
 		}
 		if isStaleDM(mention.EventID, mention.At) {
+			addSkip("stale_dm", mention.EventID)
 			continue
 		}
 		if _, blocked := dmHistoryIDs[mention.EventID]; blocked {
@@ -207,11 +226,6 @@ func Evaluate(req Request) Result {
 		}
 		if _, blocked := commentHistoryIDs[mention.EventID]; blocked {
 			continue
-		}
-		if req.ExistingEventIDs != nil {
-			if _, ok := req.ExistingEventIDs[mention.EventID]; ok {
-				continue
-			}
 		}
 		mode := modeFor(req.Scene.Channel)
 		deadline := now.Add(req.FastDeadline)
@@ -251,6 +265,7 @@ func Evaluate(req Request) Result {
 		score, reason := scoreQuestion(req, q)
 		if score < 0.25 {
 			dropped++
+			addSkip("low_question_score", q.EventID)
 			continue
 		}
 		mode := action.ModeFast
@@ -268,6 +283,7 @@ func Evaluate(req Request) Result {
 		if req.Scene.Channel == event.ChannelLive && kind != KindDirect {
 			if liveOptionalExpired(req, q.AskedAt, now) {
 				dropped++
+				addSkip("live_optional_expired", q.EventID)
 				continue
 			}
 			kind = KindLiveJoke
@@ -325,6 +341,7 @@ func Evaluate(req Request) Result {
 			} else if req.Scene.Channel == event.ChannelLive {
 				if liveOptionalExpired(req, recent.At, now) {
 					dropped++
+					addSkip("live_optional_expired", recent.ID)
 					continue
 				}
 				kind = KindLiveJoke
@@ -386,20 +403,23 @@ func Evaluate(req Request) Result {
 	sort.SliceStable(order, func(i, j int) bool {
 		return grouped[order[i]].score > grouped[order[j]].score
 	})
-	res := Result{Examined: examined, Merged: merged, Dropped: dropped}
+	res := Result{Examined: examined, Merged: merged, Dropped: dropped, Skips: skips}
 	for _, key := range order {
 		c := grouped[key]
 		if len(res.Opportunities) >= req.Max {
 			res.Deferred++
+			res.Skips = append(res.Skips, SkipReason{Reason: "max_opportunities_reached", EventID: c.eventID, ThreadID: req.Scene.ThreadID})
 			continue
 		}
 		if req.Overloaded && c.score < 0.8 && !c.mustReply {
 			res.Dropped++
+			res.Skips = append(res.Skips, SkipReason{Reason: "overloaded_low_salience", EventID: c.eventID, ThreadID: req.Scene.ThreadID})
 			continue
 		}
 		if last, ok := req.LastOpportunityAt[c.actorID]; ok && c.actorID != "" {
 			if now.Sub(last) < 8*time.Second {
 				res.Deferred++
+				res.Skips = append(res.Skips, SkipReason{Reason: "actor_cooldown", EventID: c.eventID, ThreadID: req.Scene.ThreadID})
 				continue
 			}
 		}

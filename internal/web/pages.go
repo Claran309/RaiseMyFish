@@ -206,6 +206,7 @@ fetch('/api/shadow/status',{cache:'no-store'}).then(r=>r.ok?r.json():null).then(
       <div class="kv-item"><div class="kv-key">队列深度 / 重试等待</div><div class="kv-val num"><span id="ov-queue">0</span> / <span id="ov-retry-cnt">0</span></div></div>
       <div class="kv-item"><div class="kv-key">结果待确认 / 死信失败</div><div class="kv-val num"><span id="ov-unknown-cnt">0</span> / <span id="ov-dead-cnt">0</span></div></div>
       <div class="kv-item"><div class="kv-key">过期机会</div><div class="kv-val num" id="ov-expired-cnt">0</div></div>
+      <div class="kv-item" style="grid-column:1 / -1"><div class="kv-key">未发送原因分布</div><div class="kv-val mono" id="ov-non-delivery-reasons">暂无</div></div>
     </div>
   </section>
 </div>

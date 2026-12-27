@@ -33,11 +33,13 @@ type Metrics struct {
 	memoryEpisodes    atomic.Int64
 	watchFailures     atomic.Int64
 
-	mu        sync.Mutex
-	latency   map[string][]time.Duration
-	tokens    map[string]TokenUsage
-	routing   map[string]*routingCounters
-	maxSample int
+	mu                  sync.Mutex
+	latency             map[string][]time.Duration
+	tokens              map[string]TokenUsage
+	routing             map[string]*routingCounters
+	nonDelivery         map[string]int64
+	recentNonDeliveries []NonDeliveryEvent
+	maxSample           int
 }
 
 // NewMetrics 构造指标容器。
@@ -46,10 +48,11 @@ func NewMetrics(maxSample int) *Metrics {
 		maxSample = 2048
 	}
 	return &Metrics{
-		latency:   map[string][]time.Duration{},
-		tokens:    map[string]TokenUsage{},
-		routing:   map[string]*routingCounters{},
-		maxSample: maxSample,
+		latency:     map[string][]time.Duration{},
+		tokens:      map[string]TokenUsage{},
+		routing:     map[string]*routingCounters{},
+		nonDelivery: map[string]int64{},
+		maxSample:   maxSample,
 	}
 }
 
@@ -156,29 +159,31 @@ func (m *Metrics) AddLLMUsage(purpose string, prompt, cachedPrompt, completion i
 
 // Snapshot 是指标快照。
 type Snapshot struct {
-	EventsIn          int64                          `json:"events_in"`
-	EventsDeduped     int64                          `json:"events_deduped"`
-	Opportunities     int64                          `json:"opportunities"`
-	ActionsProposed   int64                          `json:"actions_proposed"`
-	ActionsAcked      int64                          `json:"actions_acked"`
-	ActionsFailed     int64                          `json:"actions_failed"`
-	AwaitingApproval  int64                          `json:"awaiting_approval"`
-	ActionsResumed    int64                          `json:"actions_resumed"`
-	DuplicateActions  int64                          `json:"duplicate_actions"`
-	Dropped           int64                          `json:"dropped"`
-	Retries           int64                          `json:"retries"`
-	Dead              int64                          `json:"dead"`
-	QueueDepth        int64                          `json:"queue_depth"`
-	VectorFailures    int64                          `json:"vector_failures"`
-	FactGuardFailures int64                          `json:"fact_guard_failures"`
-	MemoryExtracted   int64                          `json:"memory_extracted"`
-	MemoryBudgeted    int64                          `json:"memory_budgeted"`
-	MemorySkipped     int64                          `json:"memory_skipped"`
-	MemoryEpisodes    int64                          `json:"memory_episodes"`
-	WatchFailures     int64                          `json:"watch_failures"`
-	Latency           map[string]Latency             `json:"latency"`
-	LLMTokens         map[string]TokenUsage          `json:"llm_tokens"`
-	Routing           map[string]RoutingRuntimeStats `json:"routing,omitempty"`
+	EventsIn            int64                          `json:"events_in"`
+	EventsDeduped       int64                          `json:"events_deduped"`
+	Opportunities       int64                          `json:"opportunities"`
+	ActionsProposed     int64                          `json:"actions_proposed"`
+	ActionsAcked        int64                          `json:"actions_acked"`
+	ActionsFailed       int64                          `json:"actions_failed"`
+	AwaitingApproval    int64                          `json:"awaiting_approval"`
+	ActionsResumed      int64                          `json:"actions_resumed"`
+	DuplicateActions    int64                          `json:"duplicate_actions"`
+	Dropped             int64                          `json:"dropped"`
+	Retries             int64                          `json:"retries"`
+	Dead                int64                          `json:"dead"`
+	QueueDepth          int64                          `json:"queue_depth"`
+	VectorFailures      int64                          `json:"vector_failures"`
+	FactGuardFailures   int64                          `json:"fact_guard_failures"`
+	MemoryExtracted     int64                          `json:"memory_extracted"`
+	MemoryBudgeted      int64                          `json:"memory_budgeted"`
+	MemorySkipped       int64                          `json:"memory_skipped"`
+	MemoryEpisodes      int64                          `json:"memory_episodes"`
+	WatchFailures       int64                          `json:"watch_failures"`
+	Latency             map[string]Latency             `json:"latency"`
+	LLMTokens           map[string]TokenUsage          `json:"llm_tokens"`
+	Routing             map[string]RoutingRuntimeStats `json:"routing,omitempty"`
+	NonDeliveryReasons  map[string]int64               `json:"non_delivery_reasons,omitempty"`
+	RecentNonDeliveries []NonDeliveryEvent             `json:"recent_non_deliveries,omitempty"`
 }
 
 // Latency 是 P50/P95/P99 与样本数。
@@ -204,6 +209,7 @@ func (m *Metrics) Snapshot() Snapshot {
 		tokens[name] = usage
 	}
 	routing := m.routingSnapshotLocked()
+	nonDeliveryReasons, recentNonDeliveries := m.nonDeliverySnapshotLocked()
 	return Snapshot{
 		EventsIn: m.eventsIn.Load(), EventsDeduped: m.eventsDeduped.Load(),
 		Opportunities: m.opportunities.Load(), ActionsProposed: m.actionsProposed.Load(),
@@ -217,6 +223,7 @@ func (m *Metrics) Snapshot() Snapshot {
 		MemorySkipped: m.memorySkipped.Load(), MemoryEpisodes: m.memoryEpisodes.Load(),
 		WatchFailures: m.watchFailures.Load(),
 		Latency:       latency, LLMTokens: tokens, Routing: routing,
+		NonDeliveryReasons: nonDeliveryReasons, RecentNonDeliveries: recentNonDeliveries,
 	}
 }
 

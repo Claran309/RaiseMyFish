@@ -494,3 +494,34 @@ func TestGateF5F6CommitmentAndProactiveGuards(t *testing.T) {
 		t.Fatalf("生成中切关应在提交前拦截: out=%+v err=%v", outMidOff, err)
 	}
 }
+
+func TestDirectMentionLongLiveReplyFittedAndEmptyReason(t *testing.T) {
+	ctx := t.Context()
+	g, d, _, m, _ := fixture(t)
+	g.opts.Active = true
+	g.opts.Read = func(context.Context, event.Delivery) (Snapshot, error) {
+		return Snapshot{Seq: 5, PeerSeq: 5, TriggerRoomSeq: 1, RoomSeq: 1, Direct: true, System: "静态", Context: "直播间"}, nil
+	}
+	d.Event.Channel = event.ChannelLive
+	d.Event.ThreadID = "live:fit-test"
+	d.Event.ActorID = "viewer-fit-1"
+	d.Event.AddresseeID = "fish-self"
+	d.Event.ReceivedAt = g.now()
+	d.Event.Text = "@魔鱼 咱们设个暗号私下玩呀"
+
+	// 1. 超 40 字无句末标点的直播定向回复应平滑适配到 <=40 字并放行
+	m.responses = []string{"哈哈咱们设个暗号叫蓝莓海浪，这个梗我记下了，下次在直播间对上暗号咱俩私下玩，肯定特别有意思"}
+	out, err := g.Evaluate(ctx, d)
+	if err != nil || out.Action != "speak" || len([]rune(out.Text)) == 0 || len([]rune(out.Text)) > 40 {
+		t.Fatalf("直播定向长回复应适配至 <=40 字并放行：out=%+v err=%v", out, err)
+	}
+
+	// 2. Strong 返回空正文时记录精确原因码 empty_reply
+	d.Event.ID = "evt-empty-strong"
+	d.Event.ActorID = "viewer-fit-2"
+	m.responses = []string{"   "}
+	outEmpty, err := g.Evaluate(ctx, d)
+	if err != nil || outEmpty.Action != "stay_silent" || outEmpty.Reason != "empty_reply" {
+		t.Fatalf("空回复应明确返回 empty_reply：out=%+v err=%v", outEmpty, err)
+	}
+}

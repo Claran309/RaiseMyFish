@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -243,7 +244,7 @@ func truncatePrompt(text string, maxRunes int) string {
 	return string([]rune(text)[:maxRunes])
 }
 
-func buildReplyTaskPrompt(op attention.Opportunity) string {
+func buildReplyTaskPrompt(op attention.Opportunity, maxLiveRunes int) string {
 	var b strings.Builder
 	b.WriteString("## 本次任务\n")
 	if op.Kind == attention.KindLiveRoom {
@@ -263,19 +264,23 @@ func buildReplyTaskPrompt(op attention.Opportunity) string {
 		b.WriteString(" 这次机会合并了多条消息，先回应共同问题，不要逐条复读。")
 	}
 	if op.Channel == event.ChannelLive {
-		b.WriteString(" 直播弹幕请用一句短而完整的话，避免铺垫或分点。")
+		if maxLiveRunes > 0 {
+			b.WriteString(" 直播弹幕请控制在 " + strconv.Itoa(maxLiveRunes) + " 字以内，用一句短而完整的话，避免铺垫或分点。")
+		} else {
+			b.WriteString(" 直播弹幕请用一句短而完整的话，避免铺垫或分点。")
+		}
 	}
 	b.WriteString("\n只输出要发送的原话，不要解释，不要输出 Markdown，不要自称 AI，不要泄漏私密信息。")
 	return b.String()
 }
 
-func buildUserPrompt(rendered string, op attention.Opportunity) string {
-	return strings.TrimSpace(rendered) + "\n\n" + buildReplyTaskPrompt(op)
+func buildUserPrompt(rendered string, op attention.Opportunity, maxLiveRunes int) string {
+	return strings.TrimSpace(rendered) + "\n\n" + buildReplyTaskPrompt(op, maxLiveRunes)
 }
 
-func buildReplyReasonerRequest(fallbackSystem string, snapshot corecontext.Snapshot, op attention.Opportunity, maxTokens int, metadata map[string]string) reasoner.Request {
+func buildReplyReasonerRequest(fallbackSystem string, snapshot corecontext.Snapshot, op attention.Opportunity, maxTokens, maxLiveRunes int, metadata map[string]string) reasoner.Request {
 	if snapshot.PromptPlan != nil && snapshot.PromptPlan.UseFourZone() {
-		task := buildReplyTaskPrompt(op)
+		task := buildReplyTaskPrompt(op, maxLiveRunes)
 		msgs, breakpoints := snapshot.PromptPlan.BuildMessages(fallbackSystem, task)
 		return reasoner.Request{
 			System:           snapshot.PromptPlan.Zone1System(fallbackSystem),
@@ -292,7 +297,7 @@ func buildReplyReasonerRequest(fallbackSystem string, snapshot corecontext.Snaps
 	}
 	return reasoner.Request{
 		System:      fallbackSystem,
-		User:        buildUserPrompt(snapshot.Rendered, op),
+		User:        buildUserPrompt(snapshot.Rendered, op, maxLiveRunes),
 		Purpose:     "reply",
 		TraceID:     op.ID,
 		ContextID:   snapshot.ID,
@@ -310,22 +315,49 @@ func normalizeReply(text string) string {
 	return strings.Join(strings.Fields(text), " ")
 }
 
-// fitLiveReply 只在完整句子边界处缩短超长弹幕，找不到边界时留给重试处理。
-func fitLiveReply(text string, max int) string {
+// fitLiveReply 依次在句末标点、分句/柔尾边界或有界省略号处平滑收口超长弹幕，
+// 避免合法长回复因缺少句末标点被误判为空回复而静默丢弃。
+func fitLiveReply(text string, maxRunes int) string {
+	if maxRunes <= 0 {
+		return ""
+	}
 	text = normalizeReply(text)
-	if strings.ContainsRune(text, 0) {
+	if text == "" || strings.ContainsRune(text, 0) {
 		return ""
 	}
 	runes := []rune(text)
-	if len(runes) <= max {
+	if len(runes) <= maxRunes {
 		return text
 	}
-	for i := max - 1; i >= 0; i-- {
+	for i := maxRunes - 1; i >= 0; i-- {
 		if strings.ContainsRune("。！？!?", runes[i]) {
-			return strings.TrimSpace(string(runes[:i+1]))
+			if clipped := strings.TrimSpace(string(runes[:i+1])); clipped != "" {
+				return clipped
+			}
 		}
 	}
-	return ""
+	minClause := min(maxRunes/3, 6)
+	for i := maxRunes - 1; i >= minClause; i-- {
+		r := runes[i]
+		if strings.ContainsRune("～~…", r) {
+			if clipped := strings.TrimSpace(string(runes[:i+1])); clipped != "" {
+				return clipped
+			}
+		}
+		if strings.ContainsRune("，,；;、：:— ", r) {
+			if clipped := strings.TrimSpace(string(runes[:i])); clipped != "" {
+				return clipped
+			}
+		}
+	}
+	if maxRunes == 1 {
+		return string(runes[:1])
+	}
+	head := strings.TrimRight(string(runes[:maxRunes-1]), " ，,；;、：:—")
+	if head == "" {
+		return string(runes[:maxRunes])
+	}
+	return head + "…"
 }
 
 func sanitizeReply(text string, max int) string {

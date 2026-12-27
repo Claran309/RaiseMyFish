@@ -60,7 +60,7 @@ func TestLiveReplyRejectsPartialModelOutput(t *testing.T) {
 		{name: "用满预算且结束原因缺失", text: "空过都死不掉，那你", atLimit: true},
 		{name: "完整短句", text: "收到啦", reason: "stop", want: "收到啦", atLimit: true},
 		{name: "超长保留完整句", text: "收到啦。" + strings.Repeat("再看看", 20), reason: "stop", want: "收到啦。"},
-		{name: "超长没有断句边界", text: strings.Repeat("再看看", 20), reason: "stop"},
+		{name: "超长没有断句边界", text: strings.Repeat("再看看", 20), reason: "stop", want: strings.Repeat("再看看", 13) + "…"},
 		{name: "工具输出截断后重新组织", text: "刚才那个画面是", reason: "length", usesTools: true, want: "刚才的画面我还没看清。"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -102,6 +102,8 @@ func TestLiveReplyRejectsPartialModelOutput(t *testing.T) {
 				}
 			} else if len(spy.sent) != 1 || spy.sent[0].Text != tc.want {
 				t.Fatalf("发送结果应为 %q：%+v", tc.want, spy.sent)
+			} else if reasons, _ := app.Metrics.NonDeliverySnapshot(); reasons["empty_reply"] != 0 {
+				t.Fatalf("合法发送不应误记 empty_reply：%+v", reasons)
 			}
 		})
 	}

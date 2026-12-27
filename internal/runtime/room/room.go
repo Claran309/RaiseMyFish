@@ -89,6 +89,7 @@ type Manager struct {
 	proactiveMu            sync.RWMutex
 	liveRoomProactive      bool
 	liveRoomProactiveSince time.Time
+	nonDeliveryDedup       *nonDeliveryDedup
 }
 
 // NewManager 构造管理器。
@@ -135,6 +136,7 @@ func NewManager(deps Deps) (*Manager, error) {
 		errCh:             make(chan error, 16),
 		closed:            make(chan struct{}),
 		liveRoomProactive: deps.Options.LiveRoomProactive,
+		nonDeliveryDedup:  newNonDeliveryDedup(maxNonDeliveryDedupEntries),
 	}
 	return m, nil
 }
@@ -394,11 +396,22 @@ func (m *Manager) Evaluate(ctx context.Context, now time.Time) (TickResult, erro
 			if reason == "" {
 				reason = "channel_mode_blocked"
 			}
+			recorded := false
 			for _, op := range active {
 				if op.Status == attention.StatusOpen || op.Status == attention.StatusRetryWait {
 					if _, ok, err := m.deps.Attention.ClaimOpportunity(ctx, op.ID, now); err == nil && ok {
 						_ = m.deps.Attention.MarkOpportunity(ctx, op.ID, attention.StatusExpired, reason)
+						m.recordNonDelivery("room_gate", reason, sc.Channel, sc.ThreadID, op.ID, now)
+						recorded = true
 					}
+				}
+			}
+			if !recorded {
+				for _, mention := range scene.OpenMentionsFor(sc) {
+					if _, handled := existing[mention.EventID]; handled {
+						continue
+					}
+					m.recordNonDeliveryOnce("room_gate", reason, sc.Channel, sc.ThreadID, mention.EventID, now)
 				}
 			}
 			continue
@@ -422,6 +435,7 @@ func (m *Manager) Evaluate(ctx context.Context, now time.Time) (TickResult, erro
 					if op.Status == attention.StatusOpen || op.Status == attention.StatusRetryWait {
 						if _, ok, err := m.deps.Attention.ClaimOpportunity(ctx, op.ID, now); err == nil && ok {
 							_ = m.deps.Attention.MarkOpportunity(ctx, op.ID, attention.StatusExpired, "live_room_proactive_disabled")
+							m.recordNonDelivery("room_queue", "live_room_proactive_disabled", sc.Channel, sc.ThreadID, op.ID, now)
 						}
 					}
 					continue
@@ -430,6 +444,7 @@ func (m *Manager) Evaluate(ctx context.Context, now time.Time) (TickResult, erro
 					if op.Status == attention.StatusOpen || op.Status == attention.StatusRetryWait {
 						if _, ok, err := m.deps.Attention.ClaimOpportunity(ctx, op.ID, now); err == nil && ok {
 							_ = m.deps.Attention.MarkOpportunity(ctx, op.ID, attention.StatusExpired, "live_room_proactive_backlog_before_enable")
+							m.recordNonDelivery("room_queue", "live_room_proactive_backlog_before_enable", sc.Channel, sc.ThreadID, op.ID, now)
 						}
 					}
 					continue
@@ -439,6 +454,7 @@ func (m *Manager) Evaluate(ctx context.Context, now time.Time) (TickResult, erro
 				if op.Status == attention.StatusOpen || op.Status == attention.StatusRetryWait {
 					if _, ok, err := m.deps.Attention.ClaimOpportunity(ctx, op.ID, now); err == nil && ok {
 						_ = m.deps.Attention.MarkOpportunity(ctx, op.ID, attention.StatusExpired, attention.ExpiredBeforeContext)
+						m.recordNonDelivery("room_queue", attention.ExpiredBeforeContext, sc.Channel, sc.ThreadID, op.ID, now)
 					}
 				}
 				continue
@@ -447,6 +463,7 @@ func (m *Manager) Evaluate(ctx context.Context, now time.Time) (TickResult, erro
 				if op.Status == attention.StatusOpen || op.Status == attention.StatusRetryWait {
 					if _, ok, err := m.deps.Attention.ClaimOpportunity(ctx, op.ID, now); err == nil && ok {
 						_ = m.deps.Attention.MarkOpportunity(ctx, op.ID, attention.StatusExpired, attention.LiveStateNeedsRest)
+						m.recordNonDelivery("room_queue", attention.LiveStateNeedsRest, sc.Channel, sc.ThreadID, op.ID, now)
 					}
 				}
 				continue
@@ -455,6 +472,7 @@ func (m *Manager) Evaluate(ctx context.Context, now time.Time) (TickResult, erro
 				if op.Status == attention.StatusOpen || op.Status == attention.StatusRetryWait {
 					if _, ok, err := m.deps.Attention.ClaimOpportunity(ctx, op.ID, now); err == nil && ok {
 						_ = m.deps.Attention.MarkOpportunity(ctx, op.ID, attention.StatusExpired, "channel_backlog_before_enable")
+						m.recordNonDelivery("room_queue", "channel_backlog_before_enable", sc.Channel, sc.ThreadID, op.ID, now)
 					}
 				}
 				continue
@@ -510,6 +528,9 @@ func (m *Manager) Evaluate(ctx context.Context, now time.Time) (TickResult, erro
 		out.Merged += result.Merged
 		out.Deferred += result.Deferred
 		out.Dropped += result.Dropped
+		for _, skip := range result.Skips {
+			m.recordNonDeliveryOnce("attention", skip.Reason, sc.Channel, sc.ThreadID, skip.EventID, now)
+		}
 		for _, op := range result.Opportunities {
 			if err := m.deps.Attention.SaveOpportunity(ctx, op); err != nil {
 				return out, err
@@ -556,9 +577,79 @@ func (m *Manager) submitOpportunity(ctx context.Context, op attention.Opportunit
 	if err := m.deps.Sink.Submit(ctx, op, sc); err != nil {
 		next := now.Add(retryBackoff(op.Attempts + 1))
 		_, _ = m.deps.Attention.RetryOpportunity(context.WithoutCancel(ctx), op.ID, "worker_unavailable", next)
+		m.recordNonDelivery("room_submit", "worker_unavailable", sc.Channel, sc.ThreadID, op.ID, now)
 		return err
 	}
 	return nil
+}
+
+func (m *Manager) recordNonDelivery(stage, reason string, ch event.Channel, threadID, opportunityID string, at time.Time) {
+	if m.deps.Metrics != nil {
+		m.deps.Metrics.RecordNonDelivery(obs.NonDeliveryEvent{
+			Stage:         stage,
+			Reason:        reason,
+			Channel:       string(ch),
+			ThreadID:      threadID,
+			OpportunityID: opportunityID,
+			At:            at,
+		})
+	}
+}
+
+func (m *Manager) recordNonDeliveryOnce(stage, reason string, ch event.Channel, threadID, eventID string, at time.Time) {
+	if m.nonDeliveryDedup != nil && !m.nonDeliveryDedup.markOnce(stage, reason, eventID) {
+		return
+	}
+	m.recordNonDelivery(stage, reason, ch, threadID, "", at)
+}
+
+const maxNonDeliveryDedupEntries = 512
+
+type nonDeliveryDedupKey struct {
+	stage   string
+	reason  string
+	eventID string
+}
+
+type nonDeliveryDedup struct {
+	mu    sync.Mutex
+	seen  map[nonDeliveryDedupKey]struct{}
+	order []nonDeliveryDedupKey
+	head  int
+	limit int
+}
+
+func newNonDeliveryDedup(limit int) *nonDeliveryDedup {
+	if limit <= 0 {
+		limit = maxNonDeliveryDedupEntries
+	}
+	return &nonDeliveryDedup{
+		seen:  make(map[nonDeliveryDedupKey]struct{}, min(limit, 64)),
+		order: make([]nonDeliveryDedupKey, 0, min(limit, 64)),
+		limit: limit,
+	}
+}
+
+func (d *nonDeliveryDedup) markOnce(stage, reason, eventID string) bool {
+	if d == nil || eventID == "" {
+		return true
+	}
+	key := nonDeliveryDedupKey{stage: stage, reason: reason, eventID: eventID}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if _, exists := d.seen[key]; exists {
+		return false
+	}
+	if len(d.order) < d.limit {
+		d.order = append(d.order, key)
+	} else {
+		evicted := d.order[d.head]
+		delete(d.seen, evicted)
+		d.order[d.head] = key
+		d.head = (d.head + 1) % d.limit
+	}
+	d.seen[key] = struct{}{}
+	return true
 }
 
 func retryBackoff(attempt int) time.Duration {
