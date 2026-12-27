@@ -507,6 +507,11 @@ func extractOriginalRetryBatchIDs(lease c.GrowthConsolidationLease) []string {
 func buildValidatedEntries(ownerPersonID, consolidationScope string, proposals []c.GrowthCandidate) ([]c.PersonaLedgerEntry, error) {
 	entries := make([]c.PersonaLedgerEntry, 0, len(proposals))
 	for _, cand := range proposals {
+		var err error
+		cand, err = c.NormalizeGrowthCandidate(cand)
+		if err != nil {
+			return nil, err
+		}
 		targetScope, err := c.ValidateCandidateScope(consolidationScope, ownerPersonID, cand)
 		if err != nil {
 			return nil, err

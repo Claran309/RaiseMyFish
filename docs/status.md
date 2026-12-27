@@ -2,7 +2,7 @@
 
 > **状态** `Active Ledger` · 2026-12-28
 > - M3.6 与 M4 已通过 PR #18 合入 `master`，M4.5 已通过 PR #19 合入 `master`，M4.6 开发基线 `19ecdbbffbefc2d6f4337e5bc3db17b8d268f8fc`。
-> - `stage4/m4-6-a1-fixes` 已完成 V4-M4.6 两路（`timegrowth` + `delivery`）独立 R3 审查、本地集成与全量原生 PG17 验收，已通过 [PR #20](https://github.com/Claran309/RaiseMyFish/pull/20) 合入 master。未部署或迁移，M5 未启动。
+> - `stage4/m4-6-a1-fixes` 已完成 V4-M4.6 两路（`timegrowth` + `delivery`）独立 R3 审查、本地集成与全量原生 PG17 验收，已通过 [PR #20](https://github.com/Claran309/RaiseMyFish/pull/20) 合入 master；V4-M4.7 已通过 [PR #21](https://github.com/Claran309/RaiseMyFish/pull/21) 合入 `master @ 533d68a406701a781f6c7eaacc8459f7bc4fa24f`（PR CI Run `52146435087` 与合并后 CI Run `52146989261` 均 4/4 PASS）；V4-M4.8 已在 `stage4/m4-8-growth-schema-normalize` 完成独立 R3 审查与全量原生 PG17 验收。未部署或迁移，M5 未启动。
 
 ---
 
@@ -163,7 +163,12 @@
 ### V4-M4.7 · A1 成长预算与门控修复（2026-12-28）
 - 从 `fd01e06b4e33d7737aee5c6d58e41faa6b8a5ada` 切出 `stage4/m4-7-growth-budget-and-gate-polish`。Growth 默认输出 2048/4096，硬上限 8000，支持的 DeepSeek 结构化请求默认关闭 thinking。私聊默认 1024，拒收截断和超长草稿。确定性证据不足按提案跳过，全局 L1/L2 有界补证，同域 L3 复用及同批别名合并。无迁移，未启动 M5。
 - Gemini Neon High 实施，Codex Astra Medium 接续修复及独立 R3 审查。首轮 `0f7f66e23ef506415ec4771ea952cb87b732a106` 拦截三项 P1，二轮 `162822428b0d3a2d4f693fbace48774569f7a523` APPROVE。首轮全仓验证发现退出竞态及测试夹具缺少证据，第三轮 `99425c96d64e2bc7aa049b1447b29e7e388cf005` APPROVE，之后仅补测试来源引用 `99e4ac32e596a604d297fa90cb3d1c2e998c6bd9`（GP 自查）。
-- 集成 `c8a7f411f42d7e810b7fe19c092c4bc3e266838b` 执行 `scripts/harness/verify.ps1 -WithPG -PgBackend local` 通过。格式、vet、架构、全仓单测、核心 race、构建、Node 52/52、原生 PG17 290/290（77+161+7+45，零跳过）、隐私 984 文件零命中。脚本内 lint 未在 PATH，另跑基线增量 lint 0 issues。未实跑新版本真实模型或部署。
+- 集成 `c8a7f411f42d7e810b7fe19c092c4bc3e266838b` 执行 `scripts/harness/verify.ps1 -WithPG -PgBackend local` 通过。格式、vet、架构、全仓单测、核心 race、构建、Node 52/52、原生 PG17 290/290（77+161+7+45，零跳过）、隐私 984 文件零命中。脚本内 lint 未在 PATH，另跑基线增量 lint 0 issues。未实跑新版本真实模型或部署。后经 PR #21（CI Run `52146435087` 与合并后 `master` CI Run `52146989261` 均 4/4 PASS）合入 `master @ 533d68a406701a781f6c7eaacc8459f7bc4fa24f`。
+
+### V4-M4.8 · A1 成长 Schema 归一化与同批 L3 去重（2026-12-28）
+- 从 `533d68a406701a781f6c7eaacc8459f7bc4fa24f` 切出 `stage4/m4-8-growth-schema-normalize`。Phase 1/2 提示词明示仅 `L2_PREF` 允许非零 `curiosity_valence`（余 `0`）、仅 `L3_RELATION` 允许填写 `target_person_id`（余 `""`），以及同窗同约定/暗号/秘密合产 1 条 `L3_RELATION`。在 `ParsePhase1ExtractionJSON`、`ParsePhase2ConsolidationJSON` 与 `buildValidatedEntries` 接入 `NormalizeGrowthCandidate` 做防御性清洗（保留 `L0_CORE`/`NaN`/`Inf`/`L2_PREF` 越界与 `private_dm` 越权全部红线及底层纵深校验），并在 `applyPersonaGrowth` 逐条通过 `DecidePersona` 后按同主体 + 证据高度重叠 + 同暗号/秘密主题或高相似文案归并（兼容双新建、正反序更新历史行+新建并保护不同主题零误合并）。同步更新 [growth_service.md](../contracts/growth_service.md)，无新增 SQL 迁移，未启动 M5。
+- 实施与独立 R3 只读审查（因 Codex 5h 窗口为 `0%`，严格遵守 `>= 1%` 底线并获 Owner 批准采用独立 Gemini 4 Neon High 会话复审，未触碰 Antigravity Claude/GPT 池）：首轮 `68e8bccebba88bacbc6d0349b39505dac1b4edc5` 拦截 1 项 P1（反序相似新建在前 + 显式更新在后抢占 `seen[k]`），前向修复 `43fde7d442647e7d3d5aed56a0483cc90205b2a9`（补预扫描 `explicitKeys`/`explicitTargetIDs`、精修暗号引号与方向判定及反序 PG17 回归）经第 2 轮定向只读复审签发 `APPROVE WITH NOTES`（0 阻塞项），按完整 SHA `--no-ff` 集成至 `152616ab14ff54c34a0eb510101c44c5f05f6896`（与已审 SHA 文件树逐字节一致）。
+- 集成 `152616ab14ff54c34a0eb510101c44c5f05f6896` 执行 `scripts/harness/verify.ps1 -WithPG -PgBackend local -BaseRef 533d68a406701a781f6c7eaacc8459f7bc4fa24f` 全绿：格式、vet、架构边界与迁移 `0001..0024`、隐私门禁 `987 文件 / 0 命中`、Node `52/52`、全仓 Go 单测、核心/运行时/追踪 `-race`、构建、原生 PG17 四包 **292 PASS / 0 SKIP**（`79+161+7+45`，含 `TestOfflineContinuityPostgresEndToEnd=PASS`）；脚本内 lint 为 `SKIP-TOOL`，另用本机 `golangci-lint` 跑基线增量检查 **`0 issues`**。未在新基线实跑真实模型 A1 复测、Docker 后端或生产部署。
 
 ## 二、已验证 vs 未验证边界（严格区分口径，禁止跨版本外推）
 

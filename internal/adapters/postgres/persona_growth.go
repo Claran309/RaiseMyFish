@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -132,10 +133,35 @@ func applyPersonaGrowth(tx *gorm.DB, owner, scope string, jobs []string, entries
 	}
 	seen := map[[3]string]bool{}
 	seenTargetID := map[string]bool{}
+	explicitKeys := map[[3]string]bool{}
+	explicitTargetIDs := map[string]bool{}
+	for _, e := range entries {
+		if k := c.PersonaKey(e.CanonicalKey); k != "" {
+			explicitKeys[[3]string{string(e.Layer), k, e.TargetPersonID}] = true
+		}
+		if tid := strings.TrimSpace(e.TargetLedgerID); tid != "" {
+			explicitTargetIDs[tid] = true
+			if e.Layer == c.LayerL3Relation {
+				for i := range ledger {
+					old := ledger[i]
+					if old.ID == tid && old.Layer == c.LayerL3Relation && old.Status == "active" &&
+						old.TargetPersonID == e.TargetPersonID && old.Scope == e.Scope && old.OwnerPersonID == e.OwnerPersonID {
+						explicitKeys[[3]string{string(old.Layer), c.PersonaKey(old.CanonicalKey), old.TargetPersonID}] = true
+						break
+					}
+				}
+			}
+		}
+	}
 	var changes []c.PersonaChange
-	firstRelations := map[[2]string]*c.PersonaLedgerEntry{}
+	type batchRelationRef struct {
+		changeIdx     int
+		batchEvidence []string
+	}
+	var batchRelations []batchRelationRef
 	var skipped []c.PersonaGateSkip
 	for _, p := range entries {
+		batchEvidence := slices.Clone(p.EvidenceEpisodeIDs)
 		ctx := c.PersonaContext{Owner: owner, ConsolidationScope: scope, Tombstones: bans}
 		targetID := strings.TrimSpace(p.TargetLedgerID)
 		if targetID != "" {
@@ -185,9 +211,13 @@ func applyPersonaGrowth(tx *gorm.DB, owner, scope string, jobs []string, entries
 					}
 				}
 				if simCount == 1 && simMatch != nil {
-					p.CanonicalKey = simMatch.CanonicalKey
-					key = c.PersonaKey(p.CanonicalKey)
-					ctx.Previous = simMatch
+					simKey := c.PersonaKey(simMatch.CanonicalKey)
+					simTuple := [3]string{string(p.Layer), simKey, p.TargetPersonID}
+					if !seen[simTuple] && !explicitKeys[simTuple] && !explicitTargetIDs[simMatch.ID] {
+						p.CanonicalKey = simMatch.CanonicalKey
+						key = simKey
+						ctx.Previous = simMatch
+					}
 				}
 			}
 		}
@@ -230,18 +260,32 @@ func applyPersonaGrowth(tx *gorm.DB, owner, scope string, jobs []string, entries
 			}
 			continue
 		}
-		// 仅合并已逐条通过 DecidePersona 的首次关系，保留首条键与单次增量。
-		if p.Layer == c.LayerL3Relation && ctx.Previous == nil && change.Insert != nil {
-			statement := c.PersonaKey(p.Statement)
-			if statement == "" {
-				statement = strings.TrimSpace(p.Statement)
+		// 仅对已逐条通过 DecidePersona（含证据、权限、作用域与墓碑校验）的 L3_RELATION 执行同批去重归并。
+		if p.Layer == c.LayerL3Relation && change.Insert != nil {
+			merged := false
+			for i := range batchRelations {
+				ref := &batchRelations[i]
+				existing := changes[ref.changeIdx]
+				if existing.Insert == nil {
+					continue
+				}
+				if !c.ShouldMergeBatchL3Relation(*existing.Insert, *change.Insert, ref.batchEvidence, batchEvidence) {
+					continue
+				}
+				if combined, ok := c.MergeBatchL3RelationChange(existing, change); ok {
+					changes[ref.changeIdx] = combined
+					ref.batchEvidence = c.MergePersonaEvidenceIDs(ref.batchEvidence, batchEvidence)
+					merged = true
+					break
+				}
 			}
-			alias := [2]string{p.TargetPersonID, statement}
-			if first := firstRelations[alias]; first != nil {
-				first.EvidenceEpisodeIDs = c.MergePersonaEvidenceIDs(first.EvidenceEpisodeIDs, p.EvidenceEpisodeIDs)
+			if merged {
 				continue
 			}
-			firstRelations[alias] = change.Insert
+			batchRelations = append(batchRelations, batchRelationRef{
+				changeIdx:     len(changes),
+				batchEvidence: batchEvidence,
+			})
 		}
 		changes = append(changes, change)
 	}
