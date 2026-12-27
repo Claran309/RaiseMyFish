@@ -1,8 +1,8 @@
 # RaiseMyFish · 项目实时状态页（Status）
 
 > **状态** `Active Ledger` · 2026-12-27
-> - M3.6 与 M4 已通过 PR #18 合入 `master`，基线 `e9eefe7adf5ec00a7182b8cdbd130cc0af53dbdb`。
-> - `stage4/m4-5-growth-llm-wiring` 已完成 V4-M4.5 本地集成与离线验收，待确认建 PR。未部署或迁移，M5 未启动。
+> - M3.6 与 M4 已通过 PR #18 合入 `master`，M4.5 已通过 PR #19 合入 `master`，当前主干基线 `19ecdbbffbefc2d6f4337e5bc3db17b8d268f8fc`。
+> - `stage4/m4-6-a1-fixes` 已完成 V4-M4.6 两路（`timegrowth` + `delivery`）独立 R3 审查、本地集成与全量原生 PG17 验收，待主人确认建 PR。未部署或迁移，M5 未启动。
 
 ---
 
@@ -148,8 +148,15 @@
 ### V4-M4.5（2026-12-27，GrowthService 两阶段 LLM 装配）
 
 - [装配契约](../contracts/growth_service.md)与[配置说明](config.md)覆盖 Phase 1 提取、Phase 2 分作用域巩固、预算与维护降级。`[growth].enabled` 默认关闭。使用模拟 HTTP 验证，未调用真实模型或使用生产凭据。
-- Neon High 实施，Astra Medium 独立复审。三轮后仅对重复脱敏修复追加一次定向复审，批准 `4966061d9ec364403a2227546d84a1caf985f311`，集成 `62afe37fd22d7d4f006c6ae6f6d28b78c84bdc8b`。无数据库迁移。
+- Neon High 实施，Astra Medium 独立复审。三轮后仅对重复脱敏修复追加一次定向复审，批准 `4966061d9ec364403a2227546d84a1caf985f311`，集成 `62afe37fd22d7d4f006c6ae6f6d28b78c84bdc8b`。无数据库迁移。后通过 PR #19（CI Run `52103956616` 4/4 PASS）合入 `master @ 19ecdbbffbefc2d6f4337e5bc3db17b8d268f8fc`。
 - 该集成提交上一次执行 `scripts/harness/verify.ps1 -WithPG -PgBackend local`（BaseRef 为 PR #18 合并提交）。Go 单测 60 包通过，脚本范围内竞态检测 24 包通过，构建、格式、vet、架构和迁移检查通过。Node 52/52，原生 PG17 四包 281 通过、0 跳过（72 + 157 + 7 + 45），隐私扫描 968 文件、0 命中。脚本内 lint 未在 PATH 找到，另用本机 golangci-lint 对比基线执行全仓增量检查，0 问题。
+
+### V4-M4.6（2026-12-27，A1 实测问题修复：时间感/成长提示 + 公屏投递/未发送观测/承诺护栏）
+
+- **两路并行交付与 R3 独立只读复核**（零新增 SQL 迁移，保持 `0001..0024`；本轮因 Codex 5h 额度归零，严格遵守 1% 硬底线，全链路使用 Gemini 4 Neon High 独立会话实施与审查）：
+  1. **`V4-M4.6-timegrowth`**：扩展时间节律分段保留 `1..4` 兼容并新增 `afternoon(5)/下午(14:00–17:59)`、`night(6)/晚上(20:00–22:59)`，修复 `RuntimeView` 随虚拟时钟推进、UTC+8 展示、PG `outbox`/`self_snapshot`/`events` 的 `WithSimNow`/`rmf_now()` 链路、同作用域跨时段上一互动间隔（严禁私聊与跨人泄漏）及提示词“账本”工程措辞清理；精修 Growth Phase 1/2 提示词，修复 PG `ClaimPhase1Job` 时序对齐的 `SourceExperienceIDs` 并补齐 `BuildPhase1WireInput`/`ValidatePhase1EvidenceIDs`/`BuildPhase2WireInput` 严格反编造校验，同步 [cognition.md](../contracts/cognition.md)/[event.md](../contracts/event.md)/[growth_service.md](../contracts/growth_service.md)。独立只读 R3 审查一次签发 `APPROVE WITH NOTES`（0 阻塞项），绑定 `b6fce244b48e1488c39873e72545d1996df10d5d` → `--no-ff` 集成至 `dd6667a8a22d92b333c992b7f175141859e03529`。
+  2. **`V4-M4.6-delivery`**：升级 `fitLiveReply`/`silence/gate` 为「句末标点→分句/柔尾→有界省略号」平滑适配 `MaxLiveRunes`（保留 `FinishReason="length"`/满额/工具截断拒发与安全/策略/审批/冷却/幂等边界）；补齐未发送结构化原因码（严格 ASCII + 64 桶上限 + `room.Manager` 512 项有界 FIFO 去重防 1s Tick 重复刷屏），同步 `/api/status`、`/api/overview`、`/metrics`、概览页及 `httptest` 与 [brain.md](../contracts/brain.md)；校准 `VerifyCommitmentReply` 承诺护栏，放行设暗号/日常玩梗同时拦截未验证的定时提醒/日程/闹钟与代他人承诺。独立只读 R3 首审抓出 2 条 P1（`TestLiveReplyRejectsPartialModelOutput` 语义对齐与 1s Tick 重复计数刷爆缓冲），原 Worker 前向修复并加固后经独立 R3 增量复审签发 `APPROVE WITH NOTES`，绑定 `c3ce94b693588293fe1103c7a2bdc1515966188d` → `--no-ff` 集成至 `b5c14c98a473a62d5e53c34f2b1f68ea21cb8920`。
+- **集成后全量原生 PG17 门禁与诚实口径边界**：在 `stage4/m4-6-a1-fixes @ b5c14c98a473a62d5e53c34f2b1f68ea21cb8920` 上执行 `scripts/harness/verify.ps1 -WithPG -PgBackend local -BaseRef 19ecdbbffbefc2d6f4337e5bc3db17b8d268f8fc` 退出码 `0`（`ALL VERIFICATION GATES PASSED`）：`gofmt`、`go vet`、架构边界与迁移 `0001..0024` 单调、隐私扫描 `979 文件 / 0 命中`、Node `52/52`、全仓 Go 单测 60 包、脚本内竞态检测 24 包与 `go build ./...` 全绿；原生 PG17 四包 **285 PASS / 0 SKIP**（`adapters/postgres 72/0`、`internal/app 161/0` 含 `TestOfflineContinuityPostgresEndToEnd=PASS`、`adapters/bilibili 7/0`、`adapters/inmem 45/0`）；脚本内 lint 为 `SKIP-TOOL`，另用本机 `golangci-lint v2.15.0` 对比 `19ecdbbffbefc2d6f4337e5bc3db17b8d268f8fc` 执行全仓增量检查，**`0 issues`**。两座隔离任务 Worktree 均已按四道门回收。未验证边界：离线/合成与 Mock HTTP 验收，未实跑真实上游 LLM 线上轨迹（待后续 A1 复测验证）、Docker PG17 后端、远端 CI 或生产部署。
 
 ## 二、已验证 vs 未验证边界（严格区分口径，禁止跨版本外推）
 
