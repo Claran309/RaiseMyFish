@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"RaiseMyFish/internal/core/action"
 	"RaiseMyFish/internal/core/attention"
@@ -584,6 +585,15 @@ func (p *Pool) process(ctx context.Context, j job) {
 	rawText := text
 	if j.opportunity.Channel == event.ChannelLive {
 		text = fitLiveReply(text, p.deps.MaxLiveRunes)
+	} else if isPrivateChat {
+		text = normalizeReply(text)
+		if utf8.RuneCountInString(text) > p.deps.MaxDeepRunes {
+			p.fail(ctx, j, "private_reply_truncated", j.opportunity.Attempts == 0, time.Time{})
+			return
+		}
+		if strings.Contains(text, "\x00") {
+			text = ""
+		}
 	} else {
 		text = sanitizeReply(text, p.deps.MaxDeepRunes)
 	}

@@ -353,6 +353,7 @@ type GrowthConsolidateStepRequest struct {
 	Step               int
 	MaxSteps           int
 	Jobs               []GrowthExtractionJob
+	History            []GrowthCandidate // 只读历史提取物，不参与本批消费。
 	PriorCandidates    []GrowthCandidate
 	ExistingRelations  []ActiveRelationSummary
 	MaxInputTokens     int

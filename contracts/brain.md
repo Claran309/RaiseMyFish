@@ -89,6 +89,6 @@ V4 独立管道以最新受众隔离快照和已脱敏事件为输入。快照�
 
 - **私聊（B 站私信 `dm` 与 QQ 私聊）输出预算提升与截断禁交付**：
   - 公屏/直播等既有 `max_tokens`（默认 `300`）、`MaxLiveRunes`（默认 `40`）与 `live_reply_truncated` 边界保持不变；私聊回复（B 站 `ChannelDM` 及 QQ 私聊，覆盖直接/降级 Fast、工具循环 `native`/`JSON ReAct`/`fallback`、回复反思 `reflectReply` 及 `silence.Gate` 私聊路径）独立使用更高输出预算（默认 `private_max_tokens = 1024`，且不低于 `[llm].max_tokens`）。
-  - 凡命中 `reasoner.OutputTruncated`（`finish_reason="length"|"max_tokens"` 或无原因满额消耗 `max_tokens`）的私聊生成与工具终答，一律阻断交付（Worker 记录脱敏原因码 `private_reply_truncated`，首次尝试按既有机制重试、后续失败落终态；`reflectReply` 命中截断或超长时回退至原完整草稿且不再按草稿字数硬切改写正文；`silence.Gate` 私聊命中截断返回 `stay_silent` / `private_reply_truncated` 不发声）。
+  - 私聊生成或工具终答在反思前规范化，超过 `MaxDeepRunes`（默认 500 字）即按 `private_reply_truncated` 拒收，即使返回 `stop` 也禁止硬切。凡命中 `reasoner.OutputTruncated`（`finish_reason="length"|"max_tokens"` 或无原因满额消耗 `max_tokens`）的私聊生成与工具终答，一律阻断交付（Worker 记录脱敏原因码 `private_reply_truncated`，首次尝试按既有机制重试、后续失败落终态；`reflectReply` 命中截断或超长时回退至原完整草稿且不再按草稿字数硬切改写正文；`silence.Gate` 私聊命中截断返回 `stay_silent` / `private_reply_truncated` 不发声）。
 - **结构化 JSON 任务默认显式关闭 thinking（可配置）**：
   - `llm.OpenAI` 对结构化 JSON 任务（`gate_fast`、`tool_react` 等）支持可配置 `structured_thinking`（默认 `auto`，可选 `disabled`/`enabled`/`omit`）：`auto` 仅对支持的 DeepSeek / OpenAI 兼容接口发送 `"thinking":{"type":"disabled"}`，避免不支持该字段的接口收到未知参数。

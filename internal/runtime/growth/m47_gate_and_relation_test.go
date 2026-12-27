@@ -303,3 +303,40 @@ func TestM47Phase2ActiveRelationContextDedupUpdateAndCrossScopeGuard(t *testing.
 		t.Fatalf("同暗号更新后旧行应 superseded 且仅保留 1 条 active，实际 superseded=%v activeCount=%d", supersededOld, activeCount)
 	}
 }
+
+type historyStore struct{ *memGrowthStore }
+
+func (historyStore) ListGlobalGrowthHistory(context.Context) ([]c.GrowthCandidate, error) {
+	return []c.GrowthCandidate{{Layer: c.LayerL2Pref, CanonicalKey: "tea", Statement: "喜欢茶", EvidenceEpisodeIDs: []string{"old"}}}, nil
+}
+
+func TestM47Phase2History(t *testing.T) {
+	for _, tc := range []struct {
+		layer c.PersonaLayer
+		ids   []string
+		ok    bool
+	}{
+		{c.LayerL2Pref, []string{"new", "old"}, true},
+		{c.LayerL2Pref, []string{"old"}, false},
+		{c.LayerL2Pref, []string{"new", "fake"}, false},
+		{c.LayerL2Pref, []string{"new", "old", "old"}, false},
+		{c.LayerL4Habit, []string{"new", "old"}, false},
+	} {
+		now := time.Now().UTC()
+		store := historyStore{newMemGrowthStore()}
+		if err := store.EnqueueExtractionJob(t.Context(), c.GrowthExtractionJob{ID: "job", Scope: event.ScopePublic, ConsolidationScope: c.ConsolidationScopeGlobal, Status: c.GrowthJobExtracted, CreatedAt: now.Add(-25 * time.Hour), SourceExperienceIDs: []string{"new"}, ExtractedJSON: []byte("{}")}); err != nil {
+			t.Fatal(err)
+		}
+		svc := growth.NewService(growth.Config{Clock: func() time.Time { return now }}, store, nil, consolidatorFunc(func(_ context.Context, r c.GrowthConsolidateStepRequest) (c.GrowthStepResult, error) {
+			sys, wire, allowed, err := c.BuildPhase2WireInputWithRelations(r.OwnerPersonID, r.ConsolidationScope, r.Step, r.MaxSteps, r.Jobs, r.PriorCandidates, r.ExistingRelations, true, r.History...)
+			if err != nil || len(r.Jobs) != 1 || len(allowed) != 2 || !strings.Contains(wire, "history_candidates") || r.MaxInputTokens != c.EstimateGrowthInputTokenUpperBound(sys, wire) {
+				t.Fatalf("历史上下文或预算不符 %v %s", err, wire)
+			}
+			return c.GrowthStepResult{Done: true, InputTokens: 1, OutputTokens: 1, Proposals: []c.GrowthCandidate{{Layer: tc.layer, CanonicalKey: "tea", Statement: "喜欢茶", EvidenceEpisodeIDs: tc.ids}}}, nil
+		}), nil, nil)
+		out, err := svc.RunPhase2Once(t.Context(), "", c.ConsolidationScopeGlobal)
+		if out.Committed != tc.ok || (!tc.ok && !errors.Is(err, c.ErrGrowthInvalidPayload)) {
+			t.Errorf("%v: %+v %v", tc, out, err)
+		}
+	}
+}

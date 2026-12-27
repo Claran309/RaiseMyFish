@@ -133,6 +133,7 @@ func applyPersonaGrowth(tx *gorm.DB, owner, scope string, jobs []string, entries
 	seen := map[[3]string]bool{}
 	seenTargetID := map[string]bool{}
 	var changes []c.PersonaChange
+	firstRelations := map[[2]string]*c.PersonaLedgerEntry{}
 	var skipped []c.PersonaGateSkip
 	for _, p := range entries {
 		ctx := c.PersonaContext{Owner: owner, ConsolidationScope: scope, Tombstones: bans}
@@ -228,6 +229,19 @@ func applyPersonaGrowth(tx *gorm.DB, owner, scope string, jobs []string, entries
 				})
 			}
 			continue
+		}
+		// 仅合并已逐条通过 DecidePersona 的首次关系，保留首条键与单次增量。
+		if p.Layer == c.LayerL3Relation && ctx.Previous == nil && change.Insert != nil {
+			statement := c.PersonaKey(p.Statement)
+			if statement == "" {
+				statement = strings.TrimSpace(p.Statement)
+			}
+			alias := [2]string{p.TargetPersonID, statement}
+			if first := firstRelations[alias]; first != nil {
+				first.EvidenceEpisodeIDs = c.MergePersonaEvidenceIDs(first.EvidenceEpisodeIDs, p.EvidenceEpisodeIDs)
+				continue
+			}
+			firstRelations[alias] = change.Insert
 		}
 		changes = append(changes, change)
 	}

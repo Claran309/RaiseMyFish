@@ -18,12 +18,13 @@
 ## 2. Phase 2 真实巩固器、确定性门控与同作用域 `L3_RELATION` 去重更新
 
 - 实现 `cognition.GrowthConsolidator`：独立干净 HTTP 客户端，剥离全部父级 Context Value（零外部对话 Hook 继承）。
-- **作用域严格隔离与仅提取物输入**：按 `global_self`（仅 `public/room/self` 未巩固物）与 `private_dm:<person_id>`（仅对应 `user_private` 未巩固物）隔离输入与输出，严禁回退 `RawPayload`；`BuildPhase2WireInputWithRelations` 保持每条 `pending_extractions` 的去重 `source_experience_ids` 与 Phase 1 `extracted` 产物及顶层 `allowed_evidence_episode_ids` 一一对应，`strict=true` 时阻断提取产物中携带非本作业来源的伪造 `evidence_episode_ids`；系统提示词明确要求区分玩笑口嗨与既成事实、原文保留暗号上下句/应答方向及约定/专名配对。
+- **作用域严格隔离与仅提取物输入**：按 `global_self`（仅 `public/room/self`）与 `private_dm:<person_id>`（仅对应 `user_private` 未巩固物）隔离输入与输出，严禁回退 `RawPayload`；`BuildPhase2WireInputWithRelations` 保持每条 `pending_extractions` 的去重 `source_experience_ids` 与 Phase 1 `extracted` 产物一一对应，顶层 `allowed_evidence_episode_ids` 为本批与获准历史证据的并集，`strict=true` 时阻断提取产物中携带非本作业来源的伪造 `evidence_episode_ids`；系统提示词明确要求区分玩笑口嗨与既成事实、原文保留暗号上下句/应答方向及约定/专名配对。
 - **同作用域活跃 `L3_RELATION` 注入与去重更新**：
   - Phase 2 通过 `GrowthActiveRelationReader.ListActiveRelationsForConsolidation` 仅读取严格相同作用域（`global_self` 仅 `scope='self' AND owner_person_id=''`；`private_dm:<person_id>` 仅 `scope='user_private' AND owner_person_id=<person_id>` 且复核私聊授权与墓碑）的活跃 `L3_RELATION` 脱敏摘要（`id`、`canonical_key`、`target_person_id`、`summary`），通过 `existing_active_relations` 注入 wire 载荷并纳入输入预算估算。
-  - 系统提示词明确指引：同一关系事实或暗号应设 `operation="update"|"reinforce"` 并复用对应 `target_ledger_id` 与 `canonical_key`，避免同主题产生多条重复 `active` 行；解析与仓储提交双层校验 `target_ledger_id` 必须归属当前同作用域活跃 `L3_RELATION` 且目标主体与证据完全合法（防跨域与伪造目标 ID），PG 事务内统一 canonical key 演化版本链（旧行置 `superseded`、新行 `active` 且合并去重证据），对同文案且证据已完整收录的重放保持幂等无冗余写入。
+  - 系统提示词明确指引：同一关系事实或暗号应设 `operation="update"|"reinforce"` 并复用对应 `target_ledger_id` 与 `canonical_key`，避免同主题产生多条重复 `active` 行；解析与仓储提交双层校验 `target_ledger_id` 必须归属当前同作用域活跃 `L3_RELATION` 且目标主体与证据完全合法（防跨域与伪造目标 ID），PG 事务内统一 canonical key 演化版本链（旧行置 `superseded`、新行 `active` 且合并去重证据），首次同批同主体同文案不同键的关系逐条校验证据后只插入一行并合并证据，对同文案且证据已完整收录的重放保持幂等无冗余写入。
 - **结构化 `GrowthProposal` 与提案级确定性门控**：
-  - 通过 `cognition.ParsePhase2ConsolidationJSON` 强校验显式 `done`、合法层级与 `operation`、禁止 `L0_CORE`、`private_dm` 仅允许本人 `L3_RELATION`，且每条提案必引当前批次实际存在的非空无重复 `evidence_episode_ids`。
+  - 通过 `cognition.ParsePhase2ConsolidationJSON` 强校验显式 `done`、合法层级与 `operation`、禁止 `L0_CORE`、`private_dm` 仅允许本人 `L3_RELATION`，每条提案必须引用本批新增一手证据，所有 ID 非空且不重复。
+  - 仅全局巩固可经 `ListGlobalGrowthHistory` 读取最近 32 个已巩固窗口内至多 32 条经来源、绑定与授权复核的 L1/L2 候选。独立的 `history_candidates` 仅供同层提案补证，按每步实际输入计费，优先保留本批任务，历史不参与消费和重试。
   - 进入 `growth.Service` 与存储事务内的四道纯 Go 门控（`DecidePersona`、`ExcessPersonaHabits`、`RenderPersona`）：对正常的确定性成熟度/阈值门控（如 `L2_PREF` 不足 3 个自然日/会话、`L1_TRAIT` 不足 30 天/不足 10 会话/活跃会话覆盖率不足/不足 2 上下文/单步偏移超限）返回 `PersonaGateDeferredError`（`ErrPersonaGateDeferred`），在仓储提交层执行**提案级正常跳过/延后**，保留累积作业为 `consolidated`（不消耗重试、不进入退避、不转死信），混合批次中的其他合法提案照常落账，并输出结构化脱敏原因日志（仅含 `scope_kind`、`layer`、`reason`、`count`，不含正文或 PII）；真正坏格式、伪造/未授权/跨作用域证据、L0 越权及模型/网络/截断异常继续严格走 `5m -> 30m -> 2h -> dead_letter` 退避死信，绝不放松证据权限校验。
 - **硬上限、缩批、降级与故障退避**：Phase 2 预留与真实客户端共享保守 UTF-8 字节上界加消息框架开销（`EstimateGrowthInputTokenUpperBound`），单轮硬限 `<= 40,000` input / `<= 8,000` output / `<= 3` 步；多条超限时按单轮物理上限缩批并仅消费选中 ID，单条永远放不下时仅隔离该单条走 `5m -> 30m -> 2h -> dead_letter`（不污染正常项、不阻塞其他作用域，瞬时剩余额度不足仅释放租约降级不判毒丸）；每步预留前复查实时前台压力，升高即释放租约仅跑维护不记失败；日预算占比 `<= 15%`，预算耗尽或高负载仅执行纯确定性维护（`RunDeterministicMaintenance` -> 作用域化 `DecayGrowthMemory`）。
 

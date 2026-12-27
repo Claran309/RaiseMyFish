@@ -304,7 +304,7 @@ func DecidePersona(ctx PersonaContext, p PersonaLedgerEntry) (PersonaChange, err
 		change.Update = &old
 		p.SupersedesID = old.ID
 		if p.Layer == LayerL3Relation {
-			p.EvidenceEpisodeIDs = mergeEvidenceIDs(old.EvidenceEpisodeIDs, p.EvidenceEpisodeIDs)
+			p.EvidenceEpisodeIDs = MergePersonaEvidenceIDs(old.EvidenceEpisodeIDs, p.EvidenceEpisodeIDs)
 		}
 	}
 	p.LastActedAt = old.LastActedAt
@@ -331,7 +331,8 @@ func allEvidencePresent(existing, incoming []string) bool {
 	return true
 }
 
-func mergeEvidenceIDs(existing, incoming []string) []string {
+// MergePersonaEvidenceIDs 保序合并同一关系的已核验证据。
+func MergePersonaEvidenceIDs(existing, incoming []string) []string {
 	out := make([]string, 0, len(existing)+len(incoming))
 	seen := make(map[string]struct{}, len(existing)+len(incoming))
 	for _, group := range [][]string{existing, incoming} {

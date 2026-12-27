@@ -95,6 +95,7 @@ func TestM47PrivateChatBudgetAndTruncationGuards(t *testing.T) {
 				t.Fatal(err)
 			}
 
+			var overlong bool
 			var sawStrongMax, sawFastMax int
 			strongModel := llm.NewFake(func(req reasoner.Request) (reasoner.Response, error) {
 				sawStrongMax = req.MaxTokens
@@ -103,6 +104,12 @@ func TestM47PrivateChatBudgetAndTruncationGuards(t *testing.T) {
 			})
 			fastModel := llm.NewFake(func(req reasoner.Request) (reasoner.Response, error) {
 				sawFastMax = req.MaxTokens
+				if overlong {
+					if req.Purpose == "reflection" {
+						return reasoner.Response{}, context.DeadlineExceeded
+					}
+					return reasoner.Response{Text: strings.Repeat("鱼", 500) + "。", FinishReason: "stop"}, nil
+				}
 				return reasoner.Response{Text: "说到一半被截断的私聊残句", FinishReason: "length"}, nil
 			})
 
@@ -145,6 +152,21 @@ func TestM47PrivateChatBudgetAndTruncationGuards(t *testing.T) {
 			reasons, _ := metrics.NonDeliverySnapshot()
 			if reasons["private_reply_truncated"] != 1 {
 				t.Fatalf("%s 应记录 private_reply_truncated，实际 %+v", chCase.name, reasons)
+			}
+
+			overlong = true
+			op.ID += "-long"
+			if err := backend.Attention.SaveOpportunity(ctx, op); err != nil {
+				t.Fatal(err)
+			}
+			if err := pool.Submit(ctx, op, scene.Scene{ThreadID: threadID, Channel: chCase.channel, Kind: scene.KindDM, LastSeq: 1}); err != nil {
+				t.Fatal(err)
+			}
+			if err := pool.Wait(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if r, _ := metrics.NonDeliverySnapshot(); r["private_reply_truncated"] != 2 || sender.Stats().Sent != 0 {
+				t.Fatalf("stop 超长草稿不得硬切后交付，sent=%d reasons=%v", sender.Stats().Sent, r)
 			}
 		})
 

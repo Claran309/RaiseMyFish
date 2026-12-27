@@ -1,6 +1,7 @@
 package postgres_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -433,5 +434,98 @@ func TestPG17M47ActiveRelationContextDedupUpdateAndIdempotency(t *testing.T) {
 			Row().Scan(&activeCount, &supersededCount)
 	}); err != nil || activeCount != 1 || supersededCount != 2 {
 		t.Fatalf("三次同暗号巩固后应严格仅存 1 条 active 与 2 条 superseded，实际 active=%d superseded=%d err=%v", activeCount, supersededCount, err)
+	}
+}
+
+func TestPG17M47ThreeSeparatePreferenceBatches(t *testing.T) {
+	store, shadow := openSingleConnIsolatedPGForRLS(t)
+	ctx := t.Context()
+	u, err := shadow.ResolveOrCreate(ctx, p.Account{Channel: event.ChannelQQ, ExternalUserID: "synthetic-pref"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 3 {
+		at := time.Date(2026, 12, 10+i, 0, 0, 0, 0, time.UTC)
+		sim := pg.WithSimNow(ctx, at)
+		id := fmt.Sprintf("pref-day-%d", i)
+		if err := shadow.RecordExperience(ctx, c.ExperienceEvent{ID: id, SourceEventID: "src-" + id, SourceSeq: int64(980 + i), OccurredAt: at,
+			Original: u.Account, PersonID: u.PersonID, BindingVersion: u.Version, Access: p.Access{Scope: event.ScopePublic},
+			EventAuthenticity: c.RecordedInbound, ClaimVeracity: c.UnverifiedClaim, SourceType: c.UserClaim, Status: c.Active, Body: "喜欢茶"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Growth.EnqueueExtractionJob(sim, c.GrowthExtractionJob{ID: "job-" + id, Scope: event.ScopePublic, WindowStart: at, WindowEnd: at, SourceExperienceIDs: []string{id}}); err != nil {
+			t.Fatal(err)
+		}
+		claim, err := store.Growth.ClaimPhase1Job(sim, "pref", time.Minute)
+		if err != nil || claim == nil {
+			t.Fatalf("提取租约 %v", err)
+		}
+		cand := c.GrowthCandidate{Layer: c.LayerL2Pref, CanonicalKey: "tea", Statement: "喜欢茶", EvidenceEpisodeIDs: []string{id}}
+		if err := store.Growth.CompletePhase1Job(sim, claim.Job.ID, claim.FencingToken, claim.OwnershipToken, c.GrowthExtractionResult{Status: "extracted", Candidates: []c.GrowthCandidate{cand}}); err != nil {
+			t.Fatal(err)
+		}
+		now := at.Add(24 * time.Hour)
+		svc := growth.NewService(growth.Config{Clock: func() time.Time { return now }}, store.Growth, nil, simConsolidatorFunc(func(_ context.Context, r c.GrowthConsolidateStepRequest) (c.GrowthStepResult, error) {
+			if len(r.Jobs) != 1 || r.Jobs[0].ID != "job-"+id || len(r.History) != i {
+				t.Fatalf("第%d批任务或历史不符 %+v", i, r)
+			}
+			for _, h := range r.History {
+				cand.EvidenceEpisodeIDs = append(cand.EvidenceEpisodeIDs, h.EvidenceEpisodeIDs...)
+			}
+			return c.GrowthStepResult{Done: true, InputTokens: 1, OutputTokens: 1, Proposals: []c.GrowthCandidate{cand}}, nil
+		}), nil, nil)
+		out, err := svc.RunPhase2Once(pg.WithSimNow(ctx, now), p.OwnerID, c.ConsolidationScopeGlobal)
+		wantWritten := 0
+		if i == 2 {
+			wantWritten = 1
+		}
+		if err != nil || !out.Committed || out.ConsumedJobs != 1 || out.WrittenLedger != wantWritten || out.SkippedProposals != 1-wantWritten {
+			t.Fatalf("第%d批 %+v %v", i, out, err)
+		}
+	}
+}
+
+func TestPG17M47FirstBatchRelationAliases(t *testing.T) {
+	store, shadow := openSingleConnIsolatedPGForRLS(t)
+	at := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	ctx := pg.WithSimNow(t.Context(), at)
+	u, err := shadow.ResolveOrCreate(ctx, p.Account{Channel: event.ChannelQQ, ExternalUserID: "synthetic-alias"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := []string{"alias-a", "alias-b"}
+	var entries []c.PersonaLedgerEntry
+	for i, id := range ids {
+		if err := shadow.RecordExperience(ctx, c.ExperienceEvent{ID: id, SourceEventID: "src-" + id, SourceSeq: int64(990 + i), OccurredAt: at,
+			Original: u.Account, PersonID: u.PersonID, BindingVersion: u.Version, Access: p.Access{Scope: event.ScopePublic},
+			EventAuthenticity: c.RecordedInbound, ClaimVeracity: c.UnverifiedClaim, SourceType: c.UserClaim, Status: c.Active, Body: "星海起浪回小鱼归港"}); err != nil {
+			t.Fatal(err)
+		}
+		entries = append(entries, c.PersonaLedgerEntry{ID: "pl-" + id, Scope: c.GrowthScopeSelf, Layer: c.LayerL3Relation, CanonicalKey: id, TargetPersonID: u.PersonID, Statement: "星海起浪回小鱼归港", EvidenceEpisodeIDs: []string{id}, Confidence: .6})
+	}
+	if err := store.Growth.EnqueueExtractionJob(ctx, c.GrowthExtractionJob{ID: "job-alias", Scope: event.ScopePublic, WindowStart: at, WindowEnd: at, SourceExperienceIDs: ids, Status: c.GrowthJobExtracted}); err != nil {
+		t.Fatal(err)
+	}
+	lease, err := store.Growth.AcquirePhase2Lease(ctx, p.OwnerID, c.ConsolidationScopeGlobal, "alias", time.Minute)
+	if err != nil || lease == nil {
+		t.Fatalf("租约 %v", err)
+	}
+	commit := func() (c.Phase2CommitResult, error) {
+		return store.Growth.CommitPhase2Detailed(ctx, p.OwnerID, c.ConsolidationScopeGlobal, lease.FencingToken, lease.OwnershipToken, []string{"job-alias"}, entries)
+	}
+	entries[1].EvidenceEpisodeIDs = []string{"fake"}
+	if _, err := commit(); !errors.Is(err, c.ErrGrowthInvalidPayload) {
+		t.Fatalf("伪造证据未拒绝 %v", err)
+	}
+	entries[1].EvidenceEpisodeIDs = []string{ids[1]}
+	res, err := commit()
+	if err != nil || res.Written != 1 {
+		t.Fatalf("同批暗号 %+v %v", res, err)
+	}
+	var ok bool
+	if err := pg.WithGrowthTx(ctx, store.DB, nil, func(tx *gorm.DB) error {
+		return tx.Raw(`SELECT count(*)=1 AND bool_and(evidence_episode_ids=ARRAY['alias-a','alias-b']) FROM persona_ledger WHERE status='active' AND layer='L3_RELATION' AND target_person_id=?`, u.PersonID).Row().Scan(&ok)
+	}); err != nil || !ok {
+		t.Fatalf("暗号证据未合并 %v", err)
 	}
 }

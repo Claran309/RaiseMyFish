@@ -581,6 +581,7 @@ func BuildPhase2WireInputWithRelations(
 	prior []GrowthCandidate,
 	existingRelations []ActiveRelationSummary,
 	strict bool,
+	history ...GrowthCandidate,
 ) (systemPrompt, wrappedUser string, allowedIDs []string, err error) {
 	canonOwner, canonScope, err := CanonicalizePhase2Scope(ownerPersonID, consolidationScope)
 	if err != nil {
@@ -667,6 +668,19 @@ func BuildPhase2WireInputWithRelations(
 		wireJobs = append(wireJobs, item)
 	}
 
+	if len(history) > 0 {
+		if canonScope != ConsolidationScopeGlobal || len(allowedSet) == 0 {
+			return "", "", nil, ErrGrowthScopeViolation
+		}
+		for _, h := range history {
+			if h.Layer != LayerL1Trait && h.Layer != LayerL2Pref {
+				return "", "", nil, ErrGrowthScopeViolation
+			}
+			for _, eid := range h.EvidenceEpisodeIDs {
+				allowedSet[eid] = struct{}{}
+			}
+		}
+	}
 	allowedIDs = make([]string, 0, len(allowedSet))
 	for eid := range allowedSet {
 		allowedIDs = append(allowedIDs, eid)
@@ -725,6 +739,7 @@ func BuildPhase2WireInputWithRelations(
 		MaxSteps                  int                     `json:"max_steps"`
 		AllowedEvidenceEpisodeIDs []string                `json:"allowed_evidence_episode_ids"`
 		ExistingActiveRelations   []ActiveRelationSummary `json:"existing_active_relations,omitempty"`
+		History                   []GrowthCandidate       `json:"history_candidates,omitempty"`
 		PendingExtractions        []phase2WireJob         `json:"pending_extractions"`
 		PriorProposals            []GrowthProposal        `json:"prior_proposals,omitempty"`
 	}{
@@ -734,6 +749,7 @@ func BuildPhase2WireInputWithRelations(
 		AllowedEvidenceEpisodeIDs: allowedIDs,
 		ExistingActiveRelations:   wireRelations,
 		PendingExtractions:        wireJobs,
+		History:                   history,
 		PriorProposals:            prior,
 	}
 	if IsPrivateDMScope(canonScope) {
@@ -743,7 +759,11 @@ func BuildPhase2WireInputWithRelations(
 	if err != nil {
 		return "", "", nil, fmt.Errorf("%w: 编码 Phase 2 输入失败", ErrGrowthInvalidPayload)
 	}
-	return Phase2SystemInstruction(canonOwner, canonScope), WrapUntrustedGrowthData(string(rawPayload)), allowedIDs, nil
+	systemPrompt = Phase2SystemInstruction(canonOwner, canonScope)
+	if len(history) > 0 {
+		systemPrompt += "每条提案必引 pending_extractions 的新增证据；同一特质或偏好请合并引用 history_candidates 中同层同主题的 evidence_episode_ids。"
+	}
+	return systemPrompt, WrapUntrustedGrowthData(string(rawPayload)), allowedIDs, nil
 }
 
 func stripJSONCodeFence(s string) string {
@@ -1102,4 +1122,44 @@ func GrowthTriggerFromConsolidationCommit(commit ConsolidationCommit) (GrowthTri
 		RawPayload:          strings.Join(lines, "\n"),
 		TriggerKind:         commit.Trigger,
 	}, true, nil
+}
+
+// ValidatePhase2Evidence 对模型与自定义巩固器共用同一证据边界。事务内再复核一手性与绑定。
+func ValidatePhase2Evidence(jobs []GrowthExtractionJob, history, proposals []GrowthCandidate) error {
+	current := map[string]bool{}
+	for _, job := range jobs {
+		for _, id := range dedupeTrimmedIDs(job.SourceExperienceIDs) {
+			current[id] = true
+		}
+	}
+	if len(current) == 0 && len(history) == 0 {
+		return nil
+	}
+	past := map[PersonaLayer]map[string]bool{LayerL1Trait: {}, LayerL2Pref: {}}
+	for _, h := range history {
+		if past[h.Layer] == nil {
+			return ErrGrowthScopeViolation
+		}
+		for _, id := range h.EvidenceEpisodeIDs {
+			past[h.Layer][id] = true
+		}
+	}
+	for _, p := range proposals {
+		ids := dedupeTrimmedIDs(p.EvidenceEpisodeIDs)
+		if len(ids) != len(p.EvidenceEpisodeIDs) {
+			return ErrGrowthInvalidPayload
+		}
+		fresh := false
+		for _, id := range ids {
+			if current[id] {
+				fresh = true
+			} else if !past[p.Layer][id] {
+				return ErrGrowthInvalidPayload
+			}
+		}
+		if !fresh {
+			return ErrGrowthInvalidPayload
+		}
+	}
+	return nil
 }

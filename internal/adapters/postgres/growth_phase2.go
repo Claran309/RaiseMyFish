@@ -871,3 +871,53 @@ func insertPersonaLedgerRow(tx *gorm.DB, entry c.PersonaLedgerEntry) error {
 	}
 	return nil
 }
+
+// ListGlobalGrowthHistory 仅读最近全局窗口的提取物。整窗复核当前绑定及来源，避免混入已撤权内容。
+func (g *GrowthStore) ListGlobalGrowthHistory(ctx context.Context) ([]c.GrowthCandidate, error) {
+	const limit = 32
+	var out []c.GrowthCandidate
+	err := WithGrowthTx(ctx, g.db, SimNowFromContext(ctx), func(tx *gorm.DB) error {
+		rows, err := tx.Raw(`SELECT j.extracted_json,to_json(j.source_experience_ids)
+ FROM (SELECT id,scope,channel,thread_id,owner_person_id,window_start,window_end,consolidated_at,extracted_json,source_experience_ids
+       FROM growth_extraction_jobs WHERE consolidation_scope='global_self' AND status='consolidated'
+       AND scope IN ('public','room','self') AND owner_person_id='' AND window_end<=rmf_now() AND consolidated_at<=rmf_now()
+       ORDER BY consolidated_at DESC,id DESC LIMIT ?) j
+ WHERE cardinality(j.source_experience_ids)>0 AND NOT EXISTS (
+   SELECT 1 FROM unnest(j.source_experience_ids) src(eid) WHERE NOT EXISTS (
+     SELECT 1 `+personaBindingSQL+`
+     AND x.id=src.eid AND (x.scope,x.channel,x.thread_id,x.owner_person_id)=(j.scope,j.channel,j.thread_id,j.owner_person_id)
+     AND x.occurred_at BETWEEN j.window_start AND j.window_end))
+ ORDER BY j.consolidated_at DESC,j.id DESC`, limit).Rows()
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var raw, src []byte
+			if err := rows.Scan(&raw, &src); err != nil {
+				return err
+			}
+			var ext c.GrowthExtractionResult
+			var ids []string
+			if err := json.Unmarshal(src, &ids); err != nil {
+				return err
+			}
+			if err := json.Unmarshal(raw, &ext); err != nil {
+				return err
+			}
+			if err := c.ValidatePhase1EvidenceIDs(ext, ids); err != nil {
+				return err
+			}
+			for _, h := range ext.Candidates {
+				if (h.Layer == c.LayerL1Trait || h.Layer == c.LayerL2Pref) && len(h.EvidenceEpisodeIDs) > 0 {
+					out = append(out, h)
+					if len(out) == limit {
+						return nil
+					}
+				}
+			}
+		}
+		return rows.Err()
+	})
+	return out, err
+}

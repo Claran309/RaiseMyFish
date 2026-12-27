@@ -184,7 +184,7 @@ func (g *GrowthClient) ConsolidateStep(ctx context.Context, req c.GrowthConsolid
 	}
 
 	sys, wrappedUser, allowedIDs, err := c.BuildPhase2WireInputWithRelations(
-		canonOwner, canonScope, req.Step, maxSteps, req.Jobs, req.PriorCandidates, req.ExistingRelations, true,
+		canonOwner, canonScope, req.Step, maxSteps, req.Jobs, req.PriorCandidates, req.ExistingRelations, true, req.History...,
 	)
 	if err != nil {
 		return c.GrowthStepResult{}, err
@@ -208,6 +208,9 @@ func (g *GrowthClient) ConsolidateStep(ctx context.Context, req c.GrowthConsolid
 	}
 	parsed, err := c.ParsePhase2ConsolidationJSON(content, canonOwner, canonScope, allowedIDs)
 	if err != nil {
+		return c.GrowthStepResult{InputTokens: inTok, OutputTokens: outTok}, err
+	}
+	if err := c.ValidatePhase2Evidence(req.Jobs, req.History, parsed.Proposals); err != nil {
 		return c.GrowthStepResult{InputTokens: inTok, OutputTokens: outTok}, err
 	}
 	if err := validateProposalRelationTargets(parsed.Proposals, req.ExistingRelations); err != nil {

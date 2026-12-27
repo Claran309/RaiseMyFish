@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -127,6 +128,22 @@ func (s *Service) RunPhase2Once(ctx context.Context, ownerPersonID, consolidatio
 	}
 	jobs = selectedJobs
 
+	// 先保留本批，再按实时剩余额度装入最新历史。历史不进入租约、消费和失败批次。
+	var history []c.GrowthCandidate
+	if reader, ok := s.store.(interface {
+		ListGlobalGrowthHistory(context.Context) ([]c.GrowthCandidate, error)
+	}); ok && canonScope == c.ConsolidationScopeGlobal {
+		history, err = reader.ListGlobalGrowthHistory(ctx)
+		if err != nil {
+			return out, errors.Join(err, s.store.ReleasePhase2Lease(ctx, canonOwner, canonScope, claim.FencingToken, claim.OwnershipToken))
+		}
+		capIn := min(fixedCap, s.budget.Remaining(checkNow)-int64(firstStepEstOut))
+		n := sort.Search(len(history), func(i int) bool {
+			return int64(estimatePhase2StepInputTokens(canonOwner, canonScope, 1, s.cfg.Phase2MaxSteps, jobs, nil, existingRelations, history[:i+1]...)) > capIn
+		})
+		history = history[:n]
+	}
+
 	batchJobIDs := make([]string, 0, len(jobs))
 	for _, j := range jobs {
 		batchJobIDs = append(batchJobIDs, j.ID)
@@ -144,7 +161,7 @@ func (s *Service) RunPhase2Once(ctx context.Context, ownerPersonID, consolidatio
 		<-hbDone
 	}
 
-	proposals, steps, runErr := s.executePhase2Steps(workCtx, canonOwner, canonScope, jobs, existingRelations)
+	proposals, steps, runErr := s.executePhase2Steps(workCtx, canonOwner, canonScope, jobs, existingRelations, history)
 	out.StepsExecuted = steps
 	stopHB()
 
@@ -183,7 +200,7 @@ func (s *Service) RunPhase2Once(ctx context.Context, ownerPersonID, consolidatio
 		return s.handlePhase2Failure(ctx, claim, batchJobIDs, out, runErr)
 	}
 
-	if err := validateBatchProposalEvidence(jobs, proposals); err != nil {
+	if err := c.ValidatePhase2Evidence(jobs, history, proposals); err != nil {
 		return s.handlePhase2Failure(ctx, claim, batchJobIDs, out, err)
 	}
 
@@ -294,6 +311,7 @@ func (s *Service) executePhase2Steps(
 	ownerPersonID, consolidationScope string,
 	jobs []c.GrowthExtractionJob,
 	existingRelations []c.ActiveRelationSummary,
+	history []c.GrowthCandidate,
 ) ([]c.GrowthCandidate, int, error) {
 	var collected []c.GrowthCandidate
 	var totalIn, totalOut int
@@ -310,7 +328,7 @@ func (s *Service) executePhase2Steps(
 			}
 		}
 		// 首步及每步调用前均按真实 wire 载荷保守 UTF-8 字节上界+消息开销估算输入并预留输出，原子锁定日/小时及单轮 40k/8k 硬上限。
-		estIn := estimatePhase2StepInputTokens(ownerPersonID, consolidationScope, step, s.cfg.Phase2MaxSteps, jobs, collected, existingRelations)
+		estIn := estimatePhase2StepInputTokens(ownerPersonID, consolidationScope, step, s.cfg.Phase2MaxSteps, jobs, collected, existingRelations, history...)
 		remOut := s.budget.MaxRunOutput() - totalOut
 		if remOut <= 0 {
 			return nil, stepsExecuted, c.ErrGrowthBudgetExceeded
@@ -328,6 +346,7 @@ func (s *Service) executePhase2Steps(
 			Step:               step,
 			MaxSteps:           s.cfg.Phase2MaxSteps,
 			Jobs:               jobs,
+			History:            history,
 			PriorCandidates:    collected,
 			ExistingRelations:  existingRelations,
 			MaxInputTokens:     resv.EstimatedInput(),
@@ -364,8 +383,9 @@ func estimatePhase2StepInputTokens(
 	jobs []c.GrowthExtractionJob,
 	prior []c.GrowthCandidate,
 	existingRelations []c.ActiveRelationSummary,
+	history ...c.GrowthCandidate,
 ) int {
-	sys, wrapped, _, err := c.BuildPhase2WireInputWithRelations(ownerPersonID, consolidationScope, step, maxSteps, jobs, prior, existingRelations, false)
+	sys, wrapped, _, err := c.BuildPhase2WireInputWithRelations(ownerPersonID, consolidationScope, step, maxSteps, jobs, prior, existingRelations, false, history...)
 	if err == nil {
 		return max(1, c.EstimateGrowthInputTokenUpperBound(sys, wrapped))
 	}
@@ -482,43 +502,6 @@ func extractOriginalRetryBatchIDs(lease c.GrowthConsolidationLease) []string {
 		}
 	}
 	return out
-}
-
-func validateBatchProposalEvidence(jobs []c.GrowthExtractionJob, proposals []c.GrowthCandidate) error {
-	if len(proposals) == 0 {
-		return nil
-	}
-	batchIDs := make(map[string]struct{})
-	for _, j := range jobs {
-		for _, rawID := range j.SourceExperienceIDs {
-			if eid := strings.TrimSpace(rawID); eid != "" {
-				batchIDs[eid] = struct{}{}
-			}
-		}
-	}
-	if len(batchIDs) == 0 {
-		return nil
-	}
-	for _, prop := range proposals {
-		if len(prop.EvidenceEpisodeIDs) == 0 {
-			continue
-		}
-		seen := make(map[string]struct{}, len(prop.EvidenceEpisodeIDs))
-		for _, rawID := range prop.EvidenceEpisodeIDs {
-			eid := strings.TrimSpace(rawID)
-			if eid == "" {
-				return c.ErrGrowthInvalidPayload
-			}
-			if _, dup := seen[eid]; dup {
-				return c.ErrGrowthInvalidPayload
-			}
-			if _, ok := batchIDs[eid]; !ok {
-				return c.ErrGrowthInvalidPayload
-			}
-			seen[eid] = struct{}{}
-		}
-	}
-	return nil
 }
 
 func buildValidatedEntries(ownerPersonID, consolidationScope string, proposals []c.GrowthCandidate) ([]c.PersonaLedgerEntry, error) {
