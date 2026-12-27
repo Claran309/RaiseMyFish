@@ -69,6 +69,8 @@ type DemoOptions struct {
 	WebSearcher        webtools.Searcher
 	Contexts           corecontext.Store
 	Compiler           *corecontext.Compiler
+	GrowthPrompt       corecontext.GrowthPromptSource
+	RelationCache      *corecontext.SessionRelationCache
 	Channels           []channel.Channel
 	LiveDirectOnly     bool
 	LiveRoomProactive  bool
@@ -210,6 +212,7 @@ func NewDemo(ctx context.Context, opts DemoOptions) (*App, error) {
 		Perception:   backend.Perception,
 		ChannelModes: backend.ChannelModes,
 		Continuity:   backend.Continuity,
+		GrowthPrompt: opts.GrowthPrompt,
 	}
 	selfPerceptionSvc, err := buildSelfPerceptionService(cfg, demoStores, opts.Now)
 	if err != nil {
@@ -221,8 +224,13 @@ func NewDemo(ctx context.Context, opts DemoOptions) (*App, error) {
 	}
 	compiler := opts.Compiler
 	if compiler == nil {
+		relationCache := opts.RelationCache
+		if relationCache == nil {
+			relationCache = corecontext.NewSessionRelationCache(corecontext.DefaultSessionRelationCacheOptions())
+		}
 		providers := contextproviders.All(contextproviders.Deps{
 			Temporal: shadow, Lessons: shadow, LessonIdentity: shadow,
+			GrowthPrompt: opts.GrowthPrompt, RelationCache: relationCache,
 			Persona: opts.Persona, SelfID: opts.SelfID, Self: backend.Self, SelfPerception: selfPerceptionReader,
 			Memory: memoryRepo, Embedder: opts.Embedder, Profiles: backend.Viewer, Perception: backend.Perception,
 			PerceptionTTL: 2 * time.Hour,
@@ -358,6 +366,7 @@ func NewDemo(ctx context.Context, opts DemoOptions) (*App, error) {
 			Perception:   backend.Perception,
 			ChannelModes: backend.ChannelModes,
 			Continuity:   backend.Continuity,
+			GrowthPrompt: opts.GrowthPrompt,
 		},
 		Persona: opts.Persona, State: stateService, Presence: presenceService, Room: manager,
 		Workers: pool, Dispatcher: dispatcher, Sender: sender, Reasoner: model,

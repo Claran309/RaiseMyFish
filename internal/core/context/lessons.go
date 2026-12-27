@@ -32,7 +32,7 @@ const (
 // SectionTier 返回指定上下文段所属的 Prompt Cache 分层。
 func SectionTier(s Section) PromptTier {
 	switch s {
-	case SectionSafety, SectionConstitution, SectionPersona:
+	case SectionSafety, SectionConstitution, SectionPersona, SectionPersonaSnapshot:
 		return PromptTier0Static
 	case SectionToolSchemas, SectionChannelRules:
 		return PromptTier1Channel

@@ -59,6 +59,7 @@ type Stores struct {
 	ChannelModes channel.ModeStore
 	Continuity   channel.ContinuityStore
 	Experiences  cognition.ExperienceRetriever
+	GrowthPrompt corecontext.GrowthPromptSource
 }
 
 // App 是模块化单体的运行装配。

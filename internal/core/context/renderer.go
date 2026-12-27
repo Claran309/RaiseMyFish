@@ -47,8 +47,14 @@ func sectionTitle(s Section) string {
 		return "渠道与房间固定规则"
 	case SectionPersona:
 		return "人格核心"
+	case SectionPersonaSnapshot:
+		return "人格静态快照"
+	case SectionSessionRelation:
+		return "会话关系摘要"
 	case SectionSelf:
 		return "自我卡"
+	case SectionL5State:
+		return "瞬时状态"
 	case SectionScene:
 		return "当前场景"
 	case SectionInjection:

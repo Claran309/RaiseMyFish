@@ -11,15 +11,17 @@ import (
 
 // Request 是一次生成请求；Prompt 可能含隐私，禁止直接写日志。
 type Request struct {
-	System      string
-	User        string
-	Model       string
-	MaxTokens   int
-	Temperature float64
-	Purpose     string
-	TraceID     string
-	ContextID   string
-	Metadata    map[string]string
+	System           string
+	User             string
+	Messages         []Message
+	CacheBreakpoints []int
+	Model            string
+	MaxTokens        int
+	Temperature      float64
+	Purpose          string
+	TraceID          string
+	ContextID        string
+	Metadata         map[string]string
 }
 
 // Usage 是供应商实际返回的 token 用量；nil 表示服务端未返回（未知），不是 0。
@@ -84,16 +86,17 @@ type Message struct {
 
 // ToolRequest 是带工具定义的单步模型请求；Observations 是已执行工具的结果。
 type ToolRequest struct {
-	System       string
-	Context      string
-	Question     string
-	Observations []string
-	Messages     []Message
-	Tools        []ToolDefinition
-	MaxTokens    int
-	Temperature  float64
-	TraceID      string
-	ContextID    string
+	System           string
+	Context          string
+	Question         string
+	Observations     []string
+	Messages         []Message
+	CacheBreakpoints []int
+	Tools            []ToolDefinition
+	MaxTokens        int
+	Temperature      float64
+	TraceID          string
+	ContextID        string
 }
 
 // ToolResponse 是 native tool calling 的响应。

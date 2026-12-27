@@ -262,6 +262,7 @@ type Request struct {
 	Tier           Tier
 	MaxSteps       int
 	ToolWallBudget time.Duration
+	PromptPlan     *corecontext.FourZonePrompt
 }
 
 // StepUsage 是工具循环中单次模型调用的完整用量与状态。
@@ -511,7 +512,8 @@ func (l *Loop) Run(ctx context.Context, req Request) Result {
 
 func (l *Loop) runNative(ctx context.Context, req Request, native reasoner.ToolReasoner, result Result) (Result, bool) {
 	const maxTokens = 300
-	messages := initialMessages(req)
+	messages, breakpoints := initialMessagesWithPlan(req)
+	systemPrompt := effectiveSystemPrompt(req)
 	maxSteps := l.effectiveMaxSteps(req)
 	maxCalls := maxSteps * 4
 	calls := 0
@@ -521,8 +523,8 @@ func (l *Loop) runNative(ctx context.Context, req Request, native reasoner.ToolR
 	for step := 0; step < maxSteps; step++ {
 		callStart := time.Now()
 		response, err := native.GenerateTools(ctx, reasoner.ToolRequest{
-			System: req.System, Context: req.Context, Question: req.Question,
-			Messages: messages, Tools: l.tools.Definitions(),
+			System: systemPrompt, Context: req.Context, Question: req.Question,
+			Messages: messages, CacheBreakpoints: breakpoints, Tools: l.tools.Definitions(),
 			MaxTokens: maxTokens, Temperature: 0.3, TraceID: req.TraceID, ContextID: req.ContextID,
 		})
 		latency := response.Latency
@@ -695,6 +697,24 @@ func (l *Loop) runJSON(ctx context.Context, req Request, result Result) Result {
 	return l.fallback(ctx, req, result, "steps")
 }
 
+func effectiveSystemPrompt(req Request) string {
+	if req.PromptPlan != nil && req.PromptPlan.UseFourZone() {
+		return req.PromptPlan.Zone1System(req.System)
+	}
+	return req.System
+}
+
+func initialMessagesWithPlan(req Request) ([]reasoner.Message, []int) {
+	if req.PromptPlan != nil && req.PromptPlan.UseFourZone() {
+		task := ""
+		if question := strings.TrimSpace(req.Question); question != "" {
+			task = "本次要处理：\n" + question
+		}
+		return req.PromptPlan.BuildMessages(req.System, task)
+	}
+	return initialMessages(req), nil
+}
+
 func initialMessages(req Request) []reasoner.Message {
 	messages := []reasoner.Message{{Role: "system", Content: req.System}}
 	user := strings.TrimSpace(req.Context)
@@ -722,13 +742,21 @@ type decision struct {
 
 func (l *Loop) next(ctx context.Context, req Request, evidence []Evidence) (decision, usage, StepUsage, error) {
 	const maxTokens = 320
-	prompt := l.jsonPrompt(req, evidence)
 	purpose := stepPurpose("tool_react", req.Tier)
-	callStart := time.Now()
-	response, err := l.reasoner.Generate(ctx, reasoner.Request{
-		System: req.System, User: prompt, Purpose: "tool_react",
+	modelReq := reasoner.Request{
+		System: req.System, User: l.jsonPrompt(req, evidence), Purpose: "tool_react",
 		TraceID: req.TraceID, ContextID: req.ContextID, MaxTokens: maxTokens, Temperature: 0.2,
-	})
+	}
+	if req.PromptPlan != nil && req.PromptPlan.UseFourZone() {
+		task := l.jsonTaskPrompt(req, evidence)
+		msgs, breakpoints := req.PromptPlan.BuildMessages(req.System, task)
+		modelReq.System = req.PromptPlan.Zone1System(req.System)
+		modelReq.User = req.PromptPlan.BuildFlatUserPrompt(task)
+		modelReq.Messages = msgs
+		modelReq.CacheBreakpoints = breakpoints
+	}
+	callStart := time.Now()
+	response, err := l.reasoner.Generate(ctx, modelReq)
 	latency := response.Latency
 	if latency <= 0 {
 		latency = time.Since(callStart)
@@ -767,11 +795,18 @@ func (l *Loop) jsonPrompt(req Request, evidence []Evidence) string {
 		b.WriteString(strings.TrimSpace(req.Context))
 		b.WriteString("\n\n")
 	}
+	b.WriteString(l.jsonTaskPrompt(req, evidence))
+	return b.String()
+}
+
+func (l *Loop) jsonTaskPrompt(req Request, evidence []Evidence) string {
+	var b strings.Builder
 	if req.Scope.ContextRequest.ToolSchemas == "" {
 		b.WriteString("## 可用工具\n")
 		b.WriteString(l.tools.Descriptions())
+		b.WriteByte('\n')
 	}
-	b.WriteString("\n## 问题\n")
+	b.WriteString("## 问题\n")
 	b.WriteString(strings.TrimSpace(req.Question))
 	if len(evidence) > 0 {
 		b.WriteString("\n\n## 已经查到\n")
@@ -815,23 +850,21 @@ func (l *Loop) fallback(ctx context.Context, req Request, result Result, reason 
 	const maxTokens = 300
 	result.Degraded = true
 	result.Reason = reason
-	var b strings.Builder
-	b.WriteString(strings.TrimSpace(req.Context))
-	b.WriteString("\n\n## 本次问题\n")
-	b.WriteString(strings.TrimSpace(req.Question))
-	if len(result.Evidence) > 0 {
-		b.WriteString("\n\n## 已查证资料\n")
-		for _, item := range result.Evidence {
-			b.WriteString("- " + item.Tool + "：" + item.Summary + "\n")
-		}
-	}
-	b.WriteString("\n只输出要发送的原话，不要解释工具过程，不要编造未查到的内容。")
+	task := fallbackTaskPrompt(req, result.Evidence)
 	purpose := stepPurpose("tool_fallback", req.Tier)
-	callStart := time.Now()
-	response, err := l.reasoner.Generate(ctx, reasoner.Request{
-		System: req.System, User: b.String(), Purpose: "tool_fallback",
+	modelReq := reasoner.Request{
+		System: req.System, User: strings.TrimSpace(req.Context) + "\n\n" + task, Purpose: "tool_fallback",
 		TraceID: req.TraceID, ContextID: req.ContextID, MaxTokens: maxTokens, Temperature: 0.7,
-	})
+	}
+	if req.PromptPlan != nil && req.PromptPlan.UseFourZone() {
+		msgs, breakpoints := req.PromptPlan.BuildMessages(req.System, task)
+		modelReq.System = req.PromptPlan.Zone1System(req.System)
+		modelReq.User = req.PromptPlan.BuildFlatUserPrompt(task)
+		modelReq.Messages = msgs
+		modelReq.CacheBreakpoints = breakpoints
+	}
+	callStart := time.Now()
+	response, err := l.reasoner.Generate(ctx, modelReq)
 	latency := response.Latency
 	if latency <= 0 {
 		latency = time.Since(callStart)
@@ -860,6 +893,20 @@ func (l *Loop) fallback(ctx context.Context, req Request, result Result, reason 
 		result.LastErr = nil
 	}
 	return result
+}
+
+func fallbackTaskPrompt(req Request, evidence []Evidence) string {
+	var b strings.Builder
+	b.WriteString("## 本次问题\n")
+	b.WriteString(strings.TrimSpace(req.Question))
+	if len(evidence) > 0 {
+		b.WriteString("\n\n## 已查证资料\n")
+		for _, item := range evidence {
+			b.WriteString("- " + item.Tool + "：" + item.Summary + "\n")
+		}
+	}
+	b.WriteString("\n只输出要发送的原话，不要解释工具过程，不要编造未查到的内容。")
+	return b.String()
 }
 
 func stepPurpose(base string, tier Tier) string {

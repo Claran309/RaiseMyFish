@@ -33,6 +33,8 @@ type Deps struct {
 	Temporal       TemporalSource
 	Lessons        c.LessonRetriever
 	LessonIdentity c.IdentityReader
+	GrowthPrompt   corecontext.GrowthPromptSource
+	RelationCache  *corecontext.SessionRelationCache
 	ChannelRules   string
 	Constitution   string // 旧静态输入，仅当人格包无宪法时使用
 	Persona        persona.Pack
@@ -56,6 +58,10 @@ func All(d Deps) []corecontext.Provider {
 	if d.Now == nil {
 		d.Now = time.Now
 	}
+	relationCache := d.RelationCache
+	if relationCache == nil {
+		relationCache = corecontext.NewSessionRelationCache(corecontext.DefaultSessionRelationCacheOptions())
+	}
 	return []corecontext.Provider{
 		safetyProvider{},
 		corecontext.ProviderFunc{Name: corecontext.SectionConstitution, Provider: func(context.Context, corecontext.Request) (corecontext.SectionData, error) {
@@ -69,8 +75,11 @@ func All(d Deps) []corecontext.Provider {
 		}},
 		channelRulesProvider{dep: d},
 		personaProvider{pack: d.Persona},
+		personaSnapshotProvider{dep: d},
 		temporalProvider{source: d.Temporal, perception: d.SelfPerception},
+		sessionRelationProvider{dep: d, cache: relationCache},
 		selfProvider{dep: d},
+		l5StateProvider{dep: d},
 		sceneProvider{},
 		injectionProvider{dep: d},
 		pinnedProvider{dep: d},
@@ -503,25 +512,36 @@ func (recentProvider) Section() corecontext.Section { return corecontext.Section
 
 func (p recentProvider) Provide(_ context.Context, req corecontext.Request) (corecontext.SectionData, error) {
 	start := 0
-	if len(req.Scene.Recent) > 14 {
+	if p.dep.GrowthPrompt == nil && len(req.Scene.Recent) > 14 {
 		start = len(req.Scene.Recent) - 14
 	}
 	turns := make([]corecontext.RecentTurn, 0, len(req.Scene.Recent)-start)
 	lines := make([]string, 0, len(turns))
 	items := make([]corecontext.ItemRef, 0, len(turns))
 	for _, ref := range req.Scene.Recent[start:] {
-		if !event.Visible(ref.Scope, ref.ActorID, req.Audience) {
+		isSelf := (p.dep.SelfID != "" && ref.ActorID == p.dep.SelfID) || ref.Kind == event.KindActionSent
+		ownerID := ref.ActorID
+		if isSelf && ref.Scope == event.ScopeUserPrivate {
+			ownerID = ref.AddresseeID
+		}
+		if !event.Visible(ref.Scope, ownerID, req.Audience) {
 			continue
 		}
 		name := ref.ActorName
 		if name == "" {
 			name = ref.ActorID
 		}
+		clipped := truncateRunes(ref.Text, 120)
+		turnText := ref.Text
+		if p.dep.GrowthPrompt != nil {
+			turnText = clipped
+		}
 		turns = append(turns, corecontext.RecentTurn{
 			EventID: ref.ID, ActorID: ref.ActorID, ActorName: name,
-			Text: ref.Text, At: ref.At, Self: ref.ActorID == p.dep.SelfID,
+			AddresseeID: ref.AddresseeID, Scope: ref.Scope, Kind: ref.Kind,
+			Text: turnText, At: ref.At, Self: isSelf,
 		})
-		lines = append(lines, fmt.Sprintf("%s：%s", name, truncateRunes(ref.Text, 120)))
+		lines = append(lines, fmt.Sprintf("%s：%s", name, clipped))
 		items = append(items, corecontext.ItemRef{Kind: "event", ID: ref.ID})
 	}
 	return corecontext.SectionData{
