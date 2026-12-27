@@ -9,6 +9,7 @@ import (
 
 	"RaiseMyFish/internal/core/action"
 	"RaiseMyFish/internal/core/attention"
+	"RaiseMyFish/internal/core/event"
 	"RaiseMyFish/internal/obs"
 )
 
@@ -134,19 +135,47 @@ func (s *Server) retryDead(r *http.Request) map[string]any {
 	if s.deps.Attention != nil {
 		if values, err := s.deps.Attention.ListOpportunities(r.Context(), attention.StatusRetryWait, 1000); err == nil {
 			out["opportunity_retry"] = len(values)
+			if len(values) > 0 {
+				last := values[0]
+				out["latest_retry_opportunity"] = map[string]any{
+					"kind":   last.Kind,
+					"reason": last.LastError,
+				}
+			}
 		}
 		if values, err := s.deps.Attention.ListOpportunities(r.Context(), attention.StatusDead, 1000); err == nil {
 			out["opportunity_dead"] = len(values)
+			if len(values) > 0 {
+				last := values[0]
+				out["latest_dead_opportunity"] = map[string]any{
+					"kind":   last.Kind,
+					"reason": last.LastError,
+				}
+			}
 		}
 		if values, err := s.deps.Attention.ListOpportunities(r.Context(), attention.StatusExpired, 1000); err == nil {
 			out["opportunity_expired"] = len(values)
 			if len(values) > 0 {
 				last := values[0]
-				out["latest_expired_opportunity"] = map[string]any{
-					"id": last.ID, "thread_id": last.ThreadID, "kind": last.Kind,
+				latest := map[string]any{
+					"kind":     last.Kind,
 					"deadline": last.Deadline, "reason": last.LastError,
 				}
+				// 保留原有公开直播过期定位字段，私聊及未知通道不得带出账号。
+				if last.Channel == event.ChannelLive {
+					latest["id"], latest["thread_id"] = last.ID, last.ThreadID
+				}
+				out["latest_expired_opportunity"] = latest
 			}
+		}
+	}
+	if s.deps.Metrics != nil {
+		reasons, recent := s.deps.Metrics.NonDeliverySnapshot()
+		if len(reasons) > 0 {
+			out["non_delivery_reasons"] = reasons
+		}
+		if len(recent) > 0 {
+			out["recent_non_deliveries"] = recent
 		}
 	}
 	if lister, ok := s.deps.Actions.(action.Lister); ok {

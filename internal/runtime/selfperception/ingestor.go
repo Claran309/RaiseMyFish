@@ -71,6 +71,15 @@ type runtimeContextState struct {
 	ChannelIncidents map[string]channelIncidentRecord `json:"channel_incidents,omitempty"`
 }
 
+type runtimeActivityEntry struct {
+	LastAt        time.Time
+	PrevAt        time.Time
+	LastActorHash string
+	PrevActorHash string
+}
+
+const maxInMemActorActivity = 512
+
 // Ingestor 是 V4-M3.5 的 SelfExperienceIngestor：
 // 1. 仅消费 event_outbox 中 Domain IN ('system','account','environment') 的独立游标，绝不干扰 silence.Gate 与 conversation；
 // 2. 强制经过 M3 Sanitized Projector 与敏感模式二次校验；
@@ -84,8 +93,10 @@ type Ingestor struct {
 	opts        Options
 	loc         *time.Location
 
-	mu    sync.RWMutex
-	state runtimeContextState
+	mu             sync.RWMutex
+	state          runtimeContextState
+	threadActivity map[string]runtimeActivityEntry
+	actorActivity  map[string]runtimeActivityEntry
 }
 
 var _ self.RuntimePerceptionReader = (*Ingestor)(nil)
@@ -111,6 +122,8 @@ func NewIngestor(d IngestorDeps) (*Ingestor, error) {
 			ThreadResetAt:    make(map[string]time.Time),
 			ChannelIncidents: make(map[string]channelIncidentRecord),
 		},
+		threadActivity: make(map[string]runtimeActivityEntry),
+		actorActivity:  make(map[string]runtimeActivityEntry),
 	}, nil
 }
 
@@ -160,8 +173,47 @@ func (in *Ingestor) Warm(ctx context.Context) error {
 		}
 	}
 
+	// 恢复通道互动时间戳快照，支持重启后向同作用域提供可靠上次互动间隔。
+	warmedActivity := make(map[string]runtimeActivityEntry)
+	afterKey := ""
+	for {
+		snaps, err := in.snapshots.ListSnapshotsByPrefix(ctx, event.Environment, SnapshotPrefixChannelIdle, afterKey, idleScanPageSize)
+		if err != nil {
+			break
+		}
+		if len(snaps) == 0 {
+			break
+		}
+		for _, snap := range snaps {
+			afterKey = snap.SnapshotKey
+			var st channelIdleSnapshot
+			if uerr := json.Unmarshal(snap.StateJSON, &st); uerr != nil || !st.Channel.Valid() || strings.TrimSpace(st.ThreadID) == "" {
+				continue
+			}
+			tKey := string(st.Channel) + ":" + strings.TrimSpace(st.ThreadID)
+			warmedActivity[tKey] = runtimeActivityEntry{
+				LastAt:        st.LastInteractionAt,
+				PrevAt:        st.PrevInteractionAt,
+				LastActorHash: st.LastActorHash,
+				PrevActorHash: st.PrevActorHash,
+			}
+		}
+		if len(snaps) < idleScanPageSize {
+			break
+		}
+	}
+
 	in.mu.Lock()
 	defer in.mu.Unlock()
+	if in.threadActivity == nil {
+		in.threadActivity = make(map[string]runtimeActivityEntry)
+	}
+	if in.actorActivity == nil {
+		in.actorActivity = make(map[string]runtimeActivityEntry)
+	}
+	for k, v := range warmedActivity {
+		in.threadActivity[k] = v
+	}
 	if hasLoaded {
 		if loaded.ThreadIdle == nil {
 			loaded.ThreadIdle = make(map[string]runtimeIdleEntry)
@@ -736,7 +788,76 @@ func (in *Ingestor) cloneStateLocked() runtimeContextState {
 	return out
 }
 
-// RuntimeView 返回经受众与 24h 时间窗裁剪的运行时自身/时间上下文，严格保证零跨线程静默泄露、零 owner 告警泄露。
+// RecordThreadInteraction 记录同作用域最新与上一次互动时间（含匿名化 actor 哈希），
+// 防止当前新到达消息在编译上下文前覆写掉上一次互动时间，同时严格不存原始 PII。
+func (in *Ingestor) RecordThreadInteraction(ch event.Channel, threadID string, st channelIdleSnapshot, actorID string, at time.Time) {
+	threadID = strings.TrimSpace(threadID)
+	if !ch.Valid() || threadID == "" || at.IsZero() {
+		return
+	}
+	key := string(ch) + ":" + threadID
+	actorHash := opaqueActorHash(actorID)
+
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	if in.threadActivity == nil {
+		in.threadActivity = make(map[string]runtimeActivityEntry)
+	}
+	if in.actorActivity == nil {
+		in.actorActivity = make(map[string]runtimeActivityEntry)
+	}
+	in.threadActivity[key] = runtimeActivityEntry{
+		LastAt:        st.LastInteractionAt,
+		PrevAt:        st.PrevInteractionAt,
+		LastActorHash: st.LastActorHash,
+		PrevActorHash: st.PrevActorHash,
+	}
+	if actorHash != "" {
+		aKey := key + "|" + actorHash
+		cur := in.actorActivity[aKey]
+		if !cur.LastAt.After(at) {
+			prevAt := cur.PrevAt
+			if !cur.LastAt.IsZero() && at.Sub(cur.LastAt) >= time.Minute {
+				prevAt = cur.LastAt
+			}
+			in.actorActivity[aKey] = runtimeActivityEntry{
+				LastAt:        at,
+				PrevAt:        prevAt,
+				LastActorHash: actorHash,
+				PrevActorHash: actorHash,
+			}
+			if len(in.actorActivity) > maxInMemActorActivity {
+				in.pruneActorActivityLocked()
+			}
+		}
+	}
+}
+
+func (in *Ingestor) pruneActorActivityLocked() {
+	var oldestKey string
+	var oldestAt time.Time
+	for k, v := range in.actorActivity {
+		if oldestKey == "" || v.LastAt.Before(oldestAt) {
+			oldestKey = k
+			oldestAt = v.LastAt
+		}
+	}
+	if oldestKey != "" {
+		delete(in.actorActivity, oldestKey)
+	}
+}
+
+func selectPriorInteraction(entry runtimeActivityEntry, now time.Time) (time.Time, string) {
+	if !entry.LastAt.IsZero() && now.Sub(entry.LastAt) >= time.Minute {
+		return entry.LastAt, entry.LastActorHash
+	}
+	if !entry.PrevAt.IsZero() && entry.PrevAt.Before(now) {
+		return entry.PrevAt, entry.PrevActorHash
+	}
+	return time.Time{}, ""
+}
+
+// RuntimeView 返回经受众与 24h 时间窗裁剪的运行时自身/时间上下文，严格保证零跨线程静默泄露、零跨人/私聊泄露与零 owner 告警泄露。
 func (in *Ingestor) RuntimeView(_ context.Context, q self.RuntimePerceptionQuery) self.RuntimePerceptionView {
 	now := q.Now
 	if now.IsZero() {
@@ -746,29 +867,59 @@ func (in *Ingestor) RuntimeView(_ context.Context, q self.RuntimePerceptionQuery
 	}
 	cutoff := now.Add(-in.opts.RuntimeContextWindow)
 	local := now.In(in.loc)
+	segKey, segCode := SegmentForLocalTime(local)
 
 	in.mu.RLock()
 	defer in.mu.RUnlock()
 
-	view := self.RuntimePerceptionView{
-		LocalDate:      in.state.LocalDate,
-		TimeSegmentKey: in.state.TimeSegmentKey,
-		TimeSegment:    in.state.TimeSegment,
-		TimeZone:       in.state.TimeZone,
+	tz := in.state.TimeZone
+	if tz == "" {
+		tz = in.opts.TimeZone
 	}
-	if view.LocalDate == "" || view.TimeSegmentKey == "" {
-		segKey, segCode := SegmentForLocalTime(local)
-		view.LocalDate = local.Format("2006-01-02")
-		view.TimeSegmentKey = segKey
-		view.TimeSegment = event.TimeSegmentLabel(segCode)
-		view.TimeZone = in.opts.TimeZone
+	view := self.RuntimePerceptionView{
+		LocalDate:      local.Format("2006-01-02"),
+		LocalTime:      local.Format("15:04"),
+		TimeSegmentKey: segKey,
+		TimeSegment:    event.TimeSegmentLabel(segCode),
+		TimeZone:       tz,
 	}
 
-	if q.Channel.Valid() && strings.TrimSpace(q.ThreadID) != "" {
-		key := string(q.Channel) + ":" + strings.TrimSpace(q.ThreadID)
-		if entry, ok := in.state.ThreadIdle[key]; ok && !entry.ObservedAt.Before(cutoff) {
-			if resetAt, hasReset := in.state.ThreadResetAt[key]; !hasReset || entry.ObservedAt.After(resetAt) {
-				view.ThreadIdleNote = entry.Summary
+	threadID := strings.TrimSpace(q.ThreadID)
+	if q.Channel.Valid() && threadID != "" {
+		// 私聊查询仅允许 DM/QQ；DM 通道按私聊严格同人隔离（兼容既有未显式置 Private=true 的 DM 查询）。
+		allowThread := !q.Private || q.Channel == event.ChannelDM || q.Channel == event.ChannelQQ
+		isPrivate := q.Private || q.Channel == event.ChannelDM
+		if allowThread {
+			key := string(q.Channel) + ":" + threadID
+			if entry, ok := in.state.ThreadIdle[key]; ok && !entry.ObservedAt.Before(cutoff) {
+				if resetAt, hasReset := in.state.ThreadResetAt[key]; !hasReset || entry.ObservedAt.After(resetAt) {
+					view.ThreadIdleNote = entry.Summary
+				}
+			}
+			qHash := opaqueActorHash(q.ActorID)
+			if qHash != "" {
+				if aEntry, ok := in.actorActivity[key+"|"+qHash]; ok {
+					if at, _ := selectPriorInteraction(aEntry, now); !at.IsZero() {
+						view.LastInteractionAt = at
+						view.LastInteractionSameActor = true
+					}
+				}
+			}
+			if view.LastInteractionAt.IsZero() {
+				if tEntry, ok := in.threadActivity[key]; ok {
+					if at, actorHash := selectPriorInteraction(tEntry, now); !at.IsZero() {
+						if isPrivate {
+							// 私聊严格同人隔离：若已知历史互动者哈希且与当前请求者不符，绝不返回。
+							if qHash == "" || actorHash == "" || actorHash == qHash {
+								view.LastInteractionAt = at
+								view.LastInteractionSameActor = true
+							}
+						} else {
+							view.LastInteractionAt = at
+							view.LastInteractionSameActor = qHash != "" && actorHash == qHash
+						}
+					}
+				}
 			}
 		}
 	}

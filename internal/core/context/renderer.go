@@ -49,6 +49,8 @@ func sectionTitle(s Section) string {
 		return "人格核心"
 	case SectionPersonaSnapshot:
 		return "人格静态快照"
+	case SectionTemporal:
+		return "当前时间与状态"
 	case SectionSessionRelation:
 		return "会话关系摘要"
 	case SectionSelf:
@@ -60,7 +62,7 @@ func sectionTitle(s Section) string {
 	case SectionInjection:
 		return "主人临时注入（当前场景正在生效）"
 	case SectionPinned:
-		return "必须遵守的结构化事实"
+		return "必须遵守的事实与约定"
 	case SectionTrigger:
 		return "本轮触发"
 	case SectionAttachments:

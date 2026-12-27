@@ -327,7 +327,9 @@ func (p *Pool) process(ctx context.Context, j job) {
 		if err := p.deps.Attention.MarkOpportunity(ctx, j.opportunity.ID, attention.StatusExpired, expiration); err != nil {
 			p.deps.Logger.Error("保存机会过期状态失败", zap.String("opportunity_id", j.opportunity.ID))
 			p.retry(ctx, j.opportunity, "opportunity_expire_failed", time.Time{})
+			return
 		}
+		p.recordNonDelivery("pre_context", expiration, &j.opportunity, "")
 		return
 	}
 	// 多端共享同一处理账本时，生成前原子抢占入站租约，防止两端为同一条私信或评论同时生成或发送。
@@ -346,6 +348,7 @@ func (p *Pool) process(ctx context.Context, j job) {
 		}
 		if !claimed {
 			_ = p.deps.Attention.MarkOpportunity(ctx, j.opportunity.ID, attention.StatusCompleted, "inbound_already_claimed_or_handled")
+			p.recordNonDelivery("inbound_claim", "inbound_already_claimed_or_handled", &j.opportunity, "")
 			return
 		}
 		claimedEventID = boundSource.ID
@@ -518,6 +521,7 @@ func (p *Pool) process(ctx context.Context, j job) {
 			snapshot,
 			j.opportunity,
 			maxTokens,
+			p.deps.MaxLiveRunes,
 			map[string]string{"tier": string(route.Tier), "usage_purpose": purpose},
 		)
 		generateStart := p.deps.Now().UTC()
@@ -536,6 +540,7 @@ func (p *Pool) process(ctx context.Context, j job) {
 				snapshot,
 				j.opportunity,
 				maxTokens,
+				p.deps.MaxLiveRunes,
 				map[string]string{"tier": string(toolruntime.TierFast), "degraded_from": string(route.Tier), "usage_purpose": fallbackPurpose},
 			)
 			fallbackStart := p.deps.Now().UTC()
@@ -561,13 +566,18 @@ func (p *Pool) process(ctx context.Context, j job) {
 		text = resp.Text
 	}
 	recordTurn()
+	rawText := text
 	if j.opportunity.Channel == event.ChannelLive {
 		text = fitLiveReply(text, p.deps.MaxLiveRunes)
 	} else {
 		text = sanitizeReply(text, p.deps.MaxDeepRunes)
 	}
 	if text == "" {
-		p.fail(ctx, j, "empty_reply", true, time.Time{})
+		code := "empty_reply"
+		if strings.TrimSpace(rawText) != "" {
+			code = "invalid_reply_text"
+		}
+		p.fail(ctx, j, code, true, time.Time{})
 		return
 	}
 	roomReply := j.opportunity.Kind == attention.KindLiveRoom
@@ -579,6 +589,7 @@ func (p *Pool) process(ctx context.Context, j job) {
 			if err := p.deps.Attention.MarkOpportunity(ctx, j.opportunity.ID, attention.StatusExpired, reason); err != nil {
 				p.deps.Logger.Error("保存主动接话关闭过期状态失败", zap.String("opportunity_id", j.opportunity.ID))
 			}
+			p.recordNonDelivery("pre_submit", reason, &j.opportunity, "")
 			return
 		}
 	}
@@ -651,41 +662,55 @@ func (p *Pool) process(ctx context.Context, j job) {
 		}
 	case action.StatusWaitingApproval:
 		p.deps.Metrics.IncApproval()
+		approvalCode := "waiting_approval"
+		if policyCode := strings.TrimSpace(act.PolicyCode); policyCode != "" {
+			approvalCode = "waiting_approval:" + policyCode
+		}
 		if claimedEventID != "" && p.deps.ReleaseInboundReply != nil {
 			p.deps.ReleaseInboundReply(ctx, claimedEventID, "pending_reply", "waiting_approval", "已生成草稿等待审批（action="+act.ID+"）", p.deps.Now().UTC())
 			claimSettled = true
 		}
-		_ = p.deps.Attention.MarkOpportunity(ctx, j.opportunity.ID, attention.StatusClaimed)
+		_ = p.deps.Attention.MarkOpportunity(ctx, j.opportunity.ID, attention.StatusClaimed, approvalCode)
+		p.recordNonDelivery("policy_approval", approvalCode, &j.opportunity, act.ID)
 	case action.StatusRetryWait:
 		next := time.Time{}
 		if act.NextRetryAt != nil {
 			next = *act.NextRetryAt
 		}
+		code := actionNonDeliveryCode(act, "action_retry")
 		if claimedEventID != "" && p.deps.ReleaseInboundReply != nil {
-			p.deps.ReleaseInboundReply(ctx, claimedEventID, "pending_reply", safeFailureCode(act), "发送失败等待重试（"+safeFailureCode(act)+"）", p.deps.Now().UTC())
+			p.deps.ReleaseInboundReply(ctx, claimedEventID, "pending_reply", code, "发送失败等待重试（"+code+"）", p.deps.Now().UTC())
 			claimSettled = true
 		}
-		p.fail(ctx, j, safeFailureCode(act), true, next)
+		p.fail(ctx, j, code, true, next)
 	case action.StatusUnknown, action.StatusSending:
 		p.deps.Metrics.IncFailed()
+		code := actionNonDeliveryCode(act, "delivery_unknown")
 		if claimedEventID != "" && p.deps.OnInboundUnknown != nil {
 			p.deps.OnInboundUnknown(ctx, claimedEventID, act.ID, "发送结果未知，禁止自动重试，已转入待核对（action="+act.ID+"）", p.deps.Now().UTC())
 			claimSettled = true
 		}
-		_ = p.deps.Attention.MarkOpportunity(ctx, j.opportunity.ID, attention.StatusDead)
+		_ = p.deps.Attention.MarkOpportunity(ctx, j.opportunity.ID, attention.StatusDead, code)
 		p.deps.Metrics.IncDead()
-		p.deps.Logger.Warn("发送结果未知，机会进入人工核验", zap.String("opportunity_id", j.opportunity.ID), zap.String("action_id", act.ID))
+		p.recordNonDelivery("delivery", code, &j.opportunity, act.ID)
 	case action.StatusDead, action.StatusRejected:
 		p.deps.Metrics.IncFailed()
+		stage := "delivery"
+		fallback := "action_dead"
+		if act.Status == action.StatusRejected {
+			stage = "policy_rejected"
+			fallback = "policy_rejected"
+		}
+		code := actionNonDeliveryCode(act, fallback)
 		if claimedEventID != "" && p.deps.ReleaseInboundReply != nil {
-			code := safeFailureCode(act)
 			if code != "dm_already_replied" && code != "comment_already_replied" && code != "inbound_manual_replied" && code != "inbound_already_replied" {
 				p.deps.ReleaseInboundReply(ctx, claimedEventID, "needs_review", code, "动作终止未发出（"+code+"），留在面板待核对", p.deps.Now().UTC())
 			}
 			claimSettled = true
 		}
-		_ = p.deps.Attention.MarkOpportunity(ctx, j.opportunity.ID, attention.StatusDead)
+		_ = p.deps.Attention.MarkOpportunity(ctx, j.opportunity.ID, attention.StatusDead, code)
 		p.deps.Metrics.IncDead()
+		p.recordNonDelivery(stage, code, &j.opportunity, act.ID)
 	}
 }
 
@@ -695,18 +720,51 @@ func (p *Pool) saveSnapshot(ctx context.Context, snapshot corecontext.Snapshot) 
 	return p.deps.Contexts.SaveSnapshot(saveCtx, snapshot)
 }
 
+func (p *Pool) recordNonDelivery(stage, code string, op *attention.Opportunity, actionID string) {
+	if op == nil {
+		return
+	}
+	if p.deps.Metrics != nil {
+		p.deps.Metrics.RecordNonDelivery(obs.NonDeliveryEvent{
+			Stage:         stage,
+			Reason:        code,
+			Channel:       string(op.Channel),
+			ThreadID:      op.ThreadID,
+			OpportunityID: op.ID,
+			ActionID:      actionID,
+			At:            p.deps.Now().UTC(),
+		})
+	}
+	if p.deps.Logger != nil {
+		fields := []zap.Field{
+			zap.String("stage", stage),
+			zap.String("reason_code", code),
+			zap.String("channel", string(op.Channel)),
+		}
+		if actionID != "" {
+			fields = append(fields, zap.String("action_id", actionID))
+		}
+		p.deps.Logger.Warn("回复机会未发送", fields...)
+	}
+}
+
 func (p *Pool) fail(ctx context.Context, j job, code string, retryable bool, next time.Time) {
 	p.deps.Metrics.IncFailed()
 	if retryable {
-		p.retry(ctx, j.opportunity, code, next)
+		p.retryOnly(ctx, j.opportunity, code, next)
 	} else {
-		_ = p.deps.Attention.MarkOpportunity(ctx, j.opportunity.ID, attention.StatusDead)
+		_ = p.deps.Attention.MarkOpportunity(ctx, j.opportunity.ID, attention.StatusDead, code)
 		p.deps.Metrics.IncDead()
 	}
-	p.deps.Logger.Warn("机会处理失败", zap.String("action", code), zap.String("opportunity_id", j.opportunity.ID))
+	p.recordNonDelivery("worker", code, &j.opportunity, "")
 }
 
 func (p *Pool) retry(ctx context.Context, op attention.Opportunity, code string, next time.Time) {
+	p.retryOnly(ctx, op, code, next)
+	p.recordNonDelivery("worker", code, &op, "")
+}
+
+func (p *Pool) retryOnly(ctx context.Context, op attention.Opportunity, code string, next time.Time) {
 	if op.Attempts+1 >= p.deps.MaxAttempts {
 		_ = p.deps.Attention.MarkOpportunity(ctx, op.ID, attention.StatusDead, code)
 		p.deps.Metrics.IncDead()
@@ -731,8 +789,14 @@ func retryDelay(base time.Duration, attempt int) time.Duration {
 }
 
 func classifyReasonerFailure(err error) (string, bool) {
+	if errors.Is(err, reasoner.ErrNoOutput) {
+		return "empty_reply", true
+	}
 	var modelErr *reasoner.Error
 	if errors.As(err, &modelErr) {
+		if modelErr.Code == "empty_output" || modelErr.Code == "no_choices" {
+			return "empty_reply", true
+		}
 		if modelErr.Retryable {
 			return "llm_retryable", true
 		}
@@ -741,12 +805,18 @@ func classifyReasonerFailure(err error) (string, bool) {
 	return "generate_failed", true
 }
 
-func safeFailureCode(act action.Action) string {
+func actionNonDeliveryCode(act action.Action, fallback string) string {
 	if code := strings.TrimSpace(act.LastError); code != "" {
 		return code
 	}
 	if code := strings.TrimSpace(act.FailureCode); code != "" {
 		return code
+	}
+	if code := strings.TrimSpace(act.PolicyCode); code != "" {
+		return code
+	}
+	if fallback != "" {
+		return fallback
 	}
 	return "action_retry"
 }

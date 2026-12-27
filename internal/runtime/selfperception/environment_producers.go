@@ -29,19 +29,10 @@ type timeSegmentSnapshot struct {
 	TimeZone    string `json:"timezone"`
 }
 
-// SegmentForLocalTime 按本地时钟将一天划分为 morning(06:00)/noon(12:00)/evening(18:00)/late_night(23:00)。
+// SegmentForLocalTime 按本地时钟将一天划分为：
+// morning(06:00)/noon(12:00)/afternoon(14:00)/evening(18:00)/night(20:00)/late_night(23:00)。
 func SegmentForLocalTime(local time.Time) (key string, code int64) {
-	hour := local.Hour()
-	switch {
-	case hour >= 6 && hour < 12:
-		return "morning", event.TimeSegmentMorning
-	case hour >= 12 && hour < 18:
-		return "noon", event.TimeSegmentNoon
-	case hour >= 18 && hour < 23:
-		return "evening", event.TimeSegmentEvening
-	default:
-		return "late_night", event.TimeSegmentLateNight
-	}
+	return event.SegmentForLocalTime(local)
 }
 
 // SegmentOriginDate 返回当前时段实际起始点所在的自然日：
@@ -163,7 +154,19 @@ type channelIdleSnapshot struct {
 	Channel            event.Channel `json:"channel"`
 	ThreadID           string        `json:"thread_id"`
 	LastInteractionAt  time.Time     `json:"last_interaction_at"`
+	PrevInteractionAt  time.Time     `json:"prev_interaction_at,omitempty"`
+	LastActorHash      string        `json:"last_actor_hash,omitempty"`
+	PrevActorHash      string        `json:"prev_actor_hash,omitempty"`
 	LastMilestoneHours int           `json:"last_milestone_hours"`
+}
+
+func opaqueActorHash(actorID string) string {
+	trimmed := strings.TrimSpace(actorID)
+	if trimmed == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(trimmed))
+	return hex.EncodeToString(sum[:8])
 }
 
 // IdleMilestoneTracker 追踪活跃房间/私聊距上次互动时长，按序越过 6h/24h/72h 粗粒度阶梯各触发一次；
@@ -192,14 +195,14 @@ func idleSnapshotKey(ch event.Channel, threadID string) string {
 
 // RecordInteraction 记录一次活跃房间/私聊互动，并经 CAS 单调推进 LastInteractionAt 立即重置静默阶梯。
 func (t *IdleMilestoneTracker) RecordInteraction(ctx context.Context, ch event.Channel, threadID string, at time.Time) error {
-	_, err := t.recordInteraction(ctx, ch, threadID, at)
+	_, _, err := t.recordInteraction(ctx, ch, threadID, "", at)
 	return err
 }
 
-func (t *IdleMilestoneTracker) recordInteraction(ctx context.Context, ch event.Channel, threadID string, at time.Time) (bool, error) {
+func (t *IdleMilestoneTracker) recordInteraction(ctx context.Context, ch event.Channel, threadID, actorID string, at time.Time) (bool, channelIdleSnapshot, error) {
 	threadID = strings.TrimSpace(threadID)
 	if !ch.Valid() || ch == event.ChannelSystem || ch == event.ChannelOperator || threadID == "" {
-		return false, nil
+		return false, channelIdleSnapshot{}, nil
 	}
 	now := t.opts.Now().UTC()
 	if at.IsZero() {
@@ -208,11 +211,14 @@ func (t *IdleMilestoneTracker) recordInteraction(ctx context.Context, ch event.C
 		at = at.UTC()
 	}
 	at = at.Truncate(time.Microsecond)
+	actorHash := opaqueActorHash(actorID)
 	key := idleSnapshotKey(ch, threadID)
 
 	for range 8 {
 		expectedHash := ""
 		hadPrev := false
+		var prevAt time.Time
+		var prevActorHash string
 		prev, err := t.snapshots.GetSnapshot(ctx, key)
 		if err == nil {
 			expectedHash = prev.StateHash
@@ -221,20 +227,33 @@ func (t *IdleMilestoneTracker) recordInteraction(ctx context.Context, ch event.C
 			if uerr := json.Unmarshal(prev.StateJSON, &st); uerr == nil {
 				// 乱序旧互动不得倒退更新的互动时间或清除更新的重置态。
 				if st.LastInteractionAt.After(at) {
-					return true, nil
+					return true, st, nil
+				}
+				if !st.LastInteractionAt.IsZero() {
+					if at.Sub(st.LastInteractionAt) >= time.Minute {
+						prevAt = st.LastInteractionAt
+						prevActorHash = st.LastActorHash
+					} else {
+						prevAt = st.PrevInteractionAt
+						prevActorHash = st.PrevActorHash
+					}
 				}
 			}
 		} else if !errors.Is(err, self.ErrNotFound) {
-			return false, err
+			return false, channelIdleSnapshot{}, err
 		}
-		payload, err := json.Marshal(channelIdleSnapshot{
+		nextSnapState := channelIdleSnapshot{
 			Channel:            ch,
 			ThreadID:           threadID,
 			LastInteractionAt:  at,
+			PrevInteractionAt:  prevAt,
+			LastActorHash:      actorHash,
+			PrevActorHash:      prevActorHash,
 			LastMilestoneHours: 0,
-		})
+		}
+		payload, err := json.Marshal(nextSnapState)
 		if err != nil {
-			return false, err
+			return false, channelIdleSnapshot{}, err
 		}
 		_, swapped, err := t.snapshots.CompareAndSwapSnapshot(ctx, expectedHash, self.StateSnapshot{
 			SnapshotKey:   key,
@@ -248,13 +267,13 @@ func (t *IdleMilestoneTracker) recordInteraction(ctx context.Context, ch event.C
 			UpdatedAt:     now,
 		})
 		if err != nil {
-			return false, err
+			return false, channelIdleSnapshot{}, err
 		}
 		if swapped {
-			return hadPrev, nil
+			return hadPrev, nextSnapState, nil
 		}
 	}
-	return false, errors.New("并发更新通道互动静默快照冲突次数超限")
+	return false, channelIdleSnapshot{}, errors.New("并发更新通道互动静默快照冲突次数超限")
 }
 
 // Check 按 snapshot_key 升序分页全量扫描所有 env:idle: 快照，

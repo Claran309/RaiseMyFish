@@ -155,6 +155,11 @@
       setEl("ov-unknown-cnt", UI.fmtNum(retry.action_unknown || 0));
       setEl("ov-dead-cnt", UI.fmtNum((retry.action_dead || 0) + (retry.opportunity_dead || 0)));
       setEl("ov-expired-cnt", UI.fmtNum(retry.opportunity_expired || 0));
+      const nonDeliveryReasons = retry.non_delivery_reasons || metrics.non_delivery_reasons || {};
+      const reasonEntries = Object.keys(nonDeliveryReasons)
+        .sort()
+        .map((k) => k + ":" + UI.fmtNum(nonDeliveryReasons[k]));
+      setEl("ov-non-delivery-reasons", reasonEntries.length > 0 ? reasonEntries.join(" · ") : "暂无");
 
       // 用量三区分（严格保留测试断言 ID 与语义）
       const calls = recorded.calls || 0;

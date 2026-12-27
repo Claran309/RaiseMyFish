@@ -61,7 +61,7 @@ func (r eventRow) toDomain() event.Event {
 
 // Append 幂等插入事件并保证全局 seq。
 func (s *EventStore) Append(ctx context.Context, e event.Event) (event.AppendResult, error) {
-	e, err := e.Normalize(time.Now().UTC())
+	e, err := e.Normalize(effectiveNow(ctx))
 	if err != nil {
 		return event.AppendResult{}, err
 	}
