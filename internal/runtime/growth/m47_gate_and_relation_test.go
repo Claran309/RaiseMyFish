@@ -129,10 +129,9 @@ func TestM47Phase2DeterministicGateSkipsWithoutRetryOrDeadLetter(t *testing.T) {
 						EvidenceEpisodeIDs: []string{"ep-mix-1"},
 					},
 					{
-						Layer:              c.LayerL3Relation,
-						CanonicalKey:       "rel.viewer2.codeword",
-						TargetPersonID:     "person:viewer2",
-						Statement:          "和对方约定暗号星光",
+						Layer:              c.LayerL5State,
+						CanonicalKey:       "state.mood",
+						Statement:          "今天心情不错",
 						EvidenceEpisodeIDs: []string{"ep-mix-1"},
 					},
 				},
@@ -143,9 +142,9 @@ func TestM47Phase2DeterministicGateSkipsWithoutRetryOrDeadLetter(t *testing.T) {
 
 		out, err := svc.RunPhase2Once(context.Background(), c.ConsolidationGlobalOwner, c.ConsolidationScopeGlobal)
 		if err != nil || !out.Committed || out.WrittenLedger != 1 || out.SkippedProposals != 1 {
-			t.Fatalf("混合批次应跳过不足3天 L2 并照常提交合法 L3，实际 out=%+v err=%v", out, err)
+			t.Fatalf("混合批次应跳过不足3天 L2 并照常提交合法 L5，实际 out=%+v err=%v", out, err)
 		}
-		if len(store.ledger) != 1 || store.ledger[0].Layer != c.LayerL3Relation {
+		if len(store.ledger) != 1 || store.ledger[0].Layer != c.LayerL5State {
 			t.Fatalf("混合批次落账内容异常: %+v", store.ledger)
 		}
 	})

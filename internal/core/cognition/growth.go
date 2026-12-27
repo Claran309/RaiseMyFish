@@ -265,9 +265,10 @@ type GrowthProposal = GrowthCandidate
 
 // GrowthPhase2Response 表示 Phase 2 单步结构化 JSON 输出契约。
 type GrowthPhase2Response struct {
-	Done      bool             `json:"done"`
-	Reason    string           `json:"reason,omitempty"`
-	Proposals []GrowthProposal `json:"proposals,omitempty"`
+	SkippedGlobalRelations int              `json:"-"` // 仅供门控统计，模型不可指定。
+	Done                   bool             `json:"done"`
+	Reason                 string           `json:"reason,omitempty"`
+	Proposals              []GrowthProposal `json:"proposals,omitempty"`
 }
 
 // GrowthExtractionResult 表示 Phase 1 的 No-Op-First 结构化提取结果。
@@ -373,10 +374,11 @@ type GrowthActiveRelationReader interface {
 
 // GrowthStepResult 表示 Phase 2 单步推理输出。
 type GrowthStepResult struct {
-	Done         bool
-	Proposals    []GrowthCandidate
-	InputTokens  int
-	OutputTokens int
+	SkippedGlobalRelations int
+	Done                   bool
+	Proposals              []GrowthCandidate
+	InputTokens            int
+	OutputTokens           int
 }
 
 // GrowthStore 定义两阶段异步成长服务的持久化端口（由 PG17 仓储或内存桩实现）。

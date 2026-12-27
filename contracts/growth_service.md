@@ -15,6 +15,10 @@
   - 在 `growth.Service.RunPhase1Once` 中于短事务提交释放 DB 锁后调用，严禁持锁调 LLM；预算估算与真实发送共享同一 wire 载荷，保持精简不突破既有预算上限。
 - **精确与保守 Token 上报与安全错误**：无论成功、截断、解析失败还是 HTTP 非 2xx，均提取响应 `usage` 并准确上报给独立预算池；仅返回单侧正用量时缺失维度按预留值保守扣减（支持多步累计）；错误信息禁止回显原始响应正文、上游自定义 code 或凭据。
 
+### M4.9 全局关系隔离
+
+两阶段系统提示均明确 global_self（public/room/self）严禁 L3_RELATION，仅 `private_dm:<person_id>` 可为本人生成关系。Phase 2 严格解码后优先丢弃全局 L3（含目标或证据缺失），仅在 GrowthPhase2Response 和 GrowthStepResult 中透传跳过数。直连巩固器在每步执行相同隔离。跳过项不进下一步上下文和账本，不影响同批三天证据充足的 L2_PREF。成功消费作业后按 global_self_l3_forbidden 聚合脱敏日志，计入 SkippedProposals。剩余提案的非法层级、数值、伪造证据、越权目标及私聊跨主体仍拒收。
+
 ## 2. Phase 2 真实巩固器、确定性门控与同作用域 `L3_RELATION` 去重更新
 
 - 实现 `cognition.GrowthConsolidator`：独立干净 HTTP 客户端，剥离全部父级 Context Value（零外部对话 Hook 继承）。

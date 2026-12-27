@@ -217,10 +217,11 @@ func (g *GrowthClient) ConsolidateStep(ctx context.Context, req c.GrowthConsolid
 		return c.GrowthStepResult{InputTokens: inTok, OutputTokens: outTok}, err
 	}
 	return c.GrowthStepResult{
-		Done:         parsed.Done,
-		Proposals:    parsed.Proposals,
-		InputTokens:  inTok,
-		OutputTokens: outTok,
+		Done:                   parsed.Done,
+		SkippedGlobalRelations: parsed.SkippedGlobalRelations,
+		Proposals:              parsed.Proposals,
+		InputTokens:            inTok,
+		OutputTokens:           outTok,
 	}, nil
 }
 
