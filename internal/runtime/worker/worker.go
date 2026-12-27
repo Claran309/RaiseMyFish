@@ -583,9 +583,10 @@ func (p *Pool) process(ctx context.Context, j job) {
 	}
 	recordTurn()
 	rawText := text
-	if j.opportunity.Channel == event.ChannelLive {
+	switch {
+	case j.opportunity.Channel == event.ChannelLive:
 		text = fitLiveReply(text, p.deps.MaxLiveRunes)
-	} else if isPrivateChat {
+	case isPrivateChat:
 		text = normalizeReply(text)
 		if utf8.RuneCountInString(text) > p.deps.MaxDeepRunes {
 			p.fail(ctx, j, "private_reply_truncated", j.opportunity.Attempts == 0, time.Time{})
@@ -594,7 +595,7 @@ func (p *Pool) process(ctx context.Context, j job) {
 		if strings.Contains(text, "\x00") {
 			text = ""
 		}
-	} else {
+	default:
 		text = sanitizeReply(text, p.deps.MaxDeepRunes)
 	}
 	if text == "" {
