@@ -99,11 +99,13 @@ func TestM47PrivateChatBudgetAndTruncationGuards(t *testing.T) {
 			var sawStrongMax, sawFastMax int
 			strongModel := llm.NewFake(func(req reasoner.Request) (reasoner.Response, error) {
 				sawStrongMax = req.MaxTokens
+				checkPrivateTask(t, req.User, ev.Text)
 				// 触发 Strong -> Fast 降级，验证降级 Fast 路径同样提高预算且阻止截断交付
 				return reasoner.Response{}, &reasoner.Error{Code: "timeout", Retryable: true}
 			})
 			fastModel := llm.NewFake(func(req reasoner.Request) (reasoner.Response, error) {
 				sawFastMax = req.MaxTokens
+				checkPrivateTask(t, req.User, ev.Text)
 				if overlong {
 					if req.Purpose == "reflection" {
 						return reasoner.Response{}, context.DeadlineExceeded
@@ -170,7 +172,7 @@ func TestM47PrivateChatBudgetAndTruncationGuards(t *testing.T) {
 			}
 		})
 
-		t.Run(chCase.name+"_tool_loop_truncated_and_reflection_no_chop_or_trunc_overwrite", func(t *testing.T) {
+		t.Run(chCase.name+"_tool_loop_truncated_keeps_direct_reply", func(t *testing.T) {
 			threadID := chCase.threadFmt("u2")
 			backend := inmem.New()
 			sender := dryrun.NewWithClock(func() time.Time { return now })
@@ -184,23 +186,23 @@ func TestM47PrivateChatBudgetAndTruncationGuards(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			ev := makeEligiblePrivateEvent("ev-tool-"+chCase.name, threadID, chCase.channel, "u2", "记得咱们约定的暗号吗", now)
+			ev := makeEligiblePrivateEvent("ev-tool-"+chCase.name, threadID, chCase.channel, "u2", "我们上次聊到几点？", now)
 			if _, err := backend.EventLog.Append(ctx, ev); err != nil {
 				t.Fatal(err)
 			}
 
-			var sawReflectMax int
+			const answer = "昨晚八点左右，隔了大概十四小时。"
 			model := &m47ScriptToolReasoner{
 				toolFn: func(req reasoner.ToolRequest) (reasoner.ToolResponse, error) {
 					return reasoner.ToolResponse{Text: "工具链截断残句", FinishReason: "length"}, nil
 				},
 				generateFn: func(req reasoner.Request) (reasoner.Response, error) {
 					if req.Purpose == "reflection" {
-						sawReflectMax = req.MaxTokens
-						// 反思改写略长于草稿，验证不得按草稿字数硬切出残句
+						t.Error("私聊不得用反思覆盖主回复")
+						// 模拟后置模型被旧话题带偏。
 						return reasoner.Response{Text: "我当然记得咱们定好的暗号呀，下次见面一定稳稳对上！", FinishReason: "stop"}, nil
 					}
-					return reasoner.Response{Text: "我记得咱们定好的暗号！", FinishReason: "stop"}, nil
+					return reasoner.Response{Text: answer, FinishReason: "stop"}, nil
 				},
 			}
 			reg, err := toolruntime.NewRegistry(toolruntime.Tool{
@@ -249,9 +251,7 @@ func TestM47PrivateChatBudgetAndTruncationGuards(t *testing.T) {
 			if len(model.toolReqs) == 0 || model.toolReqs[0].MaxTokens < 1024 {
 				t.Fatalf("%s 工具链私聊预算应 >= 1024，实际 %+v", chCase.name, model.toolReqs)
 			}
-			if sawReflectMax < 1024 {
-				t.Fatalf("%s 私聊反思预算应 >= 1024，实际 %d", chCase.name, sawReflectMax)
-			}
+			checkPrivateTask(t, model.toolReqs[0].Question, ev.Text)
 			acts, err := backend.Actions.ListActions(ctx, action.StatusAcked, 10)
 			if err != nil || len(acts) != 1 {
 				t.Fatalf("%s 工具截断后应回退完整生成并交付，实际 acts=%+v err=%v", chCase.name, acts, err)
@@ -259,12 +259,12 @@ func TestM47PrivateChatBudgetAndTruncationGuards(t *testing.T) {
 			if strings.Contains(acts[0].Text, "工具链截断残句") {
 				t.Fatalf("%s 绝不应交付工具链截断残句: %q", chCase.name, acts[0].Text)
 			}
-			if acts[0].Text != "我当然记得咱们定好的暗号呀，下次见面一定稳稳对上！" {
-				t.Fatalf("%s 反思改写不应被按草稿长度硬切出残句，实际: %q", chCase.name, acts[0].Text)
+			if acts[0].Text != answer {
+				t.Fatalf("%s 必须保留主回复，实际: %q", chCase.name, acts[0].Text)
 			}
 		})
 
-		t.Run(chCase.name+"_json_react_tool_and_reflection_truncated_fallback", func(t *testing.T) {
+		t.Run(chCase.name+"_json_react_truncated_fallback", func(t *testing.T) {
 			threadID := chCase.threadFmt("u3")
 			backend := inmem.New()
 			sender := dryrun.NewWithClock(func() time.Time { return now })
@@ -284,11 +284,12 @@ func TestM47PrivateChatBudgetAndTruncationGuards(t *testing.T) {
 			}
 
 			var reactMax int
-			// 使用不实现 ToolReasoner 的 llm.Fake 走 JSON ReAct 工具路径，验证截断检测 + 反思截断回退完整草稿
+			// 使用不实现 ToolReasoner 的 llm.Fake 走 JSON ReAct 工具路径，验证截断检测与完整草稿回退
 			jsonModel := llm.NewFake(func(req reasoner.Request) (reasoner.Response, error) {
 				switch req.Purpose {
 				case "tool_react":
 					reactMax = req.MaxTokens
+					checkPrivateTask(t, req.User, ev.Text)
 					comp := req.MaxTokens
 					// 无 finish_reason 但满额消耗预算 -> 必须被判截断，不交付
 					return reasoner.Response{
@@ -298,7 +299,7 @@ func TestM47PrivateChatBudgetAndTruncationGuards(t *testing.T) {
 						Usage:            reasoner.Usage{CompletionTokens: &comp},
 					}, nil
 				case "reflection":
-					// 反思截断时必须丢弃截断改写、保留完整草稿
+					t.Error("私聊不应反思")
 					return reasoner.Response{Text: "反思说到一半截断", FinishReason: "max_tokens"}, nil
 				default:
 					return reasoner.Response{Text: "今天的安排我都记着呢，慢慢来不着急！", FinishReason: "stop"}, nil
@@ -351,7 +352,7 @@ func TestM47PrivateChatBudgetAndTruncationGuards(t *testing.T) {
 			}
 			acts, err := backend.Actions.ListActions(ctx, action.StatusAcked, 10)
 			if err != nil || len(acts) != 1 || acts[0].Text != "今天的安排我都记着呢，慢慢来不着急！" {
-				t.Fatalf("%s 应拒绝 JSON ReAct 满额残句并丢弃截断反思保留完整草稿，实际 acts=%+v err=%v", chCase.name, acts, err)
+				t.Fatalf("%s 应拒绝 JSON ReAct 满额残句并保留完整草稿，实际 acts=%+v err=%v", chCase.name, acts, err)
 			}
 		})
 	}
@@ -405,4 +406,42 @@ func TestM47PrivateChatBudgetAndTruncationGuards(t *testing.T) {
 			t.Fatalf("公屏直播截断仍应记录 live_reply_truncated，实际 %+v", r)
 		}
 	})
+}
+
+func checkPrivateTask(t *testing.T, prompt, trigger string) {
+	t.Helper()
+	if !strings.Contains(prompt, "一对一私聊") || !strings.Contains(prompt, trigger) || strings.Contains(prompt, "房间里的人") {
+		t.Error("任务必须标识私聊并绑定当前触发消息")
+	}
+}
+
+func TestM49QuotedReply(t *testing.T) {
+	for input, want := range map[string]string{
+		"“听说”后面呢？":      "“听说”后面呢？",
+		"“纸月亮开花”——接上了。": "“纸月亮开花”——接上了。",
+		"我也听说过“那条鲸”":    "我也听说过“那条鲸”",
+		"“小船”和“风帆”":     "“小船”和“风帆”",
+		"“今天晴天。”":       "今天晴天。",
+		`"今天晴天。"`:       "今天晴天。",
+	} {
+		if got := normalizeReply(input); got != want {
+			t.Errorf("normalizeReply(%q)=%q want %q", input, got, want)
+		}
+	}
+}
+
+func TestM49PrivateTaskFourZoneAndToolAnswer(t *testing.T) {
+	op := attention.Opportunity{Channel: event.ChannelQQ, EventIDs: []string{"a", "b"}, Triggers: []attention.Trigger{{Text: "还有件事"}, {Text: "我们约过看鲸吗？"}}}
+	snap := corecontext.Snapshot{Rendered: strings.Repeat("旧暗号", 1000), PromptPlan: &corecontext.FourZonePrompt{Active: true, Zone2Session: "旧暗号"}}
+	req := buildReplyReasonerRequest("合成鱼", snap, op, 1024, 40, true, nil)
+	checkPrivateTask(t, req.User, "还有件事；我们约过看鲸吗？")
+	checkPrivateTask(t, req.Messages[len(req.Messages)-1].Content, "还有件事；我们约过看鲸吗？")
+	const draft = "我没想起这件事，你还记得是在哪儿说的吗？"
+	// 无后置模型依赖，合并消息与工具证据均不得触发二次生成。
+	if got := (&Pool{}).reflectReply(context.Background(), snap, op, true, draft, true); got != draft {
+		t.Fatalf("工具终答被覆盖：%q", got)
+	}
+	if !shouldReflect(op, draft, false) || strings.Contains(buildReplyTaskPrompt(op, 40, false), "一对一私聊") {
+		t.Fatal("QQ 群聊应保留原反思条件和公开场景")
+	}
 }
