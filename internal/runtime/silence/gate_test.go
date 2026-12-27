@@ -67,6 +67,32 @@ func fixture(t *testing.T) (*Gate, event.Delivery, *model, *model, *recorder) {
 	return g, event.Delivery{Owner: "海盐泡芙", Event: event.Event{ID: "evt-fish", ThreadID: "星河夜航", Channel: event.ChannelLive, Scope: event.ScopeRoom, Text: "夜空真美", ReceivedAt: now.Add(-time.Minute)}}, fast, strong, a
 }
 
+func TestLiveStrongTruncationBeforeFit(t *testing.T) {
+	for _, finish := range []string{"length", "max_tokens", "", "stop"} {
+		t.Run("finish_"+finish, func(t *testing.T) {
+			g, d, _, _, _ := fixture(t)
+			g.opts.Active = true
+			d.Event.Domain = event.Conversation
+			g.opts.Strong = &funcModel{fn: func(_ context.Context, r reasoner.Request) (reasoner.Response, error) {
+				return reasoner.Response{Text: strings.Repeat("今晚去看流星", 12), FinishReason: finish, Usage: reasoner.Usage{CompletionTokens: &r.MaxTokens}}, nil
+			}}
+			out, err := g.Evaluate(t.Context(), d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if finish == "stop" {
+				if out.Action != "speak" {
+					t.Fatal(out)
+				}
+				return
+			}
+			if out.Action == "speak" || out.Reason != "live_reply_truncated" {
+				t.Fatal(out)
+			}
+		})
+	}
+}
+
 func TestShadowBudgetAndPrivateCost(t *testing.T) {
 	g, d, f, m, a := fixture(t)
 	ctx := t.Context()

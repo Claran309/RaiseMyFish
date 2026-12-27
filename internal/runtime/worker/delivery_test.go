@@ -151,7 +151,7 @@ func TestWorkerDeadAndRejectedOpportunitiesPersistReasonCode(t *testing.T) {
 			t.Fatalf("策略拒绝应落库结构化原因码 blocked_word，实际 status=%s last_error=%q", got.Status, got.LastError)
 		}
 		reasons, recent := metrics.NonDeliverySnapshot()
-		if reasons["blocked_word"] != 1 || len(recent) != 1 || recent[0].Stage != "policy_rejected" || recent[0].OpportunityID != op.ID {
+		if reasons["blocked_word"] != 1 || len(recent) != 1 || recent[0].Stage != "policy_rejected" || recent[0].OpportunityID != "" || recent[0].ThreadID != "" || recent[0].Channel != string(op.Channel) {
 			t.Fatalf("策略拒绝应写入结构化未发送指标：reasons=%+v recent=%+v", reasons, recent)
 		}
 	})
@@ -203,7 +203,7 @@ func TestWorkerDeadAndRejectedOpportunitiesPersistReasonCode(t *testing.T) {
 			t.Fatalf("不可重试失败应落库原因码 llm_permanent，实际 status=%s last_error=%q", got.Status, got.LastError)
 		}
 		reasons, recent := metrics.NonDeliverySnapshot()
-		if reasons["llm_permanent"] != 1 || len(recent) != 1 || recent[0].OpportunityID != op.ID {
+		if reasons["llm_permanent"] != 1 || len(recent) != 1 || recent[0].OpportunityID != "" || recent[0].ThreadID != "" || recent[0].Channel != string(op.Channel) {
 			t.Fatalf("不可重试失败应写入未发送指标：reasons=%+v recent=%+v", reasons, recent)
 		}
 	})

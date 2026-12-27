@@ -740,8 +740,6 @@ func (p *Pool) recordNonDelivery(stage, code string, op *attention.Opportunity, 
 			zap.String("stage", stage),
 			zap.String("reason_code", code),
 			zap.String("channel", string(op.Channel)),
-			zap.String("thread_id", op.ThreadID),
-			zap.String("opportunity_id", op.ID),
 		}
 		if actionID != "" {
 			fields = append(fields, zap.String("action_id", actionID))

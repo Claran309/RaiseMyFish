@@ -31,33 +31,39 @@ func TestWebExposesNonDeliveryReasonsInAPIMetricsAndOverviewPage(t *testing.T) {
 	a.Metrics.RecordNonDelivery(obs.NonDeliveryEvent{
 		Stage:         "policy_rejected",
 		Reason:        "blocked_word",
-		Channel:       "live",
-		ThreadID:      "live:syn-1",
-		OpportunityID: "opp-dead-1",
+		Channel:       "dm",
+		ThreadID:      "dm:fake-owner:fake-peer",
+		OpportunityID: "opp-dm:fake-owner:fake-peer-1-0",
 		ActionID:      "act-dead-1",
 		At:            now,
 	})
 	a.Metrics.RecordNonDelivery(obs.NonDeliveryEvent{
 		Stage:         "worker",
 		Reason:        "empty_reply",
-		Channel:       "live",
-		ThreadID:      "live:syn-1",
-		OpportunityID: "opp-retry-1",
+		Channel:       "qq",
+		ThreadID:      "qq:fake-owner:private:fake-peer",
+		OpportunityID: "opp-qq:fake-owner:private:fake-peer-2-0",
 		At:            now.Add(time.Second),
 	})
 	if err := a.Stores.Attention.SaveOpportunity(ctx, attention.Opportunity{
-		ID: "opp-dead-1", ThreadID: "live:syn-1", Channel: event.ChannelLive, Kind: attention.KindDirect,
+		ID: "opp-dm:fake-owner:fake-peer-1-0", ThreadID: "dm:fake-owner:fake-peer", Channel: event.ChannelDM, Kind: attention.KindDirect,
 		Status: attention.StatusDead, Mode: action.ModeFast, LastError: "blocked_word", CreatedAt: now, UpdatedAt: now,
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.Stores.Attention.SaveOpportunity(ctx, attention.Opportunity{
-		ID: "opp-retry-1", ThreadID: "live:syn-1", Channel: event.ChannelLive, Kind: attention.KindDirect,
+		ID: "opp-qq:fake-owner:private:fake-peer-2-0", ThreadID: "qq:fake-owner:private:fake-peer", Channel: event.ChannelQQ, Kind: attention.KindDirect,
 		Status: attention.StatusRetryWait, Mode: action.ModeFast, LastError: "empty_reply", CreatedAt: now, UpdatedAt: now,
 	}); err != nil {
 		t.Fatal(err)
 	}
 
+	if err := a.Stores.Attention.SaveOpportunity(ctx, attention.Opportunity{
+		ID: "opp-dm:fake-owner:fake-peer-3-0", ThreadID: "dm:fake-owner:fake-peer", Channel: event.ChannelDM, Kind: attention.KindDirect,
+		Status: attention.StatusExpired, Mode: action.ModeFast, LastError: "expired", CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
 	srv, err := webv2.New(webv2.Deps{
 		Addr: "127.0.0.1:0", Token: "secret", DryRun: true, Operator: a.Operator,
 		Events: a.Stores.Events, Scenes: a.Stores.Scenes, Contexts: a.Stores.Contexts,
@@ -81,6 +87,9 @@ func TestWebExposesNonDeliveryReasonsInAPIMetricsAndOverviewPage(t *testing.T) {
 	for _, ep := range []string{"/api/status", "/api/overview"} {
 		rec := do(ep)
 		body := rec.Body.String()
+		if strings.Contains(body, "fake-peer") || strings.Contains(body, "fake-owner") {
+			t.Fatalf("%s 泄露私聊账号", ep)
+		}
 		if rec.Code != http.StatusOK ||
 			!strings.Contains(body, `"non_delivery_reasons"`) ||
 			!strings.Contains(body, `"blocked_word":1`) ||
