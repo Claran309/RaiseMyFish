@@ -257,10 +257,12 @@ func checkBiliAbsent(t *testing.T, snap corecontext.Snapshot, input string, forb
 	}
 }
 
+type continuityMessage struct{ Role, Content string }
+
 type continuityModel struct {
-	url    string
-	mu     sync.Mutex
-	inputs []string
+	url      string
+	mu       sync.Mutex
+	requests [][]continuityMessage
 }
 
 func newContinuityModel(t *testing.T) *continuityModel {
@@ -268,7 +270,7 @@ func newContinuityModel(t *testing.T) *continuityModel {
 	m := &continuityModel{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var payload struct {
-			Messages []struct{ Role, Content string }
+			Messages []continuityMessage
 		}
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil || len(payload.Messages) < 2 {
 			t.Error("本地假模型未收到正常的兼容请求")
@@ -281,10 +283,10 @@ func newContinuityModel(t *testing.T) *continuityModel {
 		}
 		input := strings.Join(contents, "\n")
 		m.mu.Lock()
-		m.inputs = append(m.inputs, input)
+		m.requests = append(m.requests, payload.Messages)
 		m.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
-		if strings.Contains(input, "（直播乙）") && !slices.ContainsFunc(payload.Messages, func(msg struct{ Role, Content string }) bool {
+		if strings.Contains(input, "（直播乙）") && !slices.ContainsFunc(payload.Messages, func(msg continuityMessage) bool {
 			return msg.Role == "tool"
 		}) && !strings.Contains(input, "下面是一条即将发送的回复草稿") {
 			_, _ = w.Write([]byte(`{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"lookup-b","type":"function","function":{"name":"memory_search","arguments":"{\"query\":\"喜欢\"}"}}]},"finish_reason":"tool_calls"}]}`))
@@ -300,7 +302,7 @@ func newContinuityModel(t *testing.T) *continuityModel {
 func (m *continuityModel) reply(t *testing.T, ctx context.Context, a *app.App, question event.Event) (corecontext.Snapshot, string) {
 	t.Helper()
 	m.mu.Lock()
-	start := len(m.inputs)
+	start := len(m.requests)
 	m.mu.Unlock()
 	before, ok := a.DryRunStats()
 	if !ok {
@@ -327,23 +329,94 @@ func (m *continuityModel) reply(t *testing.T, ctx context.Context, a *app.App, q
 	}) {
 		t.Fatalf("回复快照没有绑定原始问题和 UID：事件=%s，%v", question.ID, err)
 	}
-	rendered := snap.Rendered
+	source := snap
 	if len(snap.ToolEvidence) > 0 {
 		base, err := a.Stores.Contexts.GetSnapshot(ctx, strings.TrimSuffix(snap.ID, "-final"))
 		if err != nil || base.ID == snap.ID {
 			t.Fatalf("缺少工具调用前的原始快照：%v", err)
 		}
-		rendered = base.Rendered
+		source = base
 	}
 	m.mu.Lock()
-	inputs := slices.Clone(m.inputs[start:])
+	requests := slices.Clone(m.requests[start:])
 	m.mu.Unlock()
-	if !slices.ContainsFunc(inputs, func(input string) bool {
-		return strings.Contains(input, question.Text) && strings.Contains(input, rendered)
-	}) {
+	var inputs []string
+	matched := false
+	for _, messages := range requests {
+		var contents []string
+		for _, msg := range messages {
+			contents = append(contents, msg.Content)
+		}
+		input := strings.Join(contents, "\n")
+		inputs = append(inputs, input)
+		if strings.Contains(input, question.Text) && matchesContinuitySnapshot(messages, source) {
+			matched = true
+		}
+	}
+	if !matched {
 		t.Fatalf("假模型实际收到的请求里找不到对应快照：事件=%s", question.ID)
 	}
 	return snap, strings.Join(inputs, "\n")
+}
+
+// 四区快照的留证文本含角色标记，在线路上角色是独立字段，必须逐条核对。
+func matchesContinuitySnapshot(messages []continuityMessage, snap corecontext.Snapshot) bool {
+	plan := snap.PromptPlan
+	if plan == nil || !plan.UseFourZone() {
+		return snap.Rendered != "" && slices.ContainsFunc(messages, func(msg continuityMessage) bool {
+			return strings.Contains(msg.Content, snap.Rendered)
+		})
+	}
+	if snap.Rendered == "" || snap.Rendered != plan.RenderCanonical() {
+		return false
+	}
+	want, _ := plan.BuildMessages("", "")
+	if len(messages) < len(want) {
+		return false
+	}
+	for i, expected := range want {
+		got := messages[i]
+		if got.Role != expected.Role {
+			return false
+		}
+		// 末条用户消息允许追加任务指令，快照正文必须完整保留。
+		if i == len(want)-1 && strings.HasPrefix(got.Content, expected.Content+"\n\n") {
+			continue
+		}
+		if got.Content != expected.Content {
+			return false
+		}
+	}
+	return true
+}
+
+func TestContinuitySnapshotWireBoundaries(t *testing.T) {
+	plan := &corecontext.FourZonePrompt{
+		Active: true, Zone1Static: "约束", Zone2Session: "关系",
+		Zone3History: []corecontext.HistoryMessage{{Role: "user", Content: "上句"}, {Role: "assistant", Content: "回应"}},
+		Zone4Dynamic: "现在", CurrentUserRequest: "问题",
+	}
+	snap := corecontext.Snapshot{PromptPlan: plan, Rendered: plan.RenderCanonical()}
+	wire := []continuityMessage{
+		{"system", "约束"}, {"system", "关系"}, {"user", "上句"}, {"assistant", "回应"},
+		{"user", "现在\n\n问题\n\n任务"},
+	}
+	if !matchesContinuitySnapshot(wire, snap) {
+		t.Fatal("完整四区请求应与快照一致")
+	}
+	for name, mutate := range map[string]func([]continuityMessage){
+		"角色错位":  func(m []continuityMessage) { m[2].Role = "assistant" },
+		"顺序错位":  func(m []continuityMessage) { m[2], m[3] = m[3], m[2] },
+		"遗漏关系":  func(m []continuityMessage) { m[1].Content = "" },
+		"尾注篡改":  func(m []continuityMessage) { m[4].Content = "其他\n\n问题" },
+		"请求被拼接": func(m []continuityMessage) { m[4].Content = "现在\n\n问题被改写" },
+	} {
+		changed := slices.Clone(wire)
+		mutate(changed)
+		if matchesContinuitySnapshot(changed, snap) {
+			t.Errorf("%s 未被识别", name)
+		}
+	}
 }
 
 func continuityConfig(t *testing.T, dsnEnv, modelURL string) config.Config {
