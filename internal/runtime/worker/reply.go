@@ -83,14 +83,12 @@ func (p *Pool) replyMaxTokens(isPrivate bool) int {
 }
 
 func (p *Pool) reflectReply(ctx context.Context, snapshot corecontext.Snapshot, op attention.Opportunity, isPrivateChat bool, draft string, toolsUsed bool) string {
-	if !shouldReflect(op, draft, toolsUsed) {
+	// 私聊使用完整上下文生成的主回复，避免仅凭截短摘要改写本轮答案。
+	if isPrivateChat || !shouldReflect(op, draft, toolsUsed) {
 		return draft
 	}
 	start := p.deps.Now().UTC()
-	maxTokens := 220
-	if isPrivateChat {
-		maxTokens = max(maxTokens, p.replyMaxTokens(true))
-	}
+	const maxTokens = 220
 	reflectCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	resp, err := p.deps.Reasoner.Generate(reflectCtx, reasoner.Request{
 		System: p.deps.Persona.SystemPrompt(),
@@ -103,15 +101,8 @@ func (p *Pool) reflectReply(ctx context.Context, snapshot corecontext.Snapshot, 
 	elapsed := p.deps.Now().UTC().Sub(start)
 	p.deps.Metrics.Observe("reflection", elapsed)
 	p.recordReasonerUsage(ctx, "reply_reflection", snapshot.ID, snapshot.ID, resp, err, elapsed)
-	if err != nil || ((op.Channel == event.ChannelLive || isPrivateChat) && reasoner.OutputTruncated(resp.FinishReason, resp.EffectiveUsage(), maxTokens)) {
+	if err != nil || (op.Channel == event.ChannelLive && reasoner.OutputTruncated(resp.FinishReason, resp.EffectiveUsage(), maxTokens)) {
 		return draft
-	}
-	if isPrivateChat {
-		reflected := normalizeReply(resp.Text)
-		if reflected == "" || strings.Contains(reflected, "\x00") || utf8.RuneCountInString(reflected) > p.deps.MaxDeepRunes {
-			return draft
-		}
-		return reflected
 	}
 	limit := utf8.RuneCountInString(draft)
 	var reflected string
@@ -247,7 +238,7 @@ func reasonerUsageErrorCode(err error) string {
 }
 
 func shouldReflect(op attention.Opportunity, draft string, toolsUsed bool) bool {
-	if toolsUsed || op.Channel == event.ChannelComment || op.Channel == event.ChannelDM || op.Channel == event.ChannelQQ {
+	if toolsUsed || op.Channel == event.ChannelComment || op.Channel == event.ChannelQQ {
 		return true
 	}
 	return utf8.RuneCountInString(draft) >= 80
@@ -261,7 +252,15 @@ func truncatePrompt(text string, maxRunes int) string {
 	return string([]rune(text)[:maxRunes])
 }
 
-func buildReplyTaskPrompt(op attention.Opportunity, maxLiveRunes int) string {
+func replyQuestion(op attention.Opportunity, private bool) string {
+	text := triggerText(op)
+	if private {
+		return "当前是一对一私聊。直接回应对方的本轮消息，记忆仅作背景，不确定的事不要编造。\n本轮消息：" + text
+	}
+	return text
+}
+
+func buildReplyTaskPrompt(op attention.Opportunity, maxLiveRunes int, private bool) string {
 	var b strings.Builder
 	b.WriteString("## 本次任务\n")
 	if op.Kind == attention.KindLiveRoom {
@@ -269,13 +268,17 @@ func buildReplyTaskPrompt(op attention.Opportunity, maxLiveRunes int) string {
 		b.WriteString("只输出要发送的原话，不要解释，不要输出 Markdown，不要自称 AI，不要泄漏私密信息。")
 		return b.String()
 	}
-	if text := triggerText(op); text != "" {
-		b.WriteString("需要回应的本轮消息：" + text + "\n")
-	}
-	if op.AddresseeName != "" {
-		b.WriteString("对 " + op.AddresseeName + " 说一句。")
+	if private {
+		b.WriteString(replyQuestion(op, true))
 	} else {
-		b.WriteString("对房间里的人说一句。")
+		if text := triggerText(op); text != "" {
+			b.WriteString("需要回应的本轮消息：" + text + "\n")
+		}
+		if op.AddresseeName != "" {
+			b.WriteString("对 " + op.AddresseeName + " 说一句。")
+		} else {
+			b.WriteString("对房间里的人说一句。")
+		}
 	}
 	if len(op.EventIDs) > 1 {
 		b.WriteString(" 这次机会合并了多条消息，先回应共同问题，不要逐条复读。")
@@ -291,13 +294,9 @@ func buildReplyTaskPrompt(op attention.Opportunity, maxLiveRunes int) string {
 	return b.String()
 }
 
-func buildUserPrompt(rendered string, op attention.Opportunity, maxLiveRunes int) string {
-	return strings.TrimSpace(rendered) + "\n\n" + buildReplyTaskPrompt(op, maxLiveRunes)
-}
-
-func buildReplyReasonerRequest(fallbackSystem string, snapshot corecontext.Snapshot, op attention.Opportunity, maxTokens, maxLiveRunes int, metadata map[string]string) reasoner.Request {
+func buildReplyReasonerRequest(fallbackSystem string, snapshot corecontext.Snapshot, op attention.Opportunity, maxTokens, maxLiveRunes int, private bool, metadata map[string]string) reasoner.Request {
+	task := buildReplyTaskPrompt(op, maxLiveRunes, private)
 	if snapshot.PromptPlan != nil && snapshot.PromptPlan.UseFourZone() {
-		task := buildReplyTaskPrompt(op, maxLiveRunes)
 		msgs, breakpoints := snapshot.PromptPlan.BuildMessages(fallbackSystem, task)
 		return reasoner.Request{
 			System:           snapshot.PromptPlan.Zone1System(fallbackSystem),
@@ -314,7 +313,7 @@ func buildReplyReasonerRequest(fallbackSystem string, snapshot corecontext.Snaps
 	}
 	return reasoner.Request{
 		System:      fallbackSystem,
-		User:        buildUserPrompt(snapshot.Rendered, op, maxLiveRunes),
+		User:        strings.TrimSpace(snapshot.Rendered) + "\n\n" + task,
 		Purpose:     "reply",
 		TraceID:     op.ID,
 		ContextID:   snapshot.ID,
@@ -326,7 +325,20 @@ func buildReplyReasonerRequest(fallbackSystem string, snapshot corecontext.Snaps
 
 func normalizeReply(text string) string {
 	text = strings.TrimSpace(text)
-	text = strings.Trim(text, "\"'“”‘’")
+	// 只去掉完整包裹正文的外层引号，保留句首、句尾或并列的引文。
+	for _, pair := range [][2]string{{"“", "”"}, {"‘", "’"}, {"\"", "\""}, {"'", "'"}} {
+		body, ok := strings.CutPrefix(text, pair[0])
+		if !ok {
+			continue
+		}
+		if inner, matched := strings.CutSuffix(body, pair[1]); matched && !strings.ContainsAny(inner, pair[0]+pair[1]) {
+			text = inner
+		}
+		break
+	}
+	if strings.Trim(text, "\"'“”‘’ ") == "" {
+		return ""
+	}
 	text = strings.ReplaceAll(text, "\r", " ")
 	text = strings.ReplaceAll(text, "\n", " ")
 	return strings.Join(strings.Fields(text), " ")
