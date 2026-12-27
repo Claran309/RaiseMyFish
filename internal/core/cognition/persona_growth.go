@@ -351,6 +351,168 @@ func MergePersonaEvidenceIDs(existing, incoming []string) []string {
 	return out
 }
 
+var (
+	rxRelationCodewordCue  = regexp.MustCompile("暗号|口令|密语|暗语|接头|codeword|passphrase|secretcode")
+	rxRelationSecrecyCue   = regexp.MustCompile("保密|秘密|不外泄|不透露|不告诉|别告诉|不要告诉|守口如瓶|严守|秘而不宣|仅两人|仅限两人|只限两人|两人之间|私下约定|confidential|secrecy|keepsecret|secret")
+	rxRelationDirectionCue = regexp.MustCompile("(?:回复|回应|应答|答复|上句|下句|->|→|=>|(?:说|发|提|问|喊).{1,24}(?:我回|他回|她回|回|接|答))")
+	rxRelationDietTopic    = regexp.MustCompile("过敏|忌口|饮食禁忌|不吃|不能吃|海鲜|花生|芒果|香菜|牛奶|辣椒|allergy|diet")
+	rxRelationNameTopic    = regexp.MustCompile("外号|昵称|称呼|叫我|喊我|称作|nickname|alias")
+)
+
+// PersonaEvidenceHighlyOverlapping 判断两个已核验证据集合是否完全包含或高度重叠：
+// 任一方为另一方子集，或交集占较小集合 >= 2/3，或交集占并集 >= 1/2。
+func PersonaEvidenceHighlyOverlapping(a, b []string) bool {
+	setA := make(map[string]struct{}, len(a))
+	for _, raw := range a {
+		if id := strings.TrimSpace(raw); id != "" {
+			setA[id] = struct{}{}
+		}
+	}
+	setB := make(map[string]struct{}, len(b))
+	for _, raw := range b {
+		if id := strings.TrimSpace(raw); id != "" {
+			setB[id] = struct{}{}
+		}
+	}
+	if len(setA) == 0 || len(setB) == 0 {
+		return false
+	}
+	inter := 0
+	for id := range setA {
+		if _, ok := setB[id]; ok {
+			inter++
+		}
+	}
+	if inter == 0 {
+		return false
+	}
+	minLen := min(len(setA), len(setB))
+	unionLen := len(setA) + len(setB) - inter
+	return inter == minLen || 3*inter >= 2*minLen || 2*inter >= unionLen
+}
+
+// ShouldMergeBatchL3Relation 判断同批次中两条已通过 DecidePersona 的 L3_RELATION 是否应去重归并。
+// 要求同作用域、同目标主体，并满足：文案规范化完全等价，或本批证据高度重叠且同属暗号/秘密/保密主题或文案高度相似。
+func ShouldMergeBatchL3Relation(a, b PersonaLedgerEntry, batchEvidenceA, batchEvidenceB []string) bool {
+	if a.Layer != LayerL3Relation || b.Layer != LayerL3Relation {
+		return false
+	}
+	if a.Scope != b.Scope || a.OwnerPersonID != b.OwnerPersonID || a.TargetPersonID == "" || a.TargetPersonID != b.TargetPersonID {
+		return false
+	}
+	ka, kb := PersonaKey(a.Statement), PersonaKey(b.Statement)
+	if ka != "" && ka == kb {
+		return true
+	}
+	if !PersonaEvidenceHighlyOverlapping(batchEvidenceA, batchEvidenceB) {
+		return false
+	}
+	if PersonaStatementVerySimilar(a.Statement, b.Statement) {
+		return true
+	}
+	return sameSecretAgreementTheme(a, b)
+}
+
+func sameSecretAgreementTheme(a, b PersonaLedgerEntry) bool {
+	ta := PersonaKey(a.Statement + " " + a.CanonicalKey)
+	tb := PersonaKey(b.Statement + " " + b.CanonicalKey)
+	aSecret := rxRelationCodewordCue.MatchString(ta) || rxRelationSecrecyCue.MatchString(ta)
+	bSecret := rxRelationCodewordCue.MatchString(tb) || rxRelationSecrecyCue.MatchString(tb)
+	if !aSecret || !bSecret {
+		return false
+	}
+	// 互斥具体生活主题保护（如一方仅描述过敏保密、另一方描述暗号内容）防止跨主题误合并。
+	if rxRelationDietTopic.MatchString(ta) != rxRelationDietTopic.MatchString(tb) {
+		return false
+	}
+	if rxRelationNameTopic.MatchString(ta) != rxRelationNameTopic.MatchString(tb) {
+		return false
+	}
+	return true
+}
+
+func hasPairedCodewordQuotes(s string) bool {
+	for _, pair := range [][2]string{{"「", "」"}, {"『", "』"}, {"“", "”"}, {"《", "》"}, {"\"", "\""}} {
+		start := strings.Index(s, pair[0])
+		if start < 0 {
+			continue
+		}
+		rest := s[start+len(pair[0]):]
+		end := strings.Index(rest, pair[1])
+		if end <= 0 {
+			continue
+		}
+		inner := PersonaKey(rest[:end])
+		if len([]rune(inner)) >= 2 && inner != "暗号" && inner != "秘密" && inner != "口令" && inner != "密语" && inner != "约定" {
+			return true
+		}
+	}
+	return false
+}
+
+func relationStatementSpecificity(s string) int {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
+		return -100
+	}
+	key := PersonaKey(trimmed)
+	score := 0
+	hasQuotes := hasPairedCodewordQuotes(trimmed)
+	hasDirection := rxRelationDirectionCue.MatchString(trimmed)
+	if hasQuotes {
+		score += 40
+	}
+	if hasDirection {
+		score += 40
+	}
+	if rxRelationCodewordCue.MatchString(key) {
+		score += 10
+	}
+	// 纯保密/不外泄泛述降权，避免用泛述覆盖具体暗号原文与应答方向。
+	if rxRelationSecrecyCue.MatchString(key) && !hasQuotes && !hasDirection {
+		score -= 50
+	}
+	return score
+}
+
+// SelectPreferredRelationStatement 在合并同批语义重叠的 L3_RELATION 时，
+// 优先保留含具体暗号原文/应答方向的描述，同分时保留更完整的文案。
+func SelectPreferredRelationStatement(a, b string) string {
+	sa, sb := relationStatementSpecificity(a), relationStatementSpecificity(b)
+	if sb > sa {
+		return strings.TrimSpace(b)
+	}
+	if sa > sb {
+		return strings.TrimSpace(a)
+	}
+	ta, tb := strings.TrimSpace(a), strings.TrimSpace(b)
+	if len([]rune(tb)) > len([]rune(ta)) {
+		return tb
+	}
+	return ta
+}
+
+// MergeBatchL3RelationChange 将两条已逐条通过 DecidePersona 的同批 L3_RELATION 变更合并为一条。
+// 若其中一条正在演化历史活跃行（Update != nil），以该更新变更为宿主保留版本链与旧行 superseded 状态；
+// 若两条分别更新不同的历史行，则不合并。
+func MergeBatchL3RelationChange(existing, incoming PersonaChange) (PersonaChange, bool) {
+	if existing.Insert == nil || incoming.Insert == nil {
+		return existing, false
+	}
+	if existing.Update != nil && incoming.Update != nil && existing.Update.ID != incoming.Update.ID {
+		return existing, false
+	}
+	base, other := existing, incoming
+	if existing.Update == nil && incoming.Update != nil {
+		base, other = incoming, existing
+	}
+	merged := *base.Insert
+	merged.Statement = SelectPreferredRelationStatement(base.Insert.Statement, other.Insert.Statement)
+	merged.EvidenceEpisodeIDs = MergePersonaEvidenceIDs(base.Insert.EvidenceEpisodeIDs, other.Insert.EvidenceEpisodeIDs)
+	base.Insert = &merged
+	return base, true
+}
+
 func ExcessPersonaHabits(entries []PersonaLedgerEntry) []string {
 	var habits []PersonaLedgerEntry
 	for _, p := range entries {
