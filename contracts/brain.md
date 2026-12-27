@@ -79,7 +79,7 @@ V4 独立管道以最新受众隔离快照和已脱敏事件为输入。快照�
   - 主动沉默门控（`internal/runtime/silence`）在直播对话场景同样执行安全长度适配，防止合法长回复在下游策略层被 `live_too_long` 误拒；保留 `OutputTruncated`（`live_reply_truncated`）、安全/禁用词、审批、冷却、幂等与主动沉默全部真实边界。
 - **全链路结构化未发送原因码与脱敏可观测**：
   - `attention.Evaluate` 输出可选结构化 `Skips`（如 `actor_cooldown`、`max_opportunities_reached`、`overloaded_low_salience`、`live_optional_expired`、`low_question_score`、`before_auto_reply_since`、`stale_dm`）。
-  - `room.Manager` 与 `worker.Pool` 在每次未进入已确认发送（`StatusAcked`）的路径上，必须将安全原因码写入机会 `LastError`（含 `StatusDead`/`StatusRejected`/`StatusUnknown` 终态与 `StatusWaitingApproval` 策略码），并通过 `obs.Metrics.RecordNonDelivery` 记录脱敏聚合计数（`non_delivery_reasons`）与有界最近记录（`recent_non_deliveries`，仅含 `stage`/`reason`/`channel`/`thread_id`/`opportunity_id`/`action_id`/`at`，严禁包含消息正文、模型原文、用户名或任何 PII）。
+  - `room.Manager` 与 `worker.Pool` 在每次未进入已确认发送（`StatusAcked`）的路径上，必须将安全原因码写入机会 `LastError`（含 `StatusDead`/`StatusRejected`/`StatusUnknown` 终态与 `StatusWaitingApproval` 策略码），并通过 `obs.Metrics.RecordNonDelivery` 记录脱敏聚合计数（`non_delivery_reasons`）与有界最近记录（`recent_non_deliveries`，仅含 `stage`/`reason`/`channel`/`action_id`/`at`，严禁包含消息正文、模型原文、用户名或任何 PII）。未发送日志、最近事件与最新重试、死亡摘要和非直播过期摘要均省略线程和机会标识，因为机会 ID 也会内嵌会话双方账号。
   - 运维面板同步暴露未发送原因观测：`/api/status` 与 `/api/overview` 在 `retry_dead` 与 `metrics` 中提供 `non_delivery_reasons`、`recent_non_deliveries` 及最近重试/死信/过期机会原因码，`/metrics` 导出 `fish_non_delivery_total{reason=...}`，概览页展示未发送原因分布。
 - **`VerifyCommitmentReply` 工具动作精确护栏**：
   - 代他人承诺护栏保持最高优先级且独立于本轮工具回执校验（命中即返回 `"我不能替别人作出承诺。"`）。

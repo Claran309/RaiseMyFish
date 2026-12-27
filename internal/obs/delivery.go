@@ -36,13 +36,12 @@ func (m *Metrics) RecordNonDelivery(ev NonDeliveryEvent) {
 		at = at.UTC()
 	}
 	clean := NonDeliveryEvent{
-		Stage:         stage,
-		Reason:        reason,
-		Channel:       sanitizeReasonCode(ev.Channel, ""),
-		ThreadID:      strings.TrimSpace(ev.ThreadID),
-		OpportunityID: strings.TrimSpace(ev.OpportunityID),
-		ActionID:      strings.TrimSpace(ev.ActionID),
-		At:            at,
+		Stage:   stage,
+		Reason:  reason,
+		Channel: sanitizeReasonCode(ev.Channel, ""),
+		// 线程和机会标识都可能内嵌双方账号，禁止进入快照。
+		ActionID: strings.TrimSpace(ev.ActionID),
+		At:       at,
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()

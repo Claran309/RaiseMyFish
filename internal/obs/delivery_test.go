@@ -28,8 +28,13 @@ func TestMetricsNonDeliveryBoundedAndSanitized(t *testing.T) {
 	if len(recent) != maxRecentNonDeliveries {
 		t.Fatalf("最近未发送事件应有界为 %d，实际 %d", maxRecentNonDeliveries, len(recent))
 	}
-	if recent[0].OpportunityID != "opp-10" || recent[len(recent)-1].OpportunityID != "opp-59" {
+	if !recent[0].At.Equal(now.Add(10*time.Second)) || !recent[len(recent)-1].At.Equal(now.Add(59*time.Second)) {
 		t.Fatalf("最近未发送事件应保留最新窗口：first=%+v last=%+v", recent[0], recent[len(recent)-1])
+	}
+	for _, ev := range recent {
+		if ev.ThreadID != "" || ev.OpportunityID != "" {
+			t.Fatal("未发送快照含会话标识")
+		}
 	}
 	if recent[0].Stage != "policy_rejected" {
 		t.Fatalf("stage 应被清洗为安全码，实际 %q", recent[0].Stage)
