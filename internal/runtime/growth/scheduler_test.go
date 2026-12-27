@@ -110,7 +110,7 @@ func TestGrowthBudgetAtomicReservationHourlyCapAndConcurrency(t *testing.T) {
 			}
 		}
 
-		// 小时预算 1005（每日 15000），Phase 1 预留 estIn + estOut(512) > 600 -> 并发只能放行 1 个在途 LLM 调用
+		// 小时预算 3000（每日 15000），Phase 1 保守字节预留 estIn(~1800) + estOut(512) > 2000 -> 并发只能放行 1 个在途 LLM 调用
 		started := make(chan struct{}, 3)
 		unblock := make(chan struct{})
 		var llmCalls atomic.Int32
@@ -118,7 +118,7 @@ func TestGrowthBudgetAtomicReservationHourlyCapAndConcurrency(t *testing.T) {
 		svc = growth.NewService(growth.Config{
 			WorkerID:               "worker-p1-budget",
 			TotalDailyTokenBudget:  100_000, // 15% = 15,000
-			TotalHourlyTokenBudget: 6_700,   // 15% = 1,005
+			TotalHourlyTokenBudget: 20_000,  // 15% = 3,000
 			Phase1EstOutputTokens:  512,
 		}, store, extractorFunc(func(ctx context.Context, req c.GrowthExtractRequest) (c.GrowthExtractionResult, error) {
 			llmCalls.Add(1)
@@ -529,6 +529,9 @@ func TestGrowthListReadyPhase2ScopesSkipsUnreadyNoStarvation(t *testing.T) {
 }
 
 func TestGrowthRunLoopClosedWakeChAndErrorHandling(t *testing.T) {
+	noopExt := extractorFunc(func(context.Context, c.GrowthExtractRequest) (c.GrowthExtractionResult, error) {
+		return c.GrowthExtractionResult{Status: "noop", Reason: "ok", InputTokens: 10, OutputTokens: 5}, nil
+	})
 	// 1. 关闭 wakeCh 不得引起忙循环，且 ticker 与 ctx 取消仍正常工作
 	synctest.Test(t, func(t *testing.T) {
 		store := newMemGrowthStore()
@@ -539,7 +542,7 @@ func TestGrowthRunLoopClosedWakeChAndErrorHandling(t *testing.T) {
 				pollCalls.Add(1)
 				return nil, nil
 			}),
-		}, store, nil, nil, nil, nil)
+		}, store, noopExt, nil, nil, nil)
 
 		loopCtx, cancel := context.WithCancel(context.Background())
 		wakeCh := make(chan struct{})
@@ -577,7 +580,7 @@ func TestGrowthRunLoopClosedWakeChAndErrorHandling(t *testing.T) {
 			TriggerFeed: triggerFeedFunc(func(context.Context, time.Time, time.Duration, int) ([]c.GrowthTriggerEvent, error) {
 				return nil, boom
 			}),
-		}, store, nil, nil, nil, nil)
+		}, store, noopExt, nil, nil, nil)
 
 		if err := svc.RunLoop(context.Background(), time.Minute, nil); !errors.Is(err, boom) {
 			t.Fatalf("未配置 OnLoopError 时 RunLoop 必须返回非取消错误，实际: %v", err)
@@ -603,7 +606,7 @@ func TestGrowthRunLoopClosedWakeChAndErrorHandling(t *testing.T) {
 					observed.Add(1)
 				}
 			},
-		}, store, nil, nil, nil, nil)
+		}, store, noopExt, nil, nil, nil)
 
 		loopCtx, cancel := context.WithCancel(context.Background())
 		done := make(chan error, 1)

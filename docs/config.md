@@ -14,6 +14,7 @@
 | `FISH_LLM_KEY` | LLM key（默认 `[llm].api_key_env`） |
 | `FISH_LLM_BASE_URL` | 覆盖兼容接口地址 |
 | `FISH_LLM_MODEL` | 覆盖模型 |
+| `FISH_GROWTH_MODEL` | 覆盖 `[growth].model`（可选） |
 | `FISH_EMBED_KEY` | embedding key（默认 `[memory].embedding_api_key_env`） |
 | `FISH_LEGACY_DSN` | 旧库只读导入 DSN（不含凭据日志） |
 | `FISH_OPERATOR_TOKEN` | 主人控制面 token |
@@ -78,6 +79,21 @@ auto_approve_dm = false
 [silence_gate]
 enabled = false
 shadow_mode = true # 默认 true：完整执行事件折叠、三级门控与 gate_decision_log(shadow_mode=true) 落库，不改变既有 V2 发送行为
+
+[growth]
+enabled = false # 默认关闭；开启后启动 V4-M4 两阶段异步成长提取与跨窗口巩固循环
+tick_seconds = 60
+model = "" # 留空复用 [llm].model；支持指定独立模型名（始终复用 [llm].base_url 防主密钥跨主机外发）
+api_key_env = "" # 留空复用 [llm].api_key_env；缺 key 时优雅降级为纯确定性维护（不报错、不外呼）
+timeout_seconds = 60
+daily_token_budget = 1000000
+hourly_token_budget = 0
+daily_budget_share = 0.15 # 硬上限 <= 0.15
+max_run_input_tokens = 40000 # 单轮硬上限 <= 40000
+max_run_output_tokens = 8000 # 单轮硬上限 <= 8000
+phase2_max_steps = 3 # 硬上限 <= 3
+phase1_quiet_seconds = 21600
+foreground_queue_threshold = 0 # 前台队列达到阈值时暂停成长 LLM，仅执行确定性维护
 
 [billing]
 currency = "CNY"

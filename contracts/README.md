@@ -25,6 +25,10 @@
 | [persona.md](persona.md) | 人格包静态数据与加载 |
 | [persona-eval.md](persona-eval.md) | 人格回归与评分 |
 | [jobs.md](jobs.md) | 持久任务队列、过期租约接管与代次校验 |
+| [growth_memory.md](growth_memory.md) | 成长经历、ACT-R 衰减与只读意图投影 |
+| [growth_prompt.md](growth_prompt.md) | 四区 Prompt Cache 与会话关系冻结 |
+| [growth_audit.md](growth_audit.md) | 周度漂移审计、原子回滚与 180 天仿真 |
+| [growth_service.md](growth_service.md) | GrowthService 真实 HTTP 提取/巩固与主链装配 |
 
 ## 破坏性变更
 
