@@ -2,7 +2,7 @@
 
 > **状态** `Active Ledger` · 2026-12-28
 > - M3.6 与 M4 已通过 PR #18 合入 `master`，M4.5 已通过 PR #19 合入 `master`，M4.6 开发基线 `19ecdbbffbefc2d6f4337e5bc3db17b8d268f8fc`。
-> - `stage4/m4-6-a1-fixes` 已完成 V4-M4.6 两路（`timegrowth` + `delivery`）独立 R3 审查、本地集成与全量原生 PG17 验收，已通过 [PR #20](https://github.com/Claran309/RaiseMyFish/pull/20) 合入 master；V4-M4.7 已通过 [PR #21](https://github.com/Claran309/RaiseMyFish/pull/21) 合入 `master @ 533d68a406701a781f6c7eaacc8459f7bc4fa24f`（PR CI Run `52146435087` 与合并后 CI Run `52146989261` 均 4/4 PASS）；V4-M4.8 已在 `stage4/m4-8-growth-schema-normalize` 完成独立 R3 审查与全量原生 PG17 验收。未部署或迁移，M5 未启动。
+> - `stage4/m4-6-a1-fixes` 已完成 V4-M4.6 两路（`timegrowth` + `delivery`）独立 R3 审查、本地集成与全量原生 PG17 验收，已通过 [PR #20](https://github.com/Claran309/RaiseMyFish/pull/20) 合入 master；V4-M4.7 已通过 [PR #21](https://github.com/Claran309/RaiseMyFish/pull/21) 合入 `master @ 533d68a406701a781f6c7eaacc8459f7bc4fa24f`（PR CI Run `52146435087` 与合并后 CI Run `52146989261` 均 4/4 PASS）；V4-M4.8 已通过 [PR #22](https://github.com/Claran309/RaiseMyFish/pull/22) 合入主干，M4.9 已完成独立复审与隔离 PG17 验收。未部署或迁移，M5 未启动。
 
 ---
 
@@ -169,6 +169,13 @@
 - 从 `533d68a406701a781f6c7eaacc8459f7bc4fa24f` 切出 `stage4/m4-8-growth-schema-normalize`。Phase 1/2 提示词明示仅 `L2_PREF` 允许非零 `curiosity_valence`（余 `0`）、仅 `L3_RELATION` 允许填写 `target_person_id`（余 `""`），以及同窗同约定/暗号/秘密合产 1 条 `L3_RELATION`。在 `ParsePhase1ExtractionJSON`、`ParsePhase2ConsolidationJSON` 与 `buildValidatedEntries` 接入 `NormalizeGrowthCandidate` 做防御性清洗（保留 `L0_CORE`/`NaN`/`Inf`/`L2_PREF` 越界与 `private_dm` 越权全部红线及底层纵深校验），并在 `applyPersonaGrowth` 逐条通过 `DecidePersona` 后按同主体 + 证据高度重叠 + 同暗号/秘密主题或高相似文案归并（兼容双新建、正反序更新历史行+新建并保护不同主题零误合并）。同步更新 [growth_service.md](../contracts/growth_service.md)，无新增 SQL 迁移，未启动 M5。
 - 实施与独立 R3 只读审查（因 Codex 5h 窗口为 `0%`，严格遵守 `>= 1%` 底线并获 Owner 批准采用独立 Gemini 4 Neon High 会话复审，未触碰 Antigravity Claude/GPT 池）：首轮 `68e8bccebba88bacbc6d0349b39505dac1b4edc5` 拦截 1 项 P1（反序相似新建在前 + 显式更新在后抢占 `seen[k]`），前向修复 `43fde7d442647e7d3d5aed56a0483cc90205b2a9`（补预扫描 `explicitKeys`/`explicitTargetIDs`、精修暗号引号与方向判定及反序 PG17 回归）经第 2 轮定向只读复审签发 `APPROVE WITH NOTES`（0 阻塞项），按完整 SHA `--no-ff` 集成至 `152616ab14ff54c34a0eb510101c44c5f05f6896`（与已审 SHA 文件树逐字节一致）。
 - 集成 `152616ab14ff54c34a0eb510101c44c5f05f6896` 执行 `scripts/harness/verify.ps1 -WithPG -PgBackend local -BaseRef 533d68a406701a781f6c7eaacc8459f7bc4fa24f` 全绿：格式、vet、架构边界与迁移 `0001..0024`、隐私门禁 `987 文件 / 0 命中`、Node `52/52`、全仓 Go 单测、核心/运行时/追踪 `-race`、构建、原生 PG17 四包 **292 PASS / 0 SKIP**（`79+161+7+45`，含 `TestOfflineContinuityPostgresEndToEnd=PASS`）；脚本内 lint 为 `SKIP-TOOL`，另用本机 `golangci-lint` 跑基线增量检查 **`0 issues`**。未在新基线实跑真实模型 A1 复测、Docker 后端或生产部署。
+
+### V4-M4.9 · A1 全局关系隔离与私聊回复保真（2026-12-28）
+
+- 基线 `99f4a562f92fe87e7f5f1bb1ff2e3af85c19db7f`（PR #22）。Phase 1/2 提示词明确仅私聊允许个人关系。Phase 2 在解析和直连巩固器路径跳过全局 L3，按 `global_self_l3_forbidden` 脱敏计数，保留合法的三天 L2 偏好。未修改 SQL 迁移或历史数据。
+- 私聊主回复不再交给只读上下文前 2500 字的反思模型重写。直答、降级和工具路径标明一对一私聊并带入当前消息，保留承诺核验与发送门禁。清洗只去掉包裹整句的一层配对引号。模拟模型复现修复前三轮均被旧话题替换，修复后同一会话连续换题保留原文，PG 以独立会话核对确认动作。
+- Codex Astra Medium 独立 R3 只读复审通过。成长 `94c499bef059c7d79ed4733dd1afaf3a4e9ad3a7`、私聊 `ae2557b729e9c28953805b942b322259c832bbd5`、应用测试 `2cb20a53b3f6cacc6705dc37e07711b08128522a` 按完整 SHA 集成至 `05a345aefe80a25534e4b231a9371b125e6ef102`。PG 回归发现旧测试仍要求全局写入两条 L3，改为验证两条跳过，并独立预置历史关系验证活跃唯一索引。增量复审通过 `a2e76b0ced018bbac9a64d60b1cfb073a4ae39b7`，集成至 `fffbac204047600371fd78058cfe65f915d00ff2`。
+- 在无本地人格目录的独立工作树执行 `scripts/harness/verify.ps1 -WithPG -PgBackend local`，格式、vet、架构与迁移检查、Go 全仓单测、核心/运行时/追踪 race、构建、Node 52 项均通过。隐私扫描 991 项零命中，独立增量 lint 零问题。原生 PG17 四包 294 PASS / 0 SKIP（80 + 162 + 7 + 45）。未执行真实模型 A1 复测、A2、生产部署或 M5。
 
 ## 二、已验证 vs 未验证边界（严格区分口径，禁止跨版本外推）
 
