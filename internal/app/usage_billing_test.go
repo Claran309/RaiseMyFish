@@ -155,7 +155,7 @@ func runUsageAndBillingScenario(t *testing.T, backend string) {
 		cfg = postgresTestConfig(t)
 		cfg.Identity.SelfID = "fish-usage-" + suffix
 		cfg.Action.AutoApproveLive = true
-		cfg.Action.AutoApproveDM = true
+		cfg.Action.AutoApproveComment = true
 		cfg.Watch.Enabled = false
 		cfg.Web.Enabled = true
 		cfg.Web.Addr = "127.0.0.1:0"
@@ -195,7 +195,7 @@ func runUsageAndBillingScenario(t *testing.T, backend string) {
 		a, err = NewDemo(ctx, DemoOptions{
 			SelfID: "fish-usage-" + suffix, SelfName: "鱼", Now: func() time.Time { return now },
 			Backend: memBackend, Metrics: metrics, Reasoner: client, Embedder: embedder, LLMEnabled: true,
-			AutoApproveDM: true,
+			AutoApproveComment: true,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -249,15 +249,15 @@ func runUsageAndBillingScenario(t *testing.T, backend string) {
 		t.Fatal(err)
 	}
 
-	// 2. 私信多步工具循环 + 回复反思（反思缺 usage 字段）
-	dmThread := "dm:usage-" + suffix
-	ingest(t, ctx, a, event.MarkDMInboundEligible(event.Event{
-		ID: "dm-u1-" + suffix, ThreadID: dmThread, Channel: event.ChannelDM,
-		ActorID: "u-dm", ActorName: "乙", AddresseeID: a.Config.Identity.SelfID,
+	// 2. 评论多步工具循环 + 回复反思（反思缺 usage 字段）
+	commentThread := "comment:usage-" + suffix
+	ingest(t, ctx, a, event.Event{
+		ID: "comment-u1-" + suffix, ThreadID: commentThread, Channel: event.ChannelComment,
+		ActorID: "u-comment", ActorName: "乙", AddresseeID: a.Config.Identity.SelfID,
 		Kind: event.KindMessage, Text: "你还记得我喜欢什么吗？",
-		Scope: event.ScopeUserPrivate, Salience: 1, OccurredAt: now.Add(time.Second),
-	}, a.Config.Identity.SelfID, "u-dm", "dm-u1-"+suffix))
-	if err := a.Room.Wait(ctx, dmThread); err != nil {
+		Scope: event.ScopePublic, Salience: 1, OccurredAt: now.Add(time.Second),
+	})
+	if err := a.Room.Wait(ctx, commentThread); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := a.Tick(ctx); err != nil {
