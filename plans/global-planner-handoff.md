@@ -3,7 +3,7 @@
 > **接班后调研与验收必查** · [M4 及后续愿景锚点](../docs/research/2026-12-22-rmf-vision-calibration-and-backlog.md) · [四条防线与 BL-01–BL-05 索引](idea-backlog.md#愿景校准与待办索引)
 >
 > **权威层级**：`L2 Active Ledger`（控制面运行与交接真相）
-> **更新日期** 2026-12-22 · **当前开发基线** `stage4/phase2b-integration` · M3 已由 PR #16 合入，M3.5 已集成，里程碑 PR 待主人审阅。CI 触发后本周停工，不合并、不启动 M4。
+> **更新日期** 2026-12-27 · **当前开发基线** `stage4/m4-growth` · M3.5 已由 PR #17 合入。M3.6 与 M4 已完成本地集成，待里程碑审阅，未合入主干或部署。
 > **政策继承声明**：本手册严格继承既有 L0 工程宪法（[AGENTS.md](../AGENTS.md)、[harness-playbook.md](../docs/governance/harness-playbook.md)、`.agents/skills/rmf-*/SKILL.md`），不擅自修改既定模型白名单、个人算力预留、R0–R3 审查收敛或生产/开发隔离红线（如涉及 L0 修订，必须先形成草案获主人明确批准）。
 
 ---
@@ -174,7 +174,7 @@ GP 会话固定驻留于本项目的 Paseo 本地主工作区（`isolation=local
 - **V4-M3.5-2**（基线 7330d29dc92dee905a117bf7714c7bcfd6db91d3）Codex GPT-6.3 Astra Medium 实施及独立只读复核。首审发现重启绕过退避、发布与快照分离导致漏报。修复后 `APPROVE` 绑定 `25d4694de0cf502683280a7f715f924e7be3bd88`，按完整 SHA 以 `--no-ff` 集成至 `02791812f9fb3f71143192109350c3f86132579e`。
   - 合并后原生 PG17 共 249 通过、0 跳过（postgres 51、app 147、bilibili 6、inmem 45），含离线连续性端到端。Node 52 通过、0 跳过。gofmt、vet、全仓单测、core/runtime/trace 竞态、构建、架构与迁移检查通过。隐私 904 文件零命中。验证进程的 lint 步骤按里程碑口径运行 v2.15.0 `--new-from-rev=origin/master ./...`，0 issues。全仓历史 lint 债另计。
   - 请求前预存保守冷却，意外退出可能延长等待。既有直播采集器的 bootstrap 请求独立于 SelfPoller，限频仅适用于后者。生产配置选择、LiveFeed 注入与后台启动组合尚缺直接集成测试。
-  - M3.5 PR 触发 CI 后本周停工，等主人审阅授权。禁止自动合并或启动 M4，保持生产与冻结资产隔离。
+  - M3.5 后续由 PR #17 合入，M4 已获授权在独立集成分支推进。
 - **V4-M3.6 集成（2026-12-26，UTC+8 · 陪伴感校准与主动沉默门控收口）**：基线 `3effa96ccd732c0a4422b751bd0d307e5421ee62`（`stage4/m4-growth`）。Antigravity `Gemini 4 Neon High` 在独立 Worktree（`task/v4-m3-6`，`wks_2f492630dc81383d`）实现四项陪伴感校准与主动模式受控装配；经异构 Codex `GPT-6.3 Astra Medium` 两轮审查收口 F1–F4/N1 并抓出 F5（承诺真实性校验）/F6（直播主动接话开关与水位门禁）；前向修复提交 `ba9182ea2820c7142379606595eda4ce7f2e302e` 经独立 `Gemini 4 Neon Medium` R2 增量复审签发 **`APPROVE WITH NOTES`**（0 阻塞项）→ 按已审 40 位 SHA `--no-ff` 集成至 `a3b00763b128304e13e1b4631f56a0b392dce9b6`。
   - 合并后原生 PG17 全量门禁 `verify.ps1 -WithPG -PgBackend local -BaseRef 3effa96ccd732c0a4422b751bd0d307e5421ee62` 退出码 `0`：四包 **257 PASS / 0 SKIP**（postgres 51、app 155 含 `TestOfflineContinuityPostgresEndToEnd=PASS`、bilibili 6、inmem 45）、Node 52/0、gofmt/vet/全仓单测与脚本内 race/构建/架构与 `0001..0021` 迁移全绿、隐私 `910 / 0 命中`、增量 `golangci-lint v2.15.0` `0 issues`。未验证 Docker 后端、远端 CI 或真实平台长期运行。
   - **非阻塞 Backlog 备注**：① N2 生成前限流按需后续排期；② `internal/app/v4_m3_6_f5_f6_regression_test.go`（579 行）后续若继续扩充用例再按主题拆分。隔离任务树已按四道门回收，无在途 Worker；未经主人明确授权不推送远端、不合并 `master`、不启动 `V4-M4-1`。
@@ -182,3 +182,5 @@ GP 会话固定驻留于本项目的 Paseo 本地主工作区（`isolation=local
 - **V4-M4-1 · 两阶段异步巩固、虚拟时钟与租约隔离** 基线 `b1007d2079d14980e04789b5cb200dedad760259`，Astra Medium 独立审查通过 `a61ac34bdbe48948aa970ff28502a122ffbd6e53`，集成 `652a279d2bde57211d87a1b2a842f47c7a189dae`。全仓门禁在 `447c78c6bd64b15ce6a1d43ddee1f3405b3ae500` 跑一次，app 恢复用例首轮失败，单例和剩余包复测通过。原生 PG17 累计 263 通过、0 跳过，Node 52 通过，隐私 926 文件、0 命中。终审仅调整 lint，脱敏测试、PG17 Growth 6 项与增量 lint（0 问题）通过。 合并后 Git 树与终审一致，认知和成长包回归通过。未验证生产运行。
 
 - **V4-M4-2 · 分日 ACT-R、记忆分层、人格门控与回滚、经历输入和意图投影** 基线 `773edb332cc0ed0a860a2b9cd407b3c85bc94d29`，Astra Medium 独立审查通过 `54c58b22f2f625da56e040debcdc06e48ebdfc4a`，集成 `eb2e2ba374239c09ef59ae2893a60c2be798655f`。全仓门禁在 `e1f42bf9fb0bd0e2fc54a1305b65a702ccec65c5` 通过，原生 PG17 269 通过、0 跳过，Node 52 通过，隐私 941 文件、0 命中。终审仅调整作用域 switch，TestGrowthMemory 与增量 lint（0 问题）通过。 合并后 Git 树与终审一致，认知和成长包回归通过。未验证生产运行。
+
+- **V4-M4-3 · 四区提示、六场景仿真和漂移回滚** 基线 `77d93254b356ab062d14cf9f4f9aba5f3e004947`，Astra Medium 独立复审批准 `d67738834a3e60c6cd228e3cbe847e5f7a544ec2`，集成 `bf28811a723136a823f2c7f9d6ee5872d3a99f88`。合并后文件树与终审一致，9 个受影响包定向回归通过。 原生 PG17 分段累计 279 通过、0 跳过。Node 52 通过，增量 lint 与隐私命中均为 0。门禁中断和补跑口径见 [状态页](../docs/status.md)。下一步为里程碑审阅，不自动合入主干。

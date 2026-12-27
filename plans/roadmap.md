@@ -3,7 +3,7 @@
 > **M4 及后续设计与验收** · [愿景锚点](../docs/research/2026-12-22-rmf-vision-calibration-and-backlog.md) · [四条防线与 BL-01–BL-05 索引](idea-backlog.md#愿景校准与待办索引)
 >
 > **权威层级**：`L2 Active Roadmap`（2026-12-19 主人正式批准结束 Stage 4 研究周期并重构为 **Roadmap V4.0**；依据 `PD-17`～`PD-23`）
-> **更新日期** 2026-12-22 · **当前开发基线** `stage4/phase2b-integration` · M3 已由 PR #16 合入，M3.5 已集成，里程碑 PR 待主人审阅。CI 触发后本周停工，不合并、不启动 M4。
+> **更新日期** 2026-12-27 · **当前开发基线** `stage4/m4-growth` · M3.5 已由 PR #17 合入。M3.6 与 M4 已完成本地集成，待里程碑审阅，未合入主干或部署。
 > **上层产品真源（必先阅读）**：[产品愿景与原则](../docs/product/vision-and-principles.md) · [产品决策与开放问题](../docs/product/decisions-and-open-questions.md)
 > **配套控制面**：[Global Planner 双模式宪章与交接手册](global-planner-handoff.md) · [实时状态页](../docs/status.md) · [系统缺陷台账](engineering-foundation-backlog.md) · [日常 Bug 清单](bug-tracker.md) · [想法收件箱](idea-backlog.md)
 
@@ -100,9 +100,9 @@ flowchart TD
     end
 
     subgraph M4["M4 · 受控长期人格成长闭环（Layer 4）"]
-        M4_1["V4-M4-1: GrowthService 接线（精修版反回声室 + 多日证据门控）"]
-        M4_2["V4-M4-2: 版本化人格适配生效、观测面板 API 与一键回滚"]
-        M4_3["V4-M4-3: 可证伪成长长窗验收（行为改进 + L0 零漂移 + 抗诱导）"]
+        M4_1["V4-M4-1 两阶段巩固与预算隔离"]
+        M4_2["V4-M4-2 记忆分层、人格门控与回滚"]
+        M4_3["V4-M4-3 四区提示、长期仿真与漂移审计"]
     end
 
     subgraph M5["M5 · 远期受控自主探索与多模态深化（需单独授权）"]
@@ -162,7 +162,7 @@ flowchart TD
 | `V4-M3.6` | M3.6 · 陪伴感校准与主动门控闭环 | 四项陪伴感校准（公屏点名优先与同用户冷却、分通道 `SelfID` 与跨平台 `@`/回复识别、同房真实水位防排队过期、CAPA 软加权与 `self_provider` 摘要封顶）+ 主动沉默门控受控装配、承诺真实性校验（F5）与直播主动接话开关/水位门禁（F6） | `V4-M3.5-2` + Owner 授权 | R2 | `archived`（`task/v4-m3-6`，`wks_2f492630dc81383d`；已审 `ba9182ea2820c7142379606595eda4ce7f2e302e` → 集成 `a3b00763b128304e13e1b4631f56a0b392dce9b6`，原生 PG17 257/0 PASS，增量 lint 0 issues） | `Gemini 4 Neon High` 实现 → 异构 `Codex GPT-6.3 Astra Medium` 两轮复审收敛 F1–F4/N1 并抓 F5/F6 → 独立 `Gemini 4 Neon Medium` 增量复审 `APPROVE WITH NOTES` |
 | `V4-M4-1` | M4 · 成长 | 两阶段异步巩固、虚拟时钟与租约隔离 | V4-M3.6 | R3 | 已集成 `652a279d2bde57211d87a1b2a842f47c7a189dae` | 独立审查 `a61ac34bdbe48948aa970ff28502a122ffbd6e53` |
 | `V4-M4-2` | M4 · 成长 | 分日 ACT-R、记忆分层、人格门控与回滚、经历输入和意图投影 | V4-M4-1 | R3 | 已集成 `eb2e2ba374239c09ef59ae2893a60c2be798655f` | 独立审查 `54c58b22f2f625da56e040debcdc06e48ebdfc4a` |
-| `V4-M4-3` | M4 · 成长验收 | 执行 Layer 4 可证伪成长长窗验收（行为正向变化 + L0 零漂移 + 抗诱导 + 可回滚） | `V4-M4-2` | R2 | `proposed` | 离线对抗 + 主人真实长窗验收 |
+| `V4-M4-3` | M4 · 成长验收 | 四区提示、六场景 180 天离线仿真、50 题漂移审计与红灯回滚 | `V4-M4-2` | R3 | 已集成 `bf28811a723136a823f2c7f9d6ee5872d3a99f88` | 独立审查 `d67738834a3e60c6cd228e3cbe847e5f7a544ec2` |
 | `V4-M5-1`～`3` | M5 · 远期储备 | 受控自主探索沙箱（`V4-M5-1`）、多模态连贯记忆（`V4-M5-2`）、双视角 WebUI 正式重构 `WEB-P3`（`V4-M5-3`） | M4 验收 + 主人单独授权 | R2/R3 | `proposed`（远期） | 立项时另定 |
 
 ### 5.2 历史已完成与归档阶段紧凑记录（Stage 3 & Stage 4 Phase 1–2B）
