@@ -469,7 +469,7 @@ func (p *Pool) process(ctx context.Context, j job) {
 		toolStart := p.deps.Now().UTC()
 		toolResult := activeRT.toolLoop.Run(ctx, toolruntime.Request{
 			System: p.deps.Persona.SystemPrompt(), Context: snapshot.Rendered,
-			Question: triggerText(j.opportunity), TraceID: j.opportunity.ID, ContextID: snapshot.ID,
+			Question: replyQuestion(j.opportunity, isPrivateChat), TraceID: j.opportunity.ID, ContextID: snapshot.ID,
 			Tier: route.Tier, MaxSteps: route.MaxSteps, MaxTokens: replyMaxTokens,
 			PromptPlan: snapshot.PromptPlan,
 			Scope: toolruntime.Scope{
@@ -530,7 +530,7 @@ func (p *Pool) process(ctx context.Context, j job) {
 			snapshot,
 			j.opportunity,
 			maxTokens,
-			p.deps.MaxLiveRunes,
+			p.deps.MaxLiveRunes, isPrivateChat,
 			map[string]string{"tier": string(route.Tier), "usage_purpose": purpose},
 		)
 		generateStart := p.deps.Now().UTC()
@@ -549,7 +549,7 @@ func (p *Pool) process(ctx context.Context, j job) {
 				snapshot,
 				j.opportunity,
 				maxTokens,
-				p.deps.MaxLiveRunes,
+				p.deps.MaxLiveRunes, isPrivateChat,
 				map[string]string{"tier": string(toolruntime.TierFast), "degraded_from": string(route.Tier), "usage_purpose": fallbackPurpose},
 			)
 			fallbackStart := p.deps.Now().UTC()
