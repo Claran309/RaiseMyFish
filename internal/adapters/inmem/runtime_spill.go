@@ -14,7 +14,7 @@ func (s *RuntimeStore) SaveArtifact(ctx context.Context, a person.Audience, x c.
 	}
 	s.shadow.mu.Lock()
 	defer s.shadow.mu.Unlock()
-	if !x.RuntimeKey.Allows(a) || !s.verified(a) || x.ID == "" || x.ToolName == "" || x.TokenEst < 0 {
+	if !x.Allows(a) || !s.verified(a) || x.ID == "" || x.ToolName == "" || x.TokenEst < 0 {
 		return errors.New("工具产物或写入范围无效")
 	}
 	if _, ok := s.artifacts[x.ID]; ok {

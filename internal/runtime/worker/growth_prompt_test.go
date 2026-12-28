@@ -320,8 +320,8 @@ func TestWorkerFourZoneRealIntegrationFastAndToolChain(t *testing.T) {
 			Content string `json:"content"`
 		}
 		type wireReq struct {
-			Messages []wireMsg `json:"messages"`
-			Tools    []any     `json:"tools"`
+			Messages []wireMsg       `json:"messages"`
+			Tools    json.RawMessage `json:"tools"`
 		}
 		var wireMu sync.Mutex
 		var captured []wireReq
@@ -438,14 +438,20 @@ func TestWorkerFourZoneRealIntegrationFastAndToolChain(t *testing.T) {
 		}
 		// 校验第 1-3 轮 Zone 1 (messages[0]) 与 Zone 2 (messages[1]) 字节完全一致，且第 2 轮 Zone 3 前缀保留在第 3 轮
 		for i := 1; i < len(captured); i++ {
+			if !bytes.Contains(captured[i].Tools, []byte("live_status")) || !bytes.Equal(captured[0].Tools, captured[i].Tools) {
+				t.Fatal("工具定义漂移")
+			}
+			prefix := captured[i].Messages[0].Content
+			old := prefix + "\n\n## 工具定义\n" + fastLoop.SchemaText()
+			t.Logf("对照含工具段 %d bytes/%d tokens，实际 %d bytes/%d tokens", len(old), corecontext.EstimateTokens(old), len(prefix), corecontext.EstimateTokens(prefix))
 			if captured[i].Messages[0] != captured[0].Messages[0] {
 				t.Fatalf("OpenAI wire 第 %d 轮 Zone 1 漂移", i+1)
 			}
 			if captured[i].Messages[1] != captured[0].Messages[1] {
 				t.Fatalf("OpenAI wire 第 %d 轮 Zone 2 漂移", i+1)
 			}
-			if !strings.Contains(captured[i].Messages[0].Content, "live_status") || !strings.Contains(captured[i].Messages[0].Content, "短句回应") {
-				t.Fatalf("OpenAI wire Zone 1 缺少工具定义或静态快照：%s", captured[i].Messages[0].Content)
+			if strings.Contains(captured[i].Messages[0].Content, "live_status") || !strings.Contains(captured[i].Messages[0].Content, "短句回应") {
+				t.Fatalf("Zone 1 重复工具或缺静态快照：%s", captured[i].Messages[0].Content)
 			}
 		}
 		if len(captured[2].Messages) != len(captured[1].Messages)+2 {

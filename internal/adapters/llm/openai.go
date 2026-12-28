@@ -486,3 +486,6 @@ func safeToken(value string) string {
 }
 
 var _ reasoner.ToolReasoner = (*OpenAI)(nil)
+
+// HasPromptUsageCallback 避免上层重复校准已上报的用量。
+func (c *OpenAI) HasPromptUsageCallback() bool { return c.onPromptUsage != nil }

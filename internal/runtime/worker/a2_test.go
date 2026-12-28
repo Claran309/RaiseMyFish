@@ -22,7 +22,7 @@ func (f *a2Review) Generate(_ context.Context, r reasoner.Request) (reasoner.Res
 func TestA2Review(t *testing.T) {
 	f := new(a2Review)
 	pool := Pool{deps: Deps{Reasoner: f, Now: time.Now, Metrics: obs.NewMetrics(10), MaxDeepRunes: 100}}
-	got := pool.reflectReply(t.Context(), cc.Snapshot{Rendered: "无关资料", RecentTurns: []cc.RecentTurn{{Text: "上一句"}}}, attention.Opportunity{Channel: event.ChannelQQ}, false, "短", false)
+	got := pool.reflectReply(t.Context(), cc.Snapshot{Rendered: "无关资料", RecentTurns: []cc.RecentTurn{{Text: "上一句"}}}, attention.Opportunity{Channel: event.ChannelComment}, false, "短", false)
 	if got != "更完整的正文" || strings.Contains(f.r.User, "无关资料") || !strings.Contains(f.r.User, "上一句") {
 		t.Error(got, f.r.User)
 	}

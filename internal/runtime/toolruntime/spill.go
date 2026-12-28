@@ -17,6 +17,7 @@ type SpillStore interface {
 	ReadArtifact(context.Context, ArtifactReadRequest) (ArtifactChunk, error)
 }
 type ArtifactInput struct {
+	Caller   Scope
 	ThreadID string
 	Scope    event.Scope
 	OwnerID  string
@@ -25,6 +26,7 @@ type ArtifactInput struct {
 	TokenEst int
 }
 type ArtifactReadRequest struct {
+	Caller      Scope
 	ArtifactID  string
 	ThreadID    string
 	Scope       event.Scope
@@ -76,7 +78,7 @@ func ArtifactRead(store SpillStore) Tool {
 			if limit == 0 {
 				limit = 500
 			}
-			req := ArtifactReadRequest{ArtifactID: args.Text["artifact_id"], ThreadID: s.ThreadID, OwnerID: s.ActorID, Scope: scope, OffsetRunes: args.Numbers["offset_runes"], LimitRunes: limit}
+			req := ArtifactReadRequest{Caller: s, ArtifactID: args.Text["artifact_id"], ThreadID: s.ThreadID, OwnerID: s.ActorID, Scope: scope, OffsetRunes: args.Numbers["offset_runes"], LimitRunes: limit}
 			chunk, err := store.ReadArtifact(ctx, req)
 			if err != nil {
 				return Output{}, fmt.Errorf("读取资料：%w", err)
@@ -101,7 +103,7 @@ func summarize(ctx context.Context, s Scope, tool Tool, raw string, store SpillS
 	}
 	marker := "\n…（结果过长，已截断）…\n"
 	if scope, err := artifactScope(s); err == nil && store != nil {
-		id, err := store.SaveArtifact(ctx, ArtifactInput{Scope: scope, ThreadID: s.ThreadID, OwnerID: s.ActorID, ToolName: tool.Name, Content: raw, TokenEst: tokens})
+		id, err := store.SaveArtifact(ctx, ArtifactInput{Caller: s, Scope: scope, ThreadID: s.ThreadID, OwnerID: s.ActorID, ToolName: tool.Name, Content: raw, TokenEst: tokens})
 		if err == nil && strings.TrimSpace(id) != "" {
 			marker = fmt.Sprintf("\n[artifact:%s | tokens=%d | 可调用 artifact_read 分页读取]\n", id, tokens)
 		}

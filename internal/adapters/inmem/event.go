@@ -96,6 +96,22 @@ func (s *EventStore) List(ctx context.Context, q event.Query) ([]event.Event, er
 		if q.ThroughSeq > 0 && e.Seq > q.ThroughSeq {
 			break
 		}
+		if a := q.HistoryAudience; a != nil {
+			if a.ThreadID == "" || a.ThreadID != e.ThreadID || a.Channel != e.Channel || e.Kind != event.KindMessage && e.Kind != event.KindActionSent {
+				continue
+			}
+			if a.Private {
+				owner := e.ActorID
+				if e.Kind == event.KindActionSent {
+					owner = e.AddresseeID
+				}
+				if e.Scope != event.ScopeUserPrivate || owner == "" || owner != a.ActorID {
+					continue
+				}
+			} else if e.Scope != event.ScopePublic && e.Scope != event.ScopeRoom {
+				continue
+			}
+		}
 		if !containsString(q.ThreadIDs, e.ThreadID) {
 			continue
 		}

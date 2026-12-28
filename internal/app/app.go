@@ -42,6 +42,8 @@ import (
 
 // Stores 是 app 组装所需的持久化端口集合。
 type Stores struct {
+	Artifacts         corecontext.ArtifactStore
+	Compactions       corecontext.CompactionStore
 	Events            event.Log
 	Scenes            scene.Store
 	Self              self.Repository

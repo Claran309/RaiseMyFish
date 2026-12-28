@@ -12,6 +12,7 @@ import (
 	"RaiseMyFish/internal/core/cognition"
 	"RaiseMyFish/internal/core/event"
 	"RaiseMyFish/internal/core/reasoner"
+	"RaiseMyFish/internal/core/scene"
 	s "RaiseMyFish/internal/core/silence"
 	"RaiseMyFish/internal/runtime/toolruntime"
 )
@@ -301,6 +302,9 @@ func (g *Gate) Evaluate(ctx context.Context, d event.Delivery) (Result, error) {
 	x, err := g.opts.Read(ctx, d)
 	if err != nil {
 		return Result{}, err
+	}
+	if g.opts.Active && e.Channel == event.ChannelQQ && e.Domain == event.Conversation && !private && !x.Direct && scene.IsQuestion(e.Text) {
+		return stop("qq_group_unaddressed")
 	}
 	actorKey := directActorKey(d)
 	var roomBudget s.Budget

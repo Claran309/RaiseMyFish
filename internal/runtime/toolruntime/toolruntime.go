@@ -571,10 +571,12 @@ func (l *Loop) runNative(ctx context.Context, req Request, native reasoner.ToolR
 
 	for step := 0; step < maxSteps; step++ {
 		callStart := time.Now()
-		response, err := native.GenerateTools(ctx, reasoner.ToolRequest{
+		defs := l.tools.Definitions()
+		payload, _ := json.Marshal([]any{messages, defs})
+		response, err := native.GenerateTools(ctx, reasoner.ToolRequest{EstimatedPromptTokens: corecontext.EstimateTokens(string(payload)),
 			DisableThinking: req.Tier == TierFast,
 			System:          systemPrompt, Context: req.Context, Question: req.Question,
-			Messages: messages, CacheBreakpoints: breakpoints, Tools: l.tools.Definitions(),
+			Messages: messages, CacheBreakpoints: breakpoints, Tools: defs,
 			MaxTokens: maxTokens, Temperature: nativeTemp, TraceID: req.TraceID, ContextID: req.ContextID,
 		})
 		latency := response.Latency
@@ -834,6 +836,7 @@ func (l *Loop) next(ctx context.Context, req Request, evidence []Evidence) (deci
 		modelReq.CacheBreakpoints = breakpoints
 	}
 	callStart := time.Now()
+	modelReq.EstimatedPromptTokens = corecontext.EstimateTokens(modelReq.System + modelReq.User)
 	response, err := l.reasoner.Generate(ctx, modelReq)
 	latency := response.Latency
 	if latency <= 0 {
@@ -968,6 +971,7 @@ func (l *Loop) generateReply(ctx context.Context, req Request, result Result) Re
 		modelReq.CacheBreakpoints = breakpoints
 	}
 	callStart := time.Now()
+	modelReq.EstimatedPromptTokens = corecontext.EstimateTokens(modelReq.System + modelReq.User)
 	response, err := l.reasoner.Generate(ctx, modelReq)
 	latency := response.Latency
 	if latency <= 0 {

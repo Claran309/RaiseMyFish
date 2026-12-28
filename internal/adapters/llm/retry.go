@@ -60,7 +60,7 @@ func retryAfter(value string, now time.Time) time.Duration {
 
 func transient(err error) bool {
 	var n net.Error
-	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNREFUSED) || errors.As(err, &n) && (n.Timeout() || n.Temporary())
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNREFUSED) || errors.As(err, &n) && n.Timeout()
 }
 
 func (c *OpenAI) reportPrompt(estimated, actual int) {

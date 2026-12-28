@@ -42,7 +42,7 @@ func (s *RuntimeStore) SaveCompaction(ctx context.Context, a person.Audience, x 
 	}
 	s.shadow.mu.Lock()
 	defer s.shadow.mu.Unlock()
-	if !x.Normalize() || !x.RuntimeKey.Allows(a) || !s.verified(a) {
+	if !x.Normalize() || !x.Allows(a) || !s.verified(a) {
 		return errors.New("压缩快照或写入范围无效")
 	}
 	if _, ok := s.snapshots[x.ID]; ok {

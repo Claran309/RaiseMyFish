@@ -72,7 +72,9 @@ func New(ctx context.Context, cfg configv2.Config) (*App, error) {
 		_ = store.Close()
 		return nil, err
 	}
+	runtimeStore := postgres.NewRuntimeStore(store.DB)
 	return newWithStores(ctx, cfg, Stores{
+		Artifacts: runtimeStore, Compactions: runtimeStore,
 		Events: store.Events, Scenes: store.Scenes, Self: store.Self, Memory: store.Memory,
 		Actions: store.Actions, Attention: store.Attention, Contexts: store.Contexts,
 		Injections: store.Injections,
@@ -323,11 +325,13 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 		_ = closer()
 		return nil, err
 	}
+	calibrator := new(corecontext.TokenCalibrator)
 	var model reasoner.Reasoner
 	var strongModel reasoner.Reasoner
 	if cfg.LLM.Enabled {
 		openai, err := llm.NewOpenAI(llm.OpenAIOptions{
-			BaseURL: cfg.LLM.BaseURL, APIKey: cfg.LLMKey(), Model: cfg.LLM.Model,
+			OnPromptUsage: calibrator.Observe,
+			BaseURL:       cfg.LLM.BaseURL, APIKey: cfg.LLMKey(), Model: cfg.LLM.Model,
 			StructuredThinking: cfg.EffectiveStructuredThinking(),
 			Timeout:            time.Duration(cfg.LLM.TimeoutSeconds) * time.Second,
 		})
@@ -339,7 +343,8 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 		if cfg.HasStrongLLM() {
 			sBaseURL, sModel, sAPIKey, sTimeout := cfg.EffectiveStrongLLM()
 			strongOpenAI, err := llm.NewOpenAI(llm.OpenAIOptions{
-				BaseURL: sBaseURL, APIKey: sAPIKey, Model: sModel,
+				OnPromptUsage: calibrator.Observe,
+				BaseURL:       sBaseURL, APIKey: sAPIKey, Model: sModel,
 				StructuredThinking: cfg.EffectiveStructuredThinking(),
 				Timeout:            sTimeout,
 			})
@@ -385,7 +390,7 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 	strongProviderScope := reasonerProviderScope(strongModel, strongBaseURL)
 	watchToolTimeout := time.Duration(cfg.Watch.Seconds+cfg.Watch.VisionTimeoutSeconds+
 		cfg.Watch.ASRTimeoutSeconds+15) * time.Second
-	toolConfig := toolDeps{
+	toolConfig := toolDeps{SpillStore: toolruntime.NewRuntimeSpill(stores.Artifacts, temporal),
 		Config: &cfg,
 		Model:  model, Stores: stores, Embedder: embedder, Knowledge: knowledgeProvider,
 		Watch: watchSource, WatchRuntime: watchState, WatchStreamID: watchStreamID(cfg),
@@ -444,6 +449,10 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 		}
 	}
 	pool, err := worker.New(ctx, worker.Deps{
+		Audit: stores.Audit, Compactions: stores.Compactions, Calibrator: calibrator, SummaryModel: model,
+		MaxPromptTokens: cfg.Context.MaxPromptTokens, Zone2MaxTokens: cfg.Context.Zone2MaxTokens, Zone3MaxTokens: cfg.Context.Zone3MaxTokens,
+		CompactionSoftWatermark: cfg.Context.CompactionSoftWatermark, CompactionTailTurns: cfg.Context.CompactionTailTurns,
+		ToolFastMaxSteps: cfg.Context.ToolFastMaxSteps, ToolStrongMaxSteps: cfg.Context.ToolStrongMaxSteps,
 		Temporal: temporal, Persona: pack, Compiler: compiler, Contexts: stores.Contexts, Events: stores.Events,
 		Perception: stores.Perception, MessageImages: messageImages,
 		Attention: stores.Attention, Dispatcher: dispatcher, Ingest: ingestor, Reasoner: model, StrongReasoner: strongModel,

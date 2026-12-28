@@ -30,6 +30,7 @@ import (
 	"RaiseMyFish/internal/operator"
 	"RaiseMyFish/internal/runtime/contextproviders"
 	"RaiseMyFish/internal/runtime/room"
+	"RaiseMyFish/internal/runtime/toolruntime"
 	"RaiseMyFish/internal/runtime/worker"
 	"RaiseMyFish/internal/webtools"
 	"go.uber.org/zap"
@@ -110,7 +111,7 @@ func NewDemo(ctx context.Context, opts DemoOptions) (*App, error) {
 		opts.Logger = zap.NewNop()
 	}
 	if opts.MaxTokens <= 0 {
-		opts.MaxTokens = 3000
+		opts.MaxTokens = configv2.Default().Context.MaxPromptTokens
 	}
 	if opts.MaxLiveRunes <= 0 {
 		opts.MaxLiveRunes = 40
@@ -194,7 +195,9 @@ func NewDemo(ctx context.Context, opts DemoOptions) (*App, error) {
 	factGuard := &operator.FactGuard{SelfID: opts.SelfID, Presence: backend.Self, Events: backend.EventLog, Now: opts.Now}
 	shadow := backend.Shadow()
 	shadow.SetLessonGovernance(cognition.LessonGovernanceOptions{Constitution: opts.Persona.Constitution})
+	runtimeStore := inmem.NewRuntimeStore(backend.Shadow())
 	demoStores := Stores{
+		Artifacts: runtimeStore, Compactions: runtimeStore,
 		Experiences:  shadow,
 		Events:       backend.EventLog,
 		Scenes:       backend.Scenes,
@@ -280,8 +283,8 @@ func NewDemo(ctx context.Context, opts DemoOptions) (*App, error) {
 	if searcher == nil {
 		searcher, _ = webtools.NewHTTP(webtools.Options{})
 	}
-	toolLoop, err := buildToolLoop(toolDeps{
-		Model: model, Stores: Stores{Experiences: backend.Shadow(),
+	toolLoop, err := buildToolLoop(toolDeps{SpillStore: toolruntime.NewRuntimeSpill(runtimeStore, backend.Shadow()),
+		Model: model, Stores: Stores{Artifacts: runtimeStore, Compactions: runtimeStore, Experiences: backend.Shadow(),
 			Events: backend.EventLog, Scenes: backend.Scenes, Self: backend.Self, Memory: memoryRepo,
 			Actions: backend.Actions, Attention: backend.Attention, Contexts: backend.Contexts,
 			Operator: backend.Operator, Audit: backend.Audit, Usage: backend.Usage, Social: backend.Social,
@@ -297,6 +300,10 @@ func NewDemo(ctx context.Context, opts DemoOptions) (*App, error) {
 		return nil, err
 	}
 	pool, err := worker.New(ctx, worker.Deps{
+		Audit: backend.Audit, Compactions: runtimeStore, Calibrator: new(corecontext.TokenCalibrator),
+		MaxPromptTokens: cfg.Context.MaxPromptTokens, Zone2MaxTokens: cfg.Context.Zone2MaxTokens, Zone3MaxTokens: cfg.Context.Zone3MaxTokens,
+		CompactionSoftWatermark: cfg.Context.CompactionSoftWatermark, CompactionTailTurns: cfg.Context.CompactionTailTurns,
+		ToolFastMaxSteps: cfg.Context.ToolFastMaxSteps, ToolStrongMaxSteps: cfg.Context.ToolStrongMaxSteps,
 		Temporal: backend.Shadow(), Persona: opts.Persona, Compiler: compiler, Contexts: contextStore, Events: backend.EventLog,
 		Perception: backend.Perception, MessageImages: opts.MessageImages,
 		Attention: backend.Attention, Dispatcher: dispatcher, Ingest: ingestor, Reasoner: model,
@@ -358,7 +365,7 @@ func NewDemo(ctx context.Context, opts DemoOptions) (*App, error) {
 	}
 	toolGateway := operator.NewToolGateway(toolPolicy, backend.Operator, backend.Audit, opts.Now)
 	a := &App{
-		Stores: Stores{Experiences: backend.Shadow(),
+		Stores: Stores{Artifacts: runtimeStore, Compactions: runtimeStore, Experiences: backend.Shadow(),
 			Events: backend.EventLog, Scenes: backend.Scenes, Self: backend.Self, Memory: memoryRepo,
 			Actions: backend.Actions, Attention: backend.Attention, Contexts: contextStore,
 			Injections: backend.Injections,

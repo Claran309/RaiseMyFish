@@ -257,7 +257,7 @@ func reasonerUsageErrorCode(err error) string {
 }
 
 func shouldReflect(op attention.Opportunity, draft string, toolsUsed bool) bool {
-	if toolsUsed || op.Channel == event.ChannelComment || op.Channel == event.ChannelQQ {
+	if toolsUsed || op.Channel == event.ChannelComment {
 		return true
 	}
 	return utf8.RuneCountInString(draft) >= 80

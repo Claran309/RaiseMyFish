@@ -54,7 +54,7 @@ type toolDeps struct {
 
 func buildToolLoop(deps toolDeps) (*toolruntime.Loop, error) {
 	tools := buildTools(deps)
-	return newToolLoopFromTools(deps.Model, tools, toolruntime.StrongMaxSteps, deps.WatchTimeout, deps.Usage, deps.DefaultModel, deps.ProviderScope, deps.replyTemperature(), deps.SpillStore)
+	return newToolLoopFromTools(deps.Model, tools, deps.steps(false), deps.WatchTimeout, deps.Usage, deps.DefaultModel, deps.ProviderScope, deps.replyTemperature(), deps.SpillStore, deps.Now)
 }
 
 func (d toolDeps) replyTemperature() float64 {
@@ -79,7 +79,7 @@ func buildQQFastLoop(deps toolDeps) (*toolruntime.Loop, error) {
 			selected = append(selected, tool)
 		}
 	}
-	return newToolLoopFromTools(deps.Model, selected, toolruntime.FastMaxSteps, 0, deps.Usage, deps.DefaultModel, deps.ProviderScope, deps.replyTemperature(), deps.SpillStore)
+	return newToolLoopFromTools(deps.Model, selected, deps.steps(true), 0, deps.Usage, deps.DefaultModel, deps.ProviderScope, deps.replyTemperature(), deps.SpillStore, deps.Now)
 }
 
 // buildTieredToolLoops 为 Fast 与 Strong 档分别构造固定静态工具目录的工具循环。
@@ -95,7 +95,7 @@ func buildTieredToolLoops(deps toolDeps, strongModel reasoner.Reasoner, strongMo
 	if strings.TrimSpace(strongProviderScope) == "" {
 		strongProviderScope = deps.ProviderScope
 	}
-	strongLoop, err = newToolLoopFromTools(strongModel, allTools, toolruntime.StrongMaxSteps, deps.WatchTimeout, deps.Usage, strongModelName, strongProviderScope, deps.replyTemperature(), deps.SpillStore)
+	strongLoop, err = newToolLoopFromTools(strongModel, allTools, deps.steps(false), deps.WatchTimeout, deps.Usage, strongModelName, strongProviderScope, deps.replyTemperature(), deps.SpillStore, deps.Now)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -106,7 +106,7 @@ func buildTieredToolLoops(deps toolDeps, strongModel reasoner.Reasoner, strongMo
 		}
 	}
 	if len(fastTools) > 0 {
-		fastLoop, err = newToolLoopFromTools(deps.Model, fastTools, toolruntime.FastMaxSteps, 0, deps.Usage, deps.DefaultModel, deps.ProviderScope, deps.replyTemperature(), deps.SpillStore)
+		fastLoop, err = newToolLoopFromTools(deps.Model, fastTools, deps.steps(true), 0, deps.Usage, deps.DefaultModel, deps.ProviderScope, deps.replyTemperature(), deps.SpillStore, deps.Now)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -124,6 +124,7 @@ func newToolLoopFromTools(
 	providerScope string,
 	replyTemp float64,
 	spill toolruntime.SpillStore,
+	now func() time.Time,
 ) (*toolruntime.Loop, error) {
 	registry, err := toolruntime.NewRegistry(tools...)
 	if err != nil {
@@ -135,6 +136,7 @@ func newToolLoopFromTools(
 	} else if maxSteps <= toolruntime.FastMaxSteps {
 		timeout = 30 * time.Second
 	}
+	registry.SetCircuitBreaker(toolruntime.NewCircuitBreaker(now))
 	loop, err := toolruntime.New(model, registry, maxSteps, timeout)
 	if err != nil {
 		return nil, err
@@ -816,4 +818,20 @@ func toolTriggerText(scope toolruntime.Scope) string {
 		return strings.Join(parts, "；")
 	}
 	return ""
+}
+
+func (d toolDeps) steps(fast bool) int {
+	if d.Config != nil {
+		n := d.Config.Context.ToolStrongMaxSteps
+		if fast {
+			n = d.Config.Context.ToolFastMaxSteps
+		}
+		if n > 0 {
+			return n
+		}
+	}
+	if fast {
+		return toolruntime.FastMaxSteps
+	}
+	return toolruntime.StrongMaxSteps
 }

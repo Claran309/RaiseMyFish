@@ -161,7 +161,10 @@ func detectAliasSuggestion(s Scene, e event.Event) (entityID, entityName, sugges
 	return "", "", "", false
 }
 
-func isQuestion(text string) bool {
+func isQuestion(text string) bool { return IsQuestion(text) }
+
+// IsQuestion 统一场景与群聊门控的问句识别。
+func IsQuestion(text string) bool {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return false
