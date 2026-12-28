@@ -11,17 +11,19 @@ import (
 
 // Request 是一次生成请求；Prompt 可能含隐私，禁止直接写日志。
 type Request struct {
-	System           string
-	User             string
-	Messages         []Message
-	CacheBreakpoints []int
-	Model            string
-	MaxTokens        int
-	Temperature      float64
-	Purpose          string
-	TraceID          string
-	ContextID        string
-	Metadata         map[string]string
+	System                string
+	User                  string
+	Messages              []Message
+	CacheBreakpoints      []int
+	DisableThinking       bool
+	EstimatedPromptTokens int
+	Model                 string
+	MaxTokens             int
+	Temperature           float64
+	Purpose               string
+	TraceID               string
+	ContextID             string
+	Metadata              map[string]string
 }
 
 // Usage 是供应商实际返回的 token 用量；nil 表示服务端未返回（未知），不是 0。
@@ -46,6 +48,8 @@ func OutputTruncated(finishReason string, usage Usage, maxTokens int) bool {
 
 // Response 是模型输出与用量。
 type Response struct {
+	// ReasoningContent 仅供同轮工具往返，禁止序列化到历史或日志。
+	ReasoningContent string `json:"-"`
 	Text             string
 	Model            string
 	PromptTokens     int
@@ -78,29 +82,35 @@ type ToolCall struct {
 // Message 是 OpenAI 兼容工具对话中的一条消息，保留 assistant tool_calls
 // 与 tool_call_id 的完整顺序。
 type Message struct {
-	Role       string
-	Content    string
-	ToolCallID string
-	ToolCalls  []ToolCall
+	// ReasoningContent 仅供同轮工具往返，禁止序列化到历史或日志。
+	ReasoningContent string `json:"-"`
+	Role             string
+	Content          string
+	ToolCallID       string
+	ToolCalls        []ToolCall
 }
 
 // ToolRequest 是带工具定义的单步模型请求；Observations 是已执行工具的结果。
 type ToolRequest struct {
-	System           string
-	Context          string
-	Question         string
-	Observations     []string
-	Messages         []Message
-	CacheBreakpoints []int
-	Tools            []ToolDefinition
-	MaxTokens        int
-	Temperature      float64
-	TraceID          string
-	ContextID        string
+	System                string
+	Context               string
+	Question              string
+	Observations          []string
+	Messages              []Message
+	CacheBreakpoints      []int
+	DisableThinking       bool
+	EstimatedPromptTokens int
+	Tools                 []ToolDefinition
+	MaxTokens             int
+	Temperature           float64
+	TraceID               string
+	ContextID             string
 }
 
 // ToolResponse 是 native tool calling 的响应。
 type ToolResponse struct {
+	// ReasoningContent 仅供同轮工具往返，禁止序列化到历史或日志。
+	ReasoningContent string `json:"-"`
 	Text             string
 	Calls            []ToolCall
 	Model            string
