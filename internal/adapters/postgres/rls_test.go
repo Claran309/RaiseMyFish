@@ -494,7 +494,8 @@ func TestPG17ForceRLSCompanionAppFailClosedAndZeroBleed(t *testing.T) {
 	}
 
 	// 单连接池连续多笔不同主体事务：必须复用同一 backend PID 且零串味
-	pid1 := assertRawIDs("阿哲授权私聊", azheAud, []string{"exp-azhe-priv", "exp-public-1"}, 1, "true")
+	// 方案 C：复核通过的私聊承接本人参与的房间经历及其单源状态和承诺。
+	pid1 := assertRawIDs("阿哲授权私聊", azheAud, []string{"exp-azhe-priv", "exp-public-1", "exp-room-902"}, 1, "true")
 	pid2 := assertRawIDs("烤冷面授权私聊", laodanAud, []string{"exp-laodan-priv", "exp-public-1"}, 1, "true")
 	pid3 := assertRawIDs("南岸未授权私聊被降级", nananUnauthAud, []string{"exp-public-1"}, 0, "false")
 	pid4 := assertRawIDs("QQ群伪造私聊不得提权", groupForgedAud, []string{"exp-public-1", "exp-room-901"}, 0, "false")

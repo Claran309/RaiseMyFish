@@ -341,7 +341,7 @@ func TestPG17PersonContextAndRecentTimeline(t *testing.T) {
 		t.Fatalf("公开场合不得暴露 DM 活跃通道: %+v", alicePub.Relationship.LastSeenByChannel)
 	}
 
-	// 3. 授权私聊本人查 Alice：可见完整关系与私聊经历
+	// 3. 授权私聊本人查 Alice：方案 C 允许承接本人参与的直播间经历
 	aliceDMAud := p.Audience{
 		Account: dmAccA, PersonID: identDmA.PersonID, ThreadID: "dm:alice",
 		IsPrivate: true, AllowPrivateChannel: true,
@@ -354,7 +354,7 @@ func TestPG17PersonContextAndRecentTimeline(t *testing.T) {
 	if err != nil {
 		t.Fatalf("私聊查询 Alice 失败: %v", err)
 	}
-	if !alicePriv.Found || alicePriv.Relationship.TrustBoundary != "私密信任边界" || len(alicePriv.RecentExperiences) != 1 || alicePriv.RecentExperiences[0].ID != "exp-a-dm" {
+	if !alicePriv.Found || alicePriv.Relationship.TrustBoundary != "私密信任边界" || len(alicePriv.RecentExperiences) != 2 || alicePriv.RecentExperiences[1].ID != "exp-a-pub" || alicePriv.RecentExperiences[0].ID != "exp-a-dm" {
 		t.Fatalf("授权私聊查询应返回完整关系与私聊经历: %+v", alicePriv)
 	}
 

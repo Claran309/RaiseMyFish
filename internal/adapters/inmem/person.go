@@ -17,6 +17,7 @@ import (
 
 // ShadowStore 令身份、影子经历和派生数据共用同一个提交边界。
 type ShadowStore struct {
+	hybridState
 	mu *sync.RWMutex
 	db *database
 	consolidationState
@@ -46,7 +47,7 @@ func NewShadowStore() *ShadowStore {
 	return New().Shadow()
 }
 func newShadowStoreWithDB(db *database) *ShadowStore {
-	return &ShadowStore{mu: &db.mu, db: db, consolidationState: newConsolidationState(),
+	return &ShadowStore{mu: &db.mu, db: db, consolidationState: newConsolidationState(), hybridState: newHybridState(),
 		challenges: make(map[string]person.Challenge), edges: make(map[string]c.StateEdge), promises: make(map[string]c.Commitment), lessons: make(map[string]c.ProceduralLesson), selfSnapshots: make(map[string]self.StateSnapshot), outbox: newOutboxState(), wake: make(chan struct{}, 1),
 		accounts:    make(map[person.Account]person.ChannelIdentity),
 		history:     make(map[person.Account][]person.MergeLogEntry),
@@ -176,6 +177,7 @@ func (s *ShadowStore) changeLocked(ctx context.Context, x person.Change, op pers
 		if e.Original != a {
 			continue
 		}
+		delete(s.vectors, key)
 		s.experiences[key] = e.Reassign(v)
 		s.invalidate(key)
 	}
@@ -226,8 +228,8 @@ func (s *ShadowStore) SaveRelationship(ctx context.Context, r person.Relationshi
 	return nil
 }
 
-func (s *ShadowStore) visible(access person.Access, u person.Audience) bool {
+func (s *ShadowStore) visible(access person.Access, u person.Audience, participant ...string) bool {
 	v, ok := s.accounts[u.Account]
 	u.AllowPrivateChannel = u.AllowPrivateChannel && ok && v.PersonID == u.PersonID && v.AllowPrivateChannel
-	return person.Visible(access, u)
+	return person.Visible(access, u, participant...)
 }

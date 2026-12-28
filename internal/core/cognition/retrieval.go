@@ -30,11 +30,12 @@ const (
 
 	// RecallBranchTopK 为向量与文本单分支候选池上限。
 	RecallBranchTopK = 20
+	RecallRRFK       = 60
 
 	// DefaultRecallVectorWeight 为混合检索向量分支默认权重。
-	DefaultRecallVectorWeight = 0.55
+	DefaultRecallVectorWeight = 0.65
 	// DefaultRecallTextWeight 为混合检索文本分支默认权重。
-	DefaultRecallTextWeight = 0.45
+	DefaultRecallTextWeight = 0.35
 	// DefaultRecallDecayHalfLifeHours 为时间衰减半衰期（7 天）。
 	DefaultRecallDecayHalfLifeHours = 168.0
 )

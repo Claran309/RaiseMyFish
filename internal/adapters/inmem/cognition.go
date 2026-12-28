@@ -156,6 +156,7 @@ func (s *ShadowStore) IngestExperience(ctx context.Context, in c.ExperienceInges
 		s.accounts[norm.Original] = ident
 	}
 	s.experiences[ev.ID] = ev
+	s.vectors[ev.ID] = slices.Clone(norm.Embedding)
 	s.bySource[ev.SourceEventID] = ev.ID
 	s.bySeq[ev.SourceSeq] = ev.ID
 	wm := s.advanceFastWatermarkLocked(ev.SourceSeq)
@@ -181,7 +182,10 @@ func (s *ShadowStore) QueryExperiences(ctx context.Context, q c.ExperienceQuery)
 	text := strings.ToLower(strings.TrimSpace(q.Text))
 	out := make([]c.ExperienceEvent, 0)
 	for _, ev := range s.experiences {
-		if ev.Status != c.Active || !s.visible(ev.Access, q.Audience) {
+		if ev.Status != c.Active || !s.visible(ev.Access, q.Audience, ev.PersonID) {
+			continue
+		}
+		if q.PublicInteractionsOnly && (!s.isVerifiedPrivateAudienceLocked(q.Audience) || ev.PersonID != q.Audience.PersonID || ev.Scope != event.ScopePublic && ev.Scope != event.ScopeRoom || ev.EventAuthenticity != c.RecordedInbound || ev.Original.Channel != event.ChannelQQ && ev.Original.Channel != event.ChannelLive && ev.Original.Channel != event.ChannelComment) {
 			continue
 		}
 		if personID != "" && ev.PersonID != personID {
@@ -237,106 +241,6 @@ func (s *ShadowStore) LookupIdentity(ctx context.Context, account person.Account
 	return ident, ok, nil
 }
 
-// RecallExperiences 提供与 PG17 语义对齐的隐私下推检索（文本短词匹配 + 字符相似度归一化 + 时间衰减）。
-func (s *ShadowStore) RecallExperiences(ctx context.Context, audience person.Audience, q c.RecallQuery) ([]c.RecalledExperience, error) {
-	if err := c.ValidateEmbedding(q.Embedding); err != nil {
-		return nil, err
-	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-
-	queryText := strings.TrimSpace(q.Query)
-	if queryText == "" && len(q.Embedding) == 0 {
-		return []c.RecalledExperience{}, nil
-	}
-	personID := strings.TrimSpace(q.PersonID)
-	now := q.Now.UTC()
-	if now.IsZero() {
-		now = s.cognitionNow().UTC()
-	}
-	var since time.Time
-	if hours := q.NormalizedTimeWindowHours(); hours > 0 {
-		since = now.Add(-time.Duration(hours) * time.Hour)
-	}
-
-	type candidate struct {
-		ev       c.ExperienceEvent
-		rawScore float64
-	}
-	candidates := make([]candidate, 0)
-	queryLower := strings.ToLower(queryText)
-	for _, ev := range s.experiences {
-		if ev.Status != c.Active || !s.visible(ev.Access, audience) {
-			continue
-		}
-		if personID != "" && ev.PersonID != personID {
-			continue
-		}
-		if !since.IsZero() && ev.OccurredAt.Before(since) {
-			continue
-		}
-		if queryLower == "" {
-			continue
-		}
-		score := inmemTextScore(ev.Body, queryLower)
-		if score <= 0 {
-			continue
-		}
-		candidates = append(candidates, candidate{ev: ev, rawScore: score})
-	}
-	slices.SortFunc(candidates, func(a, b candidate) int {
-		if a.rawScore != b.rawScore {
-			if a.rawScore > b.rawScore {
-				return -1
-			}
-			return 1
-		}
-		return compareExperienceDesc(a.ev, b.ev)
-	})
-	if len(candidates) > c.RecallBranchTopK {
-		candidates = candidates[:c.RecallBranchTopK]
-	}
-	var maxRaw float64
-	for _, item := range candidates {
-		if item.rawScore > maxRaw {
-			maxRaw = item.rawScore
-		}
-	}
-
-	out := make([]c.RecalledExperience, 0, len(candidates))
-	for _, item := range candidates {
-		textNorm := 0.0
-		if maxRaw > 0 {
-			textNorm = item.rawScore / maxRaw
-		}
-		decay := c.RecallDecayFactor(item.ev.OccurredAt, now)
-		out = append(out, c.RecalledExperience{
-			Experience:  item.ev,
-			Score:       textNorm * decay,
-			VectorScore: 0,
-			TextScore:   textNorm,
-			DecayFactor: decay,
-		})
-	}
-	slices.SortFunc(out, func(a, b c.RecalledExperience) int {
-		if a.Score != b.Score {
-			if a.Score > b.Score {
-				return -1
-			}
-			return 1
-		}
-		return compareExperienceDesc(a.Experience, b.Experience)
-	})
-	limit := q.NormalizedLimit()
-	if len(out) > limit {
-		out = out[:limit]
-	}
-	return out, nil
-}
-
 // PersonContext 提供与 PG17 语义对齐的人物上下文查询与公开场合隐私裁剪。
 func (s *ShadowStore) PersonContext(ctx context.Context, audience person.Audience, q c.PersonContextQuery) (c.PersonContextResult, error) {
 	s.mu.RLock()
@@ -378,7 +282,7 @@ func (s *ShadowStore) PersonContext(ctx context.Context, audience person.Audienc
 
 	recent := make([]c.ExperienceEvent, 0)
 	for _, ev := range s.experiences {
-		if ev.Status != c.Active || ev.PersonID != targetPersonID || !s.visible(ev.Access, audience) {
+		if ev.Status != c.Active || ev.PersonID != targetPersonID || !s.visible(ev.Access, audience, ev.PersonID) {
 			continue
 		}
 		recent = append(recent, ev)
@@ -454,7 +358,7 @@ func (s *ShadowStore) RecentTimeline(ctx context.Context, audience person.Audien
 
 	out := make([]c.ExperienceEvent, 0)
 	for _, ev := range s.experiences {
-		if ev.Status != c.Active || !s.visible(ev.Access, audience) {
+		if ev.Status != c.Active || !s.visible(ev.Access, audience, ev.PersonID) {
 			continue
 		}
 		if ev.OccurredAt.Before(since) {
@@ -483,7 +387,7 @@ func (s *ShadowStore) isVerifiedPrivateAudienceLocked(u person.Audience) bool {
 
 func (s *ShadowStore) hasVisibleAccountExperienceLocked(acc person.Account, personID string, audience person.Audience) bool {
 	for _, ev := range s.experiences {
-		if ev.Status == c.Active && ev.PersonID == personID && ev.Original == acc && s.visible(ev.Access, audience) {
+		if ev.Status == c.Active && ev.PersonID == personID && ev.Original == acc && s.visible(ev.Access, audience, ev.PersonID) {
 			return true
 		}
 	}
@@ -528,40 +432,6 @@ func compareExperienceDesc(a, b c.ExperienceEvent) int {
 	return 0
 }
 
-func inmemTextScore(body, queryLower string) float64 {
-	bodyLower := strings.ToLower(body)
-	var score float64
-	if strings.Contains(bodyLower, queryLower) {
-		score = 0.65
-	}
-	qRunes := []rune(queryLower)
-	bRunes := []rune(bodyLower)
-	if len(qRunes) >= 2 && len(bRunes) >= 2 {
-		qGrams := make(map[string]struct{}, len(qRunes))
-		for i := 0; i < len(qRunes)-1; i++ {
-			qGrams[string(qRunes[i:i+2])] = struct{}{}
-		}
-		bGrams := make(map[string]struct{}, len(bRunes))
-		for i := 0; i < len(bRunes)-1; i++ {
-			bGrams[string(bRunes[i:i+2])] = struct{}{}
-		}
-		inter := 0
-		for g := range qGrams {
-			if _, ok := bGrams[g]; ok {
-				inter++
-			}
-		}
-		union := len(qGrams) + len(bGrams) - inter
-		if union > 0 {
-			jaccard := float64(inter) / float64(union)
-			if jaccard > score {
-				score = jaccard
-			}
-		}
-	}
-	return score
-}
-
 func (s *ShadowStore) Experience(ctx context.Context, id string, u person.Audience) (c.ExperienceEvent, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -569,7 +439,7 @@ func (s *ShadowStore) Experience(ctx context.Context, id string, u person.Audien
 		return c.ExperienceEvent{}, err
 	}
 	e := s.experiences[id]
-	if e.Status != c.Active || !s.visible(e.Access, u) {
+	if e.Status != c.Active || !s.visible(e.Access, u, e.PersonID) {
 		return c.ExperienceEvent{}, errors.New("经历不存在或不可见")
 	}
 	return e, nil
@@ -592,6 +462,7 @@ func (s *ShadowStore) ApplyTombstone(ctx context.Context, t c.RedactionTombstone
 	if id, exists := s.bySource[t.SourceEventID]; exists {
 		e := s.experiences[id]
 		e.Body = ""
+		delete(s.vectors, e.ID)
 		e.ClaimVeracity = c.RetractedClaim
 		e.Status = c.Retracted
 		if t.Operation == c.PrivacyDelete {

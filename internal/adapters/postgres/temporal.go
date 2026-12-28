@@ -21,7 +21,7 @@ const sourceJoin = ` JOIN cog_experience d ON d.id=x.source_experience_id
  JOIN person_channel_identity a ON a.channel=d.original_channel AND a.external_user_id=d.external_user_id
  AND a.person_id=d.person_id AND a.version=d.binding_version `
 const audienceJoin = sourceJoin + ` WHERE d.person_id=? AND EXISTS(SELECT 1 FROM person_channel_identity r WHERE
- r.channel=? AND r.external_user_id=? AND r.person_id=d.person_id)` + visibleShadow
+ r.channel=? AND r.external_user_id=? AND r.person_id=d.person_id)` + visibleMemory
 
 func temporalArgs(u p.Audience) []any {
 	return append([]any{u.PersonID, u.Channel, u.ExternalUserID}, audienceArgs(u)...)

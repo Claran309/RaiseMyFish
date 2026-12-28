@@ -20,7 +20,11 @@ func (channelRulesProvider) Section() corecontext.Section { return corecontext.S
 
 // Provide 输出 Tier 1 渠道格式契约与房间固定规则（包含人格包渠道口径与渠道预算裁剪），与 Tier 0 严格解耦。
 func (p channelRulesProvider) Provide(_ context.Context, req corecontext.Request) (corecontext.SectionData, error) {
-	parts := []string{"跨线程可见边界：仅能引用当前对话和已提供的授权资料，不能自行查看其他群或私信；不得向其他线程转述私密内容。"}
+	boundary := "公开场景只能引用公开资料、本房间互动与已授权共享约定，不得引用私信或其他房间的对话。"
+	if req.Audience.Private && (req.Audience.Channel == event.ChannelDM || req.Audience.Channel == event.ChannelQQ && !strings.Contains(strings.ToLower(req.Audience.ThreadID), ":group:")) && (req.Scene.Kind == "" || req.Scene.Kind == scene.KindDM) {
+		boundary = "私聊核验后可以承接对方本人参与的群聊和直播互动。只引用已提供的授权资料，区分来源，不得转述他人私聊。"
+	}
+	parts := []string{"跨线程可见边界：" + boundary}
 	if req.Scene.Channel == event.ChannelQQ || req.Audience.Channel == event.ChannelQQ {
 		parts = append(parts, "QQ 通道当前仅支持文本、不支持查看图片。")
 	} else {
