@@ -1,7 +1,9 @@
 package operator
 
 import (
+	"RaiseMyFish/internal/core/event"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"strings"
@@ -25,12 +27,14 @@ type Tool struct {
 
 // ToolCall 是一次工具调用。
 type ToolCall struct {
-	Tool           string
-	Actor          string
-	Payload        string
-	IdempotencyKey string
-	Channel        string
-	ThreadID       string
+	// 来自可信调用方，不从模型参数解码。
+	Private, Authorized, Reviewed bool
+	Tool                          string
+	Actor                         string
+	Payload                       string
+	IdempotencyKey                string
+	Channel                       string
+	ThreadID                      string
 }
 
 // ToolResult 是工具调用结果。
@@ -88,6 +92,34 @@ func (g *ToolGateway) Register(tool Tool) error {
 	return nil
 }
 
+const RiskWriteLocal policy.Risk = "write_local"
+
+// DecideTool 将不可绕过的本地写隔离和外发审批置于普通白名单之前。
+func DecideTool(p policy.ToolPolicy, risk policy.Risk, c ToolCall) policy.ToolDecision {
+	switch risk {
+	case RiskWriteLocal:
+		private := c.Private && (c.Channel == "dm" || c.Channel == "qq" && strings.Contains(c.ThreadID, ":private:"))
+		if c.Authorized && strings.TrimSpace(c.Actor) != "" && strings.TrimSpace(c.ThreadID) != "" && !strings.Contains(strings.ToLower(c.ThreadID), ":group:") && (private || c.Reviewed && c.Channel == "operator") {
+			return policy.ToolDecision{Allowed: true, Code: "local_authorized"}
+		}
+		return policy.ToolDecision{Code: "local_denied"}
+	case policy.RiskExternal:
+		return policy.ToolDecision{RequiresApproval: true, Code: "external_needs_approval"}
+	}
+	return p.Decide(policy.ToolRequest{Tool: c.Tool, Risk: risk, Channel: event.Channel(c.Channel), Summary: c.Payload, ThreadID: c.ThreadID, IdempotencyKey: c.IdempotencyKey})
+}
+
+// RequestExternal 只允许转交已在主人网关登记的外发能力。
+func (g *ToolGateway) RequestExternal(ctx context.Context, c ToolCall) (ToolResult, error) {
+	g.mu.Lock()
+	tool := g.tools[c.Tool]
+	g.mu.Unlock()
+	if tool.Risk != policy.RiskExternal {
+		return ToolResult{}, errors.New("未登记的外部能力")
+	}
+	return g.Execute(ctx, c)
+}
+
 // Execute 根据策略执行或挂起审批。
 func (g *ToolGateway) Execute(ctx context.Context, call ToolCall) (ToolResult, error) {
 	call.Tool = strings.TrimSpace(call.Tool)
@@ -102,7 +134,13 @@ func (g *ToolGateway) Execute(ctx context.Context, call ToolCall) (ToolResult, e
 		g.mu.Unlock()
 		return ToolResult{}, fmt.Errorf("未知工具 %s", call.Tool)
 	}
+	decision := DecideTool(g.policy, tool.Risk, call)
+	if tool.Risk == RiskWriteLocal && (!decision.Allowed || g.audit == nil) {
+		g.mu.Unlock()
+		return ToolResult{Status: "denied", Code: "local_denied"}, nil
+	}
 	if call.IdempotencyKey != "" {
+		call.IdempotencyKey = fmt.Sprintf("%q/%q/%q/%q/%q", call.Tool, call.Actor, call.Channel, call.ThreadID, call.IdempotencyKey)
 		if result, done := g.results[call.IdempotencyKey]; done {
 			g.mu.Unlock()
 			return result, nil
@@ -110,10 +148,11 @@ func (g *ToolGateway) Execute(ctx context.Context, call ToolCall) (ToolResult, e
 	}
 	g.mu.Unlock()
 
-	decision := g.policy.Decide(policy.ToolRequest{
-		Tool: tool.Name, Risk: tool.Risk, Summary: call.Payload,
-		ThreadID: call.ThreadID, IdempotencyKey: call.IdempotencyKey,
-	})
+	if tool.Risk == RiskWriteLocal {
+		if err := g.appendAudit(ctx, call.Actor, "tool_authorized", tool.Name, decision.Code); err != nil {
+			return ToolResult{}, err
+		}
+	}
 	if !decision.Allowed {
 		if !strings.Contains(decision.Code, "approval") {
 			_ = g.appendAudit(ctx, call.Actor, "tool_denied", tool.Name, decision.Code)
@@ -127,17 +166,17 @@ func (g *ToolGateway) Execute(ctx context.Context, call ToolCall) (ToolResult, e
 func (g *ToolGateway) requestApproval(ctx context.Context, tool Tool, call ToolCall, decision policy.ToolDecision) (ToolResult, error) {
 	now := g.now().UTC()
 	approval := Approval{
-		ID: fmt.Sprintf("tool-approval-%d", now.UnixNano()), ActionID: "tool:" + tool.Name,
+		ID: "tool-approval-" + rand.Text(), ActionID: "tool:" + tool.Name,
 		Status: "pending", RequestedAt: now, Reason: decision.Code,
 	}
-	g.mu.Lock()
-	g.pending[approval.ID] = pendingTool{call: call, approvalID: approval.ID, createdAt: now}
-	g.mu.Unlock()
 	if g.store != nil {
 		if err := g.store.SaveApproval(ctx, approval); err != nil {
 			return ToolResult{}, err
 		}
 	}
+	g.mu.Lock()
+	g.pending[approval.ID] = pendingTool{call: call, approvalID: approval.ID, createdAt: now}
+	g.mu.Unlock()
 	_ = g.appendAudit(ctx, call.Actor, "tool_approval_requested", tool.Name, decision.Code)
 	return ToolResult{Status: "approval_required", ApprovalID: approval.ID, Code: decision.Code}, nil
 }
@@ -230,7 +269,7 @@ func (g *ToolGateway) appendAudit(ctx context.Context, actor, action, subject, d
 		return nil
 	}
 	return g.audit.AppendAudit(ctx, obs.AuditEntry{
-		ID: fmt.Sprintf("tool-audit-%d", g.now().UTC().UnixNano()), Actor: actor,
+		ID: "tool-audit-" + rand.Text(), Actor: actor,
 		Action: action, Subject: subject, Decision: decision, At: g.now().UTC(),
 	})
 }

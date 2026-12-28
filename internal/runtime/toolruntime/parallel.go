@@ -1,7 +1,9 @@
 package toolruntime
 
 import (
+	"RaiseMyFish/internal/core/policy"
 	"context"
+	"strings"
 	"time"
 
 	"RaiseMyFish/internal/core/reasoner"
@@ -18,8 +20,17 @@ type stepOutcome struct {
 func (l *Loop) executeStep(ctx context.Context, calls []reasoner.ToolCall, scope Scope, tracker *toolBudgetTracker) []stepOutcome {
 	stepCtx, cancel := context.WithTimeout(ctx, l.tools.MaxTimeout())
 	defer cancel()
-	group, groupCtx := errgroup.WithContext(stepCtx)
+
 	out := make([]stepOutcome, len(calls))
+	for _, call := range calls {
+		if l.tools.tools[strings.TrimSpace(call.Name)].Risk != policy.RiskRead {
+			for i, c := range calls {
+				out[i].evidence, out[i].err = l.tools.execute(stepCtx, c.Name, c.Arguments, scope, tracker)
+			}
+			return out
+		}
+	}
+	group, groupCtx := errgroup.WithContext(stepCtx)
 	for i, call := range calls {
 		group.Go(func() error {
 			local := *tracker

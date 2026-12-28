@@ -168,7 +168,9 @@ func TestSpillPreviewAndReadIsolation(t *testing.T) {
 		m.replies = []reasoner.ToolResponse{{Calls: []reasoner.ToolCall{{Name: "long"}}}}
 		r := loop.Run(t.Context(), Request{Scope: scope})
 		got := r.Evidence[0].Summary
-		if !strings.HasPrefix(got, "始") || !strings.HasSuffix(got, "终") || len([]rune(got)) > 500 || strings.Contains(got, "[artifact:id | tokens=") != (store != nil) {
+		_, body, found := strings.Cut(got, ">\n")
+		body, _, closed := strings.Cut(body, "\n</rmf_data_")
+		if !found || !closed || !strings.HasPrefix(body, "始") || !strings.HasSuffix(body, "终") || len([]rune(got)) > 500 || strings.Contains(got, "[artifact:id | tokens=") != (store != nil) {
 			t.Fatal(got)
 		}
 	}

@@ -246,6 +246,9 @@ func (r *Registry) ReadFile(name, relative string) (string, error) {
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return "", errors.New("参考文件路径不合法")
 	}
+	if strings.HasPrefix(filepath.ToSlash(clean), "references/") && !strings.HasPrefix(filepath.ToSlash(rel), "references/") {
+		return "", errors.New("参考文件路径不合法")
+	}
 	info, err := os.Stat(realPath)
 	if err != nil || !info.Mode().IsRegular() || info.Size() > 512*1024 {
 		return "", fmt.Errorf("参考文件不存在或过大：%s", clean)
@@ -281,6 +284,10 @@ func (r *Registry) Run(ctx context.Context, name, args string) (string, error) {
 // loadSkill 解析一个技能目录；目录名必须与 frontmatter 的 name 一致。
 func loadSkill(dir string, opts Options) (Skill, error) {
 	path := filepath.Join(dir, "SKILL.md")
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return Skill{}, errors.New("SKILL.md 必须是普通文件")
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return Skill{}, fmt.Errorf("读取 SKILL.md 失败：%w", err)

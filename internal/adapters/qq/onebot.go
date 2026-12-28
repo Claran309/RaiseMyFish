@@ -20,6 +20,7 @@ import (
 	"RaiseMyFish/internal/core/action"
 	"RaiseMyFish/internal/core/channel"
 	"RaiseMyFish/internal/core/event"
+	"RaiseMyFish/internal/core/reasoner"
 )
 
 // Options 是 OneBot 通道配置。
@@ -193,11 +194,11 @@ func (c *Channel) mapEvent(p oneBotEvent) (event.Event, bool, error) {
 		return event.Event{}, false, errors.New("QQ 线程标识无效")
 	}
 	threadID := "qq:group:" + groupID
-	metadata := map[string]string{"message_type": "group", "group_id": idString(p.GroupID)}
+	metadata := map[string]any{"message_type": "group", "group_id": idString(p.GroupID)}
 	if p.MessageType == "private" {
 		scope = event.ScopeUserPrivate
 		threadID = "qq:" + self + ":private:" + userID
-		metadata = map[string]string{"message_type": "private", "user_id": userID}
+		metadata = map[string]any{"message_type": "private", "user_id": userID}
 	}
 	if p.MessageType != "private" && p.MessageType != "group" {
 		return event.Event{}, false, nil
@@ -218,6 +219,21 @@ func (c *Channel) mapEvent(p oneBotEvent) (event.Event, bool, error) {
 	classifyName := c.selfName
 	if atOtherOnly && !atSelf {
 		classifyName = ""
+	}
+	var images []string
+	for _, code := range cqCode.FindAllString(text, -1) {
+		if !strings.HasPrefix(code, "[CQ:image,") {
+			continue
+		}
+		for _, part := range strings.Split(code[10:len(code)-1], ",") {
+			if raw, ok := strings.CutPrefix(part, "url="); ok {
+				images = append(images, strings.NewReplacer("&#44;", ",", "&#91;", "[", "&#93;", "]", "&amp;", "&").Replace(raw))
+				break
+			}
+		}
+	}
+	if urls := reasoner.FilterImageURLs(images); len(urls) > 0 {
+		metadata["images"] = urls
 	}
 	text = cleanCQ(text, self)
 	hints := event.ClassifyMessage(text, self, classifyName, direct)
