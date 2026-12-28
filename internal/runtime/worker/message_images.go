@@ -9,6 +9,7 @@ import (
 
 	corecontext "RaiseMyFish/internal/core/context"
 	"RaiseMyFish/internal/core/event"
+	"RaiseMyFish/internal/core/reasoner"
 	"RaiseMyFish/internal/llmmeta"
 )
 
@@ -17,16 +18,45 @@ type MessageImageReader interface {
 	DescribeMessageImages(context.Context, []string) (description string, read int)
 }
 
+// MessageImageOptions 通过 Deps.MessageImages 注入。关闭原生通路时沿用原读图器。
+type MessageImageOptions struct {
+	NativeVisionEnabled bool
+	Fallback            MessageImageReader
+}
+
+func (o MessageImageOptions) DescribeMessageImages(ctx context.Context, urls []string) (string, int) {
+	if o.Fallback == nil {
+		return "", 0
+	}
+	return o.Fallback.DescribeMessageImages(ctx, urls)
+}
+func (o MessageImageOptions) nativeVision() bool { return o.NativeVisionEnabled }
+
+func boundImageURLs(source *event.Event, audience event.Audience) []string {
+	if source == nil || source.ThreadID == "" || source.ActorID == "" || source.ThreadID != audience.ThreadID || source.Channel != audience.Channel || source.ActorID != audience.ActorID || source.Kind != event.KindMessage {
+		return nil
+	}
+	switch source.Channel {
+	case event.ChannelQQ:
+		if audience.Private && source.Scope != event.ScopeUserPrivate || !audience.Private && source.Scope != event.ScopeRoom {
+			return nil
+		}
+	case event.ChannelDM:
+		if source.Scope != event.ScopeUserPrivate || !audience.Private {
+			return nil
+		}
+	case event.ChannelComment:
+		if source.Scope != event.ScopePublic || audience.Private {
+			return nil
+		}
+	default:
+		return nil
+	}
+	return messageImageURLs(*source)
+}
+
 func (p *Pool) describeBoundImages(ctx context.Context, source *event.Event, audience event.Audience, opportunityID string) *corecontext.MessageImageEvidence {
-	if source == nil || source.ThreadID != audience.ThreadID || source.Channel != audience.Channel ||
-		source.ActorID != audience.ActorID || source.Kind != event.KindMessage {
-		return nil
-	}
-	if (source.Channel == event.ChannelDM && (source.Scope != event.ScopeUserPrivate || !audience.Private)) ||
-		(source.Channel == event.ChannelComment && source.Scope != event.ScopePublic) {
-		return nil
-	}
-	urls := messageImageURLs(*source)
+	urls := boundImageURLs(source, audience)
 	if len(urls) == 0 {
 		return nil
 	}
@@ -43,6 +73,14 @@ func (p *Pool) describeBoundImages(ctx context.Context, source *event.Event, aud
 func messageImageURLs(source event.Event) []string {
 	var urls []string
 	switch source.Channel {
+	case event.ChannelQQ:
+		var m struct {
+			Images []string `json:"images"`
+		}
+		if json.Unmarshal(source.Payload, &m) != nil {
+			return nil
+		}
+		return reasoner.FilterImageURLs(m.Images)
 	case event.ChannelDM:
 		var meta struct {
 			Images string `json:"images"`

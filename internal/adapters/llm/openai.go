@@ -162,6 +162,7 @@ type chatRequest struct {
 }
 
 type chatMessage struct {
+	ImageURLs        []string       `json:"-"`
 	ReasoningContent string         `json:"reasoning_content,omitempty"`
 	Role             string         `json:"role"`
 	Content          string         `json:"content,omitempty"`
@@ -374,7 +375,7 @@ func toChatMessages(messages []reasoner.Message) []chatMessage {
 	out := make([]chatMessage, 0, len(messages))
 	for _, message := range messages {
 		wire := chatMessage{
-			Role: message.Role, Content: message.Content,
+			Role: message.Role, Content: message.Content, ImageURLs: message.ImageURLs,
 			ToolCallID: message.ToolCallID,
 		}
 		for _, call := range message.ToolCalls {
@@ -438,6 +439,14 @@ func (c *OpenAI) Generate(ctx context.Context, req reasoner.Request) (reasoner.R
 	}
 	if len(req.Messages) > 0 {
 		messages = toChatMessages(req.Messages)
+	}
+	if len(req.ImageURLs) > 0 {
+		for i := len(messages) - 1; i >= 0; i-- {
+			if messages[i].Role == "user" {
+				messages[i].ImageURLs = req.ImageURLs
+				break
+			}
+		}
 	}
 	body := chatRequest{
 		Model:     model,
