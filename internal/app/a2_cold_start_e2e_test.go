@@ -225,14 +225,15 @@ func TestA2ColdStartDefaultConfigEndToEnd(t *testing.T) {
 	}
 	qqCapture := &a2CaptureIngestor{}
 	qqCtx, qqCancel := context.WithCancel(ctx)
-	qqErrCh := make(chan error, 1)
+	qqDone := make(chan struct{})
 	go func() {
-		qqErrCh <- qqCh.Start(qqCtx, qqCapture)
+		defer close(qqDone)
+		_ = qqCh.Start(qqCtx, qqCapture)
 	}()
 	defer func() {
 		qqCancel()
 		_ = qqCh.Close()
-		_ = <-qqErrCh
+		<-qqDone
 	}()
 	// 等待 OneBot webhook 监听就绪。
 	deadline := time.Now().Add(3 * time.Second)
