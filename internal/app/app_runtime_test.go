@@ -57,7 +57,7 @@ func TestA2GateBacklog(t *testing.T) {
 	now := time.Now()
 	a := &App{Now: func() time.Time { return now }}
 	deps := a.buildSilenceGateDeps(t.Context())
-	defer deps.closeFn()
+	defer func() { _ = deps.closeFn() }()
 	for _, id := range []string{"a-old", "b-fresh"} {
 		at := now
 		if id == "a-old" {

@@ -2,6 +2,7 @@ package config
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -17,8 +18,8 @@ func TestA2Growth(t *testing.T) {
 			t.Error(k)
 		}
 	}
-	p := t.TempDir() + "/config.toml"
-	if err := os.WriteFile(p, []byte(strings.Replace(s, "[growth]\nenabled = false", "[growth]\nenabled = true", 1)), 0600); err != nil {
+	p := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(p, []byte(strings.Replace(s, "[growth]\nenabled = false", "[growth]\nenabled = true", 1)), 0600); err != nil { //nolint:gosec // 仅写入测试临时目录
 		t.Fatal(err)
 	}
 	c, err := Load(p)

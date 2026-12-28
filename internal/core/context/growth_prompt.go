@@ -744,7 +744,7 @@ func buildAppendOnlyHistory(req Request, turns []RecentTurn, allowPrivate bool, 
 		if isSelf && scope == event.ScopeUserPrivate {
 			ownerID = turn.AddresseeID
 		}
-		if !event.Visible(scope, ownerID, aud) && !(scope == event.ScopeUserPrivate && req.currentPrivateTurn(turn)) {
+		if !event.Visible(scope, ownerID, aud) && (scope != event.ScopeUserPrivate || !req.currentPrivateTurn(turn)) {
 			continue
 		}
 		// 私聊会话跨用户严格隔离：仅允许当前受众本人消息与明确发给当前受众的自发回复进入 Zone 3。

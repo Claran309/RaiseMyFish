@@ -232,7 +232,7 @@ func TestA2ColdStartDefaultConfigEndToEnd(t *testing.T) {
 	defer func() {
 		qqCancel()
 		_ = qqCh.Close()
-		<-qqErrCh
+		_ = <-qqErrCh
 	}()
 	// 等待 OneBot webhook 监听就绪。
 	deadline := time.Now().Add(3 * time.Second)
@@ -258,7 +258,7 @@ func TestA2ColdStartDefaultConfigEndToEnd(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("OneBot webhook 返回状态异常：%d", resp.StatusCode)
 		}
