@@ -5,7 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
+
 	"sort"
 	"strings"
 	"time"
@@ -249,12 +249,7 @@ func (p personaProvider) Provide(_ context.Context, _ corecontext.Request) (core
 	}
 	// Tier 0 保持严格渠道无关（渠道口径与渠道预算差异归入 Tier 1 channelRulesProvider）。
 	text := strings.Join(nonEmptyStrings(soul, rules, samples), "\n\n")
-	text, truncated := truncateToTokenBudget(text, 24000)
-	if truncated {
-		slog.Warn("人格提示超过预算", "persona.truncated", true, "budget", 24000)
-	}
-	return corecontext.SectionData{
-		Section: corecontext.SectionPersona, Text: text, Mandatory: true, Truncated: truncated,
+	return corecontext.SectionData{Section: corecontext.SectionPersona, Text: text, Mandatory: true,
 		Items: []corecontext.ItemRef{{Kind: "persona", ID: p.pack.Meta.Name, Label: p.pack.Meta.Version}},
 	}, nil
 }
@@ -539,13 +534,16 @@ func (recentProvider) Section() corecontext.Section { return corecontext.Section
 
 func (p recentProvider) Provide(_ context.Context, req corecontext.Request) (corecontext.SectionData, error) {
 	start := 0
-	if p.dep.GrowthPrompt == nil && len(req.Scene.Recent) > 14 {
+	if p.dep.GrowthPrompt == nil && req.Compaction == nil && len(req.Scene.Recent) > 14 {
 		start = len(req.Scene.Recent) - 14
 	}
 	turns := make([]corecontext.RecentTurn, 0, len(req.Scene.Recent)-start)
 	lines := make([]string, 0, len(turns))
 	items := make([]corecontext.ItemRef, 0, len(turns))
 	for _, ref := range req.Scene.Recent[start:] {
+		if ref.Kind == "assistant_attempt" || ref.ThreadID != "" && ref.ThreadID != req.ThreadID || ref.Channel != "" && req.Audience.Channel != "" && ref.Channel != req.Audience.Channel {
+			continue
+		}
 		reqSelfID := strings.TrimSpace(req.SelfID)
 		isSelf := (p.dep.SelfID != "" && ref.ActorID == p.dep.SelfID) || (reqSelfID != "" && ref.ActorID == reqSelfID) || ref.Kind == event.KindActionSent
 		ownerID := ref.ActorID
@@ -562,17 +560,12 @@ func (p recentProvider) Provide(_ context.Context, req corecontext.Request) (cor
 		if name == "" {
 			name = ref.ActorID
 		}
-		clipped := truncateRunes(ref.Text, 120)
-		turnText := ref.Text
-		if p.dep.GrowthPrompt != nil {
-			turnText = clipped
-		}
 		turns = append(turns, corecontext.RecentTurn{
 			ThreadID: ref.ThreadID, EventID: ref.ID, ActorID: ref.ActorID, ActorName: name,
 			AddresseeID: ref.AddresseeID, Scope: ref.Scope, Kind: ref.Kind,
-			Text: turnText, At: ref.At, Self: isSelf,
+			Seq: ref.Seq, Text: ref.Text, At: ref.At, Self: isSelf,
 		})
-		lines = append(lines, fmt.Sprintf("%s：%s", name, clipped))
+		lines = append(lines, fmt.Sprintf("%s：%s", name, ref.Text))
 		items = append(items, corecontext.ItemRef{Kind: "event", ID: ref.ID})
 	}
 	return corecontext.SectionData{

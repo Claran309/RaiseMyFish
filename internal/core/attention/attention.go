@@ -289,7 +289,7 @@ func Evaluate(req Request) Result {
 		score, reason := scoreQuestion(req, q)
 		if score < 0.25 {
 			dropped++
-			addSkip("low_question_score", q.EventID)
+			addSkip("qq_group_unaddressed_question", q.EventID)
 			continue
 		}
 		mode := action.ModeFast
@@ -350,6 +350,10 @@ func Evaluate(req Request) Result {
 				if _, ok := req.ExistingEventIDs[recent.ID]; ok {
 					continue
 				}
+			}
+			// 防止低分群聊问句从高显著性回退路径重新入选。
+			if unaddressedGroup(req, recent.AddresseeID, recent.Text) {
+				continue
 			}
 			score := recent.Salience
 			if req.Scene.Channel == event.ChannelDM {
@@ -523,7 +527,22 @@ func mergeReason(c *candidate) string {
 	}
 }
 
+func unaddressedGroup(req Request, to, text string) bool {
+	if req.Scene.Kind == scene.KindDM || (req.Scene.Channel != event.ChannelQQ && !strings.HasPrefix(req.Scene.ThreadID, "qq:group:")) || req.SelfID != "" && to == req.SelfID {
+		return false
+	}
+	for _, n := range req.SelfNames {
+		if name := strings.TrimSpace(n); name != "" && strings.Contains(text, name) {
+			return false
+		}
+	}
+	return true
+}
+
 func scoreQuestion(req Request, q scene.OpenQuestion) (float64, string) {
+	if unaddressedGroup(req, q.AddresseeID, q.Text) {
+		return 0.15, "QQ公开群非点名普通问句"
+	}
 	score := 0.5
 	reason := "场景问题"
 	direct := req.SelfID != "" && q.AddresseeID == req.SelfID

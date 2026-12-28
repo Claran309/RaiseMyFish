@@ -94,6 +94,13 @@ type Worker struct {
 }
 
 type Context struct {
+	CompactionSoftWatermark int `toml:"compaction_soft_watermark"`
+	CompactionTailTurns     int `toml:"compaction_tail_turns"`
+	Zone2MaxTokens          int `toml:"zone2_max_tokens"`
+	Zone3MaxTokens          int `toml:"zone3_max_tokens"`
+	ToolFastMaxSteps        int `toml:"tool_fast_max_steps"`
+	ToolStrongMaxSteps      int `toml:"tool_strong_max_steps"`
+
 	MaxPromptTokens int `toml:"max_prompt_tokens"`
 }
 
@@ -268,7 +275,7 @@ func Default() Config {
 		Runtime:   Runtime{AttentionTickMS: 1000, HeartbeatSeconds: 15, ShutdownTimeoutSeconds: 15},
 		Attention: Attention{MaxPerTick: 8, OverloadQueue: 128, FastDeadlineMS: 2000, DeepDeadlineMS: 30000},
 		Worker:    Worker{Count: 4, Queue: 256, FastMaxRunes: 40, DeepMaxRunes: 500},
-		Context:   Context{MaxPromptTokens: 12000},
+		Context:   Context{MaxPromptTokens: 32768, CompactionSoftWatermark: 28000, CompactionTailTurns: 14, Zone2MaxTokens: 16000, Zone3MaxTokens: 3200, ToolFastMaxSteps: 2, ToolStrongMaxSteps: 4},
 		Action:    Action{DryRun: true, AutoApproveLive: true},
 		LLM: LLM{BaseURL: "https://api.openai.com/v1", Model: "gpt-4o-mini", APIKeyEnv: "FISH_LLM_KEY",
 			TimeoutSeconds: 60, MaxTokens: 300, PrivateMaxTokens: 1024, StructuredThinking: "auto", Temperature: 0.8},
@@ -477,6 +484,12 @@ func (c Config) Validate() error {
 	}
 	if c.Worker.FastMaxRunes <= 0 || c.Worker.DeepMaxRunes <= 0 {
 		return errors.New("worker 回复长度上限必须为正")
+	}
+	if c.Context.CompactionTailTurns < 12 || c.Context.CompactionTailTurns > 16 {
+		return errors.New("context.compaction_tail_turns 必须在 12..16")
+	}
+	if min(c.Context.CompactionSoftWatermark, c.Context.Zone2MaxTokens, c.Context.Zone3MaxTokens, c.Context.ToolFastMaxSteps, c.Context.ToolStrongMaxSteps) <= 0 {
+		return errors.New("上下文预算、水位和工具步数必须为正")
 	}
 	if c.Context.MaxPromptTokens < 1000 {
 		return errors.New("context.max_prompt_tokens 过小")

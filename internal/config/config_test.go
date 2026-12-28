@@ -132,3 +132,21 @@ func TestStrongLLMConfigDefaultsAndValidation(t *testing.T) {
 		t.Fatal("负数 strong_timeout_seconds 应被拒绝")
 	}
 }
+
+func TestContextDefaults(t *testing.T) {
+	cfg := Default()
+	x := cfg.Context
+	if x.MaxPromptTokens != 32768 || x.Zone2MaxTokens != 16000 || x.Zone3MaxTokens != 3200 || x.CompactionSoftWatermark != 28000 || x.CompactionTailTurns != 14 || x.ToolFastMaxSteps != 2 || x.ToolStrongMaxSteps != 4 {
+		t.Fatal(x)
+	}
+	path := filepath.Join(t.TempDir(), "context.toml")
+	for _, n := range []string{"11", "12", "16", "17"} {
+		if err := os.WriteFile(path, []byte("config_version=2\n[context]\nmax_prompt_tokens=12000\ncompaction_tail_turns="+n), 0600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := Load(path)
+		if (err == nil) != (n == "12" || n == "16") {
+			t.Fatal(n, err)
+		}
+	}
+}

@@ -132,3 +132,37 @@ func TestLiveDirectOnlySkipsQuestionsForOtherViewers(t *testing.T) {
 		t.Fatalf("点名应保留，旁话不能并入同一触发：%+v", result)
 	}
 }
+
+func TestQQGroupQuestions(t *testing.T) {
+	now := time.Now()
+	for _, tc := range []struct {
+		text, to string
+		dm       bool
+		want     int
+	}{
+		{"有人吃饭吗？", "", false, 0}, {"有人吃饭吗？", "other", false, 0}, {"在吗？", "bot", false, 1}, {"小鱼在吗？", "", false, 1}, {"在吗？", "", true, 1},
+	} {
+		s := scene.New(scene.Thread{ID: "qq:group:test", Channel: event.ChannelQQ, Kind: scene.KindRoom})
+		if tc.dm {
+			s.Kind = scene.KindDM
+		}
+		s = scene.Apply(s, event.Event{ID: "q", ActorID: "u", Channel: event.ChannelQQ, Kind: event.KindMessage, Text: tc.text, AddresseeID: tc.to, OccurredAt: now}, "bot")
+		s.Recent[0].Salience = 1
+		res := Evaluate(Request{Scene: s, SelfID: "bot", SelfNames: []string{"小鱼"}, Now: now, Max: 1})
+		if len(res.Opportunities) != tc.want || tc.want == 0 && len(res.Skips) == 0 {
+			t.Errorf("%+v: %+v", tc, res)
+		}
+	}
+}
+
+func TestQQGroupThreadWithoutChannel(t *testing.T) {
+	r := Request{Scene: scene.Scene{ThreadID: "qq:group:g"}, SelfID: "bot", OwnerIDs: []string{"owner"}}
+	q := scene.OpenQuestion{ActorID: "owner", Text: "饭吃了吗？"}
+	if score, _ := scoreQuestion(r, q); score >= 0.25 {
+		t.Fatal(score)
+	}
+	q.AddresseeID = r.SelfID
+	if score, _ := scoreQuestion(r, q); score != 1 {
+		t.Fatal(score)
+	}
+}
