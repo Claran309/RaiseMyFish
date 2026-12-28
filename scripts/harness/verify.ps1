@@ -669,7 +669,7 @@ try {
   if ($LASTEXITCODE -ne 0) { Fail-Gate "go test ./... failed" }
 
   if (-not $SkipRace) {
-    & go test -timeout 20m -race -count=1 ./internal/core/... ./internal/runtime/... ./internal/trace/...
+    & go test -timeout 20m -race -count=1 ./internal/core/... ./internal/runtime/... ./internal/trace/... ./internal/world/...
     if ($LASTEXITCODE -ne 0) { Fail-Gate "go test -race failed" }
   }
 
@@ -699,6 +699,7 @@ try {
     $dbApp = "rmf_app_${shortHash}_test"
     $dbContinuity = "rmf_cont_${shortHash}_test"
     $dbInmem = "rmf_inmem_${shortHash}_test"
+    $dbAutonomy = "rmf_autonomy_${shortHash}_test"
     $dbBili = "rmf_bili_${shortHash}_test"
 
     $portRangeStart = 56000
@@ -907,7 +908,7 @@ try {
         if ($extRes.ExitCode -ne 0 -or $extRes.Stdout.Trim() -ne "2") {
           throw ("Required extensions vector/pg_trgm missing in Docker PG17 (count={0})" -f $extRes.Stdout.Trim())
         }
-        foreach ($dbName in @($dbPostgres, $dbApp, $dbContinuity, $dbBili, $dbInmem)) {
+        foreach ($dbName in @($dbPostgres, $dbApp, $dbContinuity, $dbBili, $dbInmem, $dbAutonomy)) {
           $cRes = Invoke-NativeRaw $dockerCmd.Source @("exec", $containerId, "psql", "-U", "fish", "-d", "postgres", "-c", ("CREATE DATABASE " + $dbName + ";")) $repoRoot
           if ($cRes.ExitCode -ne 0) { throw ("Failed creating DB " + $dbName + ": " + $cRes.Stderr.Trim()) }
         }
@@ -918,12 +919,26 @@ try {
         if ($extRes.ExitCode -ne 0 -or $extRes.Stdout.Trim() -ne "2") {
           throw ("Required extensions vector/pg_trgm missing in local PG17 (count={0})" -f $extRes.Stdout.Trim())
         }
-        foreach ($dbName in @($dbPostgres, $dbApp, $dbContinuity, $dbBili, $dbInmem)) {
+        foreach ($dbName in @($dbPostgres, $dbApp, $dbContinuity, $dbBili, $dbInmem, $dbAutonomy)) {
           $cRes = Invoke-NativeRaw $psqlExe @("-h", "127.0.0.1", "-p", "$activePort", "-U", "postgres", "-d", "postgres", "-c", ("CREATE DATABASE " + $dbName + ";")) $repoRoot
           if ($cRes.ExitCode -ne 0) { throw ("Failed creating DB " + $dbName + ": " + $cRes.Stderr.Trim()) }
         }
         $dsnUserPass = "postgres"
       }
+
+      # Independent database: check RLS and concurrent fencing under the race detector.
+      $env:FISH_REFACTOR_DSN = ("postgres://{0}@127.0.0.1:{1}/{2}?sslmode=disable" -f $dsnUserPass, $activePort, $dbAutonomy)
+      $raceFlags = @()
+      if (-not $SkipRace) { $raceFlags = @("-race") }
+      Step-Log "   running PG integration: ./internal/autonomy/store/pg $raceFlags"
+      $autonomyOut = & go test @raceFlags -timeout 15m -v -count=1 -tags=integration ./internal/autonomy/store/pg 2>&1
+      $autonomyCode = $LASTEXITCODE
+      $autonomyPass = @($autonomyOut | Where-Object { $_ -match '^--- PASS:' }).Count
+      if ($autonomyCode -ne 0 -or -not ($autonomyOut -match '^--- PASS: TestPG17Autonomy') -or ($autonomyOut -match '^\s*--- SKIP:')) {
+        Show-PgFailure $autonomyOut
+        throw "PG integration failed or skipped: internal/autonomy/store/pg"
+      }
+      Step-Log ("     autonomy/store/pg OK (pass={0}, skip=0)" -f $autonomyPass)
 
       # 8a. internal/adapters/postgres
       $env:FISH_REFACTOR_DSN = ("postgres://{0}@127.0.0.1:{1}/{2}?sslmode=disable" -f $dsnUserPass, $activePort, $dbPostgres)

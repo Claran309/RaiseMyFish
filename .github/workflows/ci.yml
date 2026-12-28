@@ -384,7 +384,7 @@ jobs:
       - name: 全仓测试
         run: go test -timeout 20m -count=1 ./...
       - name: 核心与追踪 race
-        run: go test -timeout 20m -race -count=1 ./internal/core/... ./internal/runtime/... ./internal/trace/...
+        run: go test -timeout 20m -race -count=1 ./internal/core/... ./internal/runtime/... ./internal/trace/... ./internal/world/...
 
   build:
     name: 构建
@@ -423,7 +423,7 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
-      - name: 创建五个独立空测试库
+      - name: 创建六个独立空测试库
         env:
           PGPASSWORD: fish
         run: |
@@ -433,6 +433,15 @@ jobs:
           psql -h 127.0.0.1 -U fish -d postgres -c "CREATE DATABASE rmf_ci_continuity_test;"
           psql -h 127.0.0.1 -U fish -d postgres -c "CREATE DATABASE rmf_ci_bili_test;"
           psql -h 127.0.0.1 -U fish -d postgres -c "CREATE DATABASE rmf_ci_inmem_test;"
+          psql -h 127.0.0.1 -U fish -d postgres -c "CREATE DATABASE rmf_ci_autonomy_test;"
+      - name: 自主经历存储隔离与并发回归
+        env:
+          FISH_REFACTOR_DSN: postgres://fish:fish@127.0.0.1:5432/rmf_ci_autonomy_test?sslmode=disable
+        run: |
+          set -eo pipefail
+          go test -race -timeout 15m -v -count=1 -tags=integration ./internal/autonomy/store/pg | tee "$RUNNER_TEMP/autonomy.log"
+          grep -q '^--- PASS: TestPG17Autonomy' "$RUNNER_TEMP/autonomy.log"
+          if grep -Eq '^[[:space:]]*--- SKIP:' "$RUNNER_TEMP/autonomy.log"; then exit 1; fi
       - name: adapters/postgres 隔离集成
         env:
           FISH_REFACTOR_DSN: postgres://fish:fish@127.0.0.1:5432/rmf_ci_postgres_test?sslmode=disable

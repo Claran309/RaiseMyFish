@@ -24,6 +24,7 @@
 | [knowledge.md](knowledge.md) | KnowledgeBrief 与知识边界 |
 | [persona.md](persona.md) | 人格包静态数据与加载 |
 | [persona-eval.md](persona-eval.md) | 人格回归与评分 |
+| [autonomous_world.md](autonomous_world.md) | 世界会话、租约与自主经历存储隔离 |
 | [jobs.md](jobs.md) | 持久任务队列、过期租约接管与代次校验 |
 | [growth_memory.md](growth_memory.md) | 成长经历、ACT-R 衰减与只读意图投影 |
 | [growth_prompt.md](growth_prompt.md) | 四区 Prompt Cache 与会话关系冻结 |
