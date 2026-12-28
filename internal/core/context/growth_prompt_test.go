@@ -154,7 +154,7 @@ func TestFourZonePromptTwentyTurnPrefixStabilityAndTimeIsolation(t *testing.T) {
 			t.Fatalf("第 %d 轮未生成 PromptPlan", i+1)
 		}
 		if plan.Zone4Tokens > MaxDynamicSuffixTokens || EstimateTokens(plan.Zone4Dynamic) > MaxDynamicSuffixTokens {
-			t.Fatalf("第 %d 轮 Zone 4 超出 900 token 硬上限：tokens=%d", i+1, plan.Zone4Tokens)
+			t.Fatalf("第 %d 轮动态尾注超出默认预算：tokens=%d", i+1, plan.Zone4Tokens)
 		}
 		if len(plan.Breakpoints) != 2 || plan.Breakpoints[0].Name != BreakpointStaticFrozen || plan.Breakpoints[1].Name != BreakpointHistoryAppendOnly {
 			t.Fatalf("第 %d 轮缓存断点结构异常：%+v", i+1, plan.Breakpoints)
@@ -281,7 +281,7 @@ func TestFourZoneDynamicSuffixCapNeverTruncatesSafetyOrCurrentUserRequest(t *tes
 		t.Fatal(err)
 	}
 	snap, err := compiler.Compile(context.Background(), Request{
-		ThreadID: "live:100",
+		ThreadID: "live:100", Zone3MaxTokens: 900,
 		Scene:    scene.New(scene.Thread{ID: "live:100", Kind: scene.KindRoom, Channel: event.ChannelLive, CreatedAt: now}),
 		Audience: event.Audience{Channel: event.ChannelLive, ThreadID: "live:100", ActorID: "u1"},
 		Now:      now,
@@ -476,9 +476,9 @@ func TestFourZoneCannotBypassCompilerBudgetOrFiltering(t *testing.T) {
 
 	memLines := []string{
 		"记忆1高分保留：" + strings.Repeat("高分", 12),
-		"记忆2超预算应裁：" + strings.Repeat("超限", 12),
-		"记忆3超预算应裁：" + strings.Repeat("超限", 12),
-		"记忆4超预算应裁：" + strings.Repeat("超限", 12),
+		"记忆2超预算应裁：" + strings.Repeat("超限", 100),
+		"记忆3超预算应裁：" + strings.Repeat("超限", 100),
+		"记忆4超预算应裁：" + strings.Repeat("超限", 100),
 	}
 	providers := []Provider{
 		ProviderFunc{Name: SectionSafety, Provider: func(context.Context, Request) (SectionData, error) {
@@ -516,7 +516,7 @@ func TestFourZoneCannotBypassCompilerBudgetOrFiltering(t *testing.T) {
 	}
 
 	// 严格受限预算：仅保留必需段 + 第 1 条记忆，丢弃第 2-4 条记忆与整个 SectionKnowledge
-	compiler, err := NewCompiler(providers, nil, 30, func() time.Time { return now })
+	compiler, err := NewCompiler(providers, nil, 80, func() time.Time { return now })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -643,7 +643,7 @@ func TestFourZoneAuthFailClosedOnRelationErrorOrBudgetDrop(t *testing.T) {
 	})
 }
 
-func TestFourZoneZone3BudgetEpochRolloverAndCrossUserIsolation(t *testing.T) {
+func TestSessionBudgetContinuityAndCrossUserIsolation(t *testing.T) {
 	now := time.Date(2026, 12, 27, 18, 0, 0, 0, time.UTC)
 
 	// 1. 跨用户严格隔离：私聊会话中混入他人消息或发给别人的自发回复必须全部剔除
@@ -665,7 +665,7 @@ func TestFourZoneZone3BudgetEpochRolloverAndCrossUserIsolation(t *testing.T) {
 		t.Fatalf("私聊 Zone 3 跨用户隔离失败：%+v", planIso.Zone3History)
 	}
 
-	// 2. 显式窗口换代（HistoryEpochSize=48）：48 条内处于代次 0 严格追加；第 49 条换代至代次 1，第 50 条在代次 1 内严格追加
+	// 2. 超预算仅淘汰最旧完整回合。
 	makeTurns := func(n int) []RecentTurn {
 		out := make([]RecentTurn, 0, n)
 		for i := 1; i <= n; i++ {
@@ -676,29 +676,25 @@ func TestFourZoneZone3BudgetEpochRolloverAndCrossUserIsolation(t *testing.T) {
 		}
 		return out
 	}
-	// 可容纳两条时，第 3 条开启新代，第 4 条应在同一代追加，第 5 条再次换代。
 	turns := makeTurns(5)
 	limit := 2 * (EstimateTokens("阿哲："+turns[0].Text) + 2)
-	var prev []HistoryMessage
+
 	for n := 1; n <= len(turns); n++ {
 		got, epoch, used := buildAppendOnlyHistory(req, turns[:n], true, limit)
-		if epoch != (n-1)/2 || len(got) != (n-1)%2+1 || used > limit ||
-			got[len(got)-1].EventID != turns[n-1].EventID || n%2 == 0 && !reflect.DeepEqual(got[:1], prev) {
-			t.Fatalf("历史预算换代错误 n=%d epoch=%d used=%d got=%v", n, epoch, used, got)
+		if epoch != 0 || len(got) != min(n, 2) || used > limit ||
+			got[len(got)-1].EventID != turns[n-1].EventID || got[0].EventID != turns[max(0, n-2)].EventID {
+			t.Fatalf("历史预算裁剪错误 n=%d epoch=%d used=%d got=%v", n, epoch, used, got)
 		}
-		prev = got
+
 	}
-	p48 := BuildFourZonePrompt(req, []SectionData{{Section: SectionRecent, Payload: makeTurns(HistoryEpochSize)}}, authOK)
-	p49 := BuildFourZonePrompt(req, []SectionData{{Section: SectionRecent, Payload: makeTurns(HistoryEpochSize + 1)}}, authOK)
-	p50 := BuildFourZonePrompt(req, []SectionData{{Section: SectionRecent, Payload: makeTurns(HistoryEpochSize + 2)}}, authOK)
-	if p48.Zone3Epoch != 0 || len(p48.Zone3History) != HistoryEpochSize {
-		t.Fatalf("48 条应保持代次 0：epoch=%d len=%d", p48.Zone3Epoch, len(p48.Zone3History))
-	}
-	if p49.Zone3Epoch != 1 || len(p49.Zone3History) != 1 || p49.Zone3History[0].EventID != fmt.Sprintf("e-%02d", HistoryEpochSize+1) {
-		t.Fatalf("第 49 条应显式换代至代次 1：epoch=%d history=%+v", p49.Zone3Epoch, p49.Zone3History)
-	}
-	if p50.Zone3Epoch != 1 || len(p50.Zone3History) != 2 || !bytes.HasPrefix(p50.PrefixBytesBeforeBreakpoint2(""), p49.PrefixBytesBeforeBreakpoint2("")) {
-		t.Fatalf("代次 1 内第 50 条应严格追加且不发生滑窗漂移：epoch=%d history=%+v", p50.Zone3Epoch, p50.Zone3History)
+	var prev []byte
+	for n := 48; n <= 60; n++ {
+		p := BuildFourZonePrompt(req, []SectionData{{Section: SectionRecent, Payload: makeTurns(n)}}, authOK)
+		prefix := p.PrefixBytesBeforeBreakpoint2("")
+		if len(p.Zone3History) != n || !bytes.HasPrefix(prefix, prev) {
+			t.Fatalf("第 %d 条丢失前缀", n)
+		}
+		prev = prefix
 	}
 }
 
@@ -713,12 +709,12 @@ func TestFourZoneProceduralLessonsRewrapOrDrop(t *testing.T) {
 
 	// 1. 剩余预算仅够放 1 条完整重包装经验：必须保留 <procedural_lessons>、L0 优先声明、完整指引一与闭合标签，不截断经验二
 	fillerPartial := strings.Repeat("记忆占位填充内容。", 170)
-	planPartial := BuildFourZonePrompt(Request{Now: now}, []SectionData{
+	planPartial := BuildFourZonePrompt(Request{Now: now, Zone3MaxTokens: 900}, []SectionData{
 		{Section: SectionL5State, Text: "- [m] 正常"},
 		{Section: SectionMemory, Text: fillerPartial, Lines: []string{fillerPartial}},
 		{Section: SectionProceduralLessons, Text: lessonText, Lines: lessonLines, Payload: capped},
 	}, FourZoneAuthState{Active: true})
-	if planPartial.Zone4Tokens > MaxDynamicSuffixTokens {
+	if planPartial.Zone4Tokens > 900 {
 		t.Fatalf("部分保留经验后 Zone 4 超出 900 tokens：%d", planPartial.Zone4Tokens)
 	}
 	for _, want := range []string{ProceduralLessonsOpenTag, ProceduralLessonsDisclaimer, "完整指引一", ProceduralLessonsCloseTag} {
@@ -732,17 +728,28 @@ func TestFourZoneProceduralLessonsRewrapOrDrop(t *testing.T) {
 
 	// 2. 剩余预算连完整包装后的第 1 条也放不下：必须整段舍弃，严禁输出裸 Lines 或截断指引
 	fillerTight := strings.Repeat("紧缩记忆占位填充。", 184)
-	planDropped := BuildFourZonePrompt(Request{Now: now}, []SectionData{
+	planDropped := BuildFourZonePrompt(Request{Now: now, Zone3MaxTokens: 900}, []SectionData{
 		{Section: SectionL5State, Text: "- [m] 正常"},
 		{Section: SectionMemory, Text: fillerTight, Lines: []string{fillerTight}},
 		{Section: SectionProceduralLessons, Text: lessonText, Lines: lessonLines, Payload: capped},
 	}, FourZoneAuthState{Active: true})
-	if planDropped.Zone4Tokens > MaxDynamicSuffixTokens {
+	if planDropped.Zone4Tokens > 900 {
 		t.Fatalf("整段舍弃经验后 Zone 4 超出 900 tokens：%d", planDropped.Zone4Tokens)
 	}
 	for _, forbidden := range []string{ProceduralLessonsOpenTag, ProceduralLessonsCloseTag, "经验一", "完整指引一", "## 程序性经验参考"} {
 		if strings.Contains(planDropped.Zone4Dynamic, forbidden) {
 			t.Fatalf("放不下第 1 条完整经验时必须整段舍弃，不得残留 %q：\n%s", forbidden, planDropped.Zone4Dynamic)
 		}
+	}
+}
+
+func TestContinuousHistory(t *testing.T) {
+	var turns []RecentTurn
+	for i := 0; i < 120; i++ {
+		turns = append(turns, RecentTurn{Scope: event.ScopePublic, Text: "历史", Self: i%2 == 1})
+	}
+	p := BuildFourZonePrompt(Request{}, []SectionData{{Section: SectionRecent, Payload: turns}, {Section: SectionToolSchemas, Text: "schema"}}, FourZoneAuthState{Active: true})
+	if len(p.Zone3History) != 120 || p.Zone1Static != "" {
+		t.Fatalf("history=%d static=%q", len(p.Zone3History), p.Zone1Static)
 	}
 }

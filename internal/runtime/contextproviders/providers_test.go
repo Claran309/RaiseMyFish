@@ -29,8 +29,8 @@ func TestRealPersonaLiveBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !data.Truncated || corecontext.EstimateTokens(data.Text) > 3000 {
-		t.Fatalf("直播人格段必须按预算截断：tokens=%d truncated=%v", corecontext.EstimateTokens(data.Text), data.Truncated)
+	if data.Truncated || !strings.Contains(data.Text, strings.TrimSpace(pack.Samples)) {
+		t.Fatalf("人格段必须完整保留样例：tokens=%d truncated=%v", corecontext.EstimateTokens(data.Text), data.Truncated)
 	}
 }
 
@@ -190,5 +190,18 @@ func TestPackConstitutionBudget(t *testing.T) {
 			strings.Contains(snap.Rendered, "旧输入") {
 			t.Fatalf("静态段顺序或去重错误 %v %q", err, snap.Rendered)
 		}
+	}
+}
+
+func TestRecentComplete(t *testing.T) {
+	req := corecontext.Request{}
+	text := strings.Repeat("字", 180)
+	for _, kind := range []event.Kind{event.KindMessage, "assistant_attempt"} {
+		req.Scene.Recent = append(req.Scene.Recent, scene.RecentEvent{Ref: event.Ref{Text: text, Kind: kind, Scope: event.ScopePublic, Seq: 11}})
+	}
+	data, err := (recentProvider{dep: Deps{GrowthPrompt: &fakeGrowthPromptSource{}}}).Provide(context.Background(), req)
+	turns := data.Payload.([]corecontext.RecentTurn)
+	if err != nil || len(turns) != 1 || turns[0].Text != text || turns[0].Seq != 11 {
+		t.Fatalf("len=%d, err=%v", len(turns), err)
 	}
 }
