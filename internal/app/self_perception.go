@@ -93,10 +93,13 @@ func (a *App) buildCapabilityManifest() selfperception.CapabilityManifest {
 	}
 
 	var features []string
+	if a.Config.Channels.QQ.Enabled {
+		features = append(features, "qq_text_only")
+	}
 	if a.Config.Watch.Enabled {
 		features = append(features, "watch")
 		if a.Config.Watch.VisionEnabled {
-			features = append(features, "vision")
+			features = append(features, "watch_vision")
 		}
 		if a.Config.Watch.AudioEnabled {
 			features = append(features, "audio")
@@ -114,7 +117,7 @@ func (a *App) buildCapabilityManifest() selfperception.CapabilityManifest {
 	if a.Config.SilenceGate.Enabled {
 		features = append(features, "silence_gate")
 	}
-	if a.Config.ShadowMemory.Enabled {
+	if a.Config.EffectiveShadowMemoryEnabled() {
 		features = append(features, "shadow_memory")
 	}
 	if a.Config.Attention.LiveRoomProactive {

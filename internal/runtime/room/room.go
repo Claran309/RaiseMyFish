@@ -4,6 +4,7 @@ package room
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"time"
 
@@ -24,6 +25,7 @@ type Sink interface {
 
 // Options 是房间管理器配置。
 type Options struct {
+	ChannelSelfIDs    map[event.Channel]string
 	SelfID            string
 	SelfName          string
 	OwnerIDs          []string
@@ -37,6 +39,7 @@ type Options struct {
 
 // WarmOptions 限制优先预热的线程扫描范围和每页事件数。
 type WarmOptions struct {
+	AutoReplySince   time.Time
 	Window           time.Duration
 	MaxThreads       int
 	ScanThreads      int
@@ -76,6 +79,7 @@ type Deps struct {
 
 // Manager 管理线程 actor 与注意力评估。
 type Manager struct {
+	autoReplySince         time.Time
 	deps                   Deps
 	projections            scene.ProjectionStore
 	ctx                    context.Context
@@ -90,6 +94,13 @@ type Manager struct {
 	liveRoomProactive      bool
 	liveRoomProactiveSince time.Time
 	nonDeliveryDedup       *nonDeliveryDedup
+}
+
+func (o Options) selfID(ch event.Channel) string {
+	if v := strings.TrimSpace(o.ChannelSelfIDs[ch]); v != "" {
+		return v
+	}
+	return o.SelfID
 }
 
 // NewManager 构造管理器。
@@ -349,6 +360,7 @@ func (m *Manager) Evaluate(ctx context.Context, now time.Time) (TickResult, erro
 	}
 	m.sweepIdle(now)
 	m.mu.Lock()
+	start := m.autoReplySince
 	actors := make([]*actor, 0, len(m.actors))
 	for _, a := range m.actors {
 		a.refs++
@@ -382,6 +394,9 @@ func (m *Manager) Evaluate(ctx context.Context, now time.Time) (TickResult, erro
 		blockReason := ""
 		if m.deps.ChannelGate != nil {
 			allowReply, autoReplySince, blockReason = m.deps.ChannelGate(sc.Channel)
+		}
+		if sc.Channel != event.ChannelDM && start.After(autoReplySince) {
+			autoReplySince = start
 		}
 		existing, err := m.deps.Attention.EventIDs(ctx, sc.ThreadID)
 		if err != nil {
@@ -512,7 +527,7 @@ func (m *Manager) Evaluate(ctx context.Context, now time.Time) (TickResult, erro
 			recentRoomTopics, recentRoomObs = m.mergePersistedRoomEvidence(ctx, sc.ThreadID, active, now, attention.LiveRoomTopicCooldown, recentRoomTopics, recentRoomObs)
 		}
 		result := attention.Evaluate(attention.Request{
-			Scene: sc, Visuals: visuals, SelfID: m.deps.Options.SelfID, SelfNames: names(m.deps.Options.SelfName),
+			Scene: sc, Visuals: visuals, SelfID: m.deps.Options.selfID(sc.Channel), SelfNames: names(m.deps.Options.SelfName),
 			LiveDirectOnly:         m.deps.Options.LiveDirectOnly,
 			LiveRoomProactive:      proactiveRoom,
 			LiveOptionalPaused:     liveOptionalPaused,

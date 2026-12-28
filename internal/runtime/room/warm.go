@@ -23,6 +23,11 @@ func (m *Manager) WarmRecent(ctx context.Context, opts WarmOptions) (WarmResult,
 	if ctx == nil {
 		return WarmResult{}, errors.New("warm ctx 不能为空")
 	}
+	m.mu.Lock()
+	if opts.AutoReplySince.After(m.autoReplySince) {
+		m.autoReplySince = opts.AutoReplySince
+	}
+	m.mu.Unlock()
 	if opts.Window <= 0 {
 		opts.Window = 72 * time.Hour
 	}

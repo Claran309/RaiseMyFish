@@ -13,6 +13,11 @@ import (
 	"github.com/pelletier/go-toml/v2"
 )
 
+// EffectiveShadowMemoryEnabled 成长提取依赖经历投影。
+func (c Config) EffectiveShadowMemoryEnabled() bool {
+	return c.ShadowMemory.Enabled || c.Growth.Enabled
+}
+
 // Config 是新架构唯一配置入口。
 type Config struct {
 	ShadowMemory   ShadowMemory   `toml:"shadow_memory"`
@@ -315,6 +320,7 @@ func Load(path string) (Config, error) {
 		}
 	}
 	applyEnv(&cfg)
+	cfg.ShadowMemory.Enabled = cfg.EffectiveShadowMemoryEnabled()
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
 	}
@@ -445,7 +451,7 @@ func (c Config) Validate() error {
 	if !c.ShadowMemory.validSchedule() {
 		return errors.New("shadow_memory L3 必须关闭，调度参数须非负且时间不超过一天")
 	}
-	if v := c.ShadowMemory; v.Enabled && (v.WorkerConcurrency != 1 || v.BatchSize < 1 || v.BatchSize > 500 || v.QueryTimeoutMS < 1 || v.QueryTimeoutMS > 30000 || v.TxTimeoutMS < 1 || v.TxTimeoutMS > 30000) {
+	if v := c.ShadowMemory; c.EffectiveShadowMemoryEnabled() && (v.WorkerConcurrency != 1 || v.BatchSize < 1 || v.BatchSize > 500 || v.QueryTimeoutMS < 1 || v.QueryTimeoutMS > 30000 || v.TxTimeoutMS < 1 || v.TxTimeoutMS > 30000) {
 		return errors.New("shadow_memory 仅支持单消费者、1..500 条及 1..30000ms 超时")
 	}
 	if err := c.SelfPerception.validate(); err != nil {

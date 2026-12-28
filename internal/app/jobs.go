@@ -52,6 +52,24 @@ func (a *App) initJobs() error {
 	return nil
 }
 
+// 每次操作独立计数，连续三次失败才退出，成功后下次重新计数。
+func retryRuntime(ctx context.Context, op func() error) error {
+	for failures := 0; ; failures++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		err := op()
+		if err == nil || failures >= 2 {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(100 * time.Millisecond << failures):
+		}
+	}
+}
+
 func (a *App) runJobs(ctx context.Context) error {
 	if a.Jobs == nil {
 		return nil
@@ -73,10 +91,11 @@ func (a *App) runJobs(ctx context.Context) error {
 	reflectionTick := time.NewTicker(6 * time.Hour)
 	defer reflectionTick.Stop()
 
-	if err := a.enqueuePeriodicJobs(ctx, true); err != nil {
+	step := func() error { _, err := a.Jobs.Step(ctx, 8); return err }
+	if err := retryRuntime(ctx, func() error { return a.enqueuePeriodicJobs(ctx, true) }); err != nil {
 		return fmt.Errorf("入队启动异步任务：%w", err)
 	}
-	if _, err := a.Jobs.Step(ctx, 8); err != nil {
+	if err := retryRuntime(ctx, step); err != nil {
 		return fmt.Errorf("执行异步任务：%w", err)
 	}
 	for {
@@ -84,28 +103,30 @@ func (a *App) runJobs(ctx context.Context) error {
 		case <-ctx.Done():
 			return nil
 		case <-jobTick.C:
-			if _, err := a.Jobs.Step(ctx, 8); err != nil {
+			if err := retryRuntime(ctx, step); err != nil {
 				return fmt.Errorf("执行异步任务：%w", err)
 			}
 		case <-embedTick.C:
-			if err := a.enqueuePendingEmbeddings(ctx, 100); err != nil {
+			if err := retryRuntime(ctx, func() error { return a.enqueuePendingEmbeddings(ctx, 100) }); err != nil {
 				return fmt.Errorf("入队记忆向量任务：%w", err)
 			}
 		case <-extractTick.C:
-			if err := a.enqueueMemoryExtract(ctx); err != nil {
+			if err := retryRuntime(ctx, func() error { return a.enqueueMemoryExtract(ctx) }); err != nil {
 				return fmt.Errorf("入队记忆提炼任务：%w", err)
 			}
 		case <-summaryTick.C:
-			if err := a.enqueueKeyedJob(ctx, jobSummary, "summary:"+a.Now().UTC().Format("20060102"),
-				json.RawMessage(`{"resolution":"day"}`), a.Now().UTC()); err != nil {
+			if err := retryRuntime(ctx, func() error {
+				return a.enqueueKeyedJob(ctx, jobSummary, "summary:"+a.Now().UTC().Format("20060102"),
+					json.RawMessage(`{"resolution":"day"}`), a.Now().UTC())
+			}); err != nil {
 				return fmt.Errorf("入队日摘要任务：%w", err)
 			}
 		case <-cleanupTick.C:
-			if err := a.enqueueCleanup(ctx); err != nil {
+			if err := retryRuntime(ctx, func() error { return a.enqueueCleanup(ctx) }); err != nil {
 				return fmt.Errorf("入队记忆清理任务：%w", err)
 			}
 		case <-reflectionTick.C:
-			if err := a.enqueueReflection(ctx); err != nil {
+			if err := retryRuntime(ctx, func() error { return a.enqueueReflection(ctx) }); err != nil {
 				return fmt.Errorf("入队反思任务：%w", err)
 			}
 		}

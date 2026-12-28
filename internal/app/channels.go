@@ -60,6 +60,8 @@ func (r *channelRouter) Send(ctx context.Context, act action.Action) (action.Rec
 }
 
 type dmSendGuard struct {
+	ownerIDs            []string
+	qqSelfID            string
 	experiences         cognition.ExperienceRetriever
 	base                action.Sender
 	events              event.Log
@@ -209,6 +211,12 @@ func (g *dmSendGuard) prepareAndAdmit(ctx context.Context, act action.Action) er
 			return err
 		}
 	}
+	if strings.HasPrefix(act.IdempotencyKey, "silence:dm_owner:") {
+		if !g.ownerNotification(act) {
+			return &action.Error{Code: "dm_owner_invalid", Permanent: true}
+		}
+		return g.admitFinal(ctx, act, nil)
+	}
 	var source *event.Event
 	if act.Channel == event.ChannelDM {
 		loaded, err := g.verifyBeforeSend(ctx, act)
@@ -287,12 +295,34 @@ func (g *dmSendGuard) Verify(ctx context.Context, act action.Action) (action.Rec
 	return g.base.Verify(ctx, act)
 }
 
+// 主人通知无入站可绑定，须同时核对接收人、通道和完整私聊线程。
+func (g *dmSendGuard) ownerNotification(act action.Action) bool {
+	if !strings.HasPrefix(act.IdempotencyKey, "silence:dm_owner:") || act.ReplyToEventID != "" || act.AddresseeID == "" {
+		return false
+	}
+	for _, id := range g.ownerIDs {
+		if strings.TrimSpace(id) != act.AddresseeID {
+			continue
+		}
+		switch act.Channel {
+		case event.ChannelDM:
+			return g.expectedSelfID != "" && act.ThreadID == "dm:"+g.expectedSelfID+":"+act.AddresseeID
+		case event.ChannelQQ:
+			return g.qqSelfID != "" && act.ThreadID == "qq:"+g.qqSelfID+":private:"+act.AddresseeID
+		}
+	}
+	return false
+}
+
 // verifyBeforeSend 在任何私信外发（自动、重试、人工批准、重启恢复）前执行五重强制核验。
 func (g *dmSendGuard) verifyBeforeSend(ctx context.Context, act action.Action) (event.Event, error) {
 	if act.Channel != event.ChannelDM {
 		return event.Event{}, nil
 	}
 	replyTo := strings.TrimSpace(act.ReplyToEventID)
+	if g.ownerNotification(act) {
+		return event.Event{}, nil
+	}
 	if replyTo == "" {
 		return event.Event{}, &action.Error{Code: "dm_missing_reply_to", Permanent: true}
 	}
@@ -455,6 +485,7 @@ func (a *App) sweepStaleDMApprovals(ctx context.Context) {
 		expectedSelfID = strings.TrimSpace(a.Config.Identity.SelfID)
 	}
 	guard := newDMSendGuard(nil, a.Stores.Events, a.Stores.Actions, expectedSelfID, a.Now)
+	guard.ownerIDs = a.Config.Identity.OwnerIDs
 	for _, act := range waiting {
 		if act.Channel != event.ChannelDM {
 			continue

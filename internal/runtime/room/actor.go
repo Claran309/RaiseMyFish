@@ -173,11 +173,12 @@ func (a *actor) apply(parent context.Context, e event.Event) error {
 		if current.ThreadID == "" {
 			current = scene.New(initialThread(e))
 		}
-		next := scene.Apply(current, sceneEvent, deps.Options.SelfID)
+		selfID := deps.Options.selfID(e.Channel)
+		next := scene.Apply(current, sceneEvent, selfID)
 		p := scene.Projection{
-			Scene: next, ExpectedVersion: expected, Event: e, SelfID: deps.Options.SelfID,
+			Scene: next, ExpectedVersion: expected, Event: e, SelfID: selfID,
 			ApplyState:       deps.State != nil,
-			CountInteraction: deps.Self != nil && e.Kind == event.KindMessage && e.ActorID != "" && e.ActorID != deps.Options.SelfID,
+			CountInteraction: deps.Self != nil && e.Kind == event.KindMessage && e.ActorID != "" && e.ActorID != selfID,
 		}
 		if deps.Memory != nil {
 			p.Facts = factMemories(next, e)
