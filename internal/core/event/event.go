@@ -73,10 +73,15 @@ func (s Scope) Valid() bool {
 
 // Audience 描述一次读取的受众边界；repository 必须使用它过滤查询。
 type Audience struct {
-	Channel  Channel
-	ThreadID string
-	ActorID  string
-	Private  bool
+	Channel         Channel
+	ThreadID        string
+	ActorID         string
+	Private         bool
+	PrivateVerified bool // 仅仓储复核身份后允许跨场景匹配参与者
+}
+
+func (a Audience) VerifiedDM() bool {
+	return a.Private && a.PrivateVerified && a.ActorID != "" && (a.Channel == ChannelDM || a.Channel == ChannelQQ && !strings.Contains(strings.ToLower(a.ThreadID), ":group:"))
 }
 
 // Visible 是隐私规则的纯函数版本；真正的强制过滤仍必须发生在 SQL/repository。
@@ -85,9 +90,12 @@ func Visible(scope Scope, ownerID string, audience Audience) bool {
 	case ScopePublic:
 		return true
 	case ScopeRoom:
+		if audience.Private {
+			return audience.VerifiedDM() && ownerID == audience.ActorID
+		}
 		return audience.ThreadID != ""
 	case ScopeUserPrivate:
-		return audience.Private && ownerID != "" && ownerID == audience.ActorID
+		return audience.Private && (audience.Channel == "" || audience.Channel == ChannelDM || audience.Channel == ChannelQQ && !strings.Contains(strings.ToLower(audience.ThreadID), ":group:")) && ownerID != "" && ownerID == audience.ActorID
 	case ScopeSystem:
 		return audience.Channel == ChannelOperator || audience.Channel == ChannelSystem
 	default:

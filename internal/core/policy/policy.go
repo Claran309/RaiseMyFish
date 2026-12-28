@@ -68,10 +68,10 @@ func CanRead(scope event.Scope, ownerID string, audience event.Audience) bool {
 // AllowedScopes 返回受众可读取的 scope 集合，供 SQL 参数化过滤使用。
 func AllowedScopes(audience event.Audience) []event.Scope {
 	out := []event.Scope{event.ScopePublic}
-	if !audience.Private && audience.ThreadID != "" {
+	if (!audience.Private && audience.ThreadID != "") || audience.VerifiedDM() {
 		out = append(out, event.ScopeRoom)
 	}
-	if audience.Private && audience.ActorID != "" {
+	if event.Visible(event.ScopeUserPrivate, audience.ActorID, audience) {
 		out = append(out, event.ScopeUserPrivate)
 	}
 	if audience.Channel == event.ChannelOperator || audience.Channel == event.ChannelSystem {
@@ -116,9 +116,10 @@ func ClaimFromText(text string) self.FactClaim {
 type Risk string
 
 const (
-	RiskRead     Risk = "read"
-	RiskWrite    Risk = "write"
-	RiskExternal Risk = "external"
+	RiskRead       Risk = "read"
+	RiskWriteLocal Risk = "write_local"
+	RiskWrite      Risk = "write"
+	RiskExternal   Risk = "external"
 )
 
 // ToolRequest 是一次工具调用策略输入。
@@ -167,7 +168,7 @@ func (p ToolPolicy) Decide(req ToolRequest) ToolDecision {
 			return ToolDecision{Allowed: true, Code: "read_only", Reason: "只读工具自动放行"}
 		}
 		return ToolDecision{Code: "read_needs_approval", Reason: "只读工具也要求审批"}
-	case RiskWrite:
+	case RiskWrite, RiskWriteLocal:
 		if p.RequireForWrite {
 			return ToolDecision{Code: "write_needs_approval", Reason: "写操作需要主人确认"}
 		}

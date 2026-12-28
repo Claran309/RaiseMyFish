@@ -73,13 +73,14 @@ type ExperienceIngestResult struct {
 
 // ExperienceQuery 定义隐私下推的经历查询参数。
 type ExperienceQuery struct {
-	Audience person.Audience
-	PersonID string
-	ThreadID string
-	Since    time.Time
-	Until    time.Time
-	Text     string
-	Limit    int
+	PublicInteractionsOnly bool // 在排序截断前仅保留公开互动
+	Audience               person.Audience
+	PersonID               string
+	ThreadID               string
+	Since                  time.Time
+	Until                  time.Time
+	Text                   string
+	Limit                  int
 }
 
 // NormalizedLimit 返回规范化后的查询条数上限。

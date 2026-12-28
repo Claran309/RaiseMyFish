@@ -21,3 +21,7 @@ person.Store 与 cognition.Store 必须共享事务边界。内存版使用同�
 - `Audience.PrivateSession()` 仅接受真实私聊通道（`dm` 与非群聊 `qq`），严禁 `live`、`comment` 等公开通道即使已绑定信任且伪造 `IsPrivate=true` 时通过私聊复核。
 - PostgreSQL 适配层提供 `WithScopedTx(ctx, db, audience, fn)`：在显式只读事务内先执行 `SET LOCAL ROLE companion_app`，再复核 `person_channel_identity.allow_private_channel` 与 `Audience.PrivateSession()`，并仅以事务局部 `set_config('app.person_id' / 'app.scope' / 'app.channel' / 'app.thread_id' / 'app.private_verified', ..., true)` 注入上下文；严禁使用连接级 `SET` 或 `BeforeAcquire`。
 - `companion_app` 策略统一以 `NULLIF(current_setting(...), '')` 防空串误匹配，未设上下文或越权访问时一律 fail-closed 返回 0 行且不受 `app.system_context` 放宽；`person_relationship` 仅对已验证私聊本人或主人 `system` 开放完整快照，公开/房间上下文仅能经 `cog_public_relationship` 读取裁剪掉私域字段与私聊通道的脱敏摘要；表所有者写入与后台投影仅在显式受控写/系统事务局部设置 `app.system_context='shadow_write'` 下放行。
+
+## 0026 方案 C
+
+经当前绑定复核的私聊可以读取本人参与的 room 经历和核心摘要。仅按主体匹配，不把同房间其他人的发言带入私聊。单源状态与承诺随本人公开互动可见，无参与者证据的派生数据仍按原分区。旧 event.Audience 仅在可信调用端提供 PrivateVerified 且 owner_id 匹配时承接房间记忆。群与直播间永远不能读 user_private，包括主人私聊。主人跨渠道约定写成独立 room 摘要，显式 shared_cross_channel 允许公开引用。仅标记 owner_shared 的约定限主人本人和事务复查通过的可信房间。白名单仅治理端维护，仅接受 QQ 群线程，app.trusted_owner_room 使用事务局部值并由 RLS 再查表。

@@ -73,7 +73,9 @@ func (s *ShadowStore) TruthAt(ctx context.Context, u person.Audience, at time.Ti
 	if u.PersonID == "" || s.accounts[u.Account].PersonID != u.PersonID {
 		return t, nil
 	}
-	visible := func(o c.Origin) bool { return o.PersonID == u.PersonID && s.validOrigin(o) && s.visible(o.Access, u) }
+	visible := func(o c.Origin) bool {
+		return o.PersonID == u.PersonID && s.validOrigin(o) && s.visible(o.Access, u, o.PersonID)
+	}
 	supersededBy := make(map[string]bool)
 	for _, e := range s.edges {
 		if e.PersonID == u.PersonID && e.SupersededBy != "" {
@@ -153,7 +155,7 @@ func (s *ShadowStore) StatesAsOf(ctx context.Context, u person.Audience, valid, 
 	}
 	var out []c.StateEdge
 	for _, e := range s.edges {
-		if e.PersonID != u.PersonID || !s.validOrigin(e.Origin) || !s.visible(e.Access, u) || !e.Contains(valid) || e.RecordedAt.After(known) {
+		if e.PersonID != u.PersonID || !s.validOrigin(e.Origin) || !s.visible(e.Access, u, e.PersonID) || !e.Contains(valid) || e.RecordedAt.After(known) {
 			continue
 		}
 		if e.Status == "active" || e.Status == "superseded" && e.SupersededReason != "unmerge_isolation" && e.SupersededAt.After(known) {

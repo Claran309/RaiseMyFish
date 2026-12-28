@@ -17,6 +17,24 @@ type memoryProvider struct{ dep Deps }
 func (memoryProvider) Section() corecontext.Section { return corecontext.SectionMemory }
 
 func (p memoryProvider) Provide(ctx context.Context, req corecontext.Request) (corecontext.SectionData, error) {
+	data, err := p.legacy(ctx, req)
+	if err != nil || p.dep.CoreMemory == nil {
+		return data, err
+	}
+	front, err := (CoreMemoryIndexProvider{Source: p.dep.CoreMemory}).Provide(ctx, req)
+	if err != nil {
+		return data, err
+	}
+	if front.Text != "" {
+		data.Section = front.Section
+		data.Lines = append(front.Lines, data.Lines...)
+		data.Text = strings.Join(data.Lines, "\n")
+		data.Items = append(front.Items, data.Items...)
+		data.Truncated = data.Truncated || front.Truncated
+	}
+	return data, nil
+}
+func (p memoryProvider) legacy(ctx context.Context, req corecontext.Request) (corecontext.SectionData, error) {
 	if p.dep.Memory == nil || req.Audience.Private && !req.PrivateMemoryAuthorized {
 		return corecontext.SectionData{}, nil
 	}
