@@ -29,8 +29,8 @@ func TestVerifyCommitmentReplyPrecision(t *testing.T) {
 	}
 
 	for _, reply := range []string{"好呀，咱们设个暗号就叫蓝莓海浪，记下了，咱俩私下玩！", "这个梗我记下了，下次直播接着玩！", "行，你的新外号我帮你记好了！"} {
-		if got := VerifyCommitmentReply(reply, turnID, nil); got == reply {
-			t.Errorf("无回执不应声称已保存 %q", got)
+		if got := VerifyCommitmentReply(reply, turnID, nil); got != reply {
+			t.Errorf("日常口语不应被改写 %q", got)
 		}
 	}
 	// 2. 无本轮真实写回执却声称已设置定时提醒/日程/闹钟等工具动作，必须硬回退。
@@ -105,7 +105,19 @@ func TestVerifyCommitmentReplyPrecision(t *testing.T) {
 	if got := VerifyCommitmentReply("已设好提醒，明早八点叫你喝水。", turnID, stateTrace); got != wantNoReceipt {
 		t.Errorf("record_state 回执不得放行未创建的定时提醒，实际 %q", got)
 	}
-	if got := VerifyCommitmentReply("好的，我已经记下了。", "snap-other-turn", stateTrace); got == "好的，我已经记下了。" {
-		t.Errorf("跨轮次 record_state 回执不得放行本轮口头宣称已记下，实际 %q", got)
+	if got := VerifyCommitmentReply("好的，我已经记下了。", "snap-other-turn", stateTrace); got != "好的，我已经记下了。" {
+		t.Errorf("跨轮次回执不改变正文，实际 %q", got)
+	}
+}
+
+func TestCommitmentAudit(t *testing.T) {
+	trace := []Evidence{{Tool: "record_state", SourceID: "receipt", Verified: true, writeTurn: "current"}}
+	text := "已 保 存，主人答应到时候提醒你"
+	a := AuditCommitmentReply(text, "other", trace)
+	if len(a.UnverifiedMemory) != 1 || a.UnverifiedMemory[0] != "已保存" || a.ProxyPhrase == "" || !a.UnverifiedReminder {
+		t.Fatal(a)
+	}
+	if len(AuditCommitmentReply(text, "current", trace).UnverifiedMemory) != 0 {
+		t.Fatal("本轮已确认")
 	}
 }

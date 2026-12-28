@@ -88,7 +88,7 @@ V4 独立管道以最新受众隔离快照和已脱敏事件为输入。快照�
 ### V4-M4.9 私聊主回复保真
 
 - Worker 对 B 站私信与 QQ 私聊，在直接生成、降级与工具循环的本轮任务中标明一对一私聊，绑定当前触发消息。此标记不改变历史访问权限。
-- 合规私聊主回复（含工具终答和多消息合并）不再请求 reflection，避免截短的上下文摘要覆盖本轮回答。仍检查截断、超长、空文本、NUL 与工具承诺，并经原策略、审批、账本和回执流程。公屏、评论和 QQ 群聊保留原反思条件。
+- 合规私聊主回复（含工具终答和多消息合并）不再请求 reflection，避免截短的上下文摘要覆盖本轮回答。仍检查截断、超长、空文本、NUL 与工具承诺，并经原策略、审批、账本和回执流程。直播与评论保留原反思条件。QQ 群不因渠道或合并消息触发反思，仅保留工具证据和长文复核。
 - Worker 只去掉明确包裹整句的一层成对引号，保留句首、句尾及多段引文。
 
 ### V4-M4.7 私聊预算与截断防线、结构化任务关闭 thinking
@@ -98,3 +98,9 @@ V4 独立管道以最新受众隔离快照和已脱敏事件为输入。快照�
   - 私聊生成或工具终答在提交前规范化，超过 `MaxDeepRunes`（默认 500 字）即按 `private_reply_truncated` 拒收，即使返回 `stop` 也禁止硬切。凡命中 `reasoner.OutputTruncated`（`finish_reason="length"|"max_tokens"` 或无原因满额消耗 `max_tokens`）的私聊生成与工具终答，一律阻断交付（Worker 记录脱敏原因码 `private_reply_truncated`，首次尝试按既有机制重试、后续失败落终态；`silence.Gate` 私聊命中截断返回 `stay_silent` / `private_reply_truncated` 不发声）。
 - **结构化 JSON 任务默认显式关闭 thinking（可配置）**：
   - `llm.OpenAI` 对结构化 JSON 任务（`gate_fast`、`tool_react` 等）支持可配置 `structured_thinking`（默认 `auto`，可选 `disabled`/`enabled`/`omit`）：`auto` 仅对支持的 DeepSeek / OpenAI 兼容接口发送 `"thinking":{"type":"disabled"}`，避免不支持该字段的接口收到未知参数。
+
+### R1 回合与会话边界
+
+- QQ 群的普通未点名问句不产生回复。关闭门控或影子模式由 Attention 独占机会生成，主动模式只由 Silence Gate 处理，非直呼群问句在模型评估前静默。直接回复、@ 与称呼由可信入站目标及点名识别判定，沿用同一回复幂等键。
+- 入站持有用户锁及租约，TurnRuntime 只产出受检草稿，出站独占提案及回执。原生工具只随有序 tools 数组发送。assistant_attempt 只记审计库中的机会与原因，不进入 event_log 或历史。
+- 会话压缩按线程合并后台请求。event.Query.HistoryAudience 在仓储层限定通道、线程、可见范围与私聊双方，按序仅取消息与已发送动作。压缩只追加快照，摘要、侧向约束与原文分开，连续三次释放不足两成停止自动压缩。工具产物的范围从运行时 Scope 解析，私聊每次核验账号授权。

@@ -132,6 +132,9 @@ func Mandatory(s Section) bool {
 
 // Request 是编译一次上下文所需的只读输入。
 type Request struct {
+	MaxPromptTokens, Zone2MaxTokens, Zone3MaxTokens int
+	Compaction                                      *CompactionSnapshot
+	Calibrator                                      *TokenCalibrator
 	// PrivateMemoryAuthorized 仅用于长期私密资料，当前会话属性由 Audience.Private 表达。
 	PrivateMemoryAuthorized bool
 	ToolSchemas             string
@@ -260,6 +263,10 @@ type ParticipantCard struct {
 
 // RecentTurn 是本线程最近原文。
 type RecentTurn struct {
+	Seq         int64
+	Attempt     bool
+	ToolCalls   []HistoryToolCall
+	ToolCallID  string
 	ThreadID    string
 	EventID     string
 	ActorID     string
@@ -363,7 +370,7 @@ func NewCompiler(providers []Provider, renderer Renderer, maxTokens int, now fun
 		renderer = DefaultRenderer{}
 	}
 	if maxTokens <= 0 {
-		maxTokens = 3000
+		maxTokens = 32768
 	}
 	if now == nil {
 		now = time.Now
@@ -389,6 +396,9 @@ func (c *Compiler) Compile(ctx context.Context, req Request) (Snapshot, error) {
 	if req.ThreadID == "" {
 		return Snapshot{}, errors.New("上下文线程不能为空")
 	}
+	if req.MaxPromptTokens <= 0 || req.MaxPromptTokens > c.maxTokens {
+		req.MaxPromptTokens = c.maxTokens
+	}
 	ctx = WithGrowthCompileMemo(ctx)
 	providerList := append([]Provider(nil), c.providers...)
 	sort.SliceStable(providerList, func(i, j int) bool {
@@ -412,6 +422,9 @@ func (c *Compiler) Compile(ctx context.Context, req Request) (Snapshot, error) {
 		}
 		if data.Section == "" {
 			data.Section = p.Section()
+		}
+		if data.Section == SectionRecent {
+			data = withoutDrafts(data)
 		}
 		if data.Tokens <= 0 {
 			data.Tokens = EstimateTokens(data.Text)
@@ -438,22 +451,62 @@ func (c *Compiler) Compile(ctx context.Context, req Request) (Snapshot, error) {
 		}
 		datas = append(datas, data)
 	}
+	if req.checkpoint(growthAuth) != nil {
+		growthAuth.Active = true
+	}
+	if growthAuth.Active {
+		for i := range datas {
+			switch datas[i].Section {
+			case SectionChannelRules, SectionPersonaSnapshot, SectionPolicy:
+				datas[i].Mandatory = true
+			}
+		}
+	}
 	// 先保障所有必需段，再分配可选段。静态前缀的展示顺序由渲染器决定。
 	sort.SliceStable(datas, func(i, j int) bool {
 		if datas[i].Mandatory != datas[j].Mandatory {
 			return datas[i].Mandatory
 		}
+		if growthAuth.Active && !datas[i].Mandatory {
+			// 先预留稳定关系与历史，避免检索结果挤掉会话尾部。
+			rank := func(s Section) int {
+				switch s {
+				case SectionSessionRelation:
+					return 0
+				case SectionRecent:
+					return 1
+				}
+				return 2
+			}
+			if rank(datas[i].Section) != rank(datas[j].Section) {
+				return rank(datas[i].Section) < rank(datas[j].Section)
+			}
+		}
 		return Priority(datas[i].Section) < Priority(datas[j].Section)
 	})
 	included := make([]SectionData, 0, len(datas))
 	used := 0
-	budgetLimit := c.maxTokens
+	budgetLimit := req.MaxPromptTokens
 	if budgetLimit > 100 {
 		budgetLimit -= budgetLimit / 10
 	}
-	budget := BudgetManifest{MaxTokens: c.maxTokens}
+	budget := BudgetManifest{MaxTokens: req.MaxPromptTokens}
 	for _, data := range datas {
+		if growthAuth.Active && data.Section == SectionToolSchemas {
+			budget.Dropped = append(budget.Dropped, data.Section)
+			continue
+		}
 		remaining := budgetLimit - used
+		if growthAuth.Active && data.Section == SectionRecent {
+			cap := req.Zone2MaxTokens
+			if cap <= 0 {
+				cap = MaxZone3HistoryTokens
+			}
+			remaining = min(remaining, cap)
+		}
+		if growthAuth.Active && data.Mandatory && data.Section != SectionScene && (max(data.Tokens, EstimateTokens(data.Text)) > remaining || data.Truncated) {
+			return Snapshot{}, fmt.Errorf("上下文预算无法完整保留 %s", data.Section)
+		}
 		if data.Section == SectionConstitution && (data.Truncated || (data.Text != "" && max(data.Tokens, EstimateTokens(data.Text)) > remaining)) {
 			return Snapshot{}, errors.New("上下文预算无法完整保留宪法")
 		}
@@ -588,7 +641,14 @@ func (c *Compiler) Compile(ctx context.Context, req Request) (Snapshot, error) {
 	}
 	snap.PromptPlan = BuildFourZonePrompt(req, included, growthAuth)
 	if snap.PromptPlan != nil && snap.PromptPlan.UseFourZone() {
-		snap.Rendered = snap.PromptPlan.RenderCanonical()
+		if snap.PromptPlan.CheckpointOverflow {
+			return Snapshot{}, errors.New("会话预算无法完整保留压缩摘要和侧向约束")
+		}
+		p := snap.PromptPlan
+		if EstimateTokens(p.Zone1Static)+EstimateTokens(p.MandatoryGuard)+EstimateTokens(p.CurrentUserRequest) > int(float64(req.MaxPromptTokens)/req.Calibrator.Factor()) {
+			return Snapshot{}, errors.New("校准后预算无法完整保留静态前缀与本轮请求")
+		}
+		snap.Rendered = p.RenderCanonical()
 	} else {
 		snap.Rendered = c.renderer.Render(snap, included)
 	}

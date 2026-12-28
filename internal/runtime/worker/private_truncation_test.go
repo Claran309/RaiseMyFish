@@ -441,7 +441,7 @@ func TestM49PrivateTaskFourZoneAndToolAnswer(t *testing.T) {
 	if got := (&Pool{}).reflectReply(context.Background(), snap, op, true, draft, true); got != draft {
 		t.Fatalf("工具终答被覆盖：%q", got)
 	}
-	if !shouldReflect(op, draft, false) || strings.Contains(buildReplyTaskPrompt(op, 40, false), "一对一私聊") {
-		t.Fatal("QQ 群聊应保留原反思条件和公开场景")
+	if shouldReflect(op, draft, false) || strings.Contains(buildReplyTaskPrompt(op, 40, false), "一对一私聊") {
+		t.Fatal("QQ 群聊应跳过普通回复反思且保留公开场景")
 	}
 }

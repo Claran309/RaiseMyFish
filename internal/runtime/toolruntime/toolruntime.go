@@ -21,15 +21,15 @@ import (
 type Tier string
 
 const (
-	// TierFast 快速档（硬上限 1 步）。
+	// TierFast 快速档（默认 2 步）。
 	TierFast Tier = "fast"
-	// TierStrong 强检索档（硬上限 3 步）。
+	// TierStrong 强检索档（默认 4 步）。
 	TierStrong Tier = "strong"
 
 	// FastMaxSteps 为快速档最大步数。
-	FastMaxSteps = 1
+	FastMaxSteps = 2
 	// StrongMaxSteps 为强检索档最大步数。
-	StrongMaxSteps = 3
+	StrongMaxSteps = 4
 
 	// DefaultToolMaxRunes 为单次工具输出默认字符上限。
 	DefaultToolMaxRunes = 500
@@ -39,7 +39,7 @@ const (
 	DefaultToolWallBudget = 4 * time.Second
 )
 
-// MaxStepsForTier 返回对应档位的硬步数上限。
+// MaxStepsForTier 返回对应档位的默认步数上限。
 func MaxStepsForTier(tier Tier) int {
 	switch tier {
 	case TierFast:
@@ -84,13 +84,14 @@ type Tool struct {
 
 // Registry 是稳定顺序的工具集合。
 type Registry struct {
-	tools map[string]Tool
-	order []string
+	breaker *CircuitBreaker
+	tools   map[string]Tool
+	order   []string
 }
 
 // NewRegistry 校验工具名、风险和回调。
 func NewRegistry(tools ...Tool) (*Registry, error) {
-	registry := &Registry{tools: map[string]Tool{}}
+	registry := &Registry{breaker: NewCircuitBreaker(nil), tools: map[string]Tool{}}
 	for _, tool := range tools {
 		tool.Name = strings.TrimSpace(tool.Name)
 		if tool.Name == "" || tool.Run == nil {
@@ -111,10 +112,11 @@ func NewRegistry(tools ...Tool) (*Registry, error) {
 		registry.tools[tool.Name] = tool
 		registry.order = append(registry.order, tool.Name)
 	}
+	sort.Strings(registry.order)
 	return registry, nil
 }
 
-// Names 返回注册顺序。
+// Names 返回名称顺序。
 func (r *Registry) Names() []string {
 	if r == nil {
 		return nil
@@ -153,7 +155,7 @@ func (l *Loop) ToolDefinitions() []reasoner.ToolDefinition {
 	return l.tools.Definitions()
 }
 
-// SchemaText 使用与原生调用相同的注册顺序与参数定义。
+// SchemaText 使用与原生调用相同的名称顺序与参数定义。
 func (l *Loop) SchemaText() string {
 	if l == nil || l.tools == nil {
 		return ""
@@ -206,11 +208,15 @@ func (r *Registry) execute(ctx context.Context, name, args string, scope Scope, 
 	}
 	// 旧记忆和观众档案仓储只接收事件受众，工具边界必须另外核对长期授权。
 	if a := scope.ContextRequest.Audience; a.Private && (tool.Name == "memory_search" || tool.Name == "viewer_profile") {
-		target := strings.TrimSpace(args)
 		mismatched := a.ThreadID == "" || a.ThreadID != scope.ThreadID || a.ThreadID != scope.ContextRequest.ThreadID ||
 			a.ActorID == "" || a.ActorID != scope.ActorID
-		if !scope.ContextRequest.PrivateMemoryAuthorized || mismatched || tool.Name == "viewer_profile" && target != "" && target != a.ActorID {
+		if !scope.ContextRequest.PrivateMemoryAuthorized || mismatched {
 			return Evidence{}, errors.New("私密资料未授权")
+		}
+	}
+	if tool.Name == "viewer_profile" {
+		if _, err := ViewerTarget(args, scope); err != nil {
+			return Evidence{}, err
 		}
 	}
 	callTimeout := tool.Timeout
@@ -227,8 +233,25 @@ func (r *Registry) execute(ctx context.Context, name, args string, scope Scope, 
 	}
 	runCtx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
+	state := r.breaker.begin(tool.Name)
+	if state == nil {
+		return Evidence{}, errors.New("工具暂不可用，请直接基于已有信息回复")
+	}
 	start := time.Now()
 	output, err := tool.Run(runCtx, strings.TrimSpace(args), scope)
+	if err == nil {
+		err = runCtx.Err()
+	}
+	var invalid parameterError
+	r.breaker.finish(tool.Name, state, err != nil && !errors.As(err, &invalid))
+	var summary string
+	if err == nil {
+		var store SpillStore
+		if tracker != nil {
+			store = tracker.spill
+		}
+		summary = summarize(runCtx, scope, tool, output.Summary, store)
+	}
 	if trackWall {
 		tracker.add(time.Since(start))
 		if err != nil && errors.Is(err, context.DeadlineExceeded) && tracker.remaining() <= 0 {
@@ -238,9 +261,8 @@ func (r *Registry) execute(ctx context.Context, name, args string, scope Scope, 
 	if err != nil {
 		return Evidence{}, err
 	}
-	rawSummary := strings.TrimSpace(output.Summary)
-	isEmpty := output.Empty || rawSummary == ""
-	summary := clip(rawSummary, tool.MaxRunes)
+	isEmpty := output.Empty || strings.TrimSpace(output.Summary) == ""
+
 	if summary == "" {
 		summary = "没有查到相关内容"
 	}
@@ -309,6 +331,7 @@ type Result struct {
 
 // Loop 执行 native tool calling，失败则使用 JSON ReAct fallback。
 type Loop struct {
+	spill            SpillStore
 	replyTemperature float64
 	reasoner         reasoner.Reasoner
 	tools            *Registry
@@ -364,7 +387,7 @@ func New(r reasoner.Reasoner, tools *Registry, maxSteps int, timeout time.Durati
 		return nil, errors.New("工具循环没有可用工具")
 	}
 	if maxSteps <= 0 {
-		maxSteps = 3
+		maxSteps = StrongMaxSteps
 	}
 	if maxSteps > 6 {
 		maxSteps = 6
@@ -382,23 +405,14 @@ func New(r reasoner.Reasoner, tools *Registry, maxSteps int, timeout time.Durati
 }
 
 func (l *Loop) effectiveMaxSteps(req Request) int {
-	limit := l.maxSteps
-	if limit <= 0 {
-		limit = StrongMaxSteps
+	limit := MaxStepsForTier(req.Tier)
+	if req.Tier == "" {
+		limit = l.maxSteps
 	}
-	if req.Tier != "" {
-		tierCap := MaxStepsForTier(req.Tier)
-		if tierCap < limit {
-			limit = tierCap
-		}
-	}
-	if req.MaxSteps > 0 && req.MaxSteps < limit {
+	if req.MaxSteps > 0 {
 		limit = req.MaxSteps
 	}
-	if limit <= 0 {
-		limit = 1
-	}
-	return limit
+	return max(1, min(limit, l.maxSteps))
 }
 
 func (l *Loop) newBudgetTracker(req Request) *toolBudgetTracker {
@@ -409,10 +423,11 @@ func (l *Loop) newBudgetTracker(req Request) *toolBudgetTracker {
 	if budget <= 0 {
 		budget = DefaultToolWallBudget
 	}
-	return &toolBudgetTracker{budget: budget}
+	return &toolBudgetTracker{budget: budget, spill: l.spill}
 }
 
 type toolBudgetTracker struct {
+	spill   SpillStore
 	budget  time.Duration
 	elapsed time.Duration
 }
@@ -438,17 +453,22 @@ func (t *toolBudgetTracker) add(d time.Duration) {
 }
 
 type noProgressGuard struct {
+	failed                map[string]bool
 	seen                  map[string]struct{}
 	consecutiveEmptyOrErr int
 }
 
 func newNoProgressGuard() *noProgressGuard {
-	return &noProgressGuard{seen: make(map[string]struct{})}
+	return &noProgressGuard{failed: map[string]bool{}, seen: make(map[string]struct{})}
+}
+
+func toolKey(name, args string) string {
+	return strings.TrimSpace(name) + "\x00" + normalizeToolArgs(args)
 }
 
 // checkDuplicate 检查规范化后的 (tool_name, normalized_args) 是否重复；未重复则登记。
 func (g *noProgressGuard) checkDuplicate(toolName, args string) bool {
-	key := strings.TrimSpace(toolName) + "\x00" + normalizeToolArgs(args)
+	key := toolKey(toolName, args)
 	if _, exists := g.seen[key]; exists {
 		return true
 	}
@@ -535,6 +555,9 @@ func (l *Loop) runNative(ctx context.Context, req Request, native reasoner.ToolR
 		maxTokens = 300
 	}
 	messages, breakpoints := initialMessagesWithPlan(req)
+	for i := range messages {
+		messages[i].ReasoningContent = ""
+	}
 	systemPrompt := effectiveSystemPrompt(req)
 	maxSteps := l.effectiveMaxSteps(req)
 	maxCalls := maxSteps * 4
@@ -548,9 +571,12 @@ func (l *Loop) runNative(ctx context.Context, req Request, native reasoner.ToolR
 
 	for step := 0; step < maxSteps; step++ {
 		callStart := time.Now()
-		response, err := native.GenerateTools(ctx, reasoner.ToolRequest{
-			System: systemPrompt, Context: req.Context, Question: req.Question,
-			Messages: messages, CacheBreakpoints: breakpoints, Tools: l.tools.Definitions(),
+		defs := l.tools.Definitions()
+		payload, _ := json.Marshal([]any{messages, defs})
+		response, err := native.GenerateTools(ctx, reasoner.ToolRequest{EstimatedPromptTokens: corecontext.EstimateTokens(string(payload)),
+			DisableThinking: req.Tier == TierFast,
+			System:          systemPrompt, Context: req.Context, Question: req.Question,
+			Messages: messages, CacheBreakpoints: breakpoints, Tools: defs,
 			MaxTokens: maxTokens, Temperature: nativeTemp, TraceID: req.TraceID, ContextID: req.ContextID,
 		})
 		latency := response.Latency
@@ -610,33 +636,41 @@ func (l *Loop) runNative(ctx context.Context, req Request, native reasoner.ToolR
 			result.LastErr = nil
 			return result, true
 		}
-		messages = append(messages, reasoner.Message{
-			Role: "assistant", Content: cognition.StripThinking(response.Text),
-			ToolCalls: append([]reasoner.ToolCall(nil), response.Calls...),
-		})
-		for _, call := range response.Calls {
-			if calls >= maxCalls {
-				return l.fallback(ctx, req, result, "tool_calls_budget"), true
-			}
+		batch := append([]reasoner.ToolCall(nil), response.Calls...)
+		if len(batch) > maxCalls-calls {
+			return l.fallback(ctx, req, result, "tool_calls_budget"), true
+		}
+		for i := range batch {
+			call := &batch[i]
 			if guard.checkDuplicate(call.Name, call.Arguments) {
 				result.NoProgressTripped = true
 				return l.fallback(ctx, req, result, "duplicate_tool_call"), true
 			}
+		}
+		for i := range batch {
+			call := &batch[i]
 			calls++
 			if strings.TrimSpace(call.ID) == "" {
 				call.ID = fmt.Sprintf("call-%d-%d", step+1, calls)
 			}
 			result.Tools = append(result.Tools, call.Name)
 			result.ToolCalls++
-			output, toolErr := l.tools.execute(ctx, call.Name, call.Arguments, req.Scope, tracker)
+		}
+		messages = append(messages, reasoner.Message{Role: "assistant", Content: cognition.StripThinking(response.Text), ReasoningContent: response.ReasoningContent, ToolCalls: batch})
+		outcomes := l.executeStep(ctx, batch, req.Scope, tracker)
+		allEmpty := true
+		spin := false
+		overBudget := false
+		for i, call := range batch {
+			output, toolErr := outcomes[i].evidence, outcomes[i].err
 			if errors.Is(toolErr, errToolWallBudgetExceeded) {
-				return l.fallback(ctx, req, result, "tool_wall_budget"), true
+				overBudget = true
 			}
 			content := ""
 			var emptyOrErr bool
 			if toolErr != nil {
 				emptyOrErr = true
-				content = "工具执行失败：" + toolErr.Error()
+				content = toolFailureText(toolErr)
 			} else {
 				emptyOrErr = output.Empty
 				if !output.Empty {
@@ -645,13 +679,21 @@ func (l *Loop) runNative(ctx context.Context, req Request, native reasoner.ToolR
 				result.Evidence = append(result.Evidence, output)
 				content = fmt.Sprintf("工具 %s 结果：\n%s", call.Name, output.Summary)
 			}
-			if guard.recordOutcome(emptyOrErr) {
-				result.NoProgressTripped = true
-				return l.fallback(ctx, req, result, "no_progress_empty"), true
+			if guard.repeatedFailure(call.Name, call.Arguments, toolErr != nil) {
+				spin = true
 			}
+			allEmpty = allEmpty && emptyOrErr
 			messages = append(messages, reasoner.Message{
 				Role: "tool", ToolCallID: call.ID, Content: clip(content, 1200),
 			})
+		}
+		if overBudget {
+			return l.fallback(ctx, req, result, "tool_wall_budget"), true
+		}
+		// 同批全部结果均已收集，单个工具失败不能抹掉其余成功证据。
+		if spin || guard.recordOutcome(allEmpty) {
+			result.NoProgressTripped = true
+			return l.fallback(ctx, req, result, "no_progress_empty"), true
 		}
 	}
 	return l.fallback(ctx, req, result, "native_steps"), true
@@ -711,9 +753,9 @@ func (l *Loop) runJSON(ctx context.Context, req Request, result Result) Result {
 		if toolErr != nil {
 			result.Evidence = append(result.Evidence, Evidence{
 				Tool: decision.action, Args: clip(strings.TrimSpace(decision.args), 100),
-				Summary: "工具执行失败：" + toolErr.Error(), Verified: false, Empty: true,
+				Summary: toolFailureText(toolErr), Verified: false, Empty: true,
 			})
-			if guard.recordOutcome(true) {
+			if guard.repeatedFailure(decision.action, decision.args, true) || guard.recordOutcome(true) {
 				result.NoProgressTripped = true
 				return l.fallback(ctx, req, result, "no_progress_empty")
 			}
@@ -781,7 +823,8 @@ func (l *Loop) next(ctx context.Context, req Request, evidence []Evidence) (deci
 	}
 	purpose := stepPurpose("tool_react", req.Tier)
 	modelReq := reasoner.Request{
-		System: req.System, User: l.jsonPrompt(req, evidence), Purpose: "tool_react",
+		DisableThinking: req.Tier == TierFast,
+		System:          req.System, User: l.jsonPrompt(req, evidence), Purpose: "tool_react",
 		TraceID: req.TraceID, ContextID: req.ContextID, MaxTokens: maxTokens, Temperature: 0.3,
 	}
 	if req.PromptPlan != nil && req.PromptPlan.UseFourZone() {
@@ -793,6 +836,7 @@ func (l *Loop) next(ctx context.Context, req Request, evidence []Evidence) (deci
 		modelReq.CacheBreakpoints = breakpoints
 	}
 	callStart := time.Now()
+	modelReq.EstimatedPromptTokens = corecontext.EstimateTokens(modelReq.System + modelReq.User)
 	response, err := l.reasoner.Generate(ctx, modelReq)
 	latency := response.Latency
 	if latency <= 0 {
@@ -873,9 +917,9 @@ func parseDecision(raw string) (decision, error) {
 		return decision{}, errors.New("缺少 JSON 决策")
 	}
 	var parsed struct {
-		Action string `json:"action"`
-		Args   string `json:"args"`
-		Final  string `json:"final"`
+		Action string          `json:"action"`
+		Args   json.RawMessage `json:"args"`
+		Final  string          `json:"final"`
 	}
 	if err := json.Unmarshal([]byte(text[start:end+1]), &parsed); err != nil {
 		return decision{}, err
@@ -884,7 +928,13 @@ func parseDecision(raw string) (decision, error) {
 	if parsed.Action == "" {
 		return decision{}, errors.New("缺少 action")
 	}
-	return decision{action: parsed.Action, args: parsed.Args, final: parsed.Final}, nil
+	args := string(parsed.Args)
+	if strings.HasPrefix(args, "\"") {
+		if err := json.Unmarshal(parsed.Args, &args); err != nil {
+			return decision{}, err
+		}
+	}
+	return decision{action: parsed.Action, args: args, final: parsed.Final}, nil
 }
 
 func (l *Loop) fallback(ctx context.Context, req Request, result Result, reason string) Result {
@@ -909,7 +959,8 @@ func (l *Loop) generateReply(ctx context.Context, req Request, result Result) Re
 	task := fallbackTaskPrompt(req, result.Evidence)
 	purpose := stepPurpose(base, req.Tier)
 	modelReq := reasoner.Request{
-		System: req.System, User: strings.TrimSpace(req.Context) + "\n\n" + task, Purpose: base,
+		DisableThinking: req.Tier == TierFast,
+		System:          req.System, User: strings.TrimSpace(req.Context) + "\n\n" + task, Purpose: base,
 		TraceID: req.TraceID, ContextID: req.ContextID, MaxTokens: maxTokens, Temperature: temp,
 	}
 	if req.PromptPlan != nil && req.PromptPlan.UseFourZone() {
@@ -920,6 +971,7 @@ func (l *Loop) generateReply(ctx context.Context, req Request, result Result) Re
 		modelReq.CacheBreakpoints = breakpoints
 	}
 	callStart := time.Now()
+	modelReq.EstimatedPromptTokens = corecontext.EstimateTokens(modelReq.System + modelReq.User)
 	response, err := l.reasoner.Generate(ctx, modelReq)
 	latency := response.Latency
 	if latency <= 0 {
@@ -992,6 +1044,14 @@ func stepPurpose(base string, tier Tier) string {
 		}
 	}
 	return base
+}
+
+func toolFailureText(err error) string {
+	var invalid parameterError
+	if errors.As(err, &invalid) {
+		return invalid.Error()
+	}
+	return "工具执行失败：" + err.Error()
 }
 
 func reasonerErrorCode(err error) string {

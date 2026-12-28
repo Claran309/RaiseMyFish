@@ -369,3 +369,55 @@ func writeM3TestPersonaDir(t *testing.T) string {
 	}
 	return dir
 }
+
+func TestQQGroupOrdinaryQuestionSilent(t *testing.T) {
+	for _, shadow := range []bool{true, false} {
+		t.Run(map[bool]string{true: "影子", false: "主动"}[shadow], func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+			defer cancel()
+			sender := dryrun.New()
+			var submits atomic.Int32
+			demo, err := NewDemo(ctx, DemoOptions{SelfID: "fish", SelfName: "合成鱼", Sender: sender, SilenceGate: &configv2.SilenceGate{Enabled: true, ShadowMode: shadow},
+				Script: func(r reasoner.Request) (reasoner.Response, error) {
+					if r.Purpose == "gate_fast" {
+						return reasoner.Response{Text: "{\"action\":\"SPEAK\",\"proposition\":\"看星星\",\"utility_score\":0.99}"}, nil
+					}
+					return reasoner.Response{Text: "不该发送"}, nil
+				}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = demo.Close(context.WithoutCancel(ctx)) }()
+			demo.SilenceSubmit = func(context.Context, event.Delivery, gatesilence.Result) error { submits.Add(1); return nil }
+			done := make(chan error, 1)
+			go func() { done <- demo.Run(ctx, 10*time.Millisecond) }()
+			defer func() {
+				cancel()
+				if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
+					t.Error(err)
+				}
+			}()
+			select {
+			case <-demo.Started():
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			received := time.Now()
+			if shadow {
+				received = received.Add(-21 * time.Second)
+			}
+			if _, err = demo.Ingest(ctx, event.Event{ReceivedAt: received, ID: "ordinary", Channel: event.ChannelQQ, ThreadID: "qq:fish:group:synthetic", Kind: event.KindMessage, Scope: event.ScopeRoom, ActorID: "peer", Text: "大家今晚看星星吗？", Salience: 1, OccurredAt: time.Now()}); err != nil {
+				t.Fatal(err)
+			}
+			for len(demo.SilenceAuditRecords()) == 0 && ctx.Err() == nil {
+				time.Sleep(10 * time.Millisecond)
+			}
+			if err = demo.WaitIdle(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if submits.Load() != 0 || sender.Stats().Sent != 0 || len(demo.SilenceAuditRecords()) == 0 {
+				t.Fatal("未点名问句误回复或未经过门控")
+			}
+		})
+	}
+}

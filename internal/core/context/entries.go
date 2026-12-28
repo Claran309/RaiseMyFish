@@ -81,3 +81,43 @@ func trimProceduralLessons(d SectionData, remaining int) SectionData {
 	d.Text, d.Lines, d.Items, d.Payload, d.Tokens, d.Truncated = "", nil, nil, nil, 0, true
 	return d
 }
+
+// withoutDrafts 在预算计算和旧渲染路径之前同步过滤正文与引用。
+func withoutDrafts(d SectionData) SectionData {
+	turns, ok := d.Payload.([]RecentTurn)
+	if !ok {
+		return d
+	}
+	for i, t := range turns {
+		if !t.draft() {
+			continue
+		}
+		if len(d.Lines) != len(turns) {
+			var kept []RecentTurn
+			for _, turn := range turns {
+				if !turn.draft() {
+					kept = append(kept, turn)
+				}
+			}
+			return SectionData{Section: SectionRecent, Payload: kept}
+		}
+		kept := append([]RecentTurn(nil), turns[:i]...)
+		lines := append([]string(nil), d.Lines[:i]...)
+		var items []ItemRef
+		if len(d.Items) == len(turns) {
+			items = append(items, d.Items[:i]...)
+		}
+		for j := i + 1; j < len(turns); j++ {
+			if turns[j].draft() {
+				continue
+			}
+			kept = append(kept, turns[j])
+			lines = append(lines, d.Lines[j])
+			if len(d.Items) == len(turns) {
+				items = append(items, d.Items[j])
+			}
+		}
+		return SectionData{Section: SectionRecent, Text: strings.Join(lines, "\n"), Lines: lines, Items: items, Payload: kept}
+	}
+	return d
+}

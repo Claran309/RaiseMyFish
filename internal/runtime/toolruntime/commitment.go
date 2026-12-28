@@ -180,42 +180,54 @@ func ExecuteExplicit(ctx context.Context, s TemporalRuntime, events event.Log, r
 	return []Evidence{{Tool: "create_commitment", Verified: true, SourceID: v.ID, writeTurn: r.SnapshotID, Summary: fmt.Sprintf("已创建提醒，%s", due.Format(time.RFC3339))}}, nil
 }
 
-// VerifyCommitmentReply 只采信执行器写入的本轮内部标记，不解析模型的自述或工具摘要。
-// 代他人承诺护栏独立生效；无本轮真实写回执时，仅拦截声称已完成定时提醒/日程/闹钟等工具动作的回复，
-// 放行日常社交口头约定、暗号与玩梗表达。
-func VerifyCommitmentReply(text, turn string, trace []Evidence) string {
+// CommitmentAudit 仅记录命中的固定短语，不携带原文。
+type CommitmentAudit struct {
+	UnverifiedMemory   []string
+	ProxyPhrase        string
+	UnverifiedReminder bool
+}
+
+// AuditCommitmentReply 只采信本轮执行器写入的内部回执。
+func AuditCommitmentReply(text, turn string, trace []Evidence) CommitmentAudit {
+	var audit CommitmentAudit
 	flat := strings.Join(strings.Fields(text), "")
 	for _, w := range []string{"替主人", "代主人", "帮主人答应", "代表主人", "主人保证", "主人承诺", "主人答应", "主人一定会", "我替你答应", "我帮你答应"} {
 		if strings.Contains(flat, w) {
-			return "我不能替别人作出承诺。"
+			audit.ProxyPhrase = w
+			break
 		}
 	}
-	hasStateReceipt := false
+	var hasStateReceipt, hasReminder bool
 	for _, e := range trace {
 		if !e.Verified || e.Empty || e.SourceID == "" || turn == "" || e.writeTurn != turn {
 			continue
 		}
 		if e.Tool == "create_commitment" {
-			return text
+			hasReminder = true
 		}
 		if e.Tool == "record_state" {
 			hasStateReceipt = true
 		}
 	}
-	if claimsUnverifiedToolCommitment(flat) {
-		return "这次没有确认创建提醒，请先明确时间和具体动作。"
-	}
-	if hasStateReceipt {
-		return text
-	}
-	for _, phrase := range []string{"已经记下了", "已经记下", "已记下了", "已记下", "记下了", "帮你记好了", "记好了", "已经保存", "已保存", "存好了", "写入记忆", "记到小本本"} {
-		if containsAffirmativeAction(flat, phrase) {
-			if !strings.Contains(text, phrase) {
-				return "还没确认保存。"
+	audit.UnverifiedReminder = !hasReminder && claimsUnverifiedToolCommitment(flat)
+	if !hasStateReceipt {
+		for _, phrase := range []string{"已经记下了", "已经记下", "已记下了", "已记下", "记下了", "帮你记好了", "记好了", "已经保存", "已保存", "存好了", "写入记忆", "记到小本本"} {
+			if containsAffirmativeAction(flat, phrase) {
+				audit.UnverifiedMemory = append(audit.UnverifiedMemory, phrase)
 			}
-			text = strings.ReplaceAll(text, phrase, "还没确认保存")
-			flat = strings.Join(strings.Fields(text), "")
 		}
+	}
+	return audit
+}
+
+// VerifyCommitmentReply 保留日常口语，只拦截代他人承诺和未经确认的定时动作。
+func VerifyCommitmentReply(text, turn string, trace []Evidence) string {
+	audit := AuditCommitmentReply(text, turn, trace)
+	if audit.ProxyPhrase != "" {
+		return "我不能替别人作出承诺。"
+	}
+	if audit.UnverifiedReminder {
+		return "这次没有确认创建提醒，请先明确时间和具体动作。"
 	}
 	return text
 }

@@ -34,6 +34,7 @@ var (
 )
 
 type toolDeps struct {
+	SpillStore    toolruntime.SpillStore
 	Config        *config.Config
 	Model         reasoner.Reasoner
 	Stores        Stores
@@ -53,7 +54,7 @@ type toolDeps struct {
 
 func buildToolLoop(deps toolDeps) (*toolruntime.Loop, error) {
 	tools := buildTools(deps)
-	return newToolLoopFromTools(deps.Model, tools, toolruntime.StrongMaxSteps, deps.WatchTimeout, deps.Usage, deps.DefaultModel, deps.ProviderScope, deps.replyTemperature())
+	return newToolLoopFromTools(deps.Model, tools, deps.steps(false), deps.WatchTimeout, deps.Usage, deps.DefaultModel, deps.ProviderScope, deps.replyTemperature(), deps.SpillStore, deps.Now)
 }
 
 func (d toolDeps) replyTemperature() float64 {
@@ -65,19 +66,20 @@ func (d toolDeps) replyTemperature() float64 {
 
 var fastTierAllowedTools = map[string]bool{
 	"live_status":         true,
+	"artifact_read":       true,
 	"get_recent_timeline": true,
 }
 
-// QQ 群固定使用 Fast 模型与一步预算，独立装配只读检索目录，保持直播前缀稳定。
+// QQ 群固定使用 Fast 模型与两步预算，独立装配只读检索目录，保持直播前缀稳定。
 func buildQQFastLoop(deps toolDeps) (*toolruntime.Loop, error) {
 	var selected []toolruntime.Tool
 	for _, tool := range buildTools(deps) {
 		switch tool.Name {
-		case "live_status", "get_recent_timeline", "recall_experiences", "get_person_context", "search_commitments":
+		case "artifact_read", "live_status", "get_recent_timeline", "recall_experiences", "get_person_context", "search_commitments":
 			selected = append(selected, tool)
 		}
 	}
-	return newToolLoopFromTools(deps.Model, selected, toolruntime.FastMaxSteps, 0, deps.Usage, deps.DefaultModel, deps.ProviderScope, deps.replyTemperature())
+	return newToolLoopFromTools(deps.Model, selected, deps.steps(true), 0, deps.Usage, deps.DefaultModel, deps.ProviderScope, deps.replyTemperature(), deps.SpillStore, deps.Now)
 }
 
 // buildTieredToolLoops 为 Fast 与 Strong 档分别构造固定静态工具目录的工具循环。
@@ -93,7 +95,7 @@ func buildTieredToolLoops(deps toolDeps, strongModel reasoner.Reasoner, strongMo
 	if strings.TrimSpace(strongProviderScope) == "" {
 		strongProviderScope = deps.ProviderScope
 	}
-	strongLoop, err = newToolLoopFromTools(strongModel, allTools, toolruntime.StrongMaxSteps, deps.WatchTimeout, deps.Usage, strongModelName, strongProviderScope, deps.replyTemperature())
+	strongLoop, err = newToolLoopFromTools(strongModel, allTools, deps.steps(false), deps.WatchTimeout, deps.Usage, strongModelName, strongProviderScope, deps.replyTemperature(), deps.SpillStore, deps.Now)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -104,7 +106,7 @@ func buildTieredToolLoops(deps toolDeps, strongModel reasoner.Reasoner, strongMo
 		}
 	}
 	if len(fastTools) > 0 {
-		fastLoop, err = newToolLoopFromTools(deps.Model, fastTools, toolruntime.FastMaxSteps, 0, deps.Usage, deps.DefaultModel, deps.ProviderScope, deps.replyTemperature())
+		fastLoop, err = newToolLoopFromTools(deps.Model, fastTools, deps.steps(true), 0, deps.Usage, deps.DefaultModel, deps.ProviderScope, deps.replyTemperature(), deps.SpillStore, deps.Now)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -121,6 +123,8 @@ func newToolLoopFromTools(
 	defaultModel string,
 	providerScope string,
 	replyTemp float64,
+	spill toolruntime.SpillStore,
+	now func() time.Time,
 ) (*toolruntime.Loop, error) {
 	registry, err := toolruntime.NewRegistry(tools...)
 	if err != nil {
@@ -132,10 +136,12 @@ func newToolLoopFromTools(
 	} else if maxSteps <= toolruntime.FastMaxSteps {
 		timeout = 30 * time.Second
 	}
+	registry.SetCircuitBreaker(toolruntime.NewCircuitBreaker(now))
 	loop, err := toolruntime.New(model, registry, maxSteps, timeout)
 	if err != nil {
 		return nil, err
 	}
+	loop.SetSpillStore(spill)
 	if replyTemp > 0 {
 		loop.SetReplyTemperature(replyTemp)
 	}
@@ -160,20 +166,38 @@ func buildTools(deps toolDeps) []toolruntime.Tool {
 		}
 	}
 	var tools []toolruntime.Tool
+	memoryArgs := toolruntime.ArgumentSchema{Strings: []string{"query"}, TextKey: "query", Required: "query", Integers: map[string]int{"limit": 8}}
+	presenceArgs := toolruntime.ArgumentSchema{Integers: map[string]int{"hours": 8760, "days": 365, "limit": 50}}
+	liveArgs := toolruntime.ArgumentSchema{Strings: []string{"room_id"}, TextKey: "room_id"}
+	perceptionArgs := toolruntime.ArgumentSchema{Integers: map[string]int{"hours": 8760, "limit": 50}}
+	knowledgeArgs := toolruntime.ArgumentSchema{Strings: []string{"query"}, TextKey: "query"}
+	webArgs := toolruntime.ArgumentSchema{Strings: []string{"query"}, TextKey: "query", Required: "query"}
+	watchArgs := toolruntime.ArgumentSchema{Strings: []string{"stream_id"}, TextKey: "stream_id"}
+
 	if deps.Stores.Memory != nil {
 		tools = append(tools, toolruntime.Tool{
-			Name: "memory_search", Description: "按关键词查当前用户可见的长期记忆、偏好、情景和关系摘要",
+			Name: "memory_search", Parameters: memoryArgs.Parameters(), Description: "按关键词查当前用户可见的长期记忆、偏好、情景和关系摘要",
 			Risk: "read", Run: func(ctx context.Context, args string, scope toolruntime.Scope) (toolruntime.Output, error) {
+				// 旧 JSON ReAct 用空字符串请求从本轮触发事件取词。显式对象仍须包含 query。
+				if strings.TrimSpace(args) == "" {
+					args = toolTriggerText(scope)
+				}
+				params, err := memoryArgs.Parse(args)
+				if err != nil {
+					return toolruntime.Output{}, err
+				}
+
 				if scope.ContextRequest.Audience.Private && !scope.ContextRequest.PrivateMemoryAuthorized {
 					return toolruntime.Output{Summary: "没有查到相关长期记忆", Verified: true}, nil
 				}
-				query := strings.TrimSpace(args)
-				if query == "" {
-					query = toolTriggerText(scope)
+				query := params.Text["query"]
+				limit := params.Numbers["limit"]
+				if limit == 0 {
+					limit = 8
 				}
 				scored, err := deps.Stores.Memory.Search(ctx, memory.Query{
 					Audience: scope.ContextRequest.Audience, OwnerID: scope.ActorID,
-					ThreadID: scope.ThreadID, Text: query, Limit: 8, Now: scope.ContextRequest.Now,
+					ThreadID: scope.ThreadID, Text: query, Limit: limit, Now: scope.ContextRequest.Now,
 				})
 				if err != nil {
 					return toolruntime.Output{}, err
@@ -195,14 +219,15 @@ func buildTools(deps toolDeps) []toolruntime.Tool {
 	}
 	if deps.Stores.Viewer != nil {
 		tools = append(tools, toolruntime.Tool{
-			Name: "viewer_profile", Description: "查当前观众或指定 UID 的可见档案、稳定偏好和最近话题",
+			Name: "viewer_profile", Parameters: toolruntime.ViewerSchema().Parameters(), Description: "查当前观众或指定 UID 的可见档案、稳定偏好和最近话题",
 			Risk: "read", Run: func(ctx context.Context, args string, scope toolruntime.Scope) (toolruntime.Output, error) {
+				ownerID, err := toolruntime.ViewerTarget(args, scope)
+				if err != nil {
+					return toolruntime.Output{}, err
+				}
+
 				if scope.ContextRequest.Audience.Private && !scope.ContextRequest.PrivateMemoryAuthorized {
 					return toolruntime.Output{Summary: "没有可见观众档案", Verified: true}, nil
-				}
-				ownerID := strings.TrimSpace(args)
-				if ownerID == "" {
-					ownerID = scope.ActorID
 				}
 				scopeValue := event.ScopeRoom
 				if scope.ContextRequest.Audience.Private {
@@ -228,14 +253,26 @@ func buildTools(deps toolDeps) []toolruntime.Tool {
 	}
 	if deps.Stores.Self != nil {
 		tools = append(tools, toolruntime.Tool{
-			Name: "presence_history", Description: "查近期在线/离线区间和最近已确认动作",
-			Risk: "read", Run: func(ctx context.Context, _ string, scope toolruntime.Scope) (toolruntime.Output, error) {
-				now := scope.ContextRequest.Now
-				if now.IsZero() {
-					now = deps.Now().UTC()
+			Name: "presence_history", Parameters: presenceArgs.Parameters(), Description: "查近期在线/离线区间和最近已确认动作",
+			Risk: "read", Run: func(ctx context.Context, args string, scope toolruntime.Scope) (toolruntime.Output, error) {
+				params, err := presenceArgs.Parse(args)
+				if err != nil {
+					return toolruntime.Output{}, err
 				}
+
+				now := scopeNow(scope, deps.Now)
 				allowInternal := scope.ContextRequest.CanReadInternalPresence()
-				intervals, err := self.ListPresenceFor(ctx, deps.Stores.Self, now.Add(-7*24*time.Hour), now, 50, allowInternal)
+				hours, limit := params.Numbers["hours"], params.Numbers["limit"]
+				if hours == 0 {
+					hours = params.Numbers["days"] * 24
+				}
+				if hours == 0 {
+					hours = 168
+				}
+				if limit == 0 {
+					limit = 50
+				}
+				intervals, err := self.ListPresenceFor(ctx, deps.Stores.Self, now.Add(-time.Duration(hours)*time.Hour), now, limit, allowInternal)
 				if err != nil {
 					return toolruntime.Output{}, err
 				}
@@ -264,8 +301,16 @@ func buildTools(deps toolDeps) []toolruntime.Tool {
 			},
 		})
 		tools = append(tools, toolruntime.Tool{
-			Name: "live_status", Description: "查当前已知在线/直播相关状态；不代替真实平台查询",
-			Risk: "read", Run: func(ctx context.Context, _ string, scope toolruntime.Scope) (toolruntime.Output, error) {
+			Name: "live_status", Parameters: liveArgs.Parameters(), Description: "查当前已知在线/直播相关状态；不代替真实平台查询",
+			Risk: "read", Run: func(ctx context.Context, args string, scope toolruntime.Scope) (toolruntime.Output, error) {
+				params, err := liveArgs.Parse(args)
+				if err != nil {
+					return toolruntime.Output{}, err
+				}
+
+				if room := params.Text["room_id"]; room != "" && room != watchToolStreamID(deps.WatchStreamID, "", scope.ThreadID) {
+					return toolruntime.Output{Summary: "仅支持当前直播间", Empty: true}, nil
+				}
 				presence, err := self.CurrentPresenceFor(ctx, deps.Stores.Self, false)
 				if err != nil && !errors.Is(err, self.ErrNotFound) {
 					return toolruntime.Output{}, err
@@ -486,13 +531,22 @@ func buildTools(deps toolDeps) []toolruntime.Tool {
 	}
 	if deps.Stores.Perception != nil {
 		tools = append(tools, toolruntime.Tool{
-			Name: "perception_recent", Description: "查当前线程最近看播/ASR/画面观察摘要",
-			Risk: "read", Run: func(ctx context.Context, _ string, scope toolruntime.Scope) (toolruntime.Output, error) {
-				now := scope.ContextRequest.Now
-				if now.IsZero() {
-					now = deps.Now().UTC()
+			Name: "perception_recent", Parameters: perceptionArgs.Parameters(), Description: "查当前线程最近看播/ASR/画面观察摘要",
+			Risk: "read", Run: func(ctx context.Context, args string, scope toolruntime.Scope) (toolruntime.Output, error) {
+				params, err := perceptionArgs.Parse(args)
+				if err != nil {
+					return toolruntime.Output{}, err
 				}
-				observations, err := deps.Stores.Perception.RecentObservations(ctx, scope.ThreadID, now.Add(-6*time.Hour), 10)
+
+				now := scopeNow(scope, deps.Now)
+				hours, limit := params.Numbers["hours"], params.Numbers["limit"]
+				if hours == 0 {
+					hours = 6
+				}
+				if limit == 0 {
+					limit = 10
+				}
+				observations, err := deps.Stores.Perception.RecentObservations(ctx, scope.ThreadID, now.Add(-time.Duration(hours)*time.Hour), limit)
 				if err != nil {
 					return toolruntime.Output{}, err
 				}
@@ -512,8 +566,17 @@ func buildTools(deps toolDeps) []toolruntime.Tool {
 	}
 	if deps.Knowledge != nil {
 		tools = append(tools, toolruntime.Tool{
-			Name: "knowledge_search", Description: "查人格设定、梗库和审核后的静态知识",
-			Risk: "read", Run: func(ctx context.Context, _ string, scope toolruntime.Scope) (toolruntime.Output, error) {
+			Name: "knowledge_search", Parameters: knowledgeArgs.Parameters(), Description: "查人格设定、梗库和审核后的静态知识",
+			Risk: "read", Run: func(ctx context.Context, args string, scope toolruntime.Scope) (toolruntime.Output, error) {
+				params, err := knowledgeArgs.Parse(args)
+				if err != nil {
+					return toolruntime.Output{}, err
+				}
+
+				// 知识端口从近期场景取检索词，仅替换请求副本的切片。
+				if q := params.Text["query"]; q != "" {
+					scope.ContextRequest.Scene.Recent = []scene.RecentEvent{{Ref: event.Ref{Text: q}}}
+				}
 				text, items, err := deps.Knowledge.Brief(ctx, scope.ContextRequest)
 				if err != nil {
 					return toolruntime.Output{}, err
@@ -547,13 +610,15 @@ func buildTools(deps toolDeps) []toolruntime.Tool {
 				timeout = 90 * time.Second
 			}
 			tools = append(tools, toolruntime.Tool{
-				Name: spec.Name, Description: spec.Description, Risk: "read", Timeout: timeout, ExemptWallBudget: true,
+				Name: spec.Name, Parameters: watchArgs.Parameters(), Description: spec.Description, Risk: "read", Timeout: timeout, ExemptWallBudget: true,
 				Run: func(ctx context.Context, args string, scope toolruntime.Scope) (toolruntime.Output, error) {
-					streamID := watchToolStreamID(deps.WatchStreamID, args, scope.ThreadID)
-					var (
-						observation perception.Observation
-						err         error
-					)
+					params, err := watchArgs.Parse(args)
+					if err != nil {
+						return toolruntime.Output{}, err
+					}
+
+					streamID := watchToolStreamID(deps.WatchStreamID, params.Text["stream_id"], scope.ThreadID)
+					var observation perception.Observation
 					if source, ok := deps.Watch.(perception.ControlledSource); ok && deps.WatchRuntime != nil {
 						request := deps.WatchRuntime.beginObservation(ctx,
 							spec.Modality == perception.ModalityVideo, spec.Modality == perception.ModalityAudio)
@@ -586,10 +651,7 @@ func buildTools(deps toolDeps) []toolruntime.Tool {
 					if observation.ThreadID == "" {
 						observation.ThreadID = perception.LiveThreadID(streamID)
 					}
-					observedAt := scope.ContextRequest.Now
-					if observedAt.IsZero() {
-						observedAt = deps.Now().UTC()
-					}
+					observedAt := scopeNow(scope, deps.Now)
 					if observation.Start.IsZero() {
 						observation.Start = observedAt
 					}
@@ -615,15 +677,23 @@ func buildTools(deps toolDeps) []toolruntime.Tool {
 	}
 	if deps.WebSearch != nil {
 		tools = append(tools, toolruntime.Tool{
-			Name: "web_search", Description: "只读联网搜索；未配置时明确返回未配置",
+			Name: "web_search", Parameters: webArgs.Parameters(), Description: "只读联网搜索；未配置时明确返回未配置",
 			Risk: "read", Run: func(ctx context.Context, args string, _ toolruntime.Scope) (toolruntime.Output, error) {
-				text, err := deps.WebSearch.Search(ctx, args)
+				params, err := webArgs.Parse(args)
+				if err != nil {
+					return toolruntime.Output{}, err
+				}
+
+				text, err := deps.WebSearch.Search(ctx, params.Text["query"])
 				if err != nil {
 					return toolruntime.Output{}, err
 				}
 				return toolruntime.Output{Summary: text, SourceID: "web_search", Verified: true}, nil
 			},
 		})
+	}
+	if deps.SpillStore != nil {
+		tools = append(tools, toolruntime.ArtifactRead(deps.SpillStore))
 	}
 	return tools
 }
@@ -748,4 +818,20 @@ func toolTriggerText(scope toolruntime.Scope) string {
 		return strings.Join(parts, "；")
 	}
 	return ""
+}
+
+func (d toolDeps) steps(fast bool) int {
+	if d.Config != nil {
+		n := d.Config.Context.ToolStrongMaxSteps
+		if fast {
+			n = d.Config.Context.ToolFastMaxSteps
+		}
+		if n > 0 {
+			return n
+		}
+	}
+	if fast {
+		return toolruntime.FastMaxSteps
+	}
+	return toolruntime.StrongMaxSteps
 }

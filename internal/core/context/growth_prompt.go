@@ -16,14 +16,9 @@ import (
 )
 
 const (
-	// MaxDynamicSuffixTokens 是 Zone 4 动态尾注（时间 + M3.5 状态栏 + L5_STATE + Top-K 召回）的硬性 token 上限。
-	MaxDynamicSuffixTokens = 900
-	// HistoryEpochSize 是 Zone 3 固定窗口代次容量（48 条 = 24 轮完整对话，保证 >= 20 轮严格追加不换代）。
-	HistoryEpochSize = 48
-	// MaxAppendOnlyHistoryMessages 是 Zone 3 单代次追加历史消息上限，与 HistoryEpochSize 对齐。
-	MaxAppendOnlyHistoryMessages = HistoryEpochSize
-	// MaxZone3HistoryTokens 是 Zone 3 单代次结构化历史的 token 硬上限。
-	MaxZone3HistoryTokens = 2400
+	// 兼容旧字段名称，分别表示动态区和会话区的默认预算。
+	MaxDynamicSuffixTokens = 3200
+	MaxZone3HistoryTokens  = 16000
 	// DefaultSessionRelationCacheMaxEntries 是 Zone 2 会话冻结关系缓存的默认有界容量上限。
 	DefaultSessionRelationCacheMaxEntries = 512
 	// DefaultSessionRelationCacheTTL 是 Zone 2 会话冻结关系缓存的默认过期时长。
@@ -375,9 +370,13 @@ func ReadGrowthPromptStateOnce(ctx context.Context, source GrowthPromptSource, q
 
 // HistoryMessage 是 Zone 3 严格追加对话历史中的单条不可变消息。
 type HistoryMessage struct {
-	EventID string `json:"event_id,omitempty"`
-	Role    string `json:"role"`
-	Content string `json:"content"`
+	Seq        int64             `json:"seq,omitempty"`
+	At         time.Time         `json:"at,omitempty"`
+	ToolCalls  []HistoryToolCall `json:"tool_calls,omitempty"`
+	ToolCallID string            `json:"tool_call_id,omitempty"`
+	EventID    string            `json:"event_id,omitempty"`
+	Role       string            `json:"role"`
+	Content    string            `json:"content"`
 }
 
 // CacheBreakpoint 描述四区布局中的显式 Prompt Cache 断点位置与前缀校验摘要。
@@ -400,6 +399,7 @@ type FourZoneAuthState struct {
 
 // FourZonePrompt 表示 V4-M4 §4 四区 Prompt Cache 的完整结构化编排结果。
 type FourZonePrompt struct {
+	CheckpointOverflow   bool              `json:"checkpoint_overflow,omitempty"`
 	Active               bool              `json:"active,omitempty"`
 	Zone1Static          string            `json:"zone1_static"`
 	Zone2Session         string            `json:"zone2_session,omitempty"`
@@ -480,13 +480,14 @@ func (p *FourZonePrompt) PrefixBytesBeforeBreakpoint2(fallbackSystem string) []b
 			b.WriteString(h.Role)
 			b.WriteByte(0x1f)
 			b.WriteString(h.Content)
+			b.WriteString(h.toolData())
 			b.WriteByte(0x1e)
 		}
 	}
 	return []byte(b.String())
 }
 
-// RenderDynamicTurn 拼接 Breakpoint 2 之后的动态尾注（<= 900 tokens）、关键安全护栏与当前用户请求。
+// RenderDynamicTurn 拼接 Breakpoint 2 之后的动态尾注（按动态预算裁剪）、关键安全护栏与当前用户请求。
 func (p *FourZonePrompt) RenderDynamicTurn(taskSuffix string) string {
 	parts := make([]string, 0, 4)
 	if p != nil {
@@ -521,7 +522,7 @@ func (p *FourZonePrompt) BuildMessages(fallbackSystem, taskSuffix string) ([]rea
 		msgs = append(msgs, reasoner.Message{Role: "system", Content: z2})
 	}
 	for _, h := range p.Zone3History {
-		msgs = append(msgs, reasoner.Message{Role: h.Role, Content: h.Content})
+		msgs = append(msgs, reasoner.Message{Role: h.Role, Content: h.Content, ToolCalls: slices.Clone(h.ToolCalls), ToolCallID: h.ToolCallID})
 	}
 	bp2 := len(msgs) - 1
 	msgs = append(msgs, reasoner.Message{Role: "user", Content: p.RenderDynamicTurn(taskSuffix)})
@@ -544,7 +545,10 @@ func (p *FourZonePrompt) BuildFlatUserPrompt(taskSuffix string) string {
 			if h.Role == "assistant" {
 				prefix = "我"
 			}
-			lines = append(lines, prefix+"："+h.Content)
+			if h.Role == "tool" {
+				prefix = "工具"
+			}
+			lines = append(lines, prefix+"："+h.Content+h.toolData())
 		}
 		parts = append(parts, "## 对话历史\n"+strings.Join(lines, "\n"))
 	}
@@ -556,13 +560,7 @@ func (p *FourZonePrompt) BuildFlatUserPrompt(taskSuffix string) string {
 
 // BuildFourZonePrompt 严格基于编译器预算与过滤后的 included 段及独立授权状态构建 V4-M4 §4 四区布局。
 // 严禁读取绕过编译器预算/裁剪/过滤的原始段数据；
-// 保证：
-// 1. 授权复核独立于段文本与预算裁剪：启用 4-Zone 时未复核或查询失败一律 fail-closed 拒绝私聊历史；
-// 2. Zone 1 静态冻结（Safety/Constitution/Persona/PersonaSnapshot/ChannelRules/ToolSchemas）不含时间戳与动态状态；
-// 3. Zone 2 会话冻结关系（L3_RELATION）经受众与版本指纹校验；
-// 4. Zone 3 仅消费受编译器预算控制的 SectionRecent 结构化历史，按显式窗口换代（HistoryEpochSize）与 token 预算控制且跨用户严格隔离；
-// 5. Zone 4 动态尾注（当前时间 + M3.5 自状态栏 + L5_STATE + Top-K 召回）总计硬上限 <= 900 tokens，程序性经验逐条重包装或整段舍弃；
-// 6. 关键安全段（Safety/Constitution/Pinned/Policy）与当前用户请求（Trigger）永不因 Zone 4 900 token 裁剪而被截断。
+// 原有四个字段继续用于传输，关系与历史共享会话区预算。
 func BuildFourZonePrompt(req Request, included []SectionData, auth FourZoneAuthState) *FourZonePrompt {
 	includedBySection := make(map[Section]SectionData, len(included))
 	for _, d := range included {
@@ -611,7 +609,6 @@ func BuildFourZonePrompt(req Request, included []SectionData, auth FourZoneAuthS
 		SectionPersona,
 		SectionPersonaSnapshot,
 		SectionChannelRules,
-		SectionToolSchemas,
 	}
 	for _, sec := range zone1Sections {
 		data, ok := includedBySection[sec]
@@ -631,20 +628,13 @@ func BuildFourZonePrompt(req Request, included []SectionData, auth FourZoneAuthS
 	}
 	plan.Zone1Static = strings.Join(z1Parts, "\n\n")
 
-	// Zone 3: 受编译器预算与过滤控制的结构化历史（独立授权 fail-closed + 显式窗口换代 + 跨用户隔离）
-	allowPrivateHistory := !plan.Active || (auth.ScopeChecked && auth.PrivateVerified)
+	// 仅消费经过编译器过滤的历史。
 	var budgetedTurns []RecentTurn
 	if recentData, ok := includedBySection[SectionRecent]; ok {
 		if turns, ok := recentData.Payload.([]RecentTurn); ok {
 			budgetedTurns = turns
 		}
 	}
-	plan.Zone3History, plan.Zone3Epoch, plan.Zone3Tokens = buildAppendOnlyHistory(req, budgetedTurns, allowPrivateHistory, MaxZone3HistoryTokens)
-
-	// Zone 4: Dynamic Suffix（严格基于 included 段组装，时间 + M3.5 状态栏 + L5_STATE + 召回总计 <= 900 tokens）
-	plan.Zone4Dynamic, plan.Zone4Tokens, plan.Zone4Truncated = buildZone4Dynamic(req, includedBySection, MaxDynamicSuffixTokens)
-
-	// Current Turn Mandatory Safety Guard（Pinned + Policy，独立于 Zone 4 900 token 裁剪上限）
 	var guardParts []string
 	for _, sec := range []Section{SectionPinned, SectionPolicy} {
 		data, ok := includedBySection[sec]
@@ -655,11 +645,12 @@ func BuildFourZonePrompt(req Request, included []SectionData, auth FourZoneAuthS
 	}
 	plan.MandatoryGuard = strings.Join(guardParts, "\n\n")
 
-	// Current User Request（Trigger，独立于 Zone 4 900 token 裁剪上限）
+	// Current User Request（Trigger，独立于 Zone 4 动态预算）
 	if trig, ok := includedBySection[SectionTrigger]; ok && strings.TrimSpace(trig.Text) != "" {
 		plan.CurrentUserRequest = formatPromptSection(SectionTrigger, trig.Text)
 	}
 
+	plan.allocate(req, auth, budgetedTurns, includedBySection)
 	// 记录显式缓存断点与对应前缀摘要
 	bp2Index := 0
 	if strings.TrimSpace(plan.Zone2Session) != "" {
@@ -719,19 +710,23 @@ func buildAppendOnlyHistory(req Request, turns []RecentTurn, allowPrivate bool, 
 	}
 	eligible := make([]HistoryMessage, 0, len(turns))
 	for _, turn := range turns {
+		if turn.draft() || turn.ThreadID != "" && turn.ThreadID != req.ThreadID || req.Compaction != nil && turn.Seq <= req.Compaction.EndSeq {
+			continue
+		}
 		if turn.EventID != "" {
 			if _, isTrigger := triggerIDs[turn.EventID]; isTrigger {
 				continue
 			}
 		}
-		text := strings.TrimSpace(turn.Text)
-		if text == "" {
+		text := turn.Text
+		if strings.TrimSpace(text) == "" && len(turn.ToolCalls) == 0 && turn.ToolCallID == "" {
 			continue
 		}
-		if turn.Kind != "" && turn.Kind != event.KindMessage && turn.Kind != event.KindActionSent {
+		if turn.Kind != "" && turn.Kind != event.KindMessage && turn.Kind != event.KindActionSent && turn.ToolCallID == "" && len(turn.ToolCalls) == 0 {
 			continue
 		}
-		isSelf := turn.Self || (req.SelfID != "" && turn.ActorID == req.SelfID) || turn.Kind == event.KindActionSent
+		turn.Self = turn.Self || req.SelfID != "" && turn.ActorID == req.SelfID
+		isSelf := turn.role() != "user"
 		scope := turn.Scope
 		if scope == "" {
 			if req.Audience.Private {
@@ -748,7 +743,7 @@ func buildAppendOnlyHistory(req Request, turns []RecentTurn, allowPrivate bool, 
 			continue
 		}
 		// 私聊会话跨用户严格隔离：仅允许当前受众本人消息与明确发给当前受众的自发回复进入 Zone 3。
-		if aud.Private && aud.ActorID != "" {
+		if req.Audience.Private && aud.ActorID != "" {
 			if isSelf {
 				if turn.AddresseeID != aud.ActorID {
 					continue
@@ -760,7 +755,8 @@ func buildAppendOnlyHistory(req Request, turns []RecentTurn, allowPrivate bool, 
 		if isSelf {
 			eligible = append(eligible, HistoryMessage{
 				EventID: turn.EventID,
-				Role:    "assistant",
+				Role:    turn.role(), Seq: turn.Seq, At: turn.At,
+				ToolCalls: slices.Clone(turn.ToolCalls), ToolCallID: turn.ToolCallID,
 				Content: text,
 			})
 			continue
@@ -773,8 +769,11 @@ func buildAppendOnlyHistory(req Request, turns []RecentTurn, allowPrivate bool, 
 		if name != "" {
 			content = name + "：" + text
 		}
+		if req.Compaction != nil || turn.Seq > 0 || !turn.At.IsZero() {
+			content = retained(turn, content)
+		}
 		eligible = append(eligible, HistoryMessage{
-			EventID: turn.EventID,
+			EventID: turn.EventID, Seq: turn.Seq, At: turn.At,
 			Role:    "user",
 			Content: content,
 		})
@@ -783,24 +782,7 @@ func buildAppendOnlyHistory(req Request, turns []RecentTurn, allowPrivate bool, 
 		return nil, 0, 0
 	}
 
-	// 从最早可见消息向后分代。新增消息只能追加或开启下一代，不会移动同代起点。
-	if tokenBudget <= 0 {
-		tokenBudget = MaxZone3HistoryTokens
-	}
-	start, epoch, used := 0, 0, 0
-	for i, msg := range eligible {
-		cost := EstimateTokens(msg.Content) + 2
-		if cost > tokenBudget {
-			// 单条超限也不截断，跳过该条并封住前一代。
-			start, epoch, used = i+1, epoch+1, 0
-			continue
-		}
-		if i-start >= HistoryEpochSize || used+cost > tokenBudget {
-			start, epoch, used = i, epoch+1, 0
-		}
-		used += cost
-	}
-	return eligible[start:], epoch, used
+	return budgetHistory(eligible, tokenBudget, req.Compaction)
 }
 
 var utc8Location = time.FixedZone("UTC+8", 8*3600)
@@ -859,7 +841,7 @@ func buildZone4Dynamic(req Request, includedBySection map[Section]SectionData, b
 		}
 	}
 
-	// 4. 本轮 Top-K 记忆与经验召回（严格按剩余预算裁剪，确保 Zone 4 总计 <= 900 tokens）
+	// 4. 本轮 Top-K 记忆与经验召回（严格按剩余预算裁剪，确保 Zone 4 总计 按动态预算裁剪）
 	if d, ok := includedBySection[SectionMemory]; ok && strings.TrimSpace(d.Text) != "" {
 		if trunc := appendZone4Block(&b, sectionTitle(SectionMemory), d.Text, d.Lines, budget); trunc {
 			anyTruncated = true

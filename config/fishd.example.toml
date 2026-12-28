@@ -41,7 +41,13 @@ fast_max_runes = 40
 deep_max_runes = 500
 
 [context]
-max_prompt_tokens = 12000
+max_prompt_tokens = 32768
+compaction_soft_watermark = 28000
+compaction_tail_turns = 14
+zone2_max_tokens = 16000
+zone3_max_tokens = 3200
+tool_fast_max_steps = 2
+tool_strong_max_steps = 4
 
 [action]
 dry_run = true

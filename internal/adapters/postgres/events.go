@@ -180,6 +180,17 @@ func (s *EventStore) List(ctx context.Context, q event.Query) ([]event.Event, er
 	}
 	where := []string{"1=1"}
 	args := []any{}
+	if a := q.HistoryAudience; a != nil {
+		where = append(where, "e.thread_id=? AND e.thread_id<>'' AND e.channel=? AND e.kind IN (?,?)")
+		args = append(args, a.ThreadID, a.Channel, event.KindMessage, event.KindActionSent)
+		if a.Private {
+			where = append(where, "e.scope=? AND ((e.kind=? AND e.actor_id=? AND e.actor_id<>'') OR (e.kind=? AND e.addressee_id=? AND e.addressee_id<>''))")
+			args = append(args, event.ScopeUserPrivate, event.KindMessage, a.ActorID, event.KindActionSent, a.ActorID)
+		} else {
+			where = append(where, "e.scope IN (?,?)")
+			args = append(args, event.ScopePublic, event.ScopeRoom)
+		}
+	}
 	if q.AfterSeq > 0 {
 		where = append(where, "seq > ?")
 		args = append(args, q.AfterSeq)
