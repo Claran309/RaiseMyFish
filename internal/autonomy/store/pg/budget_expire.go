@@ -28,30 +28,31 @@ func (s *Store) ExpireBudgetReservations(ctx context.Context, ownerPersonID stri
 		if err := lockBudgetOwner(tx, owner); err != nil {
 			return err
 		}
-		dateRows, err := tx.Raw(`
+		var dates []time.Time
+		if err := func() error {
+			dateRows, err := tx.Raw(`
 			SELECT DISTINCT bucket_date
 			FROM autonomous_budget_reservations
 			WHERE owner_person_id = ? AND status = 'pending' AND expires_at <= ?
 			ORDER BY bucket_date ASC`,
-			owner, now,
-		).Rows()
-		if err != nil {
-			return fmt.Errorf("扫描过期预算预留日期失败: %w", err)
-		}
-		var dates []time.Time
-		for dateRows.Next() {
-			var d time.Time
-			if err := dateRows.Scan(&d); err != nil {
-				_ = dateRows.Close()
-				return fmt.Errorf("扫描过期预算日期失败: %w", err)
+				owner, now,
+			).Rows()
+			if err != nil {
+				return fmt.Errorf("扫描过期预算预留日期失败: %w", err)
 			}
-			dates = append(dates, d)
-		}
-		if err := dateRows.Err(); err != nil {
-			_ = dateRows.Close()
+			defer func() { _ = dateRows.Close() }()
+			for dateRows.Next() {
+				var d time.Time
+				if err := dateRows.Scan(&d); err != nil {
+
+					return fmt.Errorf("扫描过期预算日期失败: %w", err)
+				}
+				dates = append(dates, d)
+			}
+			return dateRows.Err()
+		}(); err != nil {
 			return err
 		}
-		_ = dateRows.Close()
 
 		for _, bDate := range dates {
 			bDateLit := bucketDateLiteral(bDate)
@@ -83,21 +84,6 @@ func (s *Store) ExpireBudgetReservations(ctx context.Context, ownerPersonID stri
 			}
 
 			// 锁序 3：原子将 pending 且已过期的预留置为 expired 并汇总返还量。
-			expRows, err := tx.Raw(`
-				UPDATE autonomous_budget_reservations
-				SET status = 'expired',
-				    updated_at = ?
-				WHERE owner_person_id = ?
-				  AND bucket_date = ?::date
-				  AND status = 'pending'
-				  AND expires_at <= ?
-				RETURNING session_id, tokens_reserved, calls_reserved`,
-				now, owner, bDateLit, now,
-			).Rows()
-			if err != nil {
-				return fmt.Errorf("更新僵尸预留单状态失败: %w", err)
-			}
-
 			type delta struct {
 				tokens int
 				calls  int
@@ -107,31 +93,47 @@ func (s *Store) ExpireBudgetReservations(ctx context.Context, ownerPersonID stri
 				bucketTokens int
 				bucketCalls  int
 			)
-			for expRows.Next() {
-				var (
-					sid string
-					tk  int
-					cl  int
-				)
-				if err := expRows.Scan(&sid, &tk, &cl); err != nil {
-					_ = expRows.Close()
-					return fmt.Errorf("扫描僵尸预留返还明细失败: %w", err)
+			if err := func() error {
+				expRows, err := tx.Raw(`
+				UPDATE autonomous_budget_reservations
+				SET status = 'expired',
+				    updated_at = ?
+				WHERE owner_person_id = ?
+				  AND bucket_date = ?::date
+				  AND status = 'pending'
+				  AND expires_at <= ?
+				RETURNING session_id, tokens_reserved, calls_reserved`,
+					now, owner, bDateLit, now,
+				).Rows()
+				if err != nil {
+					return fmt.Errorf("更新僵尸预留单状态失败: %w", err)
 				}
-				result.ExpiredCount++
-				result.ReclaimedTokens += tk
-				result.ReclaimedCalls += cl
-				bucketTokens += tk
-				bucketCalls += cl
-				d := perSession[sid]
-				d.tokens += tk
-				d.calls += cl
-				perSession[sid] = d
-			}
-			if err := expRows.Err(); err != nil {
-				_ = expRows.Close()
+
+				defer func() { _ = expRows.Close() }()
+				for expRows.Next() {
+					var (
+						sid string
+						tk  int
+						cl  int
+					)
+					if err := expRows.Scan(&sid, &tk, &cl); err != nil {
+
+						return fmt.Errorf("扫描僵尸预留返还明细失败: %w", err)
+					}
+					result.ExpiredCount++
+					result.ReclaimedTokens += tk
+					result.ReclaimedCalls += cl
+					bucketTokens += tk
+					bucketCalls += cl
+					d := perSession[sid]
+					d.tokens += tk
+					d.calls += cl
+					perSession[sid] = d
+				}
+				return expRows.Err()
+			}(); err != nil {
 				return err
 			}
-			_ = expRows.Close()
 
 			if bucketTokens > 0 || bucketCalls > 0 {
 				if err := tx.Exec(`

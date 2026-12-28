@@ -52,7 +52,7 @@ func appendSearchPath(dsn, schema string) string {
 	return dsn + " search_path=" + sp
 }
 
-func openIsolatedAutonomyPG(t *testing.T, maxConns int, opts ...autpg.Option) (*basepg.Store, *autpg.Store) {
+func openIsolatedAutonomyPG(t *testing.T, maxConns int) (*basepg.Store, *autpg.Store) {
 	t.Helper()
 	dsn := os.Getenv("FISH_REFACTOR_DSN")
 	if dsn == "" {
@@ -104,7 +104,7 @@ func openIsolatedAutonomyPG(t *testing.T, maxConns int, opts ...autpg.Option) (*
 	if err := basepg.Migrate(ctx, store.DB); err != nil {
 		t.Fatalf("重复执行 Migrate 应幂等通过: %v", err)
 	}
-	return store, autpg.New(store.DB, opts...)
+	return store, autpg.New(store.DB)
 }
 
 func makeUnitVector(axis int, secondaryAxis int, secondaryWeight float32) []float32 {

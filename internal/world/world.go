@@ -13,6 +13,8 @@ import (
 )
 
 // WorldKind 仅用于路由、审计与策略表，核心引擎严禁按 Kind 写业务分支。
+//
+//nolint:revive // 保留审定规格 §1.2 的跨包契约名称。
 type WorldKind string
 
 const (
@@ -70,6 +72,8 @@ var (
 )
 
 // WorldDescriptor 描述外部世界的静态元信息与能力边界。
+//
+//nolint:revive // 保留审定规格 §1.2 的跨包契约名称。
 type WorldDescriptor struct {
 	ID             string        `json:"id"`
 	Kind           WorldKind     `json:"kind"`
@@ -79,6 +83,8 @@ type WorldDescriptor struct {
 }
 
 // WorldDeltaProbe 供 Stage A 零 LLM 廉价探测外部世界客观变化度。
+//
+//nolint:revive // 保留审定规格 §1.2 的跨包契约名称。
 type WorldDeltaProbe struct {
 	FreshnessScore float64   `json:"freshness_score"` // [0, 1] 基于未读条目数、ETag 变更或沙盒心跳摘要
 	CandidateHints []string  `json:"candidate_hints,omitempty"`
@@ -102,6 +108,8 @@ type OpenSessionRequest struct {
 }
 
 // WorldSession 承载一次有界自主经历的外部交互生命周期。
+//
+//nolint:revive // 保留审定规格 §1.2 的跨包契约名称。
 type WorldSession interface {
 	Observe(ctx context.Context) (WorldSnapshot, error)
 	Act(ctx context.Context, action WorldAction) (WorldObservation, error)
@@ -130,6 +138,8 @@ type Affordance struct {
 }
 
 // WorldAction 表示提交给世界会话执行的一次宏动作。
+//
+//nolint:revive // 保留审定规格 §1.2 的跨包契约名称。
 type WorldAction struct {
 	IdempotencyKey string          `json:"idempotency_key"` // 格式: "{session_id}:step:{step_seq}"
 	AffordanceID   string          `json:"affordance_id"`
@@ -138,6 +148,8 @@ type WorldAction struct {
 }
 
 // WorldSnapshot 表示某时刻外部世界的客观摘要与动态可供性集合。
+//
+//nolint:revive // 保留审定规格 §1.2 的跨包契约名称。
 type WorldSnapshot struct {
 	WorldID       string         `json:"world_id"`
 	CapturedAt    time.Time      `json:"captured_at"`
@@ -147,6 +159,8 @@ type WorldSnapshot struct {
 }
 
 // WorldObservation 严格只包含代码背书的不可变客观事实，严禁 LLM 改写。
+//
+//nolint:revive // 保留审定规格 §1.2 的跨包契约名称。
 type WorldObservation struct {
 	ObservationID   string         `json:"observation_id"`
 	WorldID         string         `json:"world_id"`

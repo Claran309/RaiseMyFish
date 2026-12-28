@@ -198,7 +198,7 @@ func TestPG17AutonomyPreemptAndDeadline(t *testing.T) {
 			t.Fatal(e)
 		}
 		tk, ok, e := s.ClaimNextTicket(ctx, "w", time.Second)
-		if e != nil || !ok {
+		if e != nil || !ok || tk.SessionID != sess.ID {
 			t.Fatal(e)
 		}
 		later := basepg.WithSimNow(t.Context(), deadline)
