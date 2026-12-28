@@ -1,23 +1,27 @@
 package llm
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
 	"RaiseMyFish/internal/core/cognition"
+	corecontext "RaiseMyFish/internal/core/context"
 	"RaiseMyFish/internal/core/reasoner"
 )
 
 // OpenAIOptions 是 OpenAI 兼容客户端配置。
 type OpenAIOptions struct {
+	// MaxRetries 默认为 2，负值禁用，最多 3 次。Sleep 必须响应上下文取消。
+	MaxRetries         int
+	BaseBackoff        time.Duration
+	Sleep              func(context.Context, time.Duration) error
+	OnPromptUsage      func(estimatedTokens, actualPromptTokens int)
 	BaseURL            string
 	APIKey             string
 	Model              string
@@ -28,6 +32,11 @@ type OpenAIOptions struct {
 
 // OpenAI 实现 reasoner.Reasoner；日志与错误不包含 prompt 或响应正文。
 type OpenAI struct {
+	retries            int
+	backoff            time.Duration
+	sleep              func(context.Context, time.Duration) error
+	onPromptUsage      func(int, int)
+	timeout            time.Duration
 	endpoint           string
 	apiKey             string
 	model              string
@@ -59,7 +68,17 @@ func NewOpenAI(opts OpenAIOptions) (*OpenAI, error) {
 	if !strings.HasSuffix(endpoint, "/chat/completions") {
 		endpoint += "/chat/completions"
 	}
+	if opts.MaxRetries == 0 {
+		opts.MaxRetries = 2
+	}
+	if opts.BaseBackoff <= 0 {
+		opts.BaseBackoff = 150 * time.Millisecond
+	}
+	if opts.Sleep == nil {
+		opts.Sleep = sleepContext
+	}
 	return &OpenAI{
+		retries: min(3, max(0, opts.MaxRetries)), backoff: min(opts.BaseBackoff, time.Minute), sleep: opts.Sleep, onPromptUsage: opts.OnPromptUsage, timeout: opts.Timeout,
 		endpoint:           endpoint,
 		apiKey:             opts.APIKey,
 		model:              opts.Model,
@@ -143,10 +162,11 @@ type chatRequest struct {
 }
 
 type chatMessage struct {
-	Role       string         `json:"role"`
-	Content    string         `json:"content,omitempty"`
-	ToolCallID string         `json:"tool_call_id,omitempty"`
-	ToolCalls  []toolCallWire `json:"tool_calls,omitempty"`
+	ReasoningContent string         `json:"reasoning_content,omitempty"`
+	Role             string         `json:"role"`
+	Content          string         `json:"content,omitempty"`
+	ToolCallID       string         `json:"tool_call_id,omitempty"`
+	ToolCalls        []toolCallWire `json:"tool_calls,omitempty"`
 }
 
 type toolSpec struct {
@@ -288,50 +308,44 @@ func (c *OpenAI) GenerateTools(ctx context.Context, req reasoner.ToolRequest) (r
 		MaxTokens: req.MaxTokens, Temperature: req.Temperature,
 		Tools: tools, ToolChoice: "auto", Thinking: resolveStructuredThinking(c.structuredThinking, c.endpoint, model),
 	}
+	return c.chat(ctx, body, req.CacheBreakpoints, req.EstimatedPromptTokens, req.DisableThinking)
+}
+
+func (c *OpenAI) chat(ctx context.Context, body chatRequest, points []int, estimate int, disable bool) (reasoner.ToolResponse, error) {
+	model := body.Model
+	if disable && (supportsDeepSeekThinking(c.endpoint, model) || body.Thinking != nil) && c.structuredThinking != "omit" {
+		body.Thinking = &thinkingOption{Type: "disabled"}
+	}
+	if estimate <= 0 && c.onPromptUsage != nil {
+		estimate = 0
+		for _, m := range body.Messages {
+			estimate += corecontext.EstimateTokens(m.Content)
+		}
+	}
 	raw, err := json.Marshal(body)
 	if err != nil {
-		return reasoner.ToolResponse{}, fmt.Errorf("编码 native tool 请求：%w", err)
-	}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(raw))
-	if err != nil {
-		return reasoner.ToolResponse{}, fmt.Errorf("创建 native tool 请求：%w", err)
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	if strings.TrimSpace(c.apiKey) != "" {
-		httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
+		return reasoner.ToolResponse{}, fmt.Errorf("编码 LLM 请求：%w", err)
 	}
 	start := time.Now()
-	resp, err := c.client.Do(httpReq)
+	data, header, err := c.post(ctx, raw, breakpointHeader(points, len(body.Messages)), estimate)
 	if err != nil {
-		return reasoner.ToolResponse{Model: model, Latency: time.Since(start)}, &reasoner.Error{Code: classifyNet(err), Retryable: true, Cause: err}
-	}
-	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
-	if err != nil {
-		return reasoner.ToolResponse{Model: model, RequestID: extractRequestID("", resp.Header), Latency: time.Since(start)},
-			&reasoner.Error{Code: "read_body", Retryable: true, Cause: err}
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		retry := resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500
-		errModel, errReqID, errUsage, errPrompt, errCompletion := parseErrorResponseMeta(data, resp.Header, model)
-		return reasoner.ToolResponse{
-			Model: errModel, PromptTokens: errPrompt, CompletionTokens: errCompletion,
-			Usage: errUsage, RequestID: errReqID, Latency: time.Since(start),
-		}, &reasoner.Error{Code: "http_" + fmt.Sprint(resp.StatusCode), Retryable: retry}
+		m, id, u, p, n := parseErrorResponseMeta(data, header, model)
+		return reasoner.ToolResponse{Model: m, RequestID: id, Usage: u, PromptTokens: p, CompletionTokens: n, Latency: time.Since(start)}, err
 	}
 	var parsed chatResponse
 	if err := json.Unmarshal(data, &parsed); err != nil {
-		return reasoner.ToolResponse{Model: model, RequestID: extractRequestID("", resp.Header), Latency: time.Since(start)},
+		return reasoner.ToolResponse{Model: model, RequestID: extractRequestID("", header), Latency: time.Since(start)},
 			&reasoner.Error{Code: "parse_response", Retryable: false, Cause: err}
 	}
 	usage, promptVal, completionVal := extractChatUsage(parsed.Usage)
+	c.reportPrompt(estimate, promptVal)
 	respModel := strings.TrimSpace(parsed.Model)
 	if respModel == "" {
 		respModel = model
 	}
 	baseResp := reasoner.ToolResponse{
 		Model: respModel, PromptTokens: promptVal, CompletionTokens: completionVal,
-		Usage: usage, Latency: time.Since(start), RequestID: extractRequestID(parsed.ID, resp.Header),
+		Usage: usage, Latency: time.Since(start), RequestID: extractRequestID(parsed.ID, header),
 	}
 	if parsed.Error != nil {
 		code := strings.TrimSpace(parsed.Error.Code)
@@ -348,6 +362,9 @@ func (c *OpenAI) GenerateTools(ctx context.Context, req reasoner.ToolRequest) (r
 		calls = append(calls, reasoner.ToolCall{ID: call.ID, Name: call.Function.Name, Arguments: call.Function.Arguments})
 	}
 	baseResp.Text = cognition.StripThinking(parsed.Choices[0].Message.Content)
+	if len(calls) > 0 {
+		baseResp.ReasoningContent = parsed.Choices[0].Message.ReasoningContent
+	}
 	baseResp.Calls = calls
 	baseResp.FinishReason = parsed.Choices[0].FinishReason
 	return baseResp, nil
@@ -375,7 +392,17 @@ func toChatMessages(messages []reasoner.Message) []chatMessage {
 
 func nativeMessages(req reasoner.ToolRequest) []chatMessage {
 	if len(req.Messages) > 0 {
-		return toChatMessages(req.Messages)
+		out := toChatMessages(req.Messages)
+		// 只有最后一条用户消息之后的工具调用属于当前轮。
+		for i := len(out) - 1; i >= 0; i-- {
+			if out[i].Role == "user" {
+				break
+			}
+			if out[i].Role == "assistant" && len(out[i].ToolCalls) > 0 {
+				out[i].ReasoningContent = req.Messages[i].ReasoningContent
+			}
+		}
+		return out
 	}
 	user := strings.TrimSpace(req.Context)
 	if question := strings.TrimSpace(req.Question); question != "" {
@@ -420,70 +447,12 @@ func (c *OpenAI) Generate(ctx context.Context, req reasoner.Request) (reasoner.R
 	if isStructuredReasonerPurpose(req.Purpose) {
 		body.Thinking = resolveStructuredThinking(c.structuredThinking, c.endpoint, model)
 	}
-	raw, err := json.Marshal(body)
-	if err != nil {
-		return reasoner.Response{}, fmt.Errorf("编码 LLM 请求：%w", err)
+	r, err := c.chat(ctx, body, req.CacheBreakpoints, req.EstimatedPromptTokens, req.DisableThinking)
+	result := reasoner.Response{Text: r.Text, Model: r.Model, PromptTokens: r.PromptTokens, CompletionTokens: r.CompletionTokens, Usage: r.Usage, Latency: r.Latency, FinishReason: r.FinishReason, RequestID: r.RequestID}
+	if err == nil && r.Text == "" {
+		err = &reasoner.Error{Code: "empty_output", Retryable: true, Cause: reasoner.ErrNoOutput}
 	}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(raw))
-	if err != nil {
-		return reasoner.Response{}, fmt.Errorf("创建 LLM 请求：%w", err)
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	if strings.TrimSpace(c.apiKey) != "" {
-		httpReq.Header.Set("Authorization", "Bearer "+c.apiKey)
-	}
-	start := time.Now()
-	resp, err := c.client.Do(httpReq)
-	if err != nil {
-		return reasoner.Response{Model: model, Latency: time.Since(start)}, &reasoner.Error{Code: classifyNet(err), Retryable: true, Cause: err}
-	}
-	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
-	if err != nil {
-		return reasoner.Response{Model: model, RequestID: extractRequestID("", resp.Header), Latency: time.Since(start)},
-			&reasoner.Error{Code: "read_body", Retryable: true, Cause: err}
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		code := "http_" + fmt.Sprint(resp.StatusCode)
-		retry := resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500
-		errModel, errReqID, errUsage, errPrompt, errCompletion := parseErrorResponseMeta(data, resp.Header, model)
-		return reasoner.Response{
-			Model: errModel, PromptTokens: errPrompt, CompletionTokens: errCompletion,
-			Usage: errUsage, RequestID: errReqID, Latency: time.Since(start),
-		}, &reasoner.Error{Code: code, Retryable: retry}
-	}
-	var parsed chatResponse
-	if err := json.Unmarshal(data, &parsed); err != nil {
-		return reasoner.Response{Model: model, RequestID: extractRequestID("", resp.Header), Latency: time.Since(start)},
-			&reasoner.Error{Code: "parse_response", Retryable: false, Cause: err}
-	}
-	usage, promptVal, completionVal := extractChatUsage(parsed.Usage)
-	respModel := strings.TrimSpace(parsed.Model)
-	if respModel == "" {
-		respModel = model
-	}
-	baseResp := reasoner.Response{
-		Model: respModel, PromptTokens: promptVal, CompletionTokens: completionVal,
-		Usage: usage, Latency: time.Since(start), RequestID: extractRequestID(parsed.ID, resp.Header),
-	}
-	if parsed.Error != nil {
-		code := strings.TrimSpace(parsed.Error.Code)
-		if code == "" {
-			code = strings.TrimSpace(parsed.Error.Type)
-		}
-		return baseResp, &reasoner.Error{Code: "provider_" + safeToken(code), Retryable: false}
-	}
-	if len(parsed.Choices) == 0 {
-		return baseResp, &reasoner.Error{Code: "no_choices", Retryable: true, Cause: reasoner.ErrNoOutput}
-	}
-	text := cognition.StripThinking(parsed.Choices[0].Message.Content)
-	if text == "" {
-		baseResp.FinishReason = parsed.Choices[0].FinishReason
-		return baseResp, &reasoner.Error{Code: "empty_output", Retryable: true, Cause: reasoner.ErrNoOutput}
-	}
-	baseResp.Text = text
-	baseResp.FinishReason = parsed.Choices[0].FinishReason
-	return baseResp, nil
+	return result, err
 }
 
 func classifyNet(err error) string {

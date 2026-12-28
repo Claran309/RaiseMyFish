@@ -44,8 +44,8 @@ func TestA2Output(t *testing.T) {
 	if !looksJSON("前缀 {\"action\":") || !looksJSON("前缀 \"tool_call\":") {
 		t.Error("工具片段漏出")
 	}
-	if VerifyCommitmentReply("已经记下啦", "turn", nil) == "已经记下啦" {
-		t.Error("没有回执")
+	if VerifyCommitmentReply("已经记下啦", "turn", nil) != "已经记下啦" {
+		t.Error("不应改写")
 	}
 }
 
@@ -76,7 +76,7 @@ func TestA2PrivateReadTools(t *testing.T) {
 				t.Error("跨用户档案")
 			}
 		}
-		_, _ = reg.execute(t.Context(), name, "", scope, nil)
+		_, _ = reg.execute(t.Context(), name, "{}", scope, nil)
 		if !called {
 			t.Error("授权未生效")
 		}

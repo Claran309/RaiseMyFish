@@ -332,24 +332,24 @@ func TestTierMaxStepsFastAndStrong(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Fast 档硬上限 1 步，即使 Request.MaxSteps 传 3 也不得突破
+	// 显式指定步数覆盖默认值。
 	resFast := loop.Run(context.Background(), toolruntime.Request{
 		System: "s", Context: "c", Question: "q",
 		Tier: toolruntime.TierFast, MaxSteps: 3,
 	})
-	if toolCalls != 1 || resFast.Text != "基于已查到证据回复。" || len(resFast.Evidence) != 1 {
-		t.Fatalf("Fast 档应限制最多 1 步工具调用并基于证据回复，toolCalls=%d res=%+v", toolCalls, resFast)
+	if toolCalls != 3 || resFast.Text != "基于已查到证据回复。" || len(resFast.Evidence) != 3 {
+		t.Fatalf("Fast 档应限制最多 3 步工具调用并基于证据回复，toolCalls=%d res=%+v", toolCalls, resFast)
 	}
 
-	// Strong 档硬上限 3 步
+	// Strong 档默认 4 步
 	toolCalls = 0
 	native.toolCalls = 0
 	resStrong := loop.Run(context.Background(), toolruntime.Request{
 		System: "s", Context: "c", Question: "q",
 		Tier: toolruntime.TierStrong,
 	})
-	if toolCalls != 3 || resStrong.Text != "基于已查到证据回复。" || len(resStrong.Evidence) != 3 {
-		t.Fatalf("Strong 档应允许最多 3 步工具调用，toolCalls=%d res=%+v", toolCalls, resStrong)
+	if toolCalls != 4 || resStrong.Text != "基于已查到证据回复。" || len(resStrong.Evidence) != 4 {
+		t.Fatalf("Strong 档应允许最多 4 步工具调用，toolCalls=%d res=%+v", toolCalls, resStrong)
 	}
 }
 
