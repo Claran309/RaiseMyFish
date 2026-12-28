@@ -86,6 +86,11 @@ type Store interface {
 	SaveRelationship(context.Context, Relationship) error
 }
 
+// OwnerPrivateTrust 只供配置装配和经来源核验的主人私聊使用，不改变账号所属主体。
+type OwnerPrivateTrust interface {
+	EnsureOwnerPrivateTrust(context.Context, event.Channel, []string) error
+}
+
 type Audience struct {
 	Account
 	PersonID, ThreadID             string

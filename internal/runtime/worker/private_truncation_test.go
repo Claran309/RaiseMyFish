@@ -433,7 +433,7 @@ func TestM49QuotedReply(t *testing.T) {
 func TestM49PrivateTaskFourZoneAndToolAnswer(t *testing.T) {
 	op := attention.Opportunity{Channel: event.ChannelQQ, EventIDs: []string{"a", "b"}, Triggers: []attention.Trigger{{Text: "还有件事"}, {Text: "我们约过看鲸吗？"}}}
 	snap := corecontext.Snapshot{Rendered: strings.Repeat("旧暗号", 1000), PromptPlan: &corecontext.FourZonePrompt{Active: true, Zone2Session: "旧暗号"}}
-	req := buildReplyReasonerRequest("合成鱼", snap, op, 1024, 40, true, nil)
+	req := buildReplyReasonerRequest("合成鱼", snap, op, 1024, 40, true, 0.8, nil)
 	checkPrivateTask(t, req.User, "还有件事；我们约过看鲸吗？")
 	checkPrivateTask(t, req.Messages[len(req.Messages)-1].Content, "还有件事；我们约过看鲸吗？")
 	const draft = "我没想起这件事，你还记得是在哪儿说的吗？"

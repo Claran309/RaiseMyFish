@@ -277,6 +277,10 @@ func (a *App) Run(ctx context.Context, tick time.Duration) error {
 	}()
 	repairCtx, cancelRepair := context.WithTimeout(runCtx, inboundRepairTimeout)
 	warmOptions := a.WarmOptions
+	// OneBot 等平台时间精度为秒，保留启动当秒的实时消息。
+	if start := a.Now().UTC().Truncate(time.Second); start.After(warmOptions.AutoReplySince) {
+		warmOptions.AutoReplySince = start
+	}
 	if a.Room != nil && a.Stores.Events != nil {
 		seq, err := a.Stores.Events.LastSeq(repairCtx)
 		if err != nil {
@@ -325,6 +329,31 @@ func (a *App) Run(ctx context.Context, tick time.Duration) error {
 			return err
 		}
 		a.sweepStaleDMApprovals(runCtx)
+	}
+	// 在后台任务、Web 控制面和通道监督器启动前完成回放，避免新入站与预热争用场景。
+	if a.Room != nil {
+		warmCtx := runCtx
+		cancel := func() {}
+		if a.WarmTimeout > 0 {
+			warmCtx, cancel = context.WithTimeout(runCtx, a.WarmTimeout)
+		}
+		start := a.Now()
+		_, err := a.Room.WarmRecent(warmCtx, warmOptions)
+		cancel()
+		if runCtx.Err() != nil {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("恢复活跃场景失败：%w", err)
+		}
+		a.warmOnce.Do(func() {
+			if a.warmDone != nil {
+				close(a.warmDone)
+			}
+		})
+		if a.Metrics != nil {
+			a.Metrics.Observe("room_warm", a.Now().Sub(start))
+		}
 	}
 	if err := a.startShadow(runCtx); err != nil {
 		return err
@@ -388,32 +417,6 @@ func (a *App) Run(ctx context.Context, tick time.Duration) error {
 		}
 		a.startChannelSupervisor(ch, rev)
 	}
-	warmErr := make(chan error, 1)
-	if a.Room != nil {
-		a.background.Add(1)
-		go func() {
-			defer a.background.Done()
-			warmCtx := runCtx
-			if a.WarmTimeout > 0 {
-				var cancel context.CancelFunc
-				warmCtx, cancel = context.WithTimeout(runCtx, a.WarmTimeout)
-				defer cancel()
-			}
-			warmStart := a.Now().UTC()
-			if _, err := a.Room.WarmRecent(warmCtx, warmOptions); err != nil {
-				warmErr <- err
-				return
-			}
-			a.warmOnce.Do(func() {
-				if a.warmDone != nil {
-					close(a.warmDone)
-				}
-			})
-			if a.Metrics != nil {
-				a.Metrics.Observe("room_warm", a.Now().UTC().Sub(warmStart))
-			}
-		}()
-	}
 	a.startWatchLoop(runCtx)
 	a.startedOnce.Do(func() {
 		if a.startedDone != nil {
@@ -426,30 +429,37 @@ func (a *App) Run(ctx context.Context, tick time.Duration) error {
 			return nil
 		case err := <-a.Room.Errors():
 			return fmt.Errorf("场景 actor 失败：%w", err)
-		case err := <-warmErr:
-			if runCtx.Err() == nil {
-				return fmt.Errorf("恢复活跃场景失败：%w", err)
-			}
 		case err := <-webErr:
 			if err != nil {
 				return fmt.Errorf("web 服务失败：%w", err)
 			}
 		case err := <-jobErr:
+			if runCtx.Err() != nil && errors.Is(err, runCtx.Err()) {
+				return nil
+			}
 			if err != nil {
 				return err
 			}
 		case <-heartbeat.C:
 			if a.Presence != nil {
-				if err := a.Presence.Heartbeat(runCtx); err != nil {
+				if err := retryRuntime(runCtx, func() error { return a.Presence.Heartbeat(runCtx) }); err != nil {
+					if runCtx.Err() != nil {
+						return nil
+					}
 					return fmt.Errorf("在场心跳失败：%w", err)
 				}
 			}
 		case <-ready.C:
 			if a.Ready != nil {
-				check, cancel := context.WithTimeout(runCtx, 3*time.Second)
-				err := a.Ready(check)
-				cancel()
+				err := retryRuntime(runCtx, func() error {
+					check, cancel := context.WithTimeout(runCtx, 3*time.Second)
+					defer cancel()
+					return a.Ready(check)
+				})
 				if err != nil {
+					if runCtx.Err() != nil {
+						return nil
+					}
 					return fmt.Errorf("数据库/依赖健康检查失败：%w", err)
 				}
 			}

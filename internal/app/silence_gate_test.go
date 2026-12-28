@@ -290,7 +290,7 @@ func TestSilenceGateShadowModePG17(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// 2. 连续同窗涨粉事件（固定窗折叠）：验证 event_outbox 折叠落库与沉默审计
+	// 2. 连续同窗涨粉事件（固定窗折叠）：验证 event_outbox 落库且非对话不进入影子决策
 	for i, delta := range []int64{3, 4} {
 		if err := shadow.Enqueue(runCtx, "直播间掌柜", event.Event{
 			ID:            "evt-pg-follower-" + string(rune('a'+i)),
@@ -314,7 +314,7 @@ func TestSilenceGateShadowModePG17(t *testing.T) {
 		stats, ok := a.DryRunStats()
 		var logCount int
 		_ = pgStore.DB.WithContext(ctx).Raw("SELECT count(*) FROM gate_decision_log WHERE shadow_mode = true").Row().Scan(&logCount)
-		if ok && stats.Sent >= 1 && logCount >= 2 {
+		if ok && stats.Sent >= 1 && logCount >= 1 {
 			break
 		}
 		time.Sleep(50 * time.Millisecond)
@@ -332,7 +332,12 @@ func TestSilenceGateShadowModePG17(t *testing.T) {
 	var shadowRows, activeRows int
 	shadowCheck(t, pgStore.DB.WithContext(ctx).Raw("SELECT count(*) FROM gate_decision_log WHERE shadow_mode = true").Row().Scan(&shadowRows))
 	shadowCheck(t, pgStore.DB.WithContext(ctx).Raw("SELECT count(*) FROM gate_decision_log WHERE shadow_mode = false").Row().Scan(&activeRows))
-	if shadowRows < 2 || activeRows != 0 {
+	var nonConversation int
+	shadowCheck(t, pgStore.DB.WithContext(ctx).Raw("SELECT count(*) FROM gate_decision_log WHERE shadow_mode AND domain <> 'conversation'").Row().Scan(&nonConversation))
+	if nonConversation != 0 {
+		t.Fatal("非对话进入影子决策")
+	}
+	if shadowRows < 1 || activeRows != 0 {
 		t.Fatalf("PG17 gate_decision_log 影子记录异常: shadow=%d active=%d", shadowRows, activeRows)
 	}
 	var foldedCount int

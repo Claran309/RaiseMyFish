@@ -11,6 +11,7 @@ import (
 	"RaiseMyFish/internal/adapters/inmem"
 	"RaiseMyFish/internal/adapters/postgres"
 	"RaiseMyFish/internal/core/action"
+	"RaiseMyFish/internal/core/attention"
 	corecontext "RaiseMyFish/internal/core/context"
 	"RaiseMyFish/internal/core/event"
 	"RaiseMyFish/internal/core/scene"
@@ -35,6 +36,34 @@ type silenceAuditReader interface {
 type silenceEnqueueItem struct {
 	owner string
 	ev    event.Event
+}
+
+// 主动门控独立消费持久队列，也须在生成和执行显式指令前拦截旧对话。
+type currentConversationSource struct {
+	gatesilence.Source
+	direct func(event.Event) bool
+	since  time.Time
+	now    func() time.Time
+}
+
+func (q currentConversationSource) Claim(ctx context.Context) (event.Delivery, error) {
+	for {
+		d, err := q.Source.Claim(ctx)
+		if err != nil || !gatesilence.ShadowTarget(d.Event) {
+			return d, err
+		}
+		// 直播泛聊已有专属开关、水位和拒绝审计，继续交给门控处理。
+		if d.Event.Channel == event.ChannelLive && !q.direct(d.Event) {
+			return d, nil
+		}
+		since := attention.ReplyWatermark(d.Event.Channel, q.now(), q.since)
+		if !silenceEventTriggerTime(d.Event).Before(since) {
+			return d, nil
+		}
+		if err := q.Finish(ctx, d, time.Time{}); err != nil {
+			return event.Delivery{}, err
+		}
+	}
 }
 
 type silenceGateDeps struct {
@@ -69,7 +98,11 @@ func (a *App) buildSilenceGateDeps(ctx context.Context) silenceGateDeps {
 			reader:  memAudit,
 		}
 	}
-	q := newInmemSilenceQueue(a.Now)
+	backend := inmem.New()
+	if a.Now != nil {
+		backend.DB.SetNow(a.Now)
+	}
+	q := backend.Shadow()
 	memAudit := newInmemSilenceAudit()
 	return silenceGateDeps{
 		source:  q,
@@ -153,9 +186,13 @@ func (a *App) startSilenceGate(ctx context.Context) error {
 	if a.silenceEnqueueOverride != nil {
 		enqueueFn = a.silenceEnqueueOverride
 	}
-	startAt := time.Now().UTC()
-	if a.Now != nil {
-		startAt = a.Now().UTC()
+	now := a.Now
+	if now == nil {
+		now = time.Now
+	}
+	startAt := now().UTC()
+	if active {
+		deps.source = currentConversationSource{Source: deps.source, direct: a.isDirectSilenceEventForApp, since: startAt.Truncate(time.Second), now: now}
 	}
 	gate, err := gatesilence.New(gatesilence.Options{
 		Fast:             a.Reasoner,
@@ -263,7 +300,7 @@ func (a *App) SilenceAuditRecords() []coresilence.Decision {
 }
 
 // enqueueSilenceShadow 在 V2 主链路落库后以非阻塞旁路投递到有界入队通道。
-// 1. Shadow 模式下旁路审计全部入站，绝不阻塞 App.Ingest 或改变既有 V2 发送行为；
+// 1. Shadow 模式下仅审计公屏和群聊，绝不阻塞 App.Ingest 或改变既有 V2 发送行为；
 // 2. 主动模式下仅入队归属沉默门控的公屏/群聊对话事件与非对话事件，不抢占或干扰私聊与评论区 V2 主链路。
 func (a *App) enqueueSilenceShadow(res event.AppendResult) {
 	if !res.Inserted {
@@ -276,7 +313,11 @@ func (a *App) enqueueSilenceShadow(res event.AppendResult) {
 		return
 	}
 	ev := res.Event
-	if !a.Config.SilenceGate.ShadowMode {
+	if a.Config.SilenceGate.ShadowMode {
+		if !gatesilence.ShadowTarget(ev) {
+			return
+		}
+	} else {
 		isConversation := ev.Domain == "" || ev.Domain == event.Conversation
 		if isConversation && !a.silenceGateOwnsEvent(ev) {
 			return
@@ -296,6 +337,22 @@ func (a *App) enqueueSilenceShadow(res event.AppendResult) {
 			a.Metrics.IncDropped(1)
 		}
 	}
+}
+
+func (a *App) ownerRoute() (event.Channel, string, string, error) {
+	for _, raw := range a.Config.Identity.OwnerIDs {
+		owner := strings.TrimSpace(raw)
+		if owner == "" || strings.Contains(owner, ":") {
+			continue
+		}
+		if a.Config.Channels.DM.Enabled {
+			return event.ChannelDM, "dm:" + a.channelSelfID(event.ChannelDM) + ":" + owner, owner, nil
+		}
+		if a.Config.Channels.QQ.Enabled {
+			return event.ChannelQQ, "qq:" + a.channelSelfID(event.ChannelQQ) + ":private:" + owner, owner, nil
+		}
+	}
+	return "", "", "", &action.Error{Code: "dm_owner_unavailable", Permanent: true}
 }
 
 // SubmitSilenceDecision 将主动沉默门控产出的 speak/dm_owner 候选转为幂等提案，
@@ -355,16 +412,11 @@ func (a *App) SubmitSilenceDecision(ctx context.Context, d event.Delivery, out g
 		}
 	}
 	if out.Action == "dm_owner" {
-		if len(a.Config.Identity.OwnerIDs) == 0 {
-			return errors.New("未配置主人 ID，无法投递 dm_owner 提案")
+		var err error
+		channel, threadID, addresseeID, err = a.ownerRoute()
+		if err != nil {
+			return err
 		}
-		ownerID := strings.TrimSpace(a.Config.Identity.OwnerIDs[0])
-		if ownerID == "" {
-			return errors.New("未配置有效主人 ID，无法投递 dm_owner 提案")
-		}
-		channel = event.ChannelDM
-		threadID = "dm:" + strings.TrimSpace(a.Config.Identity.SelfID) + ":" + ownerID
-		addresseeID = ownerID
 		replyTo = ""
 		mode = action.ModeDeep
 		idempotencyKey = "silence:dm_owner:" + e.ID
@@ -376,7 +428,7 @@ func (a *App) SubmitSilenceDecision(ctx context.Context, d event.Delivery, out g
 		IdempotencyKey:    idempotencyKey,
 		Channel:           channel,
 		ThreadID:          threadID,
-		ActorID:           a.Config.Identity.SelfID,
+		ActorID:           a.channelSelfID(channel),
 		AddresseeID:       addresseeID,
 		ReplyToEventID:    replyTo,
 		ContextSnapshotID: out.SnapshotID,
@@ -614,6 +666,9 @@ func (a *App) readSilenceSnapshot(ctx context.Context, d event.Delivery) (gatesi
 	}
 	var lines []string
 	for _, rec := range sc.Recent {
+		if rec.ThreadID != "" && rec.ThreadID != e.ThreadID || rec.Scope == event.ScopeUserPrivate || rec.Scope == event.ScopeSystem {
+			continue
+		}
 		if !a.isSelfActor(e.Channel, rec.ActorID) && rec.Seq > snap.PeerSeq {
 			snap.PeerSeq = rec.Seq
 		}

@@ -81,11 +81,12 @@ func (a *App) extractMemoryBatch(ctx context.Context, limit int) error {
 	stats.Scanned = len(events)
 
 	budget := newExtractBudget(a.Stores.Memory, a.Config.Identity.OwnerIDs, a.Now().UTC())
+	selfIDs := a.allSelfIDs()
 	for _, e := range events {
 		if e.Seq > stats.LastSeq {
 			stats.LastSeq = e.Seq
 		}
-		for _, candidate := range memory.ExtractEvent(e, a.Config.Identity.OwnerIDs) {
+		for _, candidate := range memory.ExtractEvent(e, a.Config.Identity.OwnerIDs, selfIDs...) {
 			inserted, budgeted, err := a.persistExtraction(ctx, candidate, budget)
 			if err != nil {
 				return err
@@ -110,7 +111,7 @@ func (a *App) extractMemoryBatch(ctx context.Context, limit int) error {
 			}
 		}
 	}
-	for _, candidate := range memory.ExtractEpisodes(events, a.Config.Identity.OwnerIDs) {
+	for _, candidate := range memory.ExtractEpisodes(events, a.Config.Identity.OwnerIDs, selfIDs...) {
 		inserted, budgeted, err := a.persistExtraction(ctx, candidate, budget)
 		if err != nil {
 			return err
@@ -202,6 +203,30 @@ func minFloat64(a, b float64) float64 {
 		return a
 	}
 	return b
+}
+
+func (a *App) allSelfIDs() []string {
+	candidates := []string{
+		a.Config.Identity.SelfID,
+		a.Config.Channels.Live.SelfID,
+		a.Config.Channels.Comment.SelfID,
+		a.Config.Channels.DM.SelfID,
+		a.Config.Channels.QQ.SelfID,
+	}
+	seen := make(map[string]struct{}, len(candidates))
+	out := make([]string, 0, len(candidates))
+	for _, id := range candidates {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	return out
 }
 
 func (a *App) updateViewerProfile(ctx context.Context, e event.Event, candidate memory.ExtractionCandidate) (bool, error) {

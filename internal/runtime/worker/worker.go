@@ -42,6 +42,7 @@ type Deps struct {
 	Reasoner              reasoner.Reasoner
 	StrongReasoner        reasoner.Reasoner
 	SelfID                string
+	ChannelSelfIDs        map[event.Channel]string
 	SelfName              string
 	OwnerIDs              []string
 	Workers               int
@@ -50,6 +51,7 @@ type Deps struct {
 	MaxDeepRunes          int
 	MaxReplyTokens        int
 	MaxPrivateReplyTokens int
+	ReplyTemperature      float64
 	LockIdleTTL           time.Duration
 	MaxAttempts           int
 	RetryBase             time.Duration
@@ -381,9 +383,10 @@ func (p *Pool) process(ctx context.Context, j job) {
 	if j.opportunity.Channel == event.ChannelQQ && route.Tier == toolruntime.TierFast && p.deps.QQFastToolLoop != nil {
 		activeRT.toolLoop = p.deps.QQFastToolLoop
 	}
+	selfID := p.selfIDFor(j.opportunity.Channel)
 	req := corecontext.Request{
 		SnapshotID: snapshotID, ThreadID: j.opportunity.ThreadID, EventSeq: sc.LastSeq,
-		Scene: sc, Audience: audience, SelfID: p.deps.SelfID, SelfNames: []string{p.deps.SelfName},
+		Scene: sc, Audience: audience, SelfID: selfID, SelfNames: []string{p.deps.SelfName},
 		OwnerIDs: append([]string(nil), p.deps.OwnerIDs...),
 		Opportunity: &corecontext.Opportunity{
 			ID: j.opportunity.ID, AddresseeID: j.opportunity.AddresseeID,
@@ -401,8 +404,8 @@ func (p *Pool) process(ctx context.Context, j job) {
 	req.MessageImages = p.describeBoundImages(ctx, boundSource, audience, j.opportunity.ID)
 	compileCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	// 路由取真实场景，历史读取另外核验账号。旧记忆与档案提供者也必须默认拒绝。
-	if req.Audience.Channel == event.ChannelQQ && req.Audience.Private {
-		req.Audience.Private = qqHistoryAllowed(compileCtx, p.deps.Temporal, req)
+	if req.Audience.Private {
+		req.PrivateMemoryAuthorized = qqHistoryAllowed(compileCtx, p.deps.Temporal, req)
 	}
 	if j.opportunity.Kind == attention.KindLiveRoom {
 		var evidence []perception.Observation
@@ -437,6 +440,11 @@ func (p *Pool) process(ctx context.Context, j job) {
 		(len(snapshot.Perception) != 1 || snapshot.Perception[0].ID != j.opportunity.ObservationID) {
 		p.fail(ctx, j, "visual_evidence_not_compiled", true, time.Time{})
 		return
+	}
+	for _, section := range snapshot.Budget.Sections {
+		if section.Section == corecontext.SectionPersona && section.Truncated {
+			p.deps.Logger.Warn("人格提示被上下文预算裁剪", zap.Bool("persona.truncated", true))
+		}
 	}
 	if err := p.saveSnapshot(ctx, snapshot); err != nil {
 		p.fail(ctx, j, "snapshot_save_failed", true, time.Time{})
@@ -474,7 +482,7 @@ func (p *Pool) process(ctx context.Context, j job) {
 			PromptPlan: snapshot.PromptPlan,
 			Scope: toolruntime.Scope{
 				ContextRequest: req, ThreadID: j.opportunity.ThreadID,
-				ActorID: j.opportunity.AddresseeID, SelfID: p.deps.SelfID, Topic: j.opportunity.Topic,
+				ActorID: j.opportunity.AddresseeID, SelfID: selfID, Topic: j.opportunity.Topic,
 			},
 		})
 		p.deps.Metrics.Observe("tool_loop", p.deps.Now().UTC().Sub(toolStart))
@@ -531,6 +539,7 @@ func (p *Pool) process(ctx context.Context, j job) {
 			j.opportunity,
 			maxTokens,
 			p.deps.MaxLiveRunes, isPrivateChat,
+			p.replyTemperature(),
 			map[string]string{"tier": string(route.Tier), "usage_purpose": purpose},
 		)
 		generateStart := p.deps.Now().UTC()
@@ -550,6 +559,7 @@ func (p *Pool) process(ctx context.Context, j job) {
 				j.opportunity,
 				maxTokens,
 				p.deps.MaxLiveRunes, isPrivateChat,
+				p.replyTemperature(),
 				map[string]string{"tier": string(toolruntime.TierFast), "degraded_from": string(route.Tier), "usage_purpose": fallbackPurpose},
 			)
 			fallbackStart := p.deps.Now().UTC()
@@ -619,7 +629,11 @@ func (p *Pool) process(ctx context.Context, j job) {
 			return
 		}
 	}
-	text = p.reflectReply(ctx, snapshot, j.opportunity, isPrivateChat, text, len(evidence) > 0 || (!roomReply && len(j.opportunity.EventIDs) > 1))
+	review := snapshot
+	if img := req.MessageImages; img != nil && img.Read > 0 {
+		review.ToolEvidence = append(slices.Clone(snapshot.ToolEvidence), corecontext.ToolEvidence{Tool: "message_image", SourceID: img.EventID, Summary: img.Description})
+	}
+	text = p.reflectReply(ctx, review, j.opportunity, isPrivateChat, text, len(evidence) > 0 || (!roomReply && len(j.opportunity.EventIDs) > 1))
 	text = toolruntime.VerifyCommitmentReply(text, req.SnapshotID, trace)
 	replyTo := ""
 	actionKey := "reply:" + j.opportunity.ThreadID + ":" + strings.Join(j.opportunity.EventIDs, ",")
@@ -645,7 +659,7 @@ func (p *Pool) process(ctx context.Context, j job) {
 					actionKey = dmKey
 				}
 			} else if j.opportunity.Channel == event.ChannelComment {
-				if commentKey, ok := event.CommentReplyIdempotencyKey(source, p.deps.SelfID); ok {
+				if commentKey, ok := event.CommentReplyIdempotencyKey(source, selfID); ok {
 					actionKey = commentKey
 				}
 			}
@@ -658,7 +672,7 @@ func (p *Pool) process(ctx context.Context, j job) {
 	proposal := action.Proposal{
 		IdempotencyKey: actionKey,
 		ThreadID:       j.opportunity.ThreadID,
-		Channel:        j.opportunity.Channel, OpportunityID: j.opportunity.ID, ActorID: p.deps.SelfID,
+		Channel:        j.opportunity.Channel, OpportunityID: j.opportunity.ID, ActorID: selfID,
 		AddresseeID: j.opportunity.AddresseeID, ReplyToEventID: replyTo, Text: text,
 		Mode: j.opportunity.Mode, ContextSnapshotID: snapshot.ID,
 		EvidenceEventIDs: append([]string(nil), evidenceEvents...), Metadata: metadata,
@@ -926,4 +940,23 @@ func (p *Pool) LockCount() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return len(p.locks)
+}
+
+func (p *Pool) selfIDFor(ch event.Channel) string {
+	if p != nil && p.deps.ChannelSelfIDs != nil {
+		if id := strings.TrimSpace(p.deps.ChannelSelfIDs[ch]); id != "" {
+			return id
+		}
+	}
+	if p == nil {
+		return ""
+	}
+	return p.deps.SelfID
+}
+
+func (p *Pool) replyTemperature() float64 {
+	if p != nil && p.deps.ReplyTemperature > 0 {
+		return p.deps.ReplyTemperature
+	}
+	return 0.8
 }

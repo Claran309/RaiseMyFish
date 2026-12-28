@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"RaiseMyFish/internal/core/cognition"
 	"RaiseMyFish/internal/core/event"
 	"RaiseMyFish/internal/core/reasoner"
 	s "RaiseMyFish/internal/core/silence"
@@ -373,7 +374,7 @@ func (g *Gate) Evaluate(ctx context.Context, d event.Delivery) (Result, error) {
 		if err != nil {
 			return stop("fast_unavailable")
 		}
-		v := s.ParseWithContext(strings.TrimSpace(raw.Text), capaCtx)
+		v := s.ParseWithContext(cognition.StripThinking(raw.Text), capaCtx)
 		capaCtx = s.EffectiveCAPAContext(v, capaCtx)
 		score = v.Utility
 		if v.Emotion > score && capaCtx.AllowsEmotionalResonance() {
@@ -448,7 +449,10 @@ func (g *Gate) Evaluate(ctx context.Context, d event.Delivery) (Result, error) {
 			return stop("private_reply_truncated")
 		}
 	}
-	text := strings.TrimSpace(resp.Text)
+	text := cognition.StripThinking(resp.Text)
+	if cognition.HasToolFragment(text) {
+		text = ""
+	}
 	if text == "" {
 		if private {
 			return Result{}, errors.New("私聊生成失败，保留待重试")

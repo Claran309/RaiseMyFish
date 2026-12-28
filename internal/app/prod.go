@@ -28,6 +28,7 @@ import (
 	"RaiseMyFish/internal/core/id"
 	"RaiseMyFish/internal/core/memory"
 	"RaiseMyFish/internal/core/perception"
+	"RaiseMyFish/internal/core/person"
 	"RaiseMyFish/internal/core/persona"
 	"RaiseMyFish/internal/core/policy"
 	"RaiseMyFish/internal/core/reasoner"
@@ -89,6 +90,10 @@ func New(ctx context.Context, cfg configv2.Config) (*App, error) {
 }
 
 func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, closer func() error, ready func(context.Context) error) (*App, error) {
+	// 生产事件仓储支持影子投影，离线成长夹具可独立注入成长存储。
+	if _, ok := stores.Events.(*postgres.EventStore); ok {
+		cfg.ShadowMemory.Enabled = cfg.EffectiveShadowMemoryEnabled()
+	}
 	if closer == nil {
 		closer = func() error { return nil }
 	}
@@ -164,6 +169,8 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 	var sender action.Sender
 	if cfg.Action.DryRun {
 		guard := newDMSendGuard(dryrun.New(), stores.Events, stores.Actions, expectedDMSelfID, now)
+		guard.ownerIDs = cfg.Identity.OwnerIDs
+		guard.qqSelfID = strings.TrimSpace(cfg.Channels.QQ.SelfID)
 		guard.allowGlobal = allowGlobal
 		guard.experiences = stores.Experiences
 		guard.channelModes = channelModes
@@ -178,6 +185,8 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 			return nil, errors.New("未启用任何通道，无法装配真实发送器")
 		}
 		router := newChannelRouterWithLedger(channels, stores.Events, stores.Actions, expectedDMSelfID, now)
+		router.guard.ownerIDs = cfg.Identity.OwnerIDs
+		router.guard.qqSelfID = strings.TrimSpace(cfg.Channels.QQ.SelfID)
 		router.guard.allowGlobal = allowGlobal
 		router.guard.experiences = stores.Experiences
 		router.guard.channelModes = channelModes
@@ -269,6 +278,23 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 		lessonGov.SetLessonGovernance(cognition.LessonGovernanceOptions{Constitution: pack.Constitution})
 	}
 	temporal, _ := stores.Experiences.(toolruntime.TemporalRuntime)
+	if len(cfg.Identity.OwnerIDs) > 0 {
+		if trust, ok := stores.Experiences.(person.OwnerPrivateTrust); ok {
+			var ownerChannels []event.Channel
+			if cfg.Channels.QQ.Enabled {
+				ownerChannels = append(ownerChannels, event.ChannelQQ)
+			}
+			if cfg.Channels.DM.Enabled {
+				ownerChannels = append(ownerChannels, event.ChannelDM)
+			}
+			for _, ch := range ownerChannels {
+				if err := trust.EnsureOwnerPrivateTrust(ctx, ch, cfg.Identity.OwnerIDs); err != nil {
+					_ = closer()
+					return nil, fmt.Errorf("初始化主人私聊信任绑定(%s)：%w", ch, err)
+				}
+			}
+		}
+	}
 	selfPerceptionSvc, err := buildSelfPerceptionService(cfg, stores, now)
 	if err != nil {
 		_ = closer()
@@ -360,7 +386,8 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 	watchToolTimeout := time.Duration(cfg.Watch.Seconds+cfg.Watch.VisionTimeoutSeconds+
 		cfg.Watch.ASRTimeoutSeconds+15) * time.Second
 	toolConfig := toolDeps{
-		Model: model, Stores: stores, Embedder: embedder, Knowledge: knowledgeProvider,
+		Config: &cfg,
+		Model:  model, Stores: stores, Embedder: embedder, Knowledge: knowledgeProvider,
 		Watch: watchSource, WatchRuntime: watchState, WatchStreamID: watchStreamID(cfg),
 		WatchTimeout: watchToolTimeout, WebSearch: webSearch,
 		SelfID: cfg.Identity.SelfID, Now: now,
@@ -386,6 +413,9 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 		Perception: stores.Perception,
 		Attention:  stores.Attention, Sink: sink, Metrics: metrics, Logger: zap.NewNop(), Clock: now,
 		Options: room.Options{
+			ChannelSelfIDs: map[event.Channel]string{
+				event.ChannelLive: cfg.Channels.Live.SelfID, event.ChannelComment: cfg.Channels.Comment.SelfID,
+				event.ChannelDM: cfg.Channels.DM.SelfID, event.ChannelQQ: cfg.Channels.QQ.SelfID},
 			SelfID: cfg.Identity.SelfID, SelfName: cfg.Identity.SelfName, OwnerIDs: cfg.Identity.OwnerIDs,
 			AttentionMax: cfg.Attention.MaxPerTick, OverloadQueue: cfg.Attention.OverloadQueue,
 			LiveDirectOnly:    cfg.Attention.LiveDirectOnly,
@@ -408,7 +438,7 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 	workerLogger := zap.New(zapcore.NewCore(zapcore.NewJSONEncoder(zap.NewProductionEncoderConfig()),
 		zapcore.Lock(os.Stderr), zap.ErrorLevel))
 	var messageImages worker.MessageImageReader
-	if cfg.LLM.Enabled && cfg.Watch.VisionEnabled {
+	if cfg.LLM.Enabled && cfg.Watch.VisionEnabled && (cfg.Channels.Comment.Enabled || cfg.Channels.DM.Enabled) {
 		if imageModel, imageErr := buildVisionDescriber(cfg, usageRecorder); imageErr == nil {
 			messageImages = perceptionadapter.NewMessageImages(imageModel)
 		}
@@ -417,11 +447,17 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 		Temporal: temporal, Persona: pack, Compiler: compiler, Contexts: stores.Contexts, Events: stores.Events,
 		Perception: stores.Perception, MessageImages: messageImages,
 		Attention: stores.Attention, Dispatcher: dispatcher, Ingest: ingestor, Reasoner: model, StrongReasoner: strongModel,
-		SelfID: cfg.Identity.SelfID, SelfName: cfg.Identity.SelfName, OwnerIDs: cfg.Identity.OwnerIDs, Workers: cfg.Worker.Count,
-		Queue: cfg.Worker.Queue, MaxLiveRunes: cfg.Worker.FastMaxRunes,
+		SelfID: cfg.Identity.SelfID, SelfName: cfg.Identity.SelfName, OwnerIDs: cfg.Identity.OwnerIDs,
+		ChannelSelfIDs: map[event.Channel]string{
+			event.ChannelLive: cfg.Channels.Live.SelfID, event.ChannelComment: cfg.Channels.Comment.SelfID,
+			event.ChannelDM: cfg.Channels.DM.SelfID, event.ChannelQQ: cfg.Channels.QQ.SelfID,
+		},
+		Workers: cfg.Worker.Count,
+		Queue:   cfg.Worker.Queue, MaxLiveRunes: cfg.Worker.FastMaxRunes,
 		MaxDeepRunes: cfg.Worker.DeepMaxRunes, Metrics: metrics, Usage: usageRecorder,
 		MaxReplyTokens:        cfg.LLM.MaxTokens,
 		MaxPrivateReplyTokens: cfg.EffectivePrivateMaxTokens(),
+		ReplyTemperature:      cfg.LLM.Temperature,
 		DefaultModel:          defaultModel, ProviderScope: llmProviderScope,
 		StrongModel: strongModelName, StrongProviderScope: strongProviderScope,
 		Logger: workerLogger, Now: now,

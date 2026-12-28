@@ -89,8 +89,11 @@ func TestDryRunAndQualityGatedImport(t *testing.T) {
 	if len(noise) != 0 {
 		t.Fatalf("低质量垃圾不得进入长期事实：%+v", noise)
 	}
-	if _, err := backend.Viewer.GetProfile(ctx, event.ScopeRoom, "live:1", "u1"); err != nil {
+	if _, err := backend.Viewer.GetProfile(ctx, event.ScopeRoom, "", "u1"); err != nil {
 		t.Fatalf("公开观众档案未导入：%v", err)
+	}
+	if _, err := backend.Viewer.GetProfile(ctx, event.ScopeRoom, "live:1", "u1"); err != viewer.ErrNotFound {
+		t.Fatalf("无线程旧导入档案不得泄漏到真实房间查询：%v", err)
 	}
 	profile, _ := backend.Viewer.GetProfile(ctx, event.ScopeRoom, "", "u1")
 	foundRelation := false

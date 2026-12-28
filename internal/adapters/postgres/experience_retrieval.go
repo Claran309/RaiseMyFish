@@ -476,7 +476,7 @@ func (s *ShadowStore) RecentTimeline(ctx context.Context, audience p.Audience, q
 	args = append(args, since)
 	args = append(args, audienceArgs(audience)...)
 	if threadID != "" {
-		sb.WriteString(" AND d.thread_id=?")
+		sb.WriteString(" AND (d.scope IN ('public','user_private') OR (d.scope='room' AND d.thread_id=?))")
 		args = append(args, threadID)
 	}
 	sb.WriteString(" ORDER BY d.occurred_at DESC, d.source_seq DESC LIMIT ?")
@@ -505,5 +505,44 @@ func (s *ShadowStore) RecentTimeline(ctx context.Context, audience p.Audience, q
 	if err != nil {
 		return nil, err
 	}
+	if len(out) == 0 && audience.ThreadID != "" && (threadID == "" || threadID == audience.ThreadID) {
+		return s.timelineEventFallback(ctx, audience, since, now, limit)
+	}
 	return out, nil
+}
+
+// event_log 不在 companion_app 授权表内。仅补当前线程未投影的入站消息，
+// 在同一条只读 SQL 内复核账号、撤权和删除标记，禁止把用户陈述当作已核实事实。
+func (s *ShadowStore) timelineEventFallback(ctx context.Context, u p.Audience, since, now time.Time, limit int) ([]c.ExperienceEvent, error) {
+	const query = `SELECT e.id,e.seq,e.actor_id,e.scope,e.text,e.occurred_at
+ FROM event_log e
+ WHERE e.channel=? AND e.thread_id=? AND e.kind=? AND e.occurred_at BETWEEN ? AND ?
+ AND (e.scope IN ('public','room') OR (e.scope='user_private' AND ? AND e.actor_id=? AND EXISTS (
+ SELECT 1 FROM person_channel_identity i WHERE i.channel=e.channel AND i.external_user_id=e.actor_id
+ AND i.person_id=? AND i.allow_private_channel)))
+ AND NOT EXISTS (SELECT 1 FROM cog_redaction_tombstone t WHERE t.source_event_id=e.id)
+ AND NOT EXISTS (SELECT 1 FROM cog_experience x WHERE x.source_event_id=e.id)
+ ORDER BY e.occurred_at DESC,e.seq DESC LIMIT ?`
+	rows, err := s.db.WithContext(ctx).Raw(query, u.Channel, u.ThreadID, event.KindMessage, since, now, u.PrivateSession() && u.AllowPrivateChannel && u.PersonID != "" && u.ExternalUserID != "", u.ExternalUserID, u.PersonID, limit).Rows()
+	if err != nil {
+		return nil, fmt.Errorf("读取线程事件失败: %w", err)
+	}
+	defer rows.Close()
+	var out []c.ExperienceEvent
+	for rows.Next() {
+		e := c.ExperienceEvent{EventAuthenticity: c.RecordedInbound, ClaimVeracity: c.UnverifiedClaim, SourceType: c.UserClaim, Status: c.Active}
+		if err := rows.Scan(&e.SourceEventID, &e.SourceSeq, &e.Original.ExternalUserID, &e.Scope, &e.Body, &e.OccurredAt); err != nil {
+			return nil, err
+		}
+		e.ID = "event:" + e.SourceEventID
+		e.Original.Channel = u.Channel
+		switch e.Scope {
+		case event.ScopeRoom:
+			e.ThreadID, e.Channel = u.ThreadID, u.Channel
+		case event.ScopeUserPrivate:
+			e.OwnerPersonID, e.PersonID = u.PersonID, u.PersonID
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
 }

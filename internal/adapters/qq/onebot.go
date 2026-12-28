@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -175,6 +176,9 @@ func (c *Channel) mapEvent(p oneBotEvent) (event.Event, bool, error) {
 		return event.Event{}, false, nil
 	}
 	userID := idString(p.UserID)
+	if userID == self {
+		return event.Event{}, false, nil
+	}
 	messageID := idString(p.MessageID)
 	if userID == "" || messageID == "" {
 		return event.Event{}, false, errors.New("QQ 事件缺少 user_id/message_id")
@@ -215,6 +219,7 @@ func (c *Channel) mapEvent(p oneBotEvent) (event.Event, bool, error) {
 	if atOtherOnly && !atSelf {
 		classifyName = ""
 	}
+	text = cleanCQ(text, self)
 	hints := event.ClassifyMessage(text, self, classifyName, direct)
 	if direct {
 		hints.AddresseeID = self
@@ -237,12 +242,44 @@ func (c *Channel) mapEvent(p oneBotEvent) (event.Event, bool, error) {
 	}, true, nil
 }
 
+var cqCode = regexp.MustCompile(`\[CQ:([a-zA-Z0-9_-]+)(?:,[^\]]*)?\]`)
+
+func cleanCQ(text, self string) string {
+	return cqCode.ReplaceAllStringFunc(text, func(code string) string {
+		kind, _, _ := strings.Cut(code[4:len(code)-1], ",")
+		switch kind {
+		case "at":
+			for _, id := range event.ParseQQAtTargets(code) {
+				if id == self {
+					return "【@我】"
+				}
+				if id == "all" {
+					return "【@全体成员】"
+				}
+			}
+			return "【@他人】"
+		case "image":
+			return "【图片】"
+		case "forward":
+			return "【合并转发】"
+		case "reply":
+			return "【引用回复】"
+		case "face":
+			return "【表情】"
+		default:
+			return "【非文本消息】"
+		}
+	})
+}
+
 func idString(value any) string {
 	switch v := value.(type) {
 	case string:
 		return strings.TrimSpace(v)
 	case json.Number:
 		return v.String()
+	case int, int64, uint64:
+		return fmt.Sprint(v)
 	case float64:
 		return strconv.FormatInt(int64(v), 10)
 	default:
@@ -371,6 +408,17 @@ func (c *Channel) Close() error {
 type deliveryError struct {
 	Code  string
 	Cause error
+}
+
+func (e *deliveryError) ErrKind() string {
+	switch e.Code {
+	case "disabled":
+		return "dead"
+	case "429":
+		return "rate_limit"
+	default:
+		return e.Code
+	}
 }
 
 func (e *deliveryError) Error() string     { return fmt.Sprintf("QQ 投递失败（%s）", e.Code) }

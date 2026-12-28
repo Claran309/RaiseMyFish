@@ -24,6 +24,7 @@ type outboxItem struct {
 	batch          event.Batch
 	rawPayload     []byte
 	status         string
+	attempts       int
 	leaseToken     string
 	leaseUntil     time.Time
 	reconsider     bool
@@ -183,6 +184,12 @@ func (s *ShadowStore) ClaimDomains(ctx context.Context, domains ...event.Domain)
 		if !due {
 			continue
 		}
+		if item.attempts >= event.MaxDeliveryAttempts {
+			item.status = "dead"
+			item.leaseToken = ""
+			item.leaseUntil = time.Time{}
+			continue
+		}
 		if chosen == nil || item.batch.Due.Before(chosen.batch.Due) ||
 			(item.batch.Due.Equal(chosen.batch.Due) && item.id < chosen.id) {
 			chosen = item
@@ -192,6 +199,7 @@ func (s *ShadowStore) ClaimDomains(ctx context.Context, domains ...event.Domain)
 		return event.Delivery{}, event.ErrNotFound
 	}
 	token := id.New("lease")
+	chosen.attempts++
 	chosen.status = "processing"
 	chosen.leaseToken = token
 	chosen.leaseUntil = now.Add(2 * time.Minute)
@@ -204,6 +212,7 @@ func (s *ShadowStore) ClaimDomains(ctx context.Context, domains ...event.Domain)
 		Owner:      chosen.owner,
 		Token:      token,
 		Reconsider: chosen.reconsider,
+		Attempts:   chosen.attempts,
 	}, nil
 }
 
@@ -234,6 +243,9 @@ func (s *ShadowStore) Finish(ctx context.Context, d event.Delivery, again time.T
 			return nil
 		}
 		item.status = "done"
+		if d.Dead {
+			item.status = "dead"
+		}
 		item.leaseToken = ""
 		item.leaseUntil = time.Time{}
 		return nil

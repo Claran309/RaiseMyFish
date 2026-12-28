@@ -100,7 +100,7 @@ func (a *App) deliverReminder(ctx context.Context, s c.TemporalStore, v c.Commit
 	if !current {
 		return nil
 	}
-	proposal := action.Proposal{IdempotencyKey: reminderKey + v.IdempotencyKey, Channel: e.Channel, ActorID: a.Config.Identity.SelfID, ThreadID: e.ThreadID, AddresseeID: e.ActorID, ReplyToEventID: e.ID, Text: "提醒你：" + v.ActionSummary, EvidenceEventIDs: []string{e.ID}}
+	proposal := action.Proposal{IdempotencyKey: reminderKey + v.IdempotencyKey, Channel: e.Channel, ActorID: a.channelSelfID(e.Channel), ThreadID: e.ThreadID, AddresseeID: e.ActorID, ReplyToEventID: e.ID, Text: "提醒你：" + v.ActionSummary, EvidenceEventIDs: []string{e.ID}}
 	act, err := a.Dispatcher.Submit(ctx, proposal)
 	if act.Said() {
 		if recordErr := recordActionEvent(ctx, a.Room, a.Config.Identity.SelfName, act); recordErr != nil {

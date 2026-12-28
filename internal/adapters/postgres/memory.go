@@ -145,9 +145,11 @@ func (s *MemoryStore) Search(ctx context.Context, q memory.Query) ([]memory.Scor
 		where = append(where, "(scope <> 'user_private' OR owner_id = ?)")
 		args = append(args, q.Audience.ActorID)
 	}
-	// 查询线程不能替代受众授权。空线程的主体级公开事实可跨公开通道召回。
+	// room 必须匹配受众线程，不能通过空线程或调用方过滤参数扩大权限。
+	where = append(where, "(scope <> 'room' OR (thread_id <> '' AND thread_id = ?))")
+	args = append(args, q.Audience.ThreadID)
 	if q.ThreadID != "" {
-		where = append(where, "(thread_id = '' OR thread_id = ?)")
+		where = append(where, "(scope = 'public' OR thread_id = '' OR thread_id = ?)")
 		args = append(args, q.ThreadID)
 	}
 	if q.Audience.ThreadID != "" {

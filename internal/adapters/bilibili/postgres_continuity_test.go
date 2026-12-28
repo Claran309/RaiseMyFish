@@ -20,6 +20,7 @@ import (
 	corecontext "RaiseMyFish/internal/core/context"
 	"RaiseMyFish/internal/core/event"
 	"RaiseMyFish/internal/core/memory"
+	"RaiseMyFish/internal/core/person"
 	oldevent "RaiseMyFish/internal/event"
 	"github.com/jackc/pgx/v5"
 )
@@ -114,21 +115,38 @@ func TestPostgresBilibiliContinuity(t *testing.T) {
 	clock = dayTwo
 	second := openApp()
 	checkCursor(second)
-	cat := persistedBiliPreference(t, ctx, second, commentRow, event.ScopeRoom, "", clock.Add(-48*time.Hour))
+	cat := persistedBiliPreference(t, ctx, second, commentRow, event.ScopeRoom, commentRow.ThreadID, clock.Add(-48*time.Hour))
 	dog := persistedBiliPreference(t, ctx, second, privateRow, event.ScopeUserPrivate, private.ThreadID, clock.Add(-48*time.Hour))
-	publicQuery := memory.Query{
-		Audience: event.Audience{Channel: event.ChannelLive, ThreadID: "live:" + room, ActorID: uidB},
-		ThreadID: "live:" + room, Kinds: []memory.Kind{memory.KindPreference}, Text: "喜欢猫", Now: clock, Limit: 20,
-	}
 	hasCat := func(rows []memory.Scored) bool {
 		return slices.ContainsFunc(rows, func(row memory.Scored) bool { return row.Item.ID == cat.ID })
 	}
-	rows, err := second.Stores.Memory.Search(ctx, publicQuery)
-	if err != nil || !hasCat(rows) {
-		t.Error("未限定主体的公开检索应仍可发现甲的公开偏好")
+	// A2-14：scope='room' 严格按真实 ThreadID 隔离，未提升为 public 前不跨房共享。
+	liveQuery := memory.Query{
+		Audience: event.Audience{Channel: event.ChannelLive, ThreadID: "live:" + room, ActorID: uidB},
+		ThreadID: "live:" + room, Kinds: []memory.Kind{memory.KindPreference}, Text: "喜欢猫", Now: clock, Limit: 20,
 	}
-	publicQuery.OwnerID = uidB
-	rows, err = second.Stores.Memory.Search(ctx, publicQuery)
+	if rows, err := second.Stores.Memory.Search(ctx, liveQuery); err != nil || hasCat(rows) {
+		t.Error("未提升为 public 的评论 room 偏好不得跨线程泄漏到直播间")
+	}
+	sameCommentQuery := memory.Query{
+		Audience: event.Audience{Channel: event.ChannelComment, ThreadID: commentRow.ThreadID, ActorID: uidA},
+		ThreadID: commentRow.ThreadID, Kinds: []memory.Kind{memory.KindPreference}, Text: "喜欢猫", Now: clock, Limit: 20,
+	}
+	if rows, err := second.Stores.Memory.Search(ctx, sameCommentQuery); err != nil || !hasCat(rows) {
+		t.Error("同评论线程检索应可发现甲的 room 偏好")
+	}
+	// 显式提升为 scope='public' 后，才允许跨房/跨通道共享。
+	catPublic := cat
+	catPublic.Scope = event.ScopePublic
+	if _, err := second.Stores.Memory.Upsert(ctx, catPublic); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := second.Stores.Memory.Search(ctx, liveQuery)
+	if err != nil || !hasCat(rows) {
+		t.Error("提升为 public 后未限定主体的公开检索应可发现甲的公开偏好")
+	}
+	liveQuery.OwnerID = uidB
+	rows, err = second.Stores.Memory.Search(ctx, liveQuery)
 	if err != nil || hasCat(rows) {
 		t.Error("按乙 UID 检索的仓储结果含甲的偏好")
 	}
@@ -146,9 +164,9 @@ func TestPostgresBilibiliContinuity(t *testing.T) {
 		replayBiliIngress(t, ctx, second, question, uidA, "live:"+room, event.ScopePublic, "bilibili-live")
 		snap, input := model.reply(t, ctx, second, question)
 		if !slices.ContainsFunc(snap.Participants, func(p corecontext.ParticipantCard) bool {
-			return p.ActorID == uidA && p.DisplayName == sharedName && slices.Contains(p.Facts, comment.Text)
-		}) || !containsPreferenceSource(snap, cat) || !strings.Contains(input, comment.Text) {
-			t.Error("甲改名后未在快照及模型输入中接续自己的评论偏好来源")
+			return p.ActorID == uidA && p.DisplayName == sharedName
+		}) || !containsPreferenceSource(snap, catPublic) || !strings.Contains(input, comment.Text) {
+			t.Error("甲改名后未在快照及模型输入中接续已提升为 public 的评论偏好来源")
 		}
 		checkBiliAbsent(t, snap, input, "喜欢狗", private.ID, dog.ID)
 	})
@@ -179,6 +197,12 @@ func TestPostgresBilibiliContinuity(t *testing.T) {
 	})
 	clock = clock.Add(time.Second)
 	t.Run("甲返回自己的复合键私信", func(t *testing.T) {
+		// A2-01：长期私密记忆读取须经账号私聊授权（allow_private_channel=true）。
+		if trust, ok := second.Stores.Experiences.(person.OwnerPrivateTrust); ok {
+			if err := trust.EnsureOwnerPrivateTrust(ctx, event.ChannelDM, []string{uidA}); err != nil {
+				t.Fatal(err)
+			}
+		}
 		question := dm(uidA, sharedName, "203", "还记得我喜欢什么吗（私信甲）")
 		replayBiliIngress(t, ctx, second, question, uidA, private.ThreadID, event.ScopeUserPrivate, "bilibili-dm")
 		snap, input := model.reply(t, ctx, second, question)

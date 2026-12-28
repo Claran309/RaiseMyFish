@@ -5,9 +5,11 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 
 	c "RaiseMyFish/internal/core/cognition"
+	"RaiseMyFish/internal/core/event"
 	"RaiseMyFish/internal/core/id"
 	"RaiseMyFish/internal/core/person"
 	"RaiseMyFish/internal/core/self"
@@ -84,6 +86,26 @@ func (s *ShadowStore) ResolveOrCreate(ctx context.Context, a person.Account) (pe
 		return person.ChannelIdentity{}, errors.New("账号无效")
 	}
 	return s.ensureIdentity(a), nil
+}
+func (s *ShadowStore) EnsureOwnerPrivateTrust(ctx context.Context, ch event.Channel, owners []string) error {
+	if ch != event.ChannelQQ && ch != event.ChannelDM {
+		return errors.New("非私聊通道")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	for _, owner := range owners {
+		owner = strings.TrimSpace(owner)
+		if owner == "" {
+			continue
+		}
+		v := s.ensureIdentity(person.Account{Channel: ch, ExternalUserID: owner})
+		v.AllowPrivateChannel = true
+		s.accounts[v.Account] = v
+	}
+	return nil
 }
 func (s *ShadowStore) ensureIdentity(a person.Account) person.ChannelIdentity {
 	if v, ok := s.accounts[a]; ok {

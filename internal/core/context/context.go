@@ -132,21 +132,23 @@ func Mandatory(s Section) bool {
 
 // Request 是编译一次上下文所需的只读输入。
 type Request struct {
-	ToolSchemas   string
-	ChannelRules  string
-	SnapshotID    string
-	ThreadID      string
-	EventSeq      int64
-	Scene         scene.Scene
-	Audience      event.Audience
-	SelfID        string
-	SelfNames     []string
-	OwnerIDs      []string
-	Opportunity   *Opportunity
-	Now           time.Time
-	ToolEvidence  []ToolEvidence
-	Perception    []perception.Observation
-	MessageImages *MessageImageEvidence
+	// PrivateMemoryAuthorized 仅用于长期私密资料，当前会话属性由 Audience.Private 表达。
+	PrivateMemoryAuthorized bool
+	ToolSchemas             string
+	ChannelRules            string
+	SnapshotID              string
+	ThreadID                string
+	EventSeq                int64
+	Scene                   scene.Scene
+	Audience                event.Audience
+	SelfID                  string
+	SelfNames               []string
+	OwnerIDs                []string
+	Opportunity             *Opportunity
+	Now                     time.Time
+	ToolEvidence            []ToolEvidence
+	Perception              []perception.Observation
+	MessageImages           *MessageImageEvidence
 }
 
 // IsOwnerActor 判断 actorID 是否严格命中配置的主人 ID 列表（不做子串或模糊匹配）。
@@ -258,6 +260,7 @@ type ParticipantCard struct {
 
 // RecentTurn 是本线程最近原文。
 type RecentTurn struct {
+	ThreadID    string
 	EventID     string
 	ActorID     string
 	ActorName   string
@@ -400,7 +403,7 @@ func (c *Compiler) Compile(ctx context.Context, req Request) (Snapshot, error) {
 			if Mandatory(p.Section()) {
 				return Snapshot{}, fmt.Errorf("必需上下文段 %s 失败：%w", p.Section(), err)
 			}
-			// 成长/关系段失败时标记 4-Zone 激活但授权未复核（fail-closed），绝不降级放行私聊历史。
+			// 成长/关系段失败时标记 4-Zone 激活但授权未复核（fail-closed），仅保留来源核验通过的当前私聊滑窗。
 			if p.Section() == SectionSessionRelation || p.Section() == SectionPersonaSnapshot || p.Section() == SectionL5State {
 				growthAuth.Active = true
 			}
@@ -558,7 +561,7 @@ func (c *Compiler) Compile(ctx context.Context, req Request) (Snapshot, error) {
 				if growthAuth.Active && (!growthAuth.ScopeChecked || !growthAuth.PrivateVerified) {
 					filtered := make([]RecentTurn, 0, len(payload))
 					for _, turn := range payload {
-						if turn.Scope == event.ScopeUserPrivate {
+						if turn.Scope == event.ScopeUserPrivate && !req.currentPrivateTurn(turn) {
 							continue
 						}
 						filtered = append(filtered, turn)

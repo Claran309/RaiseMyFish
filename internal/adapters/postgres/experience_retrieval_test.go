@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	pg "RaiseMyFish/internal/adapters/postgres"
 	c "RaiseMyFish/internal/core/cognition"
 	"RaiseMyFish/internal/core/event"
 	p "RaiseMyFish/internal/core/person"
@@ -345,6 +346,10 @@ func TestPG17PersonContextAndRecentTimeline(t *testing.T) {
 		Account: dmAccA, PersonID: identDmA.PersonID, ThreadID: "dm:alice",
 		IsPrivate: true, AllowPrivateChannel: true,
 	}
+	dmTimeline, err := shadow.RecentTimeline(ctx, aliceDMAud, c.TimelineQuery{ThreadID: aliceDMAud.ThreadID, Hours: 1, Now: now})
+	if err != nil || len(dmTimeline) != 1 || dmTimeline[0].ID != "exp-a-dm" {
+		t.Fatalf("私聊线程时间线错误 %v %v", dmTimeline, err)
+	}
 	alicePriv, err := shadow.PersonContext(ctx, aliceDMAud, c.PersonContextQuery{PersonID: identA.PersonID})
 	if err != nil {
 		t.Fatalf("私聊查询 Alice 失败: %v", err)
@@ -362,5 +367,70 @@ func TestPG17PersonContextAndRecentTimeline(t *testing.T) {
 	}
 	if len(timeline) != 1 || timeline[0].ID != "exp-a-pub" {
 		t.Fatalf("RecentTimeline 应仅返回房间内可见经历: %+v", timeline)
+	}
+}
+
+func TestA2TimelineFallback(t *testing.T) {
+	store, shadow, _ := openIsolatedPGForExperience(t)
+	ctx := t.Context()
+	now := time.Now().UTC()
+	if err := shadow.EnsureOwnerPrivateTrust(ctx, event.ChannelQQ, []string{"owner"}); err != nil {
+		t.Fatal(err)
+	}
+	acc := p.Account{Channel: event.ChannelQQ, ExternalUserID: "owner"}
+	who, ok, err := shadow.LookupIdentity(ctx, acc)
+	if err != nil || !ok || !who.AllowPrivateChannel {
+		t.Fatal(who, err)
+	}
+	u := p.Audience{Account: acc, PersonID: who.PersonID, ThreadID: "qq:x:private:owner", IsPrivate: true, AllowPrivateChannel: true}
+	for _, actor := range []string{"owner", "other"} {
+		if err := store.DB.Exec("INSERT INTO event_log(id,dedupe_key,channel,thread_id,actor_id,kind,text,scope,occurred_at) VALUES (?,?,?,?,?,?,?,?,?)", actor, actor, u.Channel, u.ThreadID, actor, event.KindMessage, "合成消息", event.ScopeUserPrivate, now.Add(-time.Minute)).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	q := c.TimelineQuery{ThreadID: u.ThreadID, Now: now, Hours: 1}
+	got, err := shadow.RecentTimeline(ctx, u, q)
+	if err != nil || len(got) != 1 || got[0].SourceEventID != "owner" {
+		t.Fatal(got, err)
+	}
+	if err := store.DB.Exec("UPDATE person_channel_identity SET allow_private_channel=false WHERE external_user_id='owner'").Error; err != nil {
+		t.Fatal(err)
+	}
+	if got, err := shadow.RecentTimeline(ctx, u, q); err != nil || len(got) != 0 {
+		t.Fatal(got, err)
+	}
+}
+
+func TestA2PrivateGrowthTrust(t *testing.T) {
+	store, shadow, svc := openIsolatedPGForExperience(t)
+	ctx := t.Context()
+	now := time.Now().UTC()
+	for idx, ch := range []event.Channel{event.ChannelQQ, event.ChannelDM} {
+		for j, actor := range []string{"owner", "stranger"} {
+			acc := p.Account{Channel: ch, ExternalUserID: actor}
+			who, err := shadow.ResolveOrCreate(ctx, acc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			seq := int64(idx*2 + j + 1)
+			key := fmt.Sprintf("growth-%d", seq)
+			if _, err := svc.IngestExperience(ctx, c.ExperienceIngestInput{ID: key, SourceEventID: "src-" + key, SourceSeq: seq, OccurredAt: now.Add(-7 * time.Hour), Original: acc, Access: p.Access{Scope: event.ScopeUserPrivate, OwnerPersonID: who.PersonID}, IngestSource: c.IngestInboundEvent, Body: actor}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for range 2 {
+			if err := shadow.EnsureOwnerPrivateTrust(ctx, ch, []string{"owner"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	got, err := pg.NewGrowthStore(store.DB).PollGrowthTriggers(ctx, now, 6*time.Hour, 10)
+	if err != nil || len(got) != 2 {
+		t.Fatal(got, err)
+	}
+	for _, tr := range got {
+		if tr.RawPayload != "owner" || tr.Scope != event.ScopeUserPrivate {
+			t.Fatal(tr)
+		}
 	}
 }

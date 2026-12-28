@@ -156,7 +156,7 @@ func ExecuteExplicit(ctx context.Context, s TemporalRuntime, events event.Log, r
 		if err != nil {
 			return nil, err
 		}
-		return []Evidence{{Tool: "record_state", SourceID: edge.ID, Summary: edge.Status, Verified: true}}, nil
+		return []Evidence{{Tool: "record_state", SourceID: edge.ID, Summary: edge.Status, Verified: true, writeTurn: r.SnapshotID}}, nil
 	}
 	// B站私信和评论必须一入一回，不能把它们当作定时主动投递通道。
 	if ev.Channel != event.ChannelQQ && ev.Channel != event.ChannelLive {
@@ -190,13 +190,32 @@ func VerifyCommitmentReply(text, turn string, trace []Evidence) string {
 			return "我不能替别人作出承诺。"
 		}
 	}
+	hasStateReceipt := false
 	for _, e := range trace {
-		if e.Tool == "create_commitment" && e.Verified && !e.Empty && e.SourceID != "" && turn != "" && e.writeTurn == turn {
+		if !e.Verified || e.Empty || e.SourceID == "" || turn == "" || e.writeTurn != turn {
+			continue
+		}
+		if e.Tool == "create_commitment" {
 			return text
+		}
+		if e.Tool == "record_state" {
+			hasStateReceipt = true
 		}
 	}
 	if claimsUnverifiedToolCommitment(flat) {
 		return "这次没有确认创建提醒，请先明确时间和具体动作。"
+	}
+	if hasStateReceipt {
+		return text
+	}
+	for _, phrase := range []string{"已经记下了", "已经记下", "已记下了", "已记下", "记下了", "帮你记好了", "记好了", "已经保存", "已保存", "存好了", "写入记忆", "记到小本本"} {
+		if containsAffirmativeAction(flat, phrase) {
+			if !strings.Contains(text, phrase) {
+				return "还没确认保存。"
+			}
+			text = strings.ReplaceAll(text, phrase, "还没确认保存")
+			flat = strings.Join(strings.Fields(text), "")
+		}
 	}
 	return text
 }

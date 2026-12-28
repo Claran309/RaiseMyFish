@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"RaiseMyFish/internal/core/cognition"
 	corecontext "RaiseMyFish/internal/core/context"
 	"RaiseMyFish/internal/core/policy"
 	"RaiseMyFish/internal/core/reasoner"
@@ -203,6 +204,15 @@ func (r *Registry) execute(ctx context.Context, name, args string, scope Scope, 
 	if tool.Risk != policy.RiskRead {
 		return Evidence{}, fmt.Errorf("工具 %s 需要审批，不能在只读循环内执行", tool.Name)
 	}
+	// 旧记忆和观众档案仓储只接收事件受众，工具边界必须另外核对长期授权。
+	if a := scope.ContextRequest.Audience; a.Private && (tool.Name == "memory_search" || tool.Name == "viewer_profile") {
+		target := strings.TrimSpace(args)
+		mismatched := a.ThreadID == "" || a.ThreadID != scope.ThreadID || a.ThreadID != scope.ContextRequest.ThreadID ||
+			a.ActorID == "" || a.ActorID != scope.ActorID
+		if !scope.ContextRequest.PrivateMemoryAuthorized || mismatched || tool.Name == "viewer_profile" && target != "" && target != a.ActorID {
+			return Evidence{}, errors.New("私密资料未授权")
+		}
+	}
 	callTimeout := tool.Timeout
 	trackWall := false
 	if tracker != nil && tracker.shouldEnforce(tool.ExemptWallBudget) {
@@ -299,12 +309,20 @@ type Result struct {
 
 // Loop 执行 native tool calling，失败则使用 JSON ReAct fallback。
 type Loop struct {
-	reasoner       reasoner.Reasoner
-	tools          *Registry
-	maxSteps       int
-	timeout        time.Duration
-	toolWallBudget time.Duration
-	onStep         func(context.Context, StepUsage)
+	replyTemperature float64
+	reasoner         reasoner.Reasoner
+	tools            *Registry
+	maxSteps         int
+	timeout          time.Duration
+	toolWallBudget   time.Duration
+	onStep           func(context.Context, StepUsage)
+}
+
+// SetReplyTemperature 在启动前配置正文温度。未设置时沿用原有单次混合生成方式。
+func (l *Loop) SetReplyTemperature(temp float64) {
+	if l != nil {
+		l.replyTemperature = temp
+	}
 }
 
 // SetToolWallBudget 设置单轮常规只读工具总墙钟预算。
@@ -523,13 +541,17 @@ func (l *Loop) runNative(ctx context.Context, req Request, native reasoner.ToolR
 	calls := 0
 	guard := newNoProgressGuard()
 	tracker := l.newBudgetTracker(req)
+	nativeTemp := l.replyTemperature
+	if nativeTemp <= 0 {
+		nativeTemp = 0.3
+	}
 
 	for step := 0; step < maxSteps; step++ {
 		callStart := time.Now()
 		response, err := native.GenerateTools(ctx, reasoner.ToolRequest{
 			System: systemPrompt, Context: req.Context, Question: req.Question,
 			Messages: messages, CacheBreakpoints: breakpoints, Tools: l.tools.Definitions(),
-			MaxTokens: maxTokens, Temperature: 0.3, TraceID: req.TraceID, ContextID: req.ContextID,
+			MaxTokens: maxTokens, Temperature: nativeTemp, TraceID: req.TraceID, ContextID: req.ContextID,
 		})
 		latency := response.Latency
 		if latency <= 0 {
@@ -571,7 +593,11 @@ func (l *Loop) runNative(ctx context.Context, req Request, native reasoner.ToolR
 			return l.fallback(ctx, req, result, "native_error"), true
 		}
 		if len(response.Calls) == 0 {
-			result.Text = strings.TrimSpace(response.Text)
+			result.Text = cognition.StripThinking(response.Text)
+			if cognition.HasToolFragment(result.Text) {
+				result.Text = ""
+				return l.fallback(ctx, req, result, "parse_error"), true
+			}
 			result.TextTruncated = reasoner.OutputTruncated(response.FinishReason, response.EffectiveUsage(), maxTokens)
 			if result.Text == "" {
 				if step == 0 && len(result.Tools) == 0 {
@@ -585,7 +611,7 @@ func (l *Loop) runNative(ctx context.Context, req Request, native reasoner.ToolR
 			return result, true
 		}
 		messages = append(messages, reasoner.Message{
-			Role: "assistant", Content: strings.TrimSpace(response.Text),
+			Role: "assistant", Content: cognition.StripThinking(response.Text),
 			ToolCalls: append([]reasoner.ToolCall(nil), response.Calls...),
 		})
 		for _, call := range response.Calls {
@@ -647,11 +673,15 @@ func (l *Loop) runJSON(ctx context.Context, req Request, result Result) Result {
 			return l.fallback(ctx, req, result, "model_error")
 		}
 		if decision.action == "final" {
+			if l.replyTemperature > 0 {
+				return l.generateReply(ctx, req, result)
+			}
 			text := strings.TrimSpace(decision.final)
 			if text == "" {
 				text = strings.TrimSpace(decision.args)
 			}
-			if text != "" {
+			text = cognition.StripThinking(text)
+			if text != "" && !cognition.HasToolFragment(text) {
 				result.Text = text
 				result.TextTruncated = decision.truncated
 				result.LastErr = nil
@@ -752,7 +782,7 @@ func (l *Loop) next(ctx context.Context, req Request, evidence []Evidence) (deci
 	purpose := stepPurpose("tool_react", req.Tier)
 	modelReq := reasoner.Request{
 		System: req.System, User: l.jsonPrompt(req, evidence), Purpose: "tool_react",
-		TraceID: req.TraceID, ContextID: req.ContextID, MaxTokens: maxTokens, Temperature: 0.2,
+		TraceID: req.TraceID, ContextID: req.ContextID, MaxTokens: maxTokens, Temperature: 0.3,
 	}
 	if req.PromptPlan != nil && req.PromptPlan.UseFourZone() {
 		task := l.jsonTaskPrompt(req, evidence)
@@ -784,6 +814,7 @@ func (l *Loop) next(ctx context.Context, req Request, evidence []Evidence) (deci
 		return decision{}, u, step, err
 	}
 	truncated := reasoner.OutputTruncated(response.FinishReason, response.EffectiveUsage(), maxTokens)
+	response.Text = cognition.StripThinking(response.Text)
 	parsed, err := parseDecision(response.Text)
 	if err != nil {
 		text := strings.TrimSpace(response.Text)
@@ -824,6 +855,9 @@ func (l *Loop) jsonTaskPrompt(req Request, evidence []Evidence) string {
 	b.WriteString("\n只输出一行 JSON，不要 thought 字段，不要 Markdown：\n")
 	b.WriteString(`{"action":"工具名或final","args":"工具参数","final":"action=final时的回复正文"}`)
 	b.WriteString("\n不确定时直接 action=final；不要编造未查到的内容。")
+	if l.replyTemperature > 0 {
+		b.WriteString("本步仅规划工具，结束时设置 action=final 且 final 留空。")
+	}
 	return b.String()
 }
 
@@ -854,17 +888,29 @@ func parseDecision(raw string) (decision, error) {
 }
 
 func (l *Loop) fallback(ctx context.Context, req Request, result Result, reason string) Result {
+	result.Degraded = true
+	result.Reason = reason
+	return l.generateReply(ctx, req, result)
+}
+
+func (l *Loop) generateReply(ctx context.Context, req Request, result Result) Result {
 	maxTokens := req.MaxTokens
 	if maxTokens <= 0 {
 		maxTokens = 300
 	}
-	result.Degraded = true
-	result.Reason = reason
+	temp := l.replyTemperature
+	if temp <= 0 {
+		temp = 0.7
+	}
+	base := "reply"
+	if result.Degraded {
+		base = "tool_fallback"
+	}
 	task := fallbackTaskPrompt(req, result.Evidence)
-	purpose := stepPurpose("tool_fallback", req.Tier)
+	purpose := stepPurpose(base, req.Tier)
 	modelReq := reasoner.Request{
-		System: req.System, User: strings.TrimSpace(req.Context) + "\n\n" + task, Purpose: "tool_fallback",
-		TraceID: req.TraceID, ContextID: req.ContextID, MaxTokens: maxTokens, Temperature: 0.7,
+		System: req.System, User: strings.TrimSpace(req.Context) + "\n\n" + task, Purpose: base,
+		TraceID: req.TraceID, ContextID: req.ContextID, MaxTokens: maxTokens, Temperature: temp,
 	}
 	if req.PromptPlan != nil && req.PromptPlan.UseFourZone() {
 		msgs, breakpoints := req.PromptPlan.BuildMessages(req.System, task)
@@ -897,7 +943,12 @@ func (l *Loop) fallback(ctx context.Context, req Request, result Result, reason 
 		result.LastErr = err
 		return result
 	}
-	result.Text = strings.TrimSpace(response.Text)
+	result.Text = cognition.StripThinking(response.Text)
+	if cognition.HasToolFragment(result.Text) {
+		result.Text = ""
+		result.LastErr = errors.New("正文包含工具协议片段")
+		return result
+	}
 	result.TextTruncated = reasoner.OutputTruncated(response.FinishReason, response.EffectiveUsage(), maxTokens)
 	if result.Text != "" {
 		result.LastErr = nil
@@ -962,7 +1013,7 @@ func reasonerErrorCode(err error) string {
 
 func looksJSON(text string) bool {
 	text = strings.TrimSpace(text)
-	return strings.HasPrefix(text, "{") || strings.HasPrefix(text, "[") || strings.HasPrefix(text, "```")
+	return cognition.HasToolFragment(text) || strings.HasPrefix(text, "{") || strings.HasPrefix(text, "[") || strings.HasPrefix(text, "```")
 }
 
 func clip(text string, maxRunes int) string {

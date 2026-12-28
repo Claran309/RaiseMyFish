@@ -11,6 +11,7 @@ import (
 	configv2 "RaiseMyFish/internal/config"
 	"RaiseMyFish/internal/core/event"
 	"RaiseMyFish/internal/core/reasoner"
+	"RaiseMyFish/internal/core/scene"
 	gatesilence "RaiseMyFish/internal/runtime/silence"
 )
 
@@ -101,14 +102,25 @@ func TestSilenceGateAsyncBoundedEnqueueDoesNotBlockIngest(t *testing.T) {
 	}
 }
 
+type transientSceneRead struct {
+	scene.Store
+	failed atomic.Bool
+}
+
+func (s *transientSceneRead) Load(ctx context.Context, id string) (scene.Scene, error) {
+	if id == "live:room:failure" && !s.failed.Swap(true) {
+		return scene.Scene{}, errors.New("模拟快照瞬断")
+	}
+	return s.Store.Load(ctx, id)
+}
+
 // TestSilenceGateRecoversAfterTransientError (F2 回归):
-// 注入一次可恢复模型失败导致 Gate.Run 返回错误后，startSilenceGate 须按 ctx 退避重启，
+// 注入一次可恢复快照读取失败导致 Gate.Run 返回错误后，startSilenceGate 须按 ctx 退避重启，
 // 后续事件仍可被沉默门控正常消费并写入审计记录，绝不永久停摆。
 func TestSilenceGateRecoversAfterTransientError(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
-	var strongErrInjected atomic.Bool
 	demo, err := NewDemo(ctx, DemoOptions{
 		SelfID:   "fish-self",
 		SelfName: "魔鱼",
@@ -117,10 +129,6 @@ func TestSilenceGateRecoversAfterTransientError(t *testing.T) {
 			ShadowMode: true,
 		},
 		Script: func(req reasoner.Request) (reasoner.Response, error) {
-			if req.Purpose == "gate_strong" && !strongErrInjected.Swap(true) {
-				// 私聊场景 Strong 失败会让 Gate.Evaluate 返回可恢复错误，触发 Gate.Run 退出并由退避循环重启
-				return reasoner.Response{}, errors.New("模拟模型瞬时超时")
-			}
 			if req.Purpose == "gate_fast" {
 				return reasoner.Response{Text: `{"action":"SILENT","proposition":"","silence_reason":"casual_chat","utility_score":0.1}`}, nil
 			}
@@ -131,6 +139,8 @@ func TestSilenceGateRecoversAfterTransientError(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = demo.Close(context.WithoutCancel(ctx)) }()
+	scenes := &transientSceneRead{Store: demo.Stores.Scenes}
+	demo.Stores.Scenes = scenes
 	demo.silenceRetryBase = 20 * time.Millisecond
 
 	runErr := make(chan error, 1)
@@ -144,20 +154,17 @@ func TestSilenceGateRecoversAfterTransientError(t *testing.T) {
 	}
 
 	now := time.Now().UTC()
-	// 1. 投递私聊事件：在首次 gate_strong 触发瞬时失败（DM 防抖 3s，使用 OccurredAt 正常落队；改为即时可触发的私聊或等待）
-	// 使用非防抖的 Room Direct 事件不会触发私聊 err，因此使用 DM 事件等待 3s 防抖到期后触发私聊 Strong 瞬断
-	if _, err := demo.Ingest(ctx, event.Event{
-		ID: "evt-f2-dm-fail-once", ThreadID: "dm:fish:小林",
-		Channel: event.ChannelDM, Scope: event.ScopeUserPrivate,
-		ActorID: "雨天不带伞小林", ActorName: "雨天不带伞小林",
-		Kind: event.KindMessage, Text: "今天有点累想聊两句",
+	// 只向门控队列注入故障事件，避免并发叙事读取抢先消耗单次故障。
+	if err := demo.Stores.Experiences.(*inmem.ShadowStore).Enqueue(ctx, "peer", event.Event{
+		ID: "evt-f2-live-fail", ThreadID: "live:room:failure", Channel: event.ChannelLive, Scope: event.ScopeRoom,
+		ActorID: "peer", Kind: event.KindMessage, Text: "今晚聊什么",
 		OccurredAt: now,
 	}); err != nil {
 		t.Fatal(err)
 	}
 	// 等待首次瞬断错误被注入
 	waitFor(t, 6*time.Second, func() bool {
-		return strongErrInjected.Load() && demo.Metrics.Snapshot().ActionsFailed > 0
+		return scenes.failed.Load() && demo.Metrics.Snapshot().ActionsFailed > 0
 	})
 
 	// 2. 退避重启后，继续投递普通直播弹幕，验证门控循环未永久停摆且完整落审计
