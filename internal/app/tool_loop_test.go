@@ -22,6 +22,9 @@ func TestDeepDMUsesMemoryToolAndWritesToolEvidence(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 11, 26, 17, 0, 0, 0, time.UTC)
 	backend := newTestBackend(now)
+	if err := backend.Shadow().EnsureOwnerPrivateTrust(ctx, event.ChannelDM, []string{"u-deep"}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := backend.Memory.Upsert(ctx, memory.Item{
 		ID: "private-pref", Kind: memory.KindPreference, Scope: event.ScopeUserPrivate,
 		OwnerID: "u-deep", ThreadID: "dm:tool-deep", Content: "我喜欢猫",

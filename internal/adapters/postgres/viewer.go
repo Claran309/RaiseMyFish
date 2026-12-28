@@ -14,6 +14,7 @@ import (
 type ViewerStore struct{ db *gorm.DB }
 
 // GetProfile 返回精确 scope 内的档案。
+// 空线程键仅供历史导入核对，真实线程查询绝不回退到该键。
 func (s *ViewerStore) GetProfile(ctx context.Context, scope event.Scope, threadID, ownerID string) (viewer.Profile, error) {
 	var row struct {
 		Scope          string
@@ -30,9 +31,8 @@ func (s *ViewerStore) GetProfile(ctx context.Context, scope event.Scope, threadI
 	if err := s.db.WithContext(ctx).Raw(`SELECT scope,thread_id,owner_id,display_name,summary,
 		stable_facts,recent_topics,confidence,source_event_ids,updated_at
 		FROM viewer_profile WHERE scope=? AND owner_id=?
-		AND (thread_id=? OR (scope='room' AND thread_id=''))
-		ORDER BY CASE WHEN thread_id=? THEN 0 ELSE 1 END LIMIT 1`,
-		string(scope), ownerID, threadID, threadID).Scan(&row).Error; err != nil {
+		AND thread_id=? LIMIT 1`,
+		string(scope), ownerID, threadID).Scan(&row).Error; err != nil {
 		return viewer.Profile{}, err
 	}
 	if row.OwnerID == "" {

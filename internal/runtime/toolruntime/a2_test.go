@@ -1,0 +1,74 @@
+package toolruntime
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"RaiseMyFish/internal/core/event"
+	"RaiseMyFish/internal/core/reasoner"
+)
+
+type a2Model struct{ temp, plan float64 }
+
+func (f *a2Model) Generate(_ context.Context, r reasoner.Request) (reasoner.Response, error) {
+	f.temp = r.Temperature
+	return reasoner.Response{Text: "正文"}, nil
+}
+func TestA2Temperature(t *testing.T) {
+	f := new(a2Model)
+	loop := &Loop{reasoner: f}
+	loop.SetReplyTemperature(.86)
+	loop.tools = &Registry{}
+	loop.timeout = time.Second
+	loop.maxSteps = 2
+	if got := loop.Run(t.Context(), Request{}); got.Text != "正文" || f.temp != .86 || f.plan != .3 || got.Degraded {
+		t.Fatal(got, f)
+	}
+
+	loop.fallback(t.Context(), Request{}, Result{}, "error")
+	if f.temp != .86 {
+		t.Error(f.temp)
+	}
+}
+func TestA2Output(t *testing.T) {
+	if !looksJSON("前缀 {\"action\":") || !looksJSON("前缀 \"tool_call\":") {
+		t.Error("工具片段漏出")
+	}
+	if VerifyCommitmentReply("已经记下啦", "turn", nil) == "已经记下啦" {
+		t.Error("没有回执")
+	}
+}
+
+func (f *a2Model) GenerateTools(_ context.Context, r reasoner.ToolRequest) (reasoner.ToolResponse, error) {
+	f.plan = r.Temperature
+	return reasoner.ToolResponse{Text: "READY"}, nil
+}
+
+func TestA2PrivateReadTools(t *testing.T) {
+	for _, name := range []string{"memory_search", "viewer_profile"} {
+		called := false
+		reg, err := NewRegistry(Tool{Name: name, Risk: "read", Description: "测试", Run: func(context.Context, string, Scope) (Output, error) { called = true; return Output{}, nil }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		scope := Scope{ThreadID: "thread", ActorID: "a"}
+		scope.ContextRequest.ThreadID = "thread"
+		scope.ContextRequest.Audience = event.Audience{ActorID: "a", ThreadID: "thread", Private: true}
+		_, _ = reg.execute(t.Context(), name, "", scope, nil)
+		if called {
+			t.Error(name, "未授权访问")
+		}
+		scope.ContextRequest.PrivateMemoryAuthorized = true
+		if name == "viewer_profile" {
+			_, _ = reg.execute(t.Context(), name, "other", scope, nil)
+			if called {
+				t.Error("跨用户档案")
+			}
+		}
+		_, _ = reg.execute(t.Context(), name, "", scope, nil)
+		if !called {
+			t.Error("授权未生效")
+		}
+	}
+}

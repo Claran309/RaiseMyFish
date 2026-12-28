@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strings"
 	"time"
@@ -178,7 +179,7 @@ func (p triggerProvider) Provide(_ context.Context, req corecontext.Request) (co
 			}
 		}
 	}
-	if len(triggers) == 0 {
+	if len(triggers) == 0 && req.Opportunity.Reason == "" {
 		return corecontext.SectionData{Section: corecontext.SectionTrigger}, nil
 	}
 	lines := make([]string, 0, len(triggers)+1)
@@ -202,6 +203,9 @@ func (p triggerProvider) Provide(_ context.Context, req corecontext.Request) (co
 			name = req.Opportunity.AddresseeID
 		}
 		lines = append(lines, "本轮要回复："+name)
+	}
+	if req.Opportunity.Reason != "" {
+		lines = append(lines, "触发原因："+req.Opportunity.Reason)
 	}
 	if req.Opportunity.MergeReason != "" {
 		lines = append(lines, "合并原因："+req.Opportunity.MergeReason)
@@ -245,7 +249,10 @@ func (p personaProvider) Provide(_ context.Context, _ corecontext.Request) (core
 	}
 	// Tier 0 保持严格渠道无关（渠道口径与渠道预算差异归入 Tier 1 channelRulesProvider）。
 	text := strings.Join(nonEmptyStrings(soul, rules, samples), "\n\n")
-	text, truncated := truncateToTokenBudget(text, 3000)
+	text, truncated := truncateToTokenBudget(text, 24000)
+	if truncated {
+		slog.Warn("人格提示超过预算", "persona.truncated", true, "budget", 24000)
+	}
 	return corecontext.SectionData{
 		Section: corecontext.SectionPersona, Text: text, Mandatory: true, Truncated: truncated,
 		Items: []corecontext.ItemRef{{Kind: "persona", ID: p.pack.Meta.Name, Label: p.pack.Meta.Version}},
@@ -383,13 +390,16 @@ func (p participantProvider) Provide(ctx context.Context, req corecontext.Reques
 	items := make([]corecontext.ItemRef, 0, len(targets))
 	var targetName, triggerName string
 	targetID := req.Audience.ActorID
-	if req.Audience.Channel == event.ChannelLive && targetID != "" {
+	if !req.Audience.Private && targetID != "" {
 		targetName, _ = participantName(req, targetID)
 		if req.Opportunity != nil && req.Opportunity.AddresseeID == targetID {
 			triggerName = req.Opportunity.AddresseeName
 		}
 	}
 	for _, id := range targets {
+		if req.Audience.Private && (!req.PrivateMemoryAuthorized || id != targetID) {
+			continue
+		}
 		name, alias := participantName(req, id)
 		// 渲染段按展示名称列档案。用 UID 保留目标，跳过会与目标混淆的同名旁观者档案。
 		if targetName != "" && id != targetID && (name == targetName || name == triggerName) {
@@ -469,7 +479,7 @@ func participantName(req corecontext.Request, id string) (name, alias string) {
 }
 
 func (p participantProvider) participantProfile(ctx context.Context, req corecontext.Request, ownerID string) (viewer.Profile, error) {
-	if p.dep.Profiles == nil {
+	if p.dep.Profiles == nil || req.Audience.Private && (!req.PrivateMemoryAuthorized || ownerID != req.Audience.ActorID) {
 		return viewer.Profile{}, viewer.ErrNotFound
 	}
 	scope := event.ScopeRoom
@@ -541,6 +551,9 @@ func (p recentProvider) Provide(_ context.Context, req corecontext.Request) (cor
 		if isSelf && ref.Scope == event.ScopeUserPrivate {
 			ownerID = ref.AddresseeID
 		}
+		if req.Audience.Private && (req.ThreadID == "" || req.Audience.ThreadID != req.ThreadID || ref.ThreadID != req.ThreadID || ownerID != req.Audience.ActorID || ref.Channel != "" && ref.Channel != req.Audience.Channel) {
+			continue
+		}
 		if !event.Visible(ref.Scope, ownerID, req.Audience) {
 			continue
 		}
@@ -554,7 +567,7 @@ func (p recentProvider) Provide(_ context.Context, req corecontext.Request) (cor
 			turnText = clipped
 		}
 		turns = append(turns, corecontext.RecentTurn{
-			EventID: ref.ID, ActorID: ref.ActorID, ActorName: name,
+			ThreadID: ref.ThreadID, EventID: ref.ID, ActorID: ref.ActorID, ActorName: name,
 			AddresseeID: ref.AddresseeID, Scope: ref.Scope, Kind: ref.Kind,
 			Text: turnText, At: ref.At, Self: isSelf,
 		})

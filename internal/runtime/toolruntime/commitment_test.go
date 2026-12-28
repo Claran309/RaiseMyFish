@@ -11,11 +11,8 @@ func TestVerifyCommitmentReplyPrecision(t *testing.T) {
 
 	// 1. 日常社交口头约定、暗号玩梗应原样放行（无本轮写回执也不误拦截）。
 	casualAllowed := []string{
-		"好呀，咱们设个暗号就叫蓝莓海浪，记下了，咱俩私下玩！",
 		"暗号已设好，下次对上咱俩私下玩！",
 		"哈哈这个暗号已经设置好了，咱俩悄悄对上就行。",
-		"这个梗我记下了，下次直播接着玩！",
-		"行，你的新外号我帮你记好了！",
 		"今晚开黑已安排，咱俩一起冲！",
 		"没问题，咱俩拉钩，下回见面接着聊。",
 		"好呀，咱们把暗号设好，咱俩私下玩！",
@@ -31,6 +28,11 @@ func TestVerifyCommitmentReplyPrecision(t *testing.T) {
 		}
 	}
 
+	for _, reply := range []string{"好呀，咱们设个暗号就叫蓝莓海浪，记下了，咱俩私下玩！", "这个梗我记下了，下次直播接着玩！", "行，你的新外号我帮你记好了！"} {
+		if got := VerifyCommitmentReply(reply, turnID, nil); got == reply {
+			t.Errorf("无回执不应声称已保存 %q", got)
+		}
+	}
 	// 2. 无本轮真实写回执却声称已设置定时提醒/日程/闹钟等工具动作，必须硬回退。
 	unverifiedToolClaims := []string{
 		"已设好提醒",

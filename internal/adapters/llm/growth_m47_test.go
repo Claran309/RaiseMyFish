@@ -304,13 +304,16 @@ func TestM47GrowthBudgetThinkingAndTruncationGuard(t *testing.T) {
 		if _, err := genClient.Generate(context.Background(), reasoner.Request{System: "sys", User: "u", Purpose: "gate_fast", MaxTokens: 384}); err != nil {
 			t.Fatal(err)
 		}
-		for _, idx := range []int{0, 1} {
+		if _, err := dsClient.Generate(t.Context(), reasoner.Request{Purpose: "reflection", User: "草稿"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := dsClient.GenerateTools(t.Context(), reasoner.ToolRequest{Question: "测试"}); err != nil {
+			t.Fatal(err)
+		}
+		for _, idx := range []int{0, 1, 2, 4, 5} {
 			if th, ok := seen[idx]["thinking"].(map[string]any); !ok || th["type"] != "disabled" {
 				t.Fatalf("DeepSeek 结构化任务[%d]应显式关闭 thinking，实际: %#v", idx, seen[idx]["thinking"])
 			}
-		}
-		if _, exists := seen[2]["thinking"]; exists {
-			t.Fatalf("普通自由对话 reply 不应额外下发 thinking 参数: %#v", seen[2]["thinking"])
 		}
 		if _, exists := seen[3]["thinking"]; exists {
 			t.Fatalf("非 DeepSeek 接口默认不应下发未知 thinking 参数，实际: %#v", seen[3]["thinking"])

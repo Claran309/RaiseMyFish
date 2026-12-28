@@ -29,7 +29,7 @@ func (p historyProvider) Provide(ctx context.Context, req corecontext.Request) (
 		now = p.dep.Now()
 	}
 	var lines []string
-	if injections && p.dep.Injections != nil {
+	if injections && p.dep.Injections != nil && (!req.Audience.Private || req.PrivateMemoryAuthorized) {
 		versions, err := p.dep.Injections.ListInjectionHistory(ctx, req.ThreadID, now, 5)
 		if err != nil {
 			return data, err

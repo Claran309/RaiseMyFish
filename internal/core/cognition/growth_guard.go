@@ -363,7 +363,7 @@ func NormalizeGrowthCandidate(cand GrowthCandidate) (GrowthCandidate, error) {
 
 // ParsePhase1ExtractionJSON 严格校验 Phase 1 的 No-Op-First JSON 输出契约。
 func ParsePhase1ExtractionJSON(raw string) (GrowthExtractionResult, error) {
-	trimmed := strings.TrimSpace(raw)
+	trimmed := StripThinking(raw)
 	if trimmed == "" {
 		return GrowthExtractionResult{}, fmt.Errorf("%w: 空输出", ErrGrowthInvalidPayload)
 	}
@@ -478,7 +478,7 @@ func ParsePhase2ConsolidationJSON(raw, ownerPersonID, consolidationScope string,
 	if err != nil {
 		return GrowthPhase2Response{}, err
 	}
-	trimmed := strings.TrimSpace(raw)
+	trimmed := StripThinking(raw)
 	if trimmed == "" {
 		return GrowthPhase2Response{}, fmt.Errorf("%w: 空输出", ErrGrowthInvalidPayload)
 	}
@@ -1197,4 +1197,52 @@ func ValidatePhase2Evidence(jobs []GrowthExtractionJob, history, proposals []Gro
 		}
 	}
 	return nil
+}
+
+// StripThinking 仅保留思考标签外的内容。未闭合时丢弃余下文本，支持多段及嵌套。
+func StripThinking(raw string) string {
+	var b strings.Builder
+	depth := 0
+	for {
+		i := strings.IndexByte(raw, '<')
+		if i < 0 {
+			if depth == 0 {
+				b.WriteString(raw)
+			}
+			break
+		}
+		if depth == 0 {
+			b.WriteString(raw[:i])
+		}
+		raw = raw[i:]
+		switch {
+		case len(raw) >= 7 && strings.EqualFold(raw[:7], "<think>"):
+			depth++
+			raw = raw[7:]
+		case len(raw) >= 8 && strings.EqualFold(raw[:8], "</think>"):
+			if depth > 0 {
+				depth--
+			} else {
+				b.Reset()
+			}
+			raw = raw[8:]
+		default:
+			if depth == 0 {
+				b.WriteByte('<')
+			}
+			raw = raw[1:]
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// HasToolFragment 同时覆盖前缀说明、残缺对象及转义后的工具协议键。
+func HasToolFragment(text string) bool {
+	text = strings.ToLower(strings.ReplaceAll(text, `\"`, `"`))
+	for _, key := range []string{`"action"`, `"tool_call"`, `"tool_calls"`, `"function_call"`, `"arguments"`, `"args"`, `"final"`} {
+		if strings.Contains(text, key) {
+			return true
+		}
+	}
+	return false
 }

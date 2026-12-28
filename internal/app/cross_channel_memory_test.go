@@ -12,7 +12,7 @@ import (
 	"RaiseMyFish/internal/core/reasoner"
 )
 
-func TestPublicPreferenceCrossesChannelsWhilePrivateStaysScoped(t *testing.T) {
+func TestRoomPreferenceStaysScopedAlongsidePrivateHistory(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 11, 26, 21, 0, 0, 0, time.UTC)
 	backend := newTestBackend(now)
@@ -54,21 +54,21 @@ func TestPublicPreferenceCrossesChannelsWhilePrivateStaysScoped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var publicOK, privateOK bool
+	var roomOK, privateOK bool
 	for _, item := range items {
 		if item.Kind != memory.KindPreference {
 			continue
 		}
-		if strings.Contains(item.Content, "喜欢猫") && item.ThreadID == "" {
-			publicOK = true
+		if strings.Contains(item.Content, "喜欢猫") && item.ThreadID == "comment:u-a" && item.Scope == event.ScopeRoom {
+			roomOK = true
 		}
 		if strings.Contains(item.Content, "喜欢狗") && item.ThreadID == "dm:u-a" &&
 			item.Scope == event.ScopeUserPrivate {
 			privateOK = true
 		}
 	}
-	if !publicOK || !privateOK {
-		t.Fatalf("公开主体/私密线程作用域错误：%+v", items)
+	if !roomOK || !privateOK {
+		t.Fatalf("房间/私密线程作用域错误：%+v", items)
 	}
 
 	ingest(t, ctx, a, event.Event{
@@ -87,8 +87,8 @@ func TestPublicPreferenceCrossesChannelsWhilePrivateStaysScoped(t *testing.T) {
 		t.Fatalf("缺少直播上下文：%v", err)
 	}
 	liveText := joinRendered(liveSnaps)
-	if !strings.Contains(liveText, "喜欢猫") {
-		t.Fatalf("评论里的公开偏好未进入直播：\n%s", liveText)
+	if strings.Contains(liveText, "喜欢猫") {
+		t.Fatalf("评论线程偏好泄漏到直播：\n%s", liveText)
 	}
 	if strings.Contains(liveText, "喜欢狗") {
 		t.Fatalf("私信偏好泄漏到直播：\n%s", liveText)
@@ -110,8 +110,8 @@ func TestPublicPreferenceCrossesChannelsWhilePrivateStaysScoped(t *testing.T) {
 		t.Fatalf("缺少私信上下文：%v", err)
 	}
 	dmText := joinRendered(dmSnaps)
-	if !strings.Contains(dmText, "喜欢猫") || !strings.Contains(dmText, "喜欢狗") {
-		t.Fatalf("同一用户私信应合并公开主体与私密记忆：\n%s", dmText)
+	if strings.Contains(dmText, "喜欢猫") || !strings.Contains(dmText, "喜欢狗") {
+		t.Fatalf("私信应保留当前历史并隔离评论线程：\n%s", dmText)
 	}
 }
 

@@ -401,8 +401,8 @@ func (p *Pool) process(ctx context.Context, j job) {
 	req.MessageImages = p.describeBoundImages(ctx, boundSource, audience, j.opportunity.ID)
 	compileCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	// 路由取真实场景，历史读取另外核验账号。旧记忆与档案提供者也必须默认拒绝。
-	if req.Audience.Channel == event.ChannelQQ && req.Audience.Private {
-		req.Audience.Private = qqHistoryAllowed(compileCtx, p.deps.Temporal, req)
+	if req.Audience.Private {
+		req.PrivateMemoryAuthorized = qqHistoryAllowed(compileCtx, p.deps.Temporal, req)
 	}
 	if j.opportunity.Kind == attention.KindLiveRoom {
 		var evidence []perception.Observation
@@ -437,6 +437,11 @@ func (p *Pool) process(ctx context.Context, j job) {
 		(len(snapshot.Perception) != 1 || snapshot.Perception[0].ID != j.opportunity.ObservationID) {
 		p.fail(ctx, j, "visual_evidence_not_compiled", true, time.Time{})
 		return
+	}
+	for _, section := range snapshot.Budget.Sections {
+		if section.Section == corecontext.SectionPersona && section.Truncated {
+			p.deps.Logger.Warn("人格提示被上下文预算裁剪", zap.Bool("persona.truncated", true))
+		}
 	}
 	if err := p.saveSnapshot(ctx, snapshot); err != nil {
 		p.fail(ctx, j, "snapshot_save_failed", true, time.Time{})
@@ -619,7 +624,11 @@ func (p *Pool) process(ctx context.Context, j job) {
 			return
 		}
 	}
-	text = p.reflectReply(ctx, snapshot, j.opportunity, isPrivateChat, text, len(evidence) > 0 || (!roomReply && len(j.opportunity.EventIDs) > 1))
+	review := snapshot
+	if img := req.MessageImages; img != nil && img.Read > 0 {
+		review.ToolEvidence = append(slices.Clone(snapshot.ToolEvidence), corecontext.ToolEvidence{Tool: "message_image", SourceID: img.EventID, Summary: img.Description})
+	}
+	text = p.reflectReply(ctx, review, j.opportunity, isPrivateChat, text, len(evidence) > 0 || (!roomReply && len(j.opportunity.EventIDs) > 1))
 	text = toolruntime.VerifyCommitmentReply(text, req.SnapshotID, trace)
 	replyTo := ""
 	actionKey := "reply:" + j.opportunity.ThreadID + ":" + strings.Join(j.opportunity.EventIDs, ",")

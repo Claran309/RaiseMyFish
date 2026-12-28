@@ -30,11 +30,11 @@ type ExtractionCandidate struct {
 }
 
 // ExtractEvent 从一条用户消息提炼偏好/事实/claim；普通噪音返回空。
-func ExtractEvent(e event.Event, ownerIDs []string) []ExtractionCandidate {
+func ExtractEvent(e event.Event, _ []string, selfIDs ...string) []ExtractionCandidate {
 	if e.Kind != event.KindMessage || strings.TrimSpace(e.ActorID) == "" || strings.TrimSpace(e.Text) == "" {
 		return nil
 	}
-	if containsString(ownerIDs, e.ActorID) {
+	if containsString(selfIDs, e.ActorID) {
 		return nil
 	}
 	text := strings.TrimSpace(e.Text)
@@ -50,8 +50,8 @@ func ExtractEvent(e event.Event, ownerIDs []string) []ExtractionCandidate {
 		return nil
 	}
 	var out []ExtractionCandidate
-	memoryThread := subjectThread(e)
-	if topic, ok := preferenceTopic(text, e.Channel); ok {
+	memoryThread := e.ThreadID
+	if topic, ok := preferenceTopic(text); ok {
 		content := clipRunes(text, 180)
 		out = append(out, ExtractionCandidate{
 			Kind: KindPreference, Content: content, Topic: topic,
@@ -82,9 +82,10 @@ func ExtractEvent(e event.Event, ownerIDs []string) []ExtractionCandidate {
 }
 
 // ExtractEpisodes 为本批次里活跃线程生成有界情景摘要，不复制完整原文。
-func ExtractEpisodes(events []event.Event, ownerIDs []string) []ExtractionCandidate {
+func ExtractEpisodes(events []event.Event, _ []string, selfIDs ...string) []ExtractionCandidate {
 	type bucket struct {
 		threadID string
+		ownerID  string
 		channel  event.Channel
 		scope    event.Scope
 		actors   map[string]struct{}
@@ -98,16 +99,22 @@ func ExtractEpisodes(events []event.Event, ownerIDs []string) []ExtractionCandid
 	}
 	groups := map[string]*bucket{}
 	for _, e := range events {
-		if e.Kind != event.KindMessage || e.ActorID == "" || containsString(ownerIDs, e.ActorID) {
+		if e.Kind != event.KindMessage || e.ActorID == "" || containsString(selfIDs, e.ActorID) {
 			continue
 		}
-		key := e.ThreadID + "|" + e.OccurredAt.UTC().Format("2006010215")
+		key := e.ThreadID + "|" + string(scopeForEvent(e)) + "|" + e.OccurredAt.UTC().Format("2006010215")
+		if e.Private() {
+			key += "|" + e.ActorID
+		}
 		group := groups[key]
 		if group == nil {
 			group = &bucket{
-				threadID: e.ThreadID, channel: e.Channel, scope: e.Scope,
+				threadID: e.ThreadID, channel: e.Channel, scope: scopeForEvent(e),
 				actors: map[string]struct{}{}, names: map[string]struct{}{},
 				topics: map[string]int{}, signals: map[string]struct{}{}, from: e.OccurredAt,
+			}
+			if e.Private() {
+				group.ownerID = e.ActorID
 			}
 			groups[key] = group
 		}
@@ -163,7 +170,7 @@ func ExtractEpisodes(events []event.Event, ownerIDs []string) []ExtractionCandid
 			Kind: KindEpisode, Content: summary, Topic: firstOr(topics, "general"),
 			Confidence: 0.7, Importance: 0.45, SourceEventID: firstOr(sourceIDs, ""),
 			SourceEventIDs: sourceIDs, Evidence: summary, Reason: "批次情景摘要（真实事件来源）",
-			ThreadID: group.threadID, Scope: group.scope,
+			ThreadID: group.threadID, Scope: group.scope, OwnerID: group.ownerID,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -171,13 +178,6 @@ func ExtractEpisodes(events []event.Event, ownerIDs []string) []ExtractionCandid
 		return left < right
 	})
 	return out
-}
-
-func subjectThread(e event.Event) string {
-	if e.Private() {
-		return e.ThreadID
-	}
-	return ""
 }
 
 func jokeOnly(lower string) bool {
@@ -248,9 +248,9 @@ type ValueDecision struct {
 	Reason string
 }
 
-func preferenceTopic(text string, channel event.Channel) (string, bool) {
+func preferenceTopic(text string) (string, bool) {
 	clause, ok := selfStatementClause(text, func(value string) bool {
-		if channel == event.ChannelDM && strings.HasPrefix(value, "我最近更喜欢") {
+		if strings.HasPrefix(value, "我最近更喜欢") {
 			return true
 		}
 		for _, marker := range []string{
@@ -377,7 +377,7 @@ func repeatedPunctuation(text string) bool {
 		if unicode.IsPunct(r) || unicode.IsSymbol(r) {
 			if r == last {
 				run++
-				if run >= 3 {
+				if run >= 3 && (run > 3 || !strings.ContainsRune("…！？.!?", r)) {
 					return true
 				}
 			} else {
@@ -402,6 +402,16 @@ func topicOfText(text string) string {
 // TopicOfContent 是给写入预算/档案重建使用的稳定主题投影。
 func TopicOfContent(text string) string { return topicOfText(text) }
 
+// SystemTopicTag 区分路由、来源标签与对话主题。
+func SystemTopicTag(name string) bool {
+	name = strings.ToLower(strings.TrimSpace(name))
+	switch name {
+	case "", "direct", "mention", "comment", "dm", "question":
+		return true
+	}
+	return strings.HasPrefix(name, "dm_") || strings.HasPrefix(name, "comment_")
+}
+
 func topTopics(values map[string]int) []string {
 	type pair struct {
 		name string
@@ -409,7 +419,7 @@ func topTopics(values map[string]int) []string {
 	}
 	pairs := make([]pair, 0, len(values))
 	for name, n := range values {
-		if name == "" || name == "direct" || name == "mention" || name == "comment" || name == "dm" || name == "question" {
+		if SystemTopicTag(name) {
 			continue
 		}
 		pairs = append(pairs, pair{name: name, n: n})

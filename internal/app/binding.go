@@ -10,6 +10,7 @@ import (
 
 	"RaiseMyFish/internal/core/action"
 	"RaiseMyFish/internal/core/channel"
+	cc "RaiseMyFish/internal/core/context"
 	"RaiseMyFish/internal/core/event"
 	p "RaiseMyFish/internal/core/person"
 )
@@ -75,7 +76,13 @@ func (a *App) handleBinding(ctx context.Context, e event.Event) (event.AppendRes
 			return res, true, err
 		}
 	}
-	if e.Channel == event.ChannelQQ && e.ActorID != "" {
+	if private && cc.IsOwnerActor(e.ActorID, a.Config.Identity.OwnerIDs) {
+		if trust, ok := a.Stores.Experiences.(p.OwnerPrivateTrust); ok {
+			if err := trust.EnsureOwnerPrivateTrust(ctx, e.Channel, []string{e.ActorID}); err != nil {
+				return res, true, err
+			}
+		}
+	} else if e.Channel == event.ChannelQQ && e.ActorID != "" {
 		if _, err = s.ResolveOrCreate(ctx, account); err != nil {
 			return res, true, err
 		}
