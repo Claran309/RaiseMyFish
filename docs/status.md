@@ -2,7 +2,8 @@
 
 > **状态** `Active Ledger` · 2026-12-28
 > - M3.6 与 M4 已通过 PR #18 合入 `master`，M4.5 已通过 PR #19 合入 `master`，M4.6 开发基线 `19ecdbbffbefc2d6f4337e5bc3db17b8d268f8fc`。
-> - `stage4/m4-6-a1-fixes` 已完成 V4-M4.6 两路（`timegrowth` + `delivery`）独立 R3 审查、本地集成与全量原生 PG17 验收，已通过 [PR #20](https://github.com/Claran309/RaiseMyFish/pull/20) 合入 master；V4-M4.7 已通过 [PR #21](https://github.com/Claran309/RaiseMyFish/pull/21) 合入 `master @ 533d68a406701a781f6c7eaacc8459f7bc4fa24f`（PR CI Run `52146435087` 与合并后 CI Run `52146989261` 均 4/4 PASS）；V4-M4.8 已通过 [PR #22](https://github.com/Claran309/RaiseMyFish/pull/22) 合入主干，M4.9 已完成独立复审与隔离 PG17 验收。未部署或迁移，M5 未启动。
+> - V4-M4.6（[PR #20](https://github.com/Claran309/RaiseMyFish/pull/20)）、V4-M4.7（[PR #21](https://github.com/Claran309/RaiseMyFish/pull/21)）、V4-M4.8（[PR #22](https://github.com/Claran309/RaiseMyFish/pull/22)）、V4-M4.9（[PR #23](https://github.com/Claran309/RaiseMyFish/pull/23)）及 A2 首轮核心对话修复（[PR #24](https://github.com/Claran309/RaiseMyFish/pull/24) → `master @ dcb7ae9e92cb438d1e46f9e8fbb042d4bf8c1559`）均已合入 `master`。
+> - **Batch R1（`fix/a2-runtime-core-and-context`）** 已完成代码实现、本地全量原生 PG17（318 PASS / 0 SKIP）、增量 `golangci-lint v2.15.0`（0 issues）与异构独立 R3 只读审查（`APPROVE WITH NOTES`，绑定代码 SHA `76b74813edd59a8a1a927827a65bc3de4ae1550d`）。`stage4/m5-world-autonomy`、`task/m52-runtime`、Holdout 与 `v2.0.3 LIVE` 继续冻结未触碰。
 
 ---
 
@@ -176,6 +177,16 @@
 - 私聊主回复不再交给只读上下文前 2500 字的反思模型重写。直答、降级和工具路径标明一对一私聊并带入当前消息，保留承诺核验与发送门禁。清洗只去掉包裹整句的一层配对引号。模拟模型复现修复前三轮均被旧话题替换，修复后同一会话连续换题保留原文，PG 以独立会话核对确认动作。
 - Codex Astra Medium 独立 R3 只读复审通过。成长 `94c499bef059c7d79ed4733dd1afaf3a4e9ad3a7`、私聊 `ae2557b729e9c28953805b942b322259c832bbd5`、应用测试 `2cb20a53b3f6cacc6705dc37e07711b08128522a` 按完整 SHA 集成至 `05a345aefe80a25534e4b231a9371b125e6ef102`。PG 回归发现旧测试仍要求全局写入两条 L3，改为验证两条跳过，并独立预置历史关系验证活跃唯一索引。增量复审通过 `a2e76b0ced018bbac9a64d60b1cfb073a4ae39b7`，集成至 `fffbac204047600371fd78058cfe65f915d00ff2`。
 - 在无本地人格目录的独立工作树执行 `scripts/harness/verify.ps1 -WithPG -PgBackend local`，格式、vet、架构与迁移检查、Go 全仓单测、核心/运行时/追踪 race、构建、Node 52 项均通过。隐私扫描 991 项零命中，独立增量 lint 零问题。原生 PG17 四包 294 PASS / 0 SKIP（80 + 162 + 7 + 45）。未执行真实模型 A1 复测、A2、生产部署或 M5。
+
+### Batch R1 · Agent Turn Runtime、32K 三区上下文压缩与 P0 止血（2026-12-28）
+
+- **基线与分支**：基于 `master @ dcb7ae9e92cb438d1e46f9e8fbb042d4bf8c1559`（PR #24）切出 `fix/a2-runtime-core-and-context`；新增纯 LF 迁移 `0025_runtime_compaction_and_spill.sql`（`tool_artifacts` 与 `session_compactions` 均启用 `REVOKE ALL FROM PUBLIC, companion_app`、`GRANT SELECT TO companion_app`、`ENABLE/FORCE ROW LEVEL SECURITY` 及 fail-closed GUC 策略，零修改 `0001..0024`）。
+- **核心交付**：
+  1. **P0 止血**：QQ 公开群未 `@`/未回复/未命中别名普通问句在 `attention` 与 `silence_gate` 双路径 0 误触发并统一归属边界（同步 [contracts/brain.md](../contracts/brain.md)）；彻底移除 `VerifyCommitmentReply` `strings.ReplaceAll("还没确认保存")` 正文篡改（改由 `AuditCommitmentReply` 结构化审计）；拆除 QQ 群无条件低温度 `reflectReply` 覆写与 `recentProvider` 120 字历史截断；
+  2. **独立 Agent Turn Runtime 与 ToolRuntime 加固**：将 `worker.Pool.process` 三段解耦为 `ingress.go` / `turn_runtime.go` / `egress.go`；`FastMaxSteps=2` / `StrongMaxSteps=4` 消除单步工具调用误降级；同 Step 只读工具 `errgroup` 并发按序回填；9 个 V2 工具补齐 `additionalProperties: false` JSON Schema 与参数自纠；`openai.go` 实现 429/5xx/`Retry-After` 请求级重试、`X-RMF-Cache-Breakpoints` 头透传、DeepSeek `reasoning_content` 同 Turn 回传与跨 Turn 剥离、Fast Path 默认关 Thinking 及 `usage.prompt_tokens` 增量校准；落地 5 次失败熔断 30s 熔断器（不改 `tools[]`、0ms Fail-Fast）、2 次相似参数失败自旋守卫、Spill Store + 只读 `artifact_read` 与 `assistant_attempt` 审计隔离；
+  3. **32K 三区上下文与异步锯齿压缩**：拆除 `2400/48/900` 硬封顶与 Zone 1 重复 `SectionToolSchemas`（单工具夹具对照 `1120B/199tok → 1030B/180tok` 且跨轮字节稳定），落地 `MaxPromptTokens=32768` 三区弹性预算、后台非阻塞异步锯齿压缩（突破 `Scene.Recent` 100 条上限）、尾部 12–16 轮原文与 `tool_call/tool_result` 闭合配对保护、`<retained_user_message original_time="..." seq="...">` 确定性标签、独立 `<side_constraints>` 槽位及 3 次 `<20%` 释放触发 Thrash Guard（同步 [contracts/growth_prompt.md](../contracts/growth_prompt.md)）。
+- **异构独立 R3 审查与本地全量门禁**：Wave 1（R1-1 `97e74903` + R1-2 `0215da09`）与 Wave 2（`76b74813edd59a8a1a927827a65bc3de4ae1550d`）由 Codex `GPT-6.3 Astra` 实施，经独立只读 **Antigravity Gemini 4 Neon High**（`plan` 模式）按 R3 复审一次签发 **`APPROVE WITH NOTES`**（绑定代码 SHA `76b74813edd59a8a1a927827a65bc3de4ae1550d`，P0/P1 = 0；5 条非阻塞备注 NB-1..NB-5 登记入 Batch R2 清理清单）。本地执行 `scripts/harness/verify.ps1 -WithPG -PgBackend local -BaseRef dcb7ae9e92cb438d1e46f9e8fbb042d4bf8c1559` 退出码 `0`（`ALL VERIFICATION GATES PASSED`）：`gofmt`/`go vet`/架构边界/迁移 `0001..0025`/全仓单测/核心 `-race`/构建全绿、Node `52/52`、隐私扫描 `1035 / 0 命中`、原生 PG17 四包 **318 PASS / 0 SKIP**（`adapters/postgres 85/0`、`internal/app 177/0` 含离线连续性、`adapters/bilibili 7/0`、`adapters/inmem 49/0`），独立增量 `golangci-lint v2.15.0` **`0 issues`**。
+- **未验证边界**：未验证真实 DeepSeek/OpenAI 线上 API 实网缓存命中率与 `reasoning_content` 响应、Docker PG17 后端及生产部署；未触碰 `stage4/m5-world-autonomy`、`task/m52-runtime`、Holdout 或 `v2.0.3 LIVE`。
 
 ## 二、已验证 vs 未验证边界（严格区分口径，禁止跨版本外推）
 
