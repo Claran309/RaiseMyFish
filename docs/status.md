@@ -2,7 +2,7 @@
 
 > **状态** `Active Ledger` · 2026-12-28
 > - M3.6 与 M4 已通过 PR #18 合入 `master`，M4.5 已通过 PR #19 合入 `master`，M4.6 开发基线 `19ecdbbffbefc2d6f4337e5bc3db17b8d268f8fc`。
-> - `stage4/m4-6-a1-fixes` 已完成 V4-M4.6 两路（`timegrowth` + `delivery`）独立 R3 审查、本地集成与全量原生 PG17 验收，已通过 [PR #20](https://github.com/Claran309/RaiseMyFish/pull/20) 合入 master；V4-M4.7 已通过 [PR #21](https://github.com/Claran309/RaiseMyFish/pull/21) 合入 `master @ 533d68a406701a781f6c7eaacc8459f7bc4fa24f`（PR CI Run `52146435087` 与合并后 CI Run `52146989261` 均 4/4 PASS）；V4-M4.8 已通过 [PR #22](https://github.com/Claran309/RaiseMyFish/pull/22) 合入主干，M4.9 已完成独立复审与隔离 PG17 验收。未部署或迁移，M5 未启动。
+> - `stage4/m4-6-a1-fixes` 已完成 V4-M4.6 两路（`timegrowth` + `delivery`）独立 R3 审查、本地集成与全量原生 PG17 验收，已通过 [PR #20](https://github.com/Claran309/RaiseMyFish/pull/20) 合入 master；V4-M4.7 已通过 [PR #21](https://github.com/Claran309/RaiseMyFish/pull/21) 合入 `master @ 533d68a406701a781f6c7eaacc8459f7bc4fa24f`（PR CI Run `52146435087` 与合并后 CI Run `52146989261` 均 4/4 PASS）；V4-M4.8 已通过 [PR #22](https://github.com/Claran309/RaiseMyFish/pull/22) 合入主干，M4.9 已通过 PR #23 合入主干。V4-M5-1 已在本地集成分支通过隔离验收，等待主人验收。未部署或迁移生产库。
 
 ---
 
@@ -176,6 +176,13 @@
 - 私聊主回复不再交给只读上下文前 2500 字的反思模型重写。直答、降级和工具路径标明一对一私聊并带入当前消息，保留承诺核验与发送门禁。清洗只去掉包裹整句的一层配对引号。模拟模型复现修复前三轮均被旧话题替换，修复后同一会话连续换题保留原文，PG 以独立会话核对确认动作。
 - Codex Astra Medium 独立 R3 只读复审通过。成长 `94c499bef059c7d79ed4733dd1afaf3a4e9ad3a7`、私聊 `ae2557b729e9c28953805b942b322259c832bbd5`、应用测试 `2cb20a53b3f6cacc6705dc37e07711b08128522a` 按完整 SHA 集成至 `05a345aefe80a25534e4b231a9371b125e6ef102`。PG 回归发现旧测试仍要求全局写入两条 L3，改为验证两条跳过，并独立预置历史关系验证活跃唯一索引。增量复审通过 `a2e76b0ced018bbac9a64d60b1cfb073a4ae39b7`，集成至 `fffbac204047600371fd78058cfe65f915d00ff2`。
 - 在无本地人格目录的独立工作树执行 `scripts/harness/verify.ps1 -WithPG -PgBackend local`，格式、vet、架构与迁移检查、Go 全仓单测、核心/运行时/追踪 race、构建、Node 52 项均通过。隐私扫描 991 项零命中，独立增量 lint 零问题。原生 PG17 四包 294 PASS / 0 SKIP（80 + 162 + 7 + 45）。未执行真实模型 A1 复测、A2、生产部署或 M5。
+
+### V4-M5-1 · 世界契约、PG17 底座与双世界反证（2026-12-28）
+
+- [审定规格](research/2026-12-28-v4-m5-world-and-autonomy-spec.md) 基线 `4206ef468010e4afa9a990f4b237db210904a7aa`。交付 [世界与仓储契约](../contracts/autonomous_world.md)、迁移 `0025`、PG 仓储、架构测试和仅用于测试的两个世界。
+- R3 首轮发现 8 项阻塞，前向修复经第二轮通过。第三轮对资源关闭、测试和规格命名注释的增量复审签发 APPROVE，终审 `4d35d652c6eda17f61db97a545c4958b8a72fd0b`。本地 `stage4/m5-world-autonomy` 合并提交 `0c8469b5b2f79625ba89d7a3f57dea02884f4e60` 与终审树一致。
+- 在隔离工作树对该合并提交运行一次 `scripts/harness/verify.ps1 -WithPG -PgBackend local`。全仓测试、指定包 race、构建、架构和迁移检查通过，Node 52/52，隐私扫描 1019 文件零命中。原生 PG17 阶段五包 309 PASS / 0 SKIP（自主仓储 15，含 4 项单元测试及 11 项实库测试，postgres 80，app 162，bilibili 7，inmem 45）。单独执行全仓增量 lint 和仓储 integration 标签增量 lint，均为 0 项。
+- 默认关闭，未接入应用装配。未启动 V4-M5-2/3/4，未执行外部世界访问、远端 CI 或生产迁移。
 
 ## 二、已验证 vs 未验证边界（严格区分口径，禁止跨版本外推）
 
