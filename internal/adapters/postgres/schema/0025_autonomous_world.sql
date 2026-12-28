@@ -164,6 +164,7 @@ CREATE TABLE autonomous_budget_buckets (
     tokens_reserved     integer NOT NULL DEFAULT 0 CHECK (tokens_reserved >= 0),
     calls_committed     integer NOT NULL DEFAULT 0 CHECK (calls_committed >= 0),
     calls_reserved      integer NOT NULL DEFAULT 0 CHECK (calls_reserved >= 0),
+    active_events jsonb NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(active_events) = 'array'),
     active_ms_committed bigint NOT NULL DEFAULT 0 CHECK (active_ms_committed >= 0),
     sessions_started    integer NOT NULL DEFAULT 0 CHECK (sessions_started >= 0),
     last_session_at     timestamptz,

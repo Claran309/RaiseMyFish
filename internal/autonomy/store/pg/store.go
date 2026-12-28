@@ -108,7 +108,7 @@ func (s *Store) withDispatchTx(ctx context.Context, fn func(tx *gorm.DB) error) 
 
 func dbNow(tx *gorm.DB) (time.Time, error) {
 	var now time.Time
-	if err := tx.Raw("SELECT rmf_now()").Row().Scan(&now); err != nil {
+	if err := tx.Raw("SELECT rmf_now() + CASE WHEN nullif(current_setting('app.sim_now',true),'') IS NULL THEN clock_timestamp()-transaction_timestamp() ELSE interval '0' END").Row().Scan(&now); err != nil {
 		return time.Time{}, fmt.Errorf("读取 rmf_now() 失败: %w", err)
 	}
 	return now.UTC(), nil
@@ -322,6 +322,12 @@ func checkSessionLeaseGuard(sess Session, now time.Time, fencingToken int64, lea
 	}
 	if owner := strings.TrimSpace(leaseOwner); owner != "" && sess.LeaseOwner != owner {
 		return fmt.Errorf("%w: 持有者不匹配", ErrStaleFencingToken)
+	}
+	if !allowPreempting && sess.PreemptRequestedAt != nil {
+		return ErrInvalidTransition
+	}
+	if sess.HardDeadlineAt != nil && !sess.HardDeadlineAt.After(now) {
+		return ErrLeaseExpired
 	}
 	if sess.LeaseUntil == nil || !sess.LeaseUntil.After(now) {
 		return ErrLeaseExpired

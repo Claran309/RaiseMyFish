@@ -110,52 +110,17 @@ func (s *Store) CreateSession(ctx context.Context, params CreateSessionParams) (
 
 	var out Session
 	err = s.withTenantWriteTx(ctx, owner, func(tx *gorm.DB) error {
+		if err := lockBudgetOwner(tx, owner); err != nil {
+			return err
+		}
 		now, err := dbNow(tx)
 		if err != nil {
 			return err
 		}
 
-		// 全局锁顺序第 1 级：如启用按日会话频次/冷却校验，先锁 autonomous_budget_buckets。
-		if params.MaxDailySessions > 0 || params.MinSessionInterval > 0 {
-			bDate := resolveBucketDate(params.BucketDate, now)
-			bDateLit := bucketDateLiteral(bDate)
-			if err := tx.Exec(`
-				INSERT INTO autonomous_budget_buckets (owner_person_id, bucket_date, scope)
-				VALUES (?, ?::date, 'self')
-				ON CONFLICT (owner_person_id, bucket_date) DO NOTHING`,
-				owner, bDateLit,
-			).Error; err != nil {
-				return fmt.Errorf("初始化日度预算桶失败: %w", err)
-			}
-			var sessionsStarted int
-			var lastSessionAt sql.NullTime
-			if err := tx.Raw(`
-				SELECT sessions_started, last_session_at
-				FROM autonomous_budget_buckets
-				WHERE owner_person_id = ? AND bucket_date = ?::date
-				FOR UPDATE`,
-				owner, bDateLit,
-			).Row().Scan(&sessionsStarted, &lastSessionAt); err != nil {
-				return fmt.Errorf("锁定日度预算桶失败: %w", err)
-			}
-			if params.MaxDailySessions > 0 && sessionsStarted >= params.MaxDailySessions {
-				return fmt.Errorf("%w: 每日会话数已达上限 %d", ErrBudgetExceeded, params.MaxDailySessions)
-			}
-			if params.MinSessionInterval > 0 && lastSessionAt.Valid && now.Sub(lastSessionAt.Time.UTC()) < params.MinSessionInterval {
-				return fmt.Errorf("%w: 距上次会话不足冷却间隔 %s", ErrBudgetExceeded, params.MinSessionInterval)
-			}
-			if err := tx.Exec(`
-				UPDATE autonomous_budget_buckets
-				SET sessions_started = sessions_started + 1,
-				    last_session_at = ?,
-				    updated_at = ?
-				WHERE owner_person_id = ? AND bucket_date = ?::date`,
-				now, now, owner, bDateLit,
-			).Error; err != nil {
-				return fmt.Errorf("更新日度会话计数失败: %w", err)
-			}
+		if err := reserveSessionSlot(tx, owner, worldID, now, params); err != nil {
+			return err
 		}
-
 		ks, err := checkActiveKillSwitchTx(tx, owner, worldID)
 		if err != nil {
 			return err
@@ -300,11 +265,14 @@ func (s *Store) RenewLease(ctx context.Context, params RenewLeaseParams) (LeaseR
 
 	var out LeaseRenewal
 	err := s.withTenantWriteTx(ctx, params.OwnerPersonID, func(tx *gorm.DB) error {
-		now, err := dbNow(tx)
-		if err != nil {
+		if err := lockBudgetOwner(tx, strings.TrimSpace(params.OwnerPersonID)); err != nil {
 			return err
 		}
 		sess, err := lockSessionForUpdate(tx, strings.TrimSpace(params.OwnerPersonID), sid)
+		if err != nil {
+			return err
+		}
+		now, err := dbNow(tx)
 		if err != nil {
 			return err
 		}
@@ -313,6 +281,9 @@ func (s *Store) RenewLease(ctx context.Context, params RenewLeaseParams) (LeaseR
 		}
 		if sess.HardDeadlineAt != nil && !sess.HardDeadlineAt.After(now) {
 			return fmt.Errorf("%w: 已超过会话 hard_deadline_at", ErrBudgetExceeded)
+		}
+		if err := chargeActiveTime(tx, sess, now, params.ActiveElapsedDeltaMS); err != nil {
+			return err
 		}
 		nextElapsed := sess.ActiveElapsedMS + params.ActiveElapsedDeltaMS
 		if nextElapsed > sess.ActiveMSBudgetLimit {

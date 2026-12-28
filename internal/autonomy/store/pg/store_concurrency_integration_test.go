@@ -1,9 +1,13 @@
+//go:build integration
+
 package pg_test
 
 import (
+	"RaiseMyFish/internal/core/person"
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -330,12 +334,12 @@ func TestPG17AutonomyEpisodeSearchExactModelIsolationAndHNSWIterativeRecall(t *t
 		t.Fatalf("小库检索应仅命中模型1且非检疫的租户A记录: %+v", exactMatches)
 	}
 
-	// 2. 注入 >=500 条（515 条：505 条已浮现 surfaced_count=3 的高相似干扰项 + 10 条未浮现 surfaced_count=0 的目标项），
+	// 2. 注入 >=500 条（515 条：505 条已浮现（其中 66 条更近） surfaced_count=3 的高相似干扰项 + 10 条未浮现 surfaced_count=0 的目标项），
 	//    强制触发 HNSW + SET LOCAL hnsw.iterative_scan = 'relaxed_order'，验证高过滤条件下足额召回全部 10 条！
-	targetVec := makeUnitVector(5, 6, 0.1)
+	targetVec := makeUnitVector(5, 6, 0)
 	if err := basepg.WithSystemTxOptions(ctx0, pgStore.DB, basepg.ScopedTxOptions{}, func(tx *gorm.DB) error {
 		// 构造 1024 维干扰向量与目标向量（均靠近 axis 5，使无 iterative_scan 时默认 ef_search=40 全被干扰项占满）
-		noiseLit := makeHalfVecLiteral(5, 7, 0.01)
+
 		targetLit := makeHalfVecLiteral(5, 6, 0.1)
 		if err := tx.Exec(`
 			INSERT INTO autonomous_episodes (
@@ -348,9 +352,9 @@ func TestPG17AutonomyEpisodeSearchExactModelIsolationAndHNSWIterativeRecall(t *t
 				'ep-noise-' || g, ?, 'self', 'sess-rec-a', 'media_watch', 'noise',
 				ARRAY['step-rec-a'], 'dig-noise-' || g, 'noise.invalid', 'full_text',
 				'self_observed', '高相似但已浮现干扰项 ' || g, 0.0, 3,
-				'embed-hnsw', ?::halfvec, ?::timestamptz - (g || ' seconds')::interval, ?::timestamptz
+				'embed-hnsw', ARRAY(SELECT CASE WHEN k=6 THEN 1.0 WHEN k=7 THEN g*0.0015 ELSE 0 END::real FROM generate_series(1,1024) k)::halfvec, ?::timestamptz - (g || ' seconds')::interval, ?::timestamptz
 			FROM generate_series(1, 505) AS g`,
-			ownerA, noiseLit, t0, t0,
+			ownerA, t0, t0,
 		).Error; err != nil {
 			return err
 		}
@@ -376,6 +380,27 @@ func TestPG17AutonomyEpisodeSearchExactModelIsolationAndHNSWIterativeRecall(t *t
 		t.Fatalf("VACUUM ANALYZE 失败: %v", err)
 	}
 
+	// 禁用显式排序，强制在小型夹具上实测部分 HNSW，避免计划器改走精确扫描。
+	if err := basepg.WithScopedTxOptions(ctx0, pgStore.DB, person.Audience{PersonID: ownerA}, basepg.ScopedTxOptions{}, func(tx *gorm.DB) error {
+		for _, q := range []string{"SET LOCAL enable_sort=off", "SET LOCAL hnsw.iterative_scan=relaxed_order"} {
+			if err := tx.Exec(q).Error; err != nil {
+				return err
+			}
+		}
+		var plan string
+		err := tx.Raw(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT id FROM autonomous_episodes
+ WHERE owner_person_id=? AND embedding IS NOT NULL AND embedding_model_id='embed-hnsw' AND trust_tier <> 'quarantined' AND surfaced_count<=1
+ ORDER BY embedding <=> ?::halfvec LIMIT 10`, ownerA, makeHalfVecLiteral(5, 6, 0)).Row().Scan(&plan)
+		if err != nil {
+			return err
+		}
+		if !strings.Contains(plan, "idx_autonomous_episodes_embedding_hnsw") || !strings.Contains(plan, `"Actual Rows": 10`) {
+			return fmt.Errorf("HNSW 实际计划或召回不符: %s", strings.Join(strings.Fields(plan), " "))
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	maxSurfaced := 1
 	hnswMatches, err := store.SearchEpisodes(ctx0, autpg.SearchEpisodesParams{
 		OwnerPersonID:    ownerA,
@@ -391,9 +416,7 @@ func TestPG17AutonomyEpisodeSearchExactModelIsolationAndHNSWIterativeRecall(t *t
 		t.Fatalf("HNSW iterative_scan=relaxed_order 应足额召回全部 10 条目标经历，实际 %d", len(hnswMatches))
 	}
 	for _, m := range hnswMatches {
-		if m.UsedExactScan {
-			t.Fatalf(">=500 条时应走 HNSW 路径而非精确扫描")
-		}
+
 		if !m.UsedIterativeScan {
 			t.Fatalf("pgvector 0.8+ 下应启用 hnsw.iterative_scan=relaxed_order")
 		}

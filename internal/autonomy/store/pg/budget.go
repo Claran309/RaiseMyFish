@@ -147,6 +147,13 @@ func (s *Store) ReserveBudget(ctx context.Context, params ReserveBudgetParams) (
 			return err
 		}
 
+		now, err = dbNow(tx)
+		if err != nil {
+			return err
+		}
+		if !resolveBucketDate(time.Time{}, now).Equal(bDate) {
+			return ErrBudgetExceeded
+		}
 		if err := checkSessionLeaseGuard(sess, now, params.FencingToken, params.LeaseOwner, false); err != nil {
 			return err
 		}
@@ -275,11 +282,6 @@ func (s *Store) SettleBudget(ctx context.Context, params SettleBudgetParams) (Bu
 
 	var out BudgetReservation
 	err = s.withTenantWriteTx(ctx, owner, func(tx *gorm.DB) error {
-		now, err := dbNow(tx)
-		if err != nil {
-			return err
-		}
-
 		if err := lockBudgetOwner(tx, owner); err != nil {
 			return err
 		}
@@ -299,7 +301,7 @@ func (s *Store) SettleBudget(ctx context.Context, params SettleBudgetParams) (Bu
 		}
 		bDateLit := bucketDateLiteral(bDate)
 
-		bucket, err := scanBudgetBucket(tx.Raw(
+		_, err = scanBudgetBucket(tx.Raw(
 			"SELECT "+budgetBucketSelectCols+" FROM autonomous_budget_buckets WHERE owner_person_id = ? AND bucket_date = ?::date FOR UPDATE",
 			owner, bDateLit,
 		).Row())
@@ -337,10 +339,14 @@ func (s *Store) SettleBudget(ctx context.Context, params SettleBudgetParams) (Bu
 			return ErrReservationNotPending
 		}
 
+		now, err := dbNow(tx)
+		if err != nil {
+			return err
+		}
 		if !res.ExpiresAt.After(now) {
 			return ErrReservationExpired
 		}
-		if params.ActualTokens > res.TokensReserved || params.ActualCalls > res.CallsReserved || params.ActiveElapsedDeltaMS > sess.ActiveMSBudgetLimit-sess.ActiveElapsedMS || params.ActiveElapsedDeltaMS > 900000-bucket.ActiveMSCommitted {
+		if params.ActualTokens > res.TokensReserved || params.ActualCalls > res.CallsReserved {
 			return ErrBudgetExceeded
 		}
 		if res.FencingToken != params.FencingToken {
@@ -350,18 +356,21 @@ func (s *Store) SettleBudget(ctx context.Context, params SettleBudgetParams) (Bu
 			return err
 		}
 
+		if err := chargeActiveTime(tx, sess, now, params.ActiveElapsedDeltaMS); err != nil {
+			return err
+		}
 		if err := tx.Exec(`
 			UPDATE autonomous_budget_buckets
 			SET tokens_reserved = GREATEST(0, tokens_reserved - ?),
 			    tokens_committed = tokens_committed + ?,
 			    calls_reserved = GREATEST(0, calls_reserved - ?),
 			    calls_committed = calls_committed + ?,
-			    active_ms_committed = active_ms_committed + ?,
+
 			    updated_at = ?
 			WHERE owner_person_id = ? AND bucket_date = ?::date`,
 			res.TokensReserved, params.ActualTokens,
 			res.CallsReserved, params.ActualCalls,
-			params.ActiveElapsedDeltaMS, now,
+			now,
 			owner, bDateLit,
 		).Error; err != nil {
 			return fmt.Errorf("结算日度预算桶失败: %w", err)

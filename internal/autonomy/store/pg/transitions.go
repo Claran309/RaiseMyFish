@@ -18,11 +18,11 @@ func (s *Store) RequestPreempt(ctx context.Context, ownerPersonID, sessionID, re
 	}
 	var out Session
 	err := s.withTenantWriteTx(ctx, ownerPersonID, func(tx *gorm.DB) error {
-		now, err := dbNow(tx)
+		sess, err := lockSessionForUpdate(tx, strings.TrimSpace(ownerPersonID), sid)
 		if err != nil {
 			return err
 		}
-		sess, err := lockSessionForUpdate(tx, strings.TrimSpace(ownerPersonID), sid)
+		now, err := dbNow(tx)
 		if err != nil {
 			return err
 		}
@@ -104,15 +104,21 @@ func (s *Store) SaveCheckpoint(ctx context.Context, params SaveCheckpointParams)
 
 	var out Session
 	err = s.withTenantWriteTx(ctx, params.OwnerPersonID, func(tx *gorm.DB) error {
-		now, err := dbNow(tx)
-		if err != nil {
+		if err := lockBudgetOwner(tx, strings.TrimSpace(params.OwnerPersonID)); err != nil {
 			return err
 		}
 		sess, err := lockSessionForUpdate(tx, strings.TrimSpace(params.OwnerPersonID), sid)
 		if err != nil {
 			return err
 		}
+		now, err := dbNow(tx)
+		if err != nil {
+			return err
+		}
 		if err := checkSessionLeaseGuard(sess, now, params.FencingToken, params.LeaseOwner, true); err != nil {
+			return err
+		}
+		if err := chargeActiveTime(tx, sess, now, params.ActiveElapsedDeltaMS); err != nil {
 			return err
 		}
 		nextElapsed := sess.ActiveElapsedMS + params.ActiveElapsedDeltaMS
@@ -169,8 +175,7 @@ func (s *Store) TransitionSessionStatus(ctx context.Context, params TransitionSe
 
 	var out Session
 	err := s.withTenantWriteTx(ctx, params.OwnerPersonID, func(tx *gorm.DB) error {
-		now, err := dbNow(tx)
-		if err != nil {
+		if err := lockBudgetOwner(tx, strings.TrimSpace(params.OwnerPersonID)); err != nil {
 			return err
 		}
 		sess, err := lockSessionForUpdate(tx, strings.TrimSpace(params.OwnerPersonID), sid)
@@ -178,6 +183,10 @@ func (s *Store) TransitionSessionStatus(ctx context.Context, params TransitionSe
 			return err
 		}
 
+		now, err := dbNow(tx)
+		if err != nil {
+			return err
+		}
 		var (
 			nextLeaseOwner = sess.LeaseOwner
 			nextLeaseUntil = sess.LeaseUntil
@@ -236,6 +245,9 @@ func (s *Store) TransitionSessionStatus(ctx context.Context, params TransitionSe
 			return fmt.Errorf("%w: 终态 %s 不允许继续迁移", ErrInvalidTransition, sess.Status)
 		}
 
+		if err := chargeActiveTime(tx, sess, now, params.ActiveElapsedDeltaMS); err != nil {
+			return err
+		}
 		cpJSON := string(sess.CheckpointJSON)
 		if cpOverride != "" {
 			cpJSON = cpOverride
@@ -252,6 +264,7 @@ func (s *Store) TransitionSessionStatus(ctx context.Context, params TransitionSe
 		row := tx.Raw(`
 			UPDATE autonomous_sessions
 			SET status = ?,
+ attempt_count = CASE WHEN ?='queued' THEN 0 ELSE attempt_count END,
 			    lease_owner = ?,
 			    lease_until = ?,
 			    preempt_requested_at = ?,
@@ -265,7 +278,7 @@ func (s *Store) TransitionSessionStatus(ctx context.Context, params TransitionSe
 			    updated_at = ?
 			WHERE owner_person_id = ? AND id = ?
 			RETURNING `+sessionSelectCols,
-			target, nextLeaseOwner, nextLeaseUntil, nextPreemptAt, nextPreemptRsn,
+			target, target, nextLeaseOwner, nextLeaseUntil, nextPreemptAt, nextPreemptRsn,
 			brief, cpJSON, sess.ActiveElapsedMS+params.ActiveElapsedDeltaMS,
 			lastErr, nextPausedAt, nextCompleted, now,
 			sess.OwnerPersonID, sess.ID,

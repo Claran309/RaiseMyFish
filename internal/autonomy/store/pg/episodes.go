@@ -99,11 +99,11 @@ func (s *Store) CreateEpisode(ctx context.Context, params CreateEpisodeParams) (
 
 	var out Episode
 	err = s.withTenantWriteTx(ctx, owner, func(tx *gorm.DB) error {
-		now, err := dbNow(tx)
+		sess, err := lockSessionForUpdate(tx, owner, sid)
 		if err != nil {
 			return err
 		}
-		sess, err := lockSessionForUpdate(tx, owner, sid)
+		now, err := dbNow(tx)
 		if err != nil {
 			return err
 		}
@@ -269,47 +269,60 @@ func (s *Store) SearchEpisodes(ctx context.Context, params SearchEpisodesParams)
 			args = append(args, vecLit, limit)
 		}
 
-		rows, err := tx.Raw(query, args...).Rows()
-		if err != nil {
-			return fmt.Errorf("检索自主经历失败: %w", err)
-		}
-		defer func() { _ = rows.Close() }()
+		fetch := func() error {
+			rows, err := tx.Raw(query, args...).Rows()
+			if err != nil {
+				return fmt.Errorf("检索自主经历失败: %w", err)
+			}
+			defer func() { _ = rows.Close() }()
 
-		for rows.Next() {
-			var (
-				ep             Episode
-				stepIDs        textArray
-				lastSurfaced   sql.NullTime
-				growthIngested sql.NullTime
-				distance       float64
-			)
-			if err := rows.Scan(
-				&ep.ID, &ep.OwnerPersonID, &ep.Scope, &ep.SessionID, &ep.WorldID, &ep.TopicKey,
-				&stepIDs, &ep.EvidenceDigest, &ep.SourceDomain, &ep.FidelityLevel,
-				&ep.TrustTier, &ep.MemoryGist, &ep.PersonalAngle, &ep.ShareUrge, &ep.SurfacedCount,
-				&lastSurfaced, &growthIngested, &ep.EmbeddingModelID, &ep.CreatedAt, &ep.UpdatedAt,
-				&distance,
-			); err != nil {
-				return fmt.Errorf("扫描自主经历检索结果失败: %w", err)
+			for rows.Next() {
+				var (
+					ep             Episode
+					stepIDs        textArray
+					lastSurfaced   sql.NullTime
+					growthIngested sql.NullTime
+					distance       float64
+				)
+				if err := rows.Scan(
+					&ep.ID, &ep.OwnerPersonID, &ep.Scope, &ep.SessionID, &ep.WorldID, &ep.TopicKey,
+					&stepIDs, &ep.EvidenceDigest, &ep.SourceDomain, &ep.FidelityLevel,
+					&ep.TrustTier, &ep.MemoryGist, &ep.PersonalAngle, &ep.ShareUrge, &ep.SurfacedCount,
+					&lastSurfaced, &growthIngested, &ep.EmbeddingModelID, &ep.CreatedAt, &ep.UpdatedAt,
+					&distance,
+				); err != nil {
+					return fmt.Errorf("扫描自主经历检索结果失败: %w", err)
+				}
+				ep.EvidenceStepIDs = []string(stepIDs)
+				ep.LastSurfacedAt = scanNullableTime(lastSurfaced)
+				ep.GrowthIngestedAt = scanNullableTime(growthIngested)
+				ep.CreatedAt = ep.CreatedAt.UTC()
+				ep.UpdatedAt = ep.UpdatedAt.UTC()
+				if math.IsNaN(distance) || math.IsInf(distance, 0) {
+					distance = 2
+				}
+				sim := math.Max(-1, math.Min(1, 1-distance))
+				out = append(out, EpisodeMatch{
+					Episode:           ep,
+					Distance:          distance,
+					Similarity:        sim,
+					UsedExactScan:     useExact,
+					UsedIterativeScan: usedIterative,
+				})
 			}
-			ep.EvidenceStepIDs = []string(stepIDs)
-			ep.LastSurfacedAt = scanNullableTime(lastSurfaced)
-			ep.GrowthIngestedAt = scanNullableTime(growthIngested)
-			ep.CreatedAt = ep.CreatedAt.UTC()
-			ep.UpdatedAt = ep.UpdatedAt.UTC()
-			if math.IsNaN(distance) || math.IsInf(distance, 0) {
-				distance = 2
-			}
-			sim := math.Max(-1, math.Min(1, 1-distance))
-			out = append(out, EpisodeMatch{
-				Episode:           ep,
-				Distance:          distance,
-				Similarity:        sim,
-				UsedExactScan:     useExact,
-				UsedIterativeScan: usedIterative,
-			})
+			return rows.Err()
 		}
-		return rows.Err()
+		if err := fetch(); err != nil {
+			return err
+		}
+		// 近邻图可能在强过滤下耗尽候选。加零阻止规划器再次采用 ANN 排序，复用全部隔离条件。
+		if !useExact && len(out) < limit {
+			query = strings.Replace(query, "ORDER BY embedding <=> ?::halfvec ASC", "ORDER BY (embedding <=> ?::halfvec) + 0, id", 1)
+			out = nil
+			useExact = true
+			return fetch()
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, err

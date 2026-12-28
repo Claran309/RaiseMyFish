@@ -1,3 +1,5 @@
+//go:build integration
+
 package pg_test
 
 import (
@@ -56,6 +58,10 @@ func openIsolatedAutonomyPG(t *testing.T, maxConns int, opts ...autpg.Option) (*
 	if dsn == "" {
 		t.Skip("未设置 FISH_REFACTOR_DSN，跳过真实 PG17 自主经历仓储集成测试")
 	}
+	u, err := url.Parse(dsn)
+	if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") || (u.Hostname() != "127.0.0.1" && u.Hostname() != "localhost" && u.Hostname() != "::1") || !strings.HasSuffix(u.Path, "_test") || !strings.Contains(u.Path, "autonomy") || u.Query().Get("host") != "" || u.Query().Get("dbname") != "" {
+		t.Fatal("自主经历集成测试仅允许本机专用 autonomy 测试库")
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	t.Cleanup(cancel)
 
@@ -65,6 +71,10 @@ func openIsolatedAutonomyPG(t *testing.T, maxConns int, opts ...autpg.Option) (*
 	}
 	t.Cleanup(func() { _ = admin.Close() })
 
+	var database string
+	if err := admin.DB.WithContext(ctx).Raw("SELECT current_database()").Row().Scan(&database); err != nil || "/"+database != u.Path {
+		t.Fatal("测试库身份核对失败")
+	}
 	seq := isolatedSchemaSeq.Add(1)
 	schema := fmt.Sprintf("autonomy_m51_%d_%d", time.Now().UnixNano(), seq)
 	if err := admin.DB.WithContext(ctx).Exec("CREATE SCHEMA " + schema).Error; err != nil {
@@ -531,6 +541,17 @@ func TestPG17AutonomyLeaseTakeoverStaleTokenKillSwitchAndFlightRecorder(t *testi
 			stepsAfterTakeover[0].Status, stepsAfterTakeover[1].Status)
 	}
 
+	retry := autpg.BeginStepAttemptParams{OwnerPersonID: owner, SessionID: sess.ID, StepSeq: 1, FencingToken: t2.FencingToken, LeaseOwner: "worker-2", AffordanceID: "browse_feed", Verb: "browse_feed", ParamsJSON: json.RawMessage(`{"different":true}`)}
+	if _, _, e := store.BeginStepAttempt(ctxExpired, retry); !errors.Is(e, autpg.ErrInvalidArgument) {
+		t.Fatalf("不同参数重复提交: %v", e)
+	}
+	retry.ParamsJSON = nil
+	if inherited, run, e := store.BeginStepAttempt(ctxExpired, retry); e != nil || !run || inherited.ID != st1.ID || inherited.FencingToken != t2.FencingToken {
+		t.Fatalf("安全动作继承失败 %v", e)
+	}
+	if _, e := store.FinishStepAttempt(ctxExpired, autpg.FinishStepAttemptParams{OwnerPersonID: owner, SessionID: sess.ID, IdempotencyKey: st1.IdempotencyKey, FencingToken: t2.FencingToken, LeaseOwner: "worker-2", Status: autpg.StepStatusOK}); e != nil {
+		t.Fatal(e)
+	}
 	// 假死苏醒的 Worker-1 持旧 token 尝试全部写操作：必须一律返回 ErrStaleFencingToken
 	if _, err := store.RenewLease(ctxExpired, autpg.RenewLeaseParams{
 		OwnerPersonID: owner, SessionID: sess.ID, LeaseOwner: "worker-1", FencingToken: t1.FencingToken,

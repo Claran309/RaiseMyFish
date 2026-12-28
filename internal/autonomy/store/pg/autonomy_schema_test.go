@@ -1,4 +1,6 @@
-package postgres_test
+//go:build integration
+
+package pg_test
 
 import (
 	"testing"
@@ -7,7 +9,7 @@ import (
 // 复用非 public 隔离 schema，避免仅在默认搜索路径下碰巧通过。
 // 以目录中的真实权限、外键列配对和返回类型审计迁移。
 func TestPG17AutonomySchemaBoundary(t *testing.T) {
-	store, _ := openSingleConnIsolatedPGForRLS(t)
+	store, _ := openIsolatedAutonomyPG(t, 1)
 	db := store.DB.WithContext(t.Context())
 	var tables, protected int
 	if err := db.Raw(`SELECT count(*), count(*) FILTER (WHERE c.relrowsecurity AND c.relforcerowsecurity

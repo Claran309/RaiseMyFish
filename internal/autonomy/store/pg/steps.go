@@ -43,7 +43,7 @@ func scanStepAttempt(row interface{ Scan(...any) error }) (StepAttempt, error) {
 }
 
 // BeginStepAttempt 以幂等键写入 Flight Recorder 起跑记录（in_flight），
-// 同事务强制校验会话围栏、租约未过期与三级急停；重复幂等键直接返回既有记录（created=false）。
+// 同事务强制校验会话围栏、租约未过期与三级急停；同围栏重复返回 created=false，安全接管未决步骤时返回 true，授权执行该步。
 func (s *Store) BeginStepAttempt(ctx context.Context, params BeginStepAttemptParams) (StepAttempt, bool, error) {
 	owner, err := validateOwnerPersonID(params.OwnerPersonID)
 	if err != nil {
@@ -88,11 +88,11 @@ func (s *Store) BeginStepAttempt(ctx context.Context, params BeginStepAttemptPar
 		created bool
 	)
 	err = s.withTenantWriteTx(ctx, owner, func(tx *gorm.DB) error {
-		now, err := dbNow(tx)
+		sess, err := lockSessionForUpdate(tx, owner, sid)
 		if err != nil {
 			return err
 		}
-		sess, err := lockSessionForUpdate(tx, owner, sid)
+		now, err := dbNow(tx)
 		if err != nil {
 			return err
 		}
@@ -117,8 +117,25 @@ func (s *Store) BeginStepAttempt(ctx context.Context, params BeginStepAttemptPar
 			if existing.SessionID != sid || existing.AffordanceID != affordanceID || existing.SideEffect != sideEffect || existing.Verb != strings.TrimSpace(params.Verb) {
 				return ErrInvalidArgument
 			}
+			var same bool
+			if err := tx.Raw("SELECT ?::jsonb = ?::jsonb", string(existing.ParamsJSON), paramsJSON).Row().Scan(&same); err != nil {
+				return err
+			}
+			if !same {
+				return ErrInvalidArgument
+			}
+			// 只有可安全重试的未决动作可由新围栏继承同一记录。
+			if existing.Status == StepStatusInFlight && existing.FencingToken != params.FencingToken && sideEffect != SideEffectNonIdempotent {
+				if err := tx.Exec("UPDATE autonomous_step_attempts SET fencing_token=?, updated_at=? WHERE owner_person_id=? AND id=?", params.FencingToken, now, owner, existing.ID).Error; err != nil {
+					return err
+				}
+				existing.FencingToken = params.FencingToken
+				existing.UpdatedAt = now
+				created = true
+			} else {
+				created = false
+			}
 			out = existing
-			created = false
 			return nil
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
@@ -187,11 +204,11 @@ func (s *Store) FinishStepAttempt(ctx context.Context, params FinishStepAttemptP
 
 	var out StepAttempt
 	err = s.withTenantWriteTx(ctx, owner, func(tx *gorm.DB) error {
-		now, err := dbNow(tx)
+		sess, err := lockSessionForUpdate(tx, owner, sid)
 		if err != nil {
 			return err
 		}
-		sess, err := lockSessionForUpdate(tx, owner, sid)
+		now, err := dbNow(tx)
 		if err != nil {
 			return err
 		}

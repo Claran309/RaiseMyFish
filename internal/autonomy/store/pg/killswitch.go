@@ -112,7 +112,7 @@ func (s *Store) SetOwnerKillSwitch(ctx context.Context, params SetOwnerKillSwitc
 				    completed_at = ?,
 				    updated_at = ?
 				WHERE owner_person_id = ?
-				  AND status IN ('leased_running', 'preempting')`,
+				  AND status IN ('queued','leased_running', 'preempting','paused_handoff')`,
 				reason, reason, now, now, owner,
 			)
 			if res.Error != nil {
