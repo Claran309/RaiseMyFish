@@ -10,8 +10,8 @@ import (
 )
 
 type a2Model struct {
-	temp, plan float64
-	planMsgs   []reasoner.Message
+	temp, nativeTemp float64
+	planMsgs         []reasoner.Message
 }
 
 func (f *a2Model) Generate(_ context.Context, r reasoner.Request) (reasoner.Response, error) {
@@ -25,12 +25,13 @@ func TestA2Temperature(t *testing.T) {
 	loop.tools = &Registry{}
 	loop.timeout = time.Second
 	loop.maxSteps = 2
-	if got := loop.Run(t.Context(), Request{Question: "你好"}); got.Text != "正文" || f.temp != .86 || f.plan != .3 || got.Degraded {
+	// 原生工具调用单步直出终态正文，透传配置温度且不重复消耗第二次调用。
+	if got := loop.Run(t.Context(), Request{Question: "你好"}); got.Text != "正文" || got.Steps != 1 || f.nativeTemp != .86 || got.Degraded {
 		t.Fatal(got, f)
 	}
 	for i := 1; i < len(f.planMsgs); i++ {
 		if f.planMsgs[i-1].Role == "user" && f.planMsgs[i].Role == "user" {
-			t.Fatalf("runNative 规划消息不得出现相邻重复 user 角色：%+v", f.planMsgs)
+			t.Fatalf("runNative 消息不得出现相邻重复 user 角色：%+v", f.planMsgs)
 		}
 	}
 
@@ -49,9 +50,9 @@ func TestA2Output(t *testing.T) {
 }
 
 func (f *a2Model) GenerateTools(_ context.Context, r reasoner.ToolRequest) (reasoner.ToolResponse, error) {
-	f.plan = r.Temperature
+	f.nativeTemp = r.Temperature
 	f.planMsgs = append([]reasoner.Message(nil), r.Messages...)
-	return reasoner.ToolResponse{Text: "READY"}, nil
+	return reasoner.ToolResponse{Text: "正文"}, nil
 }
 
 func TestA2PrivateReadTools(t *testing.T) {

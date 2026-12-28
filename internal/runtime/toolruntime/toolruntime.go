@@ -536,32 +536,22 @@ func (l *Loop) runNative(ctx context.Context, req Request, native reasoner.ToolR
 	}
 	messages, breakpoints := initialMessagesWithPlan(req)
 	systemPrompt := effectiveSystemPrompt(req)
-	if l.replyTemperature > 0 {
-		const planHint = "本步仅规划工具调用。无需继续调用时只输出 READY，正文由下一步生成。"
-		if len(messages) > 0 && messages[len(messages)-1].Role == "user" {
-			last := messages[len(messages)-1]
-			if strings.TrimSpace(last.Content) != "" {
-				last.Content += "\n\n" + planHint
-			} else {
-				last.Content = planHint
-			}
-			messages[len(messages)-1] = last
-		} else {
-			messages = append(messages, reasoner.Message{Role: "user", Content: planHint})
-		}
-	}
 	maxSteps := l.effectiveMaxSteps(req)
 	maxCalls := maxSteps * 4
 	calls := 0
 	guard := newNoProgressGuard()
 	tracker := l.newBudgetTracker(req)
+	nativeTemp := l.replyTemperature
+	if nativeTemp <= 0 {
+		nativeTemp = 0.3
+	}
 
 	for step := 0; step < maxSteps; step++ {
 		callStart := time.Now()
 		response, err := native.GenerateTools(ctx, reasoner.ToolRequest{
 			System: systemPrompt, Context: req.Context, Question: req.Question,
 			Messages: messages, CacheBreakpoints: breakpoints, Tools: l.tools.Definitions(),
-			MaxTokens: maxTokens, Temperature: 0.3, TraceID: req.TraceID, ContextID: req.ContextID,
+			MaxTokens: maxTokens, Temperature: nativeTemp, TraceID: req.TraceID, ContextID: req.ContextID,
 		})
 		latency := response.Latency
 		if latency <= 0 {
@@ -571,7 +561,7 @@ func (l *Loop) runNative(ctx context.Context, req Request, native reasoner.ToolR
 		result.PromptTokens += response.PromptTokens
 		result.CompletionTokens += response.CompletionTokens
 		purpose := stepPurpose("tool_loop", req.Tier)
-		if l.replyTemperature <= 0 && req.Tier == TierFast && step == 0 && len(response.Calls) == 0 {
+		if req.Tier == TierFast && step == 0 && len(response.Calls) == 0 {
 			purpose = "reply_fast"
 		}
 		l.emitStep(ctx, &result, StepUsage{
@@ -603,9 +593,6 @@ func (l *Loop) runNative(ctx context.Context, req Request, native reasoner.ToolR
 			return l.fallback(ctx, req, result, "native_error"), true
 		}
 		if len(response.Calls) == 0 {
-			if l.replyTemperature > 0 {
-				return l.generateReply(ctx, req, result), true
-			}
 			result.Text = cognition.StripThinking(response.Text)
 			if cognition.HasToolFragment(result.Text) {
 				result.Text = ""
