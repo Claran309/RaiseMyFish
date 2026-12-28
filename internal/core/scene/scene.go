@@ -368,7 +368,7 @@ func applySelfAction(s Scene, e event.Event, selfID string) Scene {
 	action := SelfAction{
 		ActionID: actionIDFromPayload(e.Payload), EventID: e.ID, AddresseeID: e.AddresseeID,
 		ReplyTo: e.ReplyTo, Text: truncate(e.Text, 160), At: e.OccurredAt,
-		Verified: e.Kind == event.KindReceipt,
+		Verified: e.Kind == event.KindReceipt || (e.Kind == event.KindActionSent && e.Source == "action_ledger"),
 	}
 	s.RecentActions = append(s.RecentActions, action)
 	if len(s.RecentActions) > 20 {

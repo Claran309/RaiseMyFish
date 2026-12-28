@@ -307,7 +307,7 @@ func TestA2ColdStartDefaultConfigEndToEnd(t *testing.T) {
 	a, err := NewDemo(ctx, DemoOptions{
 		SelfID: "bili-self", SelfName: "小鱼", OwnerIDs: []string{"owner-1"},
 		Persona: pack, Backend: backend, Sender: sender, Script: script,
-		MaxTokens:     defaultCfg.Context.MaxPromptTokens,
+		MaxTokens: defaultCfg.Context.MaxPromptTokens, ReplyTemperature: 0.77,
 		AutoApproveDM: true, Now: func() time.Time { return now },
 	})
 	if err != nil {
@@ -315,7 +315,7 @@ func TestA2ColdStartDefaultConfigEndToEnd(t *testing.T) {
 	}
 	defer a.Close(ctx)
 	a.Config = defaultCfg
-	a.Config.LLM.Temperature = 0.8
+	a.Config.LLM.Temperature = 0.77
 	if a.ToolLoop != nil {
 		a.ToolLoop.SetReplyTemperature(a.Config.LLM.Temperature)
 	}
@@ -486,7 +486,79 @@ func TestA2ColdStartDefaultConfigEndToEnd(t *testing.T) {
 	if !strings.Contains(compiled.Rendered, a2SamplesMarker) {
 		t.Fatal("Compiler 编译后未包含完整 samples.md")
 	}
-	_ = recordedTemps
+	// 6. 强断言终态回复透传配置温度 0.77（非硬编码 0.3 或 0.8）。
+	tempMu.Lock()
+	gotTemps := append([]float64(nil), recordedTemps...)
+	tempMu.Unlock()
+	sawCustomTemp := false
+	for _, temp := range gotTemps {
+		if temp >= 0.76 && temp <= 0.78 {
+			sawCustomTemp = true
+			break
+		}
+	}
+	if !sawCustomTemp {
+		t.Fatalf("终态回复未透传自定义配置温度 0.77，观测温度：%v", gotTemps)
+	}
+}
+
+func TestA2DualChannelSilenceSubmitUpdatesQQScene(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 28, 12, 30, 0, 0, time.UTC)
+	backend := inmem.New()
+	backend.DB.SetNow(func() time.Time { return now })
+	backend.Now = func() time.Time { return now }
+	sender := dryrun.New()
+	a, err := NewDemo(ctx, DemoOptions{
+		SelfID: "bili-self", SelfName: "小鱼", OwnerIDs: []string{"owner-1"},
+		Backend: backend, Sender: sender, AutoApproveDM: true,
+		Now: func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close(ctx)
+	a.Config.Identity.SelfID = "bili-self"
+	a.Config.Channels.QQ.Enabled = true
+	a.Config.Channels.QQ.SelfID = "qq-self"
+	a.Config.SilenceGate.Enabled = true
+	a.Config.SilenceGate.ShadowMode = false
+
+	threadID := "qq:qq-self:group:dual-1"
+	inEv := event.Event{
+		ID: "qq-m1", ThreadID: threadID, Channel: event.ChannelQQ, Source: "onebot",
+		ActorID: "u-peer", ActorName: "群友", AddresseeID: "qq-self",
+		Kind: event.KindMessage, Text: "小鱼在吗？", Scope: event.ScopeRoom,
+		Salience: 1.0, OccurredAt: now, ReceivedAt: now,
+	}
+	if err := a.SubmitSilenceDecision(ctx, event.Delivery{Event: inEv}, gatesilence.Result{
+		Action: "speak", Text: "在呢！", Direct: true,
+	}); err != nil {
+		t.Fatalf("SubmitSilenceDecision 失败：%v", err)
+	}
+	act, err := backend.Actions.GetByKey(ctx, "reply:"+threadID+":"+inEv.ID)
+	if err != nil {
+		t.Fatalf("未查到沉默门控动作记录：%v", err)
+	}
+	if act.ActorID != "qq-self" {
+		t.Fatalf("双通道 QQ 沉默门控动作 ActorID 应为 qq-self，实际 %q", act.ActorID)
+	}
+	acked, ok := act.AckedEvent("小鱼")
+	if !ok {
+		t.Fatal("已确认动作应产出 AckedEvent")
+	}
+	sc := scene.New(scene.Thread{ID: threadID, Kind: scene.KindRoom, Channel: event.ChannelQQ, CreatedAt: now})
+	sc = scene.Apply(sc, inEv, "qq-self")
+	sc = scene.Apply(sc, acked, "qq-self")
+	if len(sc.RecentActions) != 1 || !sc.RecentActions[0].Verified {
+		t.Fatalf("双通道 QQ 沉默门控回执应写入 RecentActions 且 Verified=true：%+v", sc.RecentActions)
+	}
+	if len(scene.OpenMentionsFor(sc)) != 0 {
+		t.Fatalf("双通道 QQ 沉默门控回执应结清直接点名：%+v", sc.Mentions)
+	}
+	if strings.Contains(scene.Digest(sc, now.Add(time.Second)), inEv.ID) {
+		t.Fatalf("已确认回复的事件不应仍出现在静默状态中：%s", scene.Digest(sc, now.Add(time.Second)))
+	}
 }
 
 func TestA2PostgresColdStartDefaultConfigEndToEnd(t *testing.T) {

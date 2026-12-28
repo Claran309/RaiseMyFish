@@ -537,7 +537,18 @@ func (l *Loop) runNative(ctx context.Context, req Request, native reasoner.ToolR
 	messages, breakpoints := initialMessagesWithPlan(req)
 	systemPrompt := effectiveSystemPrompt(req)
 	if l.replyTemperature > 0 {
-		messages = append(messages, reasoner.Message{Role: "user", Content: "本步仅规划工具调用。无需继续调用时只输出 READY，正文由下一步生成。"})
+		const planHint = "本步仅规划工具调用。无需继续调用时只输出 READY，正文由下一步生成。"
+		if len(messages) > 0 && messages[len(messages)-1].Role == "user" {
+			last := messages[len(messages)-1]
+			if strings.TrimSpace(last.Content) != "" {
+				last.Content += "\n\n" + planHint
+			} else {
+				last.Content = planHint
+			}
+			messages[len(messages)-1] = last
+		} else {
+			messages = append(messages, reasoner.Message{Role: "user", Content: planHint})
+		}
 	}
 	maxSteps := l.effectiveMaxSteps(req)
 	maxCalls := maxSteps * 4

@@ -313,7 +313,10 @@ func buildReplyTaskPrompt(op attention.Opportunity, maxLiveRunes int, private bo
 	return b.String()
 }
 
-func buildReplyReasonerRequest(fallbackSystem string, snapshot corecontext.Snapshot, op attention.Opportunity, maxTokens, maxLiveRunes int, private bool, metadata map[string]string) reasoner.Request {
+func buildReplyReasonerRequest(fallbackSystem string, snapshot corecontext.Snapshot, op attention.Opportunity, maxTokens, maxLiveRunes int, private bool, replyTemp float64, metadata map[string]string) reasoner.Request {
+	if replyTemp <= 0 {
+		replyTemp = 0.8
+	}
 	task := buildReplyTaskPrompt(op, maxLiveRunes, private)
 	if snapshot.PromptPlan != nil && snapshot.PromptPlan.UseFourZone() {
 		msgs, breakpoints := snapshot.PromptPlan.BuildMessages(fallbackSystem, task)
@@ -326,7 +329,7 @@ func buildReplyReasonerRequest(fallbackSystem string, snapshot corecontext.Snaps
 			TraceID:          op.ID,
 			ContextID:        snapshot.ID,
 			MaxTokens:        maxTokens,
-			Temperature:      0.8,
+			Temperature:      replyTemp,
 			Metadata:         metadata,
 		}
 	}
@@ -337,7 +340,7 @@ func buildReplyReasonerRequest(fallbackSystem string, snapshot corecontext.Snaps
 		TraceID:     op.ID,
 		ContextID:   snapshot.ID,
 		MaxTokens:   maxTokens,
-		Temperature: 0.8,
+		Temperature: replyTemp,
 		Metadata:    metadata,
 	}
 }

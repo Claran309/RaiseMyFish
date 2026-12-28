@@ -51,6 +51,7 @@ type Deps struct {
 	MaxDeepRunes          int
 	MaxReplyTokens        int
 	MaxPrivateReplyTokens int
+	ReplyTemperature      float64
 	LockIdleTTL           time.Duration
 	MaxAttempts           int
 	RetryBase             time.Duration
@@ -538,6 +539,7 @@ func (p *Pool) process(ctx context.Context, j job) {
 			j.opportunity,
 			maxTokens,
 			p.deps.MaxLiveRunes, isPrivateChat,
+			p.replyTemperature(),
 			map[string]string{"tier": string(route.Tier), "usage_purpose": purpose},
 		)
 		generateStart := p.deps.Now().UTC()
@@ -557,6 +559,7 @@ func (p *Pool) process(ctx context.Context, j job) {
 				j.opportunity,
 				maxTokens,
 				p.deps.MaxLiveRunes, isPrivateChat,
+				p.replyTemperature(),
 				map[string]string{"tier": string(toolruntime.TierFast), "degraded_from": string(route.Tier), "usage_purpose": fallbackPurpose},
 			)
 			fallbackStart := p.deps.Now().UTC()
@@ -949,4 +952,11 @@ func (p *Pool) selfIDFor(ch event.Channel) string {
 		return ""
 	}
 	return p.deps.SelfID
+}
+
+func (p *Pool) replyTemperature() float64 {
+	if p != nil && p.deps.ReplyTemperature > 0 {
+		return p.deps.ReplyTemperature
+	}
+	return 0.8
 }

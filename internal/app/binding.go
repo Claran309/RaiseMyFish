@@ -125,7 +125,7 @@ func (a *App) handleBinding(ctx context.Context, e event.Event) (event.AppendRes
 	if a.Operator != nil && !a.Operator.AllowReply() {
 		return res, true, nil
 	}
-	proposal := action.Proposal{IdempotencyKey: "binding:" + e.ID, Channel: e.Channel, ActorID: a.Config.Identity.SelfID, ThreadID: e.ThreadID, AddresseeID: e.ActorID, ReplyToEventID: e.ID, EvidenceEventIDs: []string{e.ID}, Text: "请在两端私聊操作，检查指令或重新发起绑定。"}
+	proposal := action.Proposal{IdempotencyKey: "binding:" + e.ID, Channel: e.Channel, ActorID: a.channelSelfID(e.Channel), ThreadID: e.ThreadID, AddresseeID: e.ActorID, ReplyToEventID: e.ID, EvidenceEventIDs: []string{e.ID}, Text: "请在两端私聊操作，检查指令或重新发起绑定。"}
 	if key, valid := event.DMReplyIdempotencyKey(e); e.Channel == event.ChannelDM && valid {
 		proposal.IdempotencyKey = key
 	}

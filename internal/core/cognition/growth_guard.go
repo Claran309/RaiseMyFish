@@ -1240,8 +1240,17 @@ func StripThinking(raw string) string {
 func HasToolFragment(text string) bool {
 	text = strings.ToLower(strings.ReplaceAll(text, `\"`, `"`))
 	for _, key := range []string{`"action"`, `"tool_call"`, `"tool_calls"`, `"function_call"`, `"arguments"`, `"args"`, `"final"`} {
-		if strings.Contains(text, key) {
-			return true
+		idx := 0
+		for {
+			pos := strings.Index(text[idx:], key)
+			if pos < 0 {
+				break
+			}
+			rest := strings.TrimLeft(text[idx+pos+len(key):], " \t\r\n")
+			if strings.HasPrefix(rest, ":") {
+				return true
+			}
+			idx += pos + len(key)
 		}
 	}
 	return false

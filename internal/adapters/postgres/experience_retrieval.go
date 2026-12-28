@@ -505,7 +505,7 @@ func (s *ShadowStore) RecentTimeline(ctx context.Context, audience p.Audience, q
 	if err != nil {
 		return nil, err
 	}
-	if len(out) == 0 && threadID != "" && threadID == audience.ThreadID {
+	if len(out) == 0 && audience.ThreadID != "" && (threadID == "" || threadID == audience.ThreadID) {
 		return s.timelineEventFallback(ctx, audience, since, now, limit)
 	}
 	return out, nil

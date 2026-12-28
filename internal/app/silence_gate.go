@@ -428,7 +428,7 @@ func (a *App) SubmitSilenceDecision(ctx context.Context, d event.Delivery, out g
 		IdempotencyKey:    idempotencyKey,
 		Channel:           channel,
 		ThreadID:          threadID,
-		ActorID:           a.Config.Identity.SelfID,
+		ActorID:           a.channelSelfID(channel),
 		AddresseeID:       addresseeID,
 		ReplyToEventID:    replyTo,
 		ContextSnapshotID: out.SnapshotID,

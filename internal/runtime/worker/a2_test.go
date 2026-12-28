@@ -33,4 +33,23 @@ func TestA2Think(t *testing.T) {
 			t.Error(v)
 		}
 	}
+	// 普通闲聊中出现带引号的英文词（非 JSON 键值）不应误拦截。
+	if normalizeReply(`我不太懂 "action" 这个英文词`) == "" {
+		t.Error("普通文本中非 JSON 键不应被误拦截")
+	}
+	if normalizeReply(`前缀 {"action": "memory_search"`) != "" {
+		t.Error("残缺工具 JSON 应被拦截")
+	}
+}
+
+func TestA2DirectReplyTemperature(t *testing.T) {
+	reqFlat := buildReplyReasonerRequest("sys", cc.Snapshot{ID: "s1", Rendered: "ctx"}, attention.Opportunity{ID: "op1", Channel: event.ChannelQQ}, 300, 40, false, 0.55, nil)
+	if reqFlat.Temperature != 0.55 {
+		t.Fatalf("直出平铺路径未透传自定义温度：got %v want 0.55", reqFlat.Temperature)
+	}
+	plan := &cc.FourZonePrompt{Active: true, Zone2Session: "z2"}
+	reqZone := buildReplyReasonerRequest("sys", cc.Snapshot{ID: "s2", PromptPlan: plan}, attention.Opportunity{ID: "op2", Channel: event.ChannelQQ}, 300, 40, false, 0.55, nil)
+	if reqZone.Temperature != 0.55 {
+		t.Fatalf("直出 4-Zone 路径未透传自定义温度：got %v want 0.55", reqZone.Temperature)
+	}
 }

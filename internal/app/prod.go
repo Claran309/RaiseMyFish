@@ -280,7 +280,14 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 	temporal, _ := stores.Experiences.(toolruntime.TemporalRuntime)
 	if len(cfg.Identity.OwnerIDs) > 0 {
 		if trust, ok := stores.Experiences.(person.OwnerPrivateTrust); ok {
-			for _, ch := range []event.Channel{event.ChannelQQ, event.ChannelDM} {
+			var ownerChannels []event.Channel
+			if cfg.Channels.QQ.Enabled {
+				ownerChannels = append(ownerChannels, event.ChannelQQ)
+			}
+			if cfg.Channels.DM.Enabled {
+				ownerChannels = append(ownerChannels, event.ChannelDM)
+			}
+			for _, ch := range ownerChannels {
 				if err := trust.EnsureOwnerPrivateTrust(ctx, ch, cfg.Identity.OwnerIDs); err != nil {
 					_ = closer()
 					return nil, fmt.Errorf("初始化主人私聊信任绑定(%s)：%w", ch, err)
@@ -450,6 +457,7 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 		MaxDeepRunes: cfg.Worker.DeepMaxRunes, Metrics: metrics, Usage: usageRecorder,
 		MaxReplyTokens:        cfg.LLM.MaxTokens,
 		MaxPrivateReplyTokens: cfg.EffectivePrivateMaxTokens(),
+		ReplyTemperature:      cfg.LLM.Temperature,
 		DefaultModel:          defaultModel, ProviderScope: llmProviderScope,
 		StrongModel: strongModelName, StrongProviderScope: strongProviderScope,
 		Logger: workerLogger, Now: now,

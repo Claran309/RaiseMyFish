@@ -16,7 +16,7 @@ func Digest(s Scene, at time.Time) string {
 	// 仅报告窗口内的回复关联，不能据此推断静默原因。
 	replied := make(map[string]bool)
 	for _, act := range s.RecentActions {
-		if act.Verified {
+		if act.Verified && act.ReplyTo != "" {
 			replied[act.ReplyTo] = true
 		}
 	}

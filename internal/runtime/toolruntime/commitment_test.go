@@ -91,4 +91,21 @@ func TestVerifyCommitmentReplyPrecision(t *testing.T) {
 			t.Errorf("代他人承诺护栏必须独立生效：in=%q got=%q", reply, got)
 		}
 	}
+
+	// 5. F2 回归：本轮真实 record_state 写库回执应放行“已经记下了/已保存”，但仍拦截未创建提醒。
+	stateTrace := []Evidence{{
+		Tool:      "record_state",
+		Verified:  true,
+		SourceID:  "edge-1",
+		writeTurn: turnID,
+	}}
+	if got := VerifyCommitmentReply("好的，我已经记下了。", turnID, stateTrace); got != "好的，我已经记下了。" {
+		t.Errorf("本轮真实 record_state 回执应放行记下确认，实际 %q", got)
+	}
+	if got := VerifyCommitmentReply("已设好提醒，明早八点叫你喝水。", turnID, stateTrace); got != wantNoReceipt {
+		t.Errorf("record_state 回执不得放行未创建的定时提醒，实际 %q", got)
+	}
+	if got := VerifyCommitmentReply("好的，我已经记下了。", "snap-other-turn", stateTrace); got == "好的，我已经记下了。" {
+		t.Errorf("跨轮次 record_state 回执不得放行本轮口头宣称已记下，实际 %q", got)
+	}
 }
