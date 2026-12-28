@@ -198,6 +198,15 @@ func VerifyCommitmentReply(text, turn string, trace []Evidence) string {
 	if claimsUnverifiedToolCommitment(flat) {
 		return "这次没有确认创建提醒，请先明确时间和具体动作。"
 	}
+	for _, phrase := range []string{"已经记下了", "已经记下", "已记下了", "已记下", "记下了", "帮你记好了", "记好了", "已经保存", "已保存", "存好了", "写入记忆", "记到小本本"} {
+		if containsAffirmativeAction(flat, phrase) {
+			if !strings.Contains(text, phrase) {
+				return "还没确认保存。"
+			}
+			text = strings.ReplaceAll(text, phrase, "还没确认保存")
+			flat = strings.Join(strings.Fields(text), "")
+		}
+	}
 	return text
 }
 

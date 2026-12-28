@@ -91,7 +91,10 @@ func (s *MemoryStore) Search(ctx context.Context, q memory.Query) ([]memory.Scor
 		if preferenceOwner != "" && item.Kind == memory.KindPreference && item.OwnerID != preferenceOwner {
 			continue
 		}
-		if item.ThreadID != "" && q.ThreadID != "" && item.ThreadID != q.ThreadID && item.Scope == event.ScopeRoom {
+		if item.Scope == event.ScopeRoom && (item.ThreadID == "" || item.ThreadID != q.Audience.ThreadID || q.ThreadID != "" && q.ThreadID != item.ThreadID) {
+			continue
+		}
+		if item.Scope == event.ScopeUserPrivate && item.ThreadID != "" && (item.ThreadID != q.Audience.ThreadID || q.ThreadID != "" && q.ThreadID != item.ThreadID) {
 			continue
 		}
 		if !containsMemoryKind(q.Kinds, item.Kind) {

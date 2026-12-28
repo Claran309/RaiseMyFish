@@ -89,7 +89,7 @@ func TestMemoryPublicAndRoomThreads(t *testing.T) {
 		scope      event.Scope
 	}{
 		{"global", "", event.ScopePublic},
-		{"shared", "", event.ScopeRoom},
+		{"shared", here, event.ScopeRoom},
 		{"public", there, event.ScopePublic},
 		{"room", there, event.ScopeRoom},
 		{"other", here, event.ScopeUserPrivate},
@@ -105,7 +105,7 @@ func TestMemoryPublicAndRoomThreads(t *testing.T) {
 		thread          string
 		private, public bool
 	}{
-		{"", false, true}, {here, false, false}, {there, false, true}, {here, true, false},
+		{"", false, true}, {here, false, true}, {there, false, true}, {here, true, true},
 	} {
 		a := event.Audience{Channel: event.ChannelLive, ThreadID: here, ActorID: "reader", Private: tc.private}
 		if tc.private {
@@ -121,7 +121,7 @@ func TestMemoryPublicAndRoomThreads(t *testing.T) {
 				seen[id] = true
 			}
 		}
-		if seen["shared"] == tc.private || !seen["global"] || seen["public"] != tc.public || seen["room"] || seen["other"] || seen["system"] {
+		if seen["shared"] != (!tc.private && tc.thread != there) || !seen["global"] || seen["public"] != tc.public || seen["room"] || seen["other"] || seen["system"] {
 			t.Errorf("%+v %v", tc, seen)
 		}
 	}

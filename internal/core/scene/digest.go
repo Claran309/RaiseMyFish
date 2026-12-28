@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"RaiseMyFish/internal/core/event"
 	"RaiseMyFish/internal/core/self"
 )
 
@@ -12,6 +13,23 @@ import (
 func Digest(s Scene, at time.Time) string {
 	parts := make([]string, 0, 8)
 	parts = append(parts, fmt.Sprintf("线程 %s，最近事件 %d 条，场景版本 %d。", s.ThreadID, len(s.Recent), s.Version))
+	// 仅报告窗口内的回复关联，不能据此推断静默原因。
+	replied := make(map[string]bool)
+	for _, act := range s.RecentActions {
+		if act.Verified {
+			replied[act.ReplyTo] = true
+		}
+	}
+	var pending []string
+	for i := len(s.Recent) - 1; i >= 0 && len(pending) < 5; i-- {
+		ref := s.Recent[i]
+		if ref.Kind == event.KindMessage && ref.ID != "" && !replied[ref.ID] {
+			pending = append(pending, ref.ID)
+		}
+	}
+	if len(pending) > 0 {
+		parts = append(parts, "静默状态（窗口内已观察、无确认回复）event_ids=["+strings.Join(pending, ",")+"]。")
+	}
 	participants := s.Participants
 	if len(participants) > 8 {
 		participants = participants[len(participants)-8:]

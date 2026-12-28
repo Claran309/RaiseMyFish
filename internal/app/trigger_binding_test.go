@@ -16,7 +16,7 @@ func TestInterleavedUsersBindToolsAndContextToOwnTrigger(t *testing.T) {
 	now := time.Date(2026, 11, 26, 19, 0, 0, 0, time.UTC)
 	backend := newTestBackend(now)
 	if _, err := backend.Memory.Upsert(ctx, memory.Item{
-		ID: "mem-a-cat", Kind: memory.KindPreference, Scope: event.ScopeRoom,
+		ID: "mem-a-cat", ThreadID: "live:trigger-binding", Kind: memory.KindPreference, Scope: event.ScopeRoom,
 		OwnerID: "u-a", Content: "我的猫叫团子", Authority: memory.AuthorityFact,
 		Importance: 0.9, Confidence: 0.9, Strength: 1,
 		ValidFrom: now, Status: memory.StatusActive, CreatedAt: now,

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 
 	"gorm.io/gorm"
@@ -100,6 +101,35 @@ func (s *ShadowStore) ResolveOrCreate(ctx context.Context, a p.Account) (p.Chann
 		return p.ChannelIdentity{}, err
 	}
 	return v, nil
+}
+
+// EnsureOwnerPrivateTrust 保留已有绑定及版本，使授权前同一绑定的经历仍可通过成长复核。
+func (s *ShadowStore) EnsureOwnerPrivateTrust(ctx context.Context, ch event.Channel, owners []string) error {
+	if ch != event.ChannelQQ && ch != event.ChannelDM {
+		return errors.New("非私聊通道")
+	}
+	return s.write(ctx, func(tx *gorm.DB) error {
+		for _, owner := range owners {
+			owner = strings.TrimSpace(owner)
+			if owner == "" {
+				continue
+			}
+			account := p.Account{Channel: ch, ExternalUserID: owner}
+			v, err := identity(tx, account)
+			if errors.Is(err, sql.ErrNoRows) {
+				v, err = createIdentity(tx, account)
+			}
+			if err != nil {
+				return err
+			}
+			if !v.AllowPrivateChannel {
+				if err := shadowCAS(tx.Exec("UPDATE person_channel_identity SET allow_private_channel=true WHERE channel=? AND external_user_id=? AND version=?", ch, owner, v.Version)); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
 }
 
 func createIdentity(tx *gorm.DB, a p.Account) (p.ChannelIdentity, error) {

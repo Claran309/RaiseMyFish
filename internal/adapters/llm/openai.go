@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"RaiseMyFish/internal/core/cognition"
 	"RaiseMyFish/internal/core/reasoner"
 )
 
@@ -114,7 +115,7 @@ func resolveStructuredThinking(mode, endpoint, model string) *thinkingOption {
 
 func isStructuredReasonerPurpose(purpose string) bool {
 	switch strings.ToLower(strings.TrimSpace(purpose)) {
-	case "gate_fast", "tool_react", "tool_react_fast", "tool_react_strong":
+	case "reply", "reply_fast", "reply_strong", "reflection", "reply_reflection", "summary", "gate_strong", "tool_fallback", "gate_fast", "tool_react", "tool_react_fast", "tool_react_strong":
 		return true
 	default:
 		return false
@@ -285,7 +286,7 @@ func (c *OpenAI) GenerateTools(ctx context.Context, req reasoner.ToolRequest) (r
 	body := chatRequest{
 		Model: model, Messages: messages,
 		MaxTokens: req.MaxTokens, Temperature: req.Temperature,
-		Tools: tools, ToolChoice: "auto",
+		Tools: tools, ToolChoice: "auto", Thinking: resolveStructuredThinking(c.structuredThinking, c.endpoint, model),
 	}
 	raw, err := json.Marshal(body)
 	if err != nil {
@@ -346,7 +347,7 @@ func (c *OpenAI) GenerateTools(ctx context.Context, req reasoner.ToolRequest) (r
 	for _, call := range parsed.Choices[0].Message.ToolCalls {
 		calls = append(calls, reasoner.ToolCall{ID: call.ID, Name: call.Function.Name, Arguments: call.Function.Arguments})
 	}
-	baseResp.Text = strings.TrimSpace(parsed.Choices[0].Message.Content)
+	baseResp.Text = cognition.StripThinking(parsed.Choices[0].Message.Content)
 	baseResp.Calls = calls
 	baseResp.FinishReason = parsed.Choices[0].FinishReason
 	return baseResp, nil
@@ -475,7 +476,7 @@ func (c *OpenAI) Generate(ctx context.Context, req reasoner.Request) (reasoner.R
 	if len(parsed.Choices) == 0 {
 		return baseResp, &reasoner.Error{Code: "no_choices", Retryable: true, Cause: reasoner.ErrNoOutput}
 	}
-	text := strings.TrimSpace(parsed.Choices[0].Message.Content)
+	text := cognition.StripThinking(parsed.Choices[0].Message.Content)
 	if text == "" {
 		baseResp.FinishReason = parsed.Choices[0].FinishReason
 		return baseResp, &reasoner.Error{Code: "empty_output", Retryable: true, Cause: reasoner.ErrNoOutput}

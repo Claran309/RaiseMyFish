@@ -3,6 +3,7 @@ package memory
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"math"
@@ -108,6 +109,18 @@ func (i Item) Normalize(now time.Time) (Item, error) {
 	}
 	if i.Content == "" {
 		return Item{}, errors.New("记忆内容不能为空")
+	}
+	// 旧导入记录可能没有线程，仅保留用于对账，检索层始终排除。
+	if i.Scope == event.ScopeRoom && i.ThreadID == "" && !strings.HasPrefix(i.ID, "legacy-memory:") {
+		return Item{}, errors.New("房间记忆缺少线程")
+	}
+	// 提炼器按用户和内容生成旧键。加入线程维度，防止同一句话覆盖另一房间的来源证据。
+	if i.Scope == event.ScopeRoom && strings.HasPrefix(i.ID, "extract:room:") {
+		digest := sha256.Sum256([]byte(i.ThreadID))
+		suffix := fmt.Sprintf(":thread:%x", digest[:12])
+		if !strings.HasSuffix(i.ID, suffix) {
+			i.ID += suffix
+		}
 	}
 	if !i.Scope.Valid() {
 		return Item{}, errors.New("记忆 scope 无效")

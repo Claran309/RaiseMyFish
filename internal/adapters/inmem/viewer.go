@@ -17,6 +17,7 @@ func viewerKey(scope event.Scope, threadID, ownerID string) string {
 }
 
 // GetProfile 返回精确 scope 内的档案。
+// 空线程键仅供历史导入核对，真实线程查询绝不回退到该键。
 func (s *ViewerStore) GetProfile(ctx context.Context, scope event.Scope, threadID, ownerID string) (viewer.Profile, error) {
 	if err := ctx.Err(); err != nil {
 		return viewer.Profile{}, err
@@ -24,9 +25,6 @@ func (s *ViewerStore) GetProfile(ctx context.Context, scope event.Scope, threadI
 	s.db.mu.RLock()
 	defer s.db.mu.RUnlock()
 	profile, ok := s.db.viewerProfiles[viewerKey(scope, threadID, ownerID)]
-	if !ok && scope == event.ScopeRoom {
-		profile, ok = s.db.viewerProfiles[viewerKey(scope, "", ownerID)]
-	}
 	if !ok {
 		return viewer.Profile{}, viewer.ErrNotFound
 	}

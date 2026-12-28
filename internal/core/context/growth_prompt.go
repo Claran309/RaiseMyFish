@@ -388,8 +388,8 @@ type CacheBreakpoint struct {
 }
 
 // FourZoneAuthState 表示独立于段文本与预算裁剪的 4-Zone 受众复核结果。
-// 启用 4-Zone 时仅当 ScopeChecked && PrivateVerified 同时为 true 才允许读取私聊历史；
-// 查询失败、未复核或预算剔除均严格 fail-closed 拒绝私聊历史。
+// 授权复核控制长期私密资料，当前私聊滑窗另行逐条核验。
+// 查询失败或未复核时禁止注入其他来源的私聊历史。
 type FourZoneAuthState struct {
 	Active          bool
 	ScopeChecked    bool
@@ -685,6 +685,17 @@ func formatPromptSection(sec Section, text string) string {
 	return "## " + sectionTitle(sec) + "\n" + strings.TrimSpace(text)
 }
 
+func (r Request) currentPrivateTurn(turn RecentTurn) bool {
+	a := r.Audience
+	if !a.Private || a.ActorID == "" || r.ThreadID == "" || a.ThreadID != r.ThreadID || turn.ThreadID != r.ThreadID {
+		return false
+	}
+	if turn.Self || turn.Kind == event.KindActionSent || turn.ActorID == r.SelfID && r.SelfID != "" {
+		return turn.AddresseeID == a.ActorID
+	}
+	return turn.ActorID == a.ActorID
+}
+
 func buildAppendOnlyHistory(req Request, turns []RecentTurn, allowPrivate bool, tokenBudget int) ([]HistoryMessage, int, int) {
 	if len(turns) == 0 {
 		return nil, 0, 0
@@ -733,7 +744,7 @@ func buildAppendOnlyHistory(req Request, turns []RecentTurn, allowPrivate bool, 
 		if isSelf && scope == event.ScopeUserPrivate {
 			ownerID = turn.AddresseeID
 		}
-		if !event.Visible(scope, ownerID, aud) {
+		if !event.Visible(scope, ownerID, aud) && !(scope == event.ScopeUserPrivate && req.currentPrivateTurn(turn)) {
 			continue
 		}
 		// 私聊会话跨用户严格隔离：仅允许当前受众本人消息与明确发给当前受众的自发回复进入 Zone 3。

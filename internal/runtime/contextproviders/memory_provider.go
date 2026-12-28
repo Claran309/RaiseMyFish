@@ -17,7 +17,7 @@ type memoryProvider struct{ dep Deps }
 func (memoryProvider) Section() corecontext.Section { return corecontext.SectionMemory }
 
 func (p memoryProvider) Provide(ctx context.Context, req corecontext.Request) (corecontext.SectionData, error) {
-	if p.dep.Memory == nil {
+	if p.dep.Memory == nil || req.Audience.Private && !req.PrivateMemoryAuthorized {
 		return corecontext.SectionData{}, nil
 	}
 	queryText := ""

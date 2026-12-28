@@ -185,6 +185,9 @@ func findPriorScopedInteraction(r cc.Request, targetActorID string, now time.Tim
 		if isSelf && scope == event.ScopeUserPrivate {
 			ownerID = ref.AddresseeID
 		}
+		if r.Audience.Private && (ref.ThreadID != r.ThreadID || r.ThreadID == "" || r.ThreadID != r.Audience.ThreadID || ownerID != r.Audience.ActorID) {
+			continue
+		}
 		if !event.Visible(scope, ownerID, r.Audience) {
 			continue
 		}

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"RaiseMyFish/internal/core/event"
+	"RaiseMyFish/internal/core/memory"
 	"RaiseMyFish/internal/core/self"
 	"RaiseMyFish/internal/core/social"
 )
@@ -215,7 +216,7 @@ func applyTopics(s Scene, e event.Event) Scene {
 	}
 	for _, tag := range tags {
 		tag = strings.TrimSpace(tag)
-		if tag == "" {
+		if memory.SystemTopicTag(tag) {
 			continue
 		}
 		found := false
@@ -258,10 +259,6 @@ func applyAlias(s Scene, e event.Event) Scene {
 		return s
 	}
 	now := e.OccurredAt
-	bindingThread := e.ThreadID
-	if !e.Private() {
-		bindingThread = ""
-	}
 	if revoke {
 		for i := range s.Aliases {
 			a := &s.Aliases[i]
@@ -285,7 +282,7 @@ func applyAlias(s Scene, e event.Event) Scene {
 		}
 	}
 	s.Aliases = append(s.Aliases, self.AliasBinding{
-		ID: "alias-" + e.ID, ThreadID: bindingThread, OwnerID: e.ActorID, Alias: alias,
+		ID: "alias-" + e.ID, ThreadID: e.ThreadID, OwnerID: e.ActorID, Alias: alias,
 		Scope: "room", Source: "message", SourceEventID: e.ID, Status: self.AliasActive,
 		EffectiveAt: now,
 	})

@@ -284,3 +284,23 @@ func TestBindingApprovalFailure(t *testing.T) {
 		shadowCheck(t, a.Close(ctx))
 	}
 }
+
+func TestA2OwnerTrustIngress(t *testing.T) {
+	ctx := t.Context()
+	a, err := NewDemo(ctx, DemoOptions{SelfID: "fish", OwnerIDs: []string{"42"}})
+	shadowCheck(t, err)
+	defer func() { shadowCheck(t, a.Close(ctx)) }()
+	now := time.Now().UTC()
+	qq := event.Event{ID: "owner-qq", Channel: event.ChannelQQ, ActorID: "42", Source: "onebot", ThreadID: "qq:bot:private:42", Scope: event.ScopeUserPrivate, Kind: event.KindMessage, Text: "你好", OccurredAt: now, ReceivedAt: now}
+	dm := event.MarkDMInboundEligible(event.Event{ID: "owner-dm", Channel: event.ChannelDM, ActorID: "42", Source: "bilibili-dm", ThreadID: "dm:fish:42", Scope: event.ScopeUserPrivate, Kind: event.KindMessage, Text: "你好", OccurredAt: now, ReceivedAt: now}, "fish", "42", "101")
+	for _, e := range []event.Event{qq, dm} {
+		_, handled, err := a.handleBinding(ctx, e)
+		if err != nil || handled {
+			t.Fatal(handled, err)
+		}
+		id, ok, err := a.Stores.Experiences.(c.IdentityReader).LookupIdentity(ctx, p.Account{Channel: e.Channel, ExternalUserID: e.ActorID})
+		if err != nil || !ok || !id.AllowPrivateChannel {
+			t.Fatal(e.Channel, ok, id, err)
+		}
+	}
+}
