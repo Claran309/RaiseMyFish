@@ -3,8 +3,10 @@ package silence
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
+	"RaiseMyFish/internal/core/action"
 	"RaiseMyFish/internal/core/event"
 )
 
@@ -67,14 +69,44 @@ func (g *Gate) step(ctx context.Context, q event.Queue, submit func(context.Cont
 	if err != nil {
 		return err
 	}
+	conversation := d.Event.Domain == "" || d.Event.Domain == event.Conversation
+	if (!g.opts.Active || conversation) && !ShadowTarget(d.Event) {
+		return q.Finish(ctx, d, time.Time{})
+	}
 	out, err := g.Evaluate(ctx, d)
+	if err == nil && !out.Shadow && (out.Action == "speak" || out.Action == "dm_owner") {
+		err = submit(ctx, d, out)
+	}
 	if err != nil {
+		var failure *action.Error
+		var kind interface{ ErrKind() string }
+		permanent := errors.As(err, &failure) && failure.Permanent
+		if errors.As(err, &kind) {
+			switch kind.ErrKind() {
+			case "dead", "input", "auth", "credentials":
+				permanent = true
+			}
+		}
+		if permanent || d.Attempts >= event.MaxDeliveryAttempts {
+			d.Dead = true
+			return errors.Join(err, q.Finish(ctx, d, time.Time{}))
+		}
 		return err
 	}
-	if !out.Shadow && (out.Action == "speak" || out.Action == "dm_owner") {
-		if err := submit(ctx, d, out); err != nil {
-			return err
-		}
-	}
 	return q.Finish(ctx, d, out.Again)
+}
+
+// ShadowTarget 只允许可确认的公屏或群聊，旧队列中的私聊也必须在读取快照前过滤。
+func ShadowTarget(e event.Event) bool {
+	if (e.Domain != "" && e.Domain != event.Conversation) || (e.Kind != "" && e.Kind != event.KindMessage) || (e.Scope != event.ScopeRoom && e.Scope != event.ScopePublic) {
+		return false
+	}
+	if e.Channel == event.ChannelLive {
+		return true
+	}
+	if e.Channel != event.ChannelQQ {
+		return false
+	}
+	parts := strings.Split(e.ThreadID, ":")
+	return (len(parts) == 3 || len(parts) == 4) && parts[0] == "qq" && parts[len(parts)-2] == "group" && parts[len(parts)-1] != ""
 }

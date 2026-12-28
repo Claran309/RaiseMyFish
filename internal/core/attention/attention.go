@@ -158,6 +158,23 @@ type Result struct {
 	Skips         []SkipReason
 }
 
+// ReplyWatermark 公屏与 QQ 限五分钟，评论允许较慢的轮询。启动和手动开启水位始终取更晚者。
+func ReplyWatermark(ch event.Channel, now, since time.Time) time.Time {
+	var age time.Duration
+	switch ch {
+	case event.ChannelQQ, event.ChannelLive:
+		age = 5 * time.Minute
+	case event.ChannelComment:
+		age = 30 * time.Minute
+	default:
+		return since
+	}
+	if cutoff := now.Add(-age); cutoff.After(since) {
+		return cutoff
+	}
+	return since
+}
+
 // Evaluate 是纯函数；不写 SQL、不调用 LLM、不阻塞场景 actor。
 func Evaluate(req Request) Result {
 	if req.Max <= 0 {
@@ -173,6 +190,7 @@ func Evaluate(req Request) Result {
 	if now.IsZero() {
 		now = time.Now()
 	}
+	req.AutoReplySince = ReplyWatermark(req.Scene.Channel, now, req.AutoReplySince)
 	candidates := make([]candidate, 0, 16)
 	directOnly := req.LiveDirectOnly && req.Scene.Channel == event.ChannelLive
 	examined, merged, dropped := 0, 0, 0
@@ -213,6 +231,9 @@ func Evaluate(req Request) Result {
 				continue
 			}
 		}
+		if req.SelfID != "" && mention.ActorID == req.SelfID {
+			continue
+		}
 		if beforeAutoReplySince(mention.At, req.AutoReplySince) {
 			addSkip("before_auto_reply_since", mention.EventID)
 			continue
@@ -244,6 +265,9 @@ func Evaluate(req Request) Result {
 	}
 	for _, q := range scene.OpenQuestionsFor(req.Scene) {
 		examined++
+		if req.SelfID != "" && q.ActorID == req.SelfID {
+			continue
+		}
 		if beforeAutoReplySince(q.AskedAt, req.AutoReplySince) {
 			continue
 		}
@@ -300,7 +324,7 @@ func Evaluate(req Request) Result {
 	if len(candidates) == 0 {
 		hasDirect := false
 		for _, recent := range req.Scene.Recent {
-			if recent.Kind != event.KindMessage || recent.Salience <= 0 {
+			if (req.SelfID != "" && recent.ActorID == req.SelfID) || recent.Kind != event.KindMessage || recent.Salience <= 0 {
 				continue
 			}
 			if directOnly && (req.SelfID == "" || recent.AddresseeID != req.SelfID) {
@@ -502,12 +526,13 @@ func mergeReason(c *candidate) string {
 func scoreQuestion(req Request, q scene.OpenQuestion) (float64, string) {
 	score := 0.5
 	reason := "场景问题"
-	if q.AddresseeID == req.SelfID {
+	direct := req.SelfID != "" && q.AddresseeID == req.SelfID
+	if direct {
 		score = 0.98
 		reason = "直接点名主体"
 	}
 	for _, owner := range req.OwnerIDs {
-		if q.ActorID == owner {
+		if q.ActorID == owner && (req.Scene.Channel != event.ChannelQQ || req.Scene.Kind == scene.KindDM || direct) {
 			score = 1
 			reason = "主人指令"
 		}

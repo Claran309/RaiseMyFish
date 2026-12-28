@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"RaiseMyFish/internal/config"
 	"RaiseMyFish/internal/core/cognition"
 	"RaiseMyFish/internal/core/event"
 	"RaiseMyFish/internal/core/memory"
@@ -33,6 +34,7 @@ var (
 )
 
 type toolDeps struct {
+	Config        *config.Config
 	Model         reasoner.Reasoner
 	Stores        Stores
 	Embedder      memory.Embedder
@@ -133,6 +135,19 @@ func newToolLoopFromTools(
 }
 
 func buildTools(deps toolDeps) []toolruntime.Tool {
+	// 生产装配按有效能力裁剪副本，离线夹具可直接注入依赖。
+	if cfg := deps.Config; cfg != nil {
+		if !cfg.EffectiveShadowMemoryEnabled() {
+			deps.Stores.Experiences = nil
+		}
+		if !cfg.Watch.Enabled {
+			deps.Watch = nil
+			deps.Stores.Perception = nil
+		}
+		if strings.TrimSpace(cfg.Tools.WebSearchURL) == "" {
+			deps.WebSearch = nil
+		}
+	}
 	var tools []toolruntime.Tool
 	if deps.Stores.Memory != nil {
 		tools = append(tools, toolruntime.Tool{
@@ -507,7 +522,9 @@ func buildTools(deps toolDeps) []toolruntime.Tool {
 			{Name: "transcribe_audio", Description: "只听当前直播音频并返回 ASR 转写", Modality: perception.ModalityAudio},
 		}
 		for _, spec := range watchTools {
-			spec := spec
+			if cfg := deps.Config; cfg != nil && ((spec.Modality == perception.ModalityVideo && !cfg.Watch.VisionEnabled) || (spec.Modality == perception.ModalityAudio && !cfg.Watch.AudioEnabled)) {
+				continue
+			}
 			timeout := deps.WatchTimeout
 			if timeout <= 0 {
 				timeout = 90 * time.Second

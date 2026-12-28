@@ -5,11 +5,16 @@ import (
 	"time"
 )
 
+// MaxDeliveryAttempts 每次认领先计数，进程崩溃和租约超时也消耗预算。
+const MaxDeliveryAttempts = 3
+
 // Delivery 只携带门控需要的投影，原始审计数据不可回读。
 type Delivery struct {
 	Event        Event
 	Owner, Token string
 	Reconsider   bool
+	Attempts     int
+	Dead         bool // 永久失败时由 Finish 在当前租约内终结
 }
 
 type Queue interface {

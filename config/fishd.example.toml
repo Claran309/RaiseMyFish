@@ -53,6 +53,23 @@ auto_approve_dm = false
 enabled = false
 shadow_mode = true # 默认影子模式：完整执行折叠、门控与 gate_decision_log 落库，不改变既有 V2 发送行为
 
+[shadow_memory]
+enabled = false # 开启成长后自动启用经历投影
+worker_concurrency = 1
+batch_size = 50
+query_timeout_ms = 3000
+tx_timeout_ms = 3000
+
+[self_perception]
+enabled = false
+timezone = "Asia/Shanghai"
+heartbeat_seconds = 60
+restart_min_downtime_seconds = 300
+channel_debounce_seconds = 30
+channel_sustained_seconds = 60
+routing_window_seconds = 300
+routing_sustained_seconds = 120
+
 [growth]
 enabled = false # 默认关闭；开启后运行两阶段异步成长提取与跨窗口巩固
 tick_seconds = 60

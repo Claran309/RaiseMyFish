@@ -137,49 +137,51 @@ func (s *ShadowStore) ClaimDomains(ctx context.Context, domains ...event.Domain)
 	var d event.Delivery
 	err := s.withSystemTx(ctx, nil, func(tx *gorm.DB) error {
 		var row struct {
+			ID            string
 			Envelope      []byte
 			OwnerPersonID string
 			Reconsider    bool
+			Attempts      int
 		}
-		token := id.New("lease")
-		var queryErr error
-		if len(domains) == 0 {
-			queryErr = tx.Raw(`WITH head AS (
- SELECT id FROM event_outbox WHERE (status='pending' AND available_at<=rmf_now())
- OR (status='processing' AND lease_until<=rmf_now())
- ORDER BY available_at,id LIMIT 1 FOR UPDATE SKIP LOCKED)
- UPDATE event_outbox o SET status='processing',lease_until=rmf_now()+interval '2 minutes',lease_token=?
- FROM head WHERE o.id=head.id RETURNING envelope,owner_person_id,reconsider`, token).Scan(&row).Error
-		} else {
+		// 锁定队首后在同一事务内记账，避免崩溃后重新领取时丢失次数。
+		filter := ""
+		var args []any
+		if len(domains) > 0 {
 			vals := make([]string, 0, len(domains))
 			for _, dom := range domains {
 				vals = append(vals, string(dom))
 			}
-			queryErr = tx.Raw(`WITH head AS (
- SELECT id FROM event_outbox WHERE domain = ANY(?::text[])
- AND ((status='pending' AND available_at<=rmf_now())
+			filter = "domain = ANY(?::text[]) AND "
+			args = append(args, stringArray(vals))
+		}
+		if err := tx.Raw(`SELECT id,envelope,owner_person_id,reconsider,
+ COALESCE((envelope->>'delivery_attempts')::int,0) AS attempts
+ FROM event_outbox WHERE `+filter+`((status='pending' AND available_at<=rmf_now())
  OR (status='processing' AND lease_until<=rmf_now()))
- ORDER BY available_at,id LIMIT 1 FOR UPDATE SKIP LOCKED)
- UPDATE event_outbox o SET status='processing',lease_until=rmf_now()+interval '2 minutes',lease_token=?
- FROM head WHERE o.id=head.id RETURNING envelope,owner_person_id,reconsider`, stringArray(vals), token).Scan(&row).Error
+ ORDER BY available_at,id LIMIT 1 FOR UPDATE SKIP LOCKED`, args...).Scan(&row).Error; err != nil {
+			return err
 		}
-		if queryErr != nil {
-			return queryErr
-		}
-		if len(row.Envelope) == 0 {
+		if row.ID == "" {
 			return event.ErrNotFound
 		}
 		var b event.Batch
-		if err := json.Unmarshal(row.Envelope, &b); err != nil {
-			return err
-		}
+		decodeErr := json.Unmarshal(row.Envelope, &b)
 		e, err := b.Event.Normalize(effectiveNow(ctx))
-		if err != nil {
+		if row.Attempts >= event.MaxDeliveryAttempts || decodeErr != nil || err != nil || e.ID != row.ID {
+			return tx.Exec("UPDATE event_outbox SET status='dead',lease_until=NULL,lease_token=NULL WHERE id=?", row.ID).Error
+		}
+		token := id.New("lease")
+		row.Attempts++
+		if err := tx.Exec(`UPDATE event_outbox SET status='processing',lease_until=rmf_now()+interval '2 minutes',lease_token=?,
+ envelope=jsonb_set(envelope,'{delivery_attempts}',to_jsonb(?::int)) WHERE id=?`, token, row.Attempts, row.ID).Error; err != nil {
 			return err
 		}
-		d = event.Delivery{Event: e, Owner: row.OwnerPersonID, Token: token, Reconsider: row.Reconsider}
+		d = event.Delivery{Event: e, Owner: row.OwnerPersonID, Token: token, Reconsider: row.Reconsider, Attempts: row.Attempts}
 		return nil
 	})
+	if err == nil && d.Token == "" {
+		return d, event.ErrNotFound
+	}
 	return d, err
 }
 
@@ -239,6 +241,9 @@ func (s *ShadowStore) FinishSelf(ctx context.Context, d event.Delivery) error {
 func (s *ShadowStore) Finish(ctx context.Context, d event.Delivery, again time.Time) error {
 	return s.withSystemTx(ctx, nil, func(tx *gorm.DB) error {
 		status := "done"
+		if d.Dead {
+			status = "dead"
+		}
 		if !again.IsZero() {
 			status = "pending"
 		}
