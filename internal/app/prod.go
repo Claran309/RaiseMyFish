@@ -28,6 +28,7 @@ import (
 	"RaiseMyFish/internal/core/id"
 	"RaiseMyFish/internal/core/memory"
 	"RaiseMyFish/internal/core/perception"
+	"RaiseMyFish/internal/core/person"
 	"RaiseMyFish/internal/core/persona"
 	"RaiseMyFish/internal/core/policy"
 	"RaiseMyFish/internal/core/reasoner"
@@ -277,6 +278,16 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 		lessonGov.SetLessonGovernance(cognition.LessonGovernanceOptions{Constitution: pack.Constitution})
 	}
 	temporal, _ := stores.Experiences.(toolruntime.TemporalRuntime)
+	if len(cfg.Identity.OwnerIDs) > 0 {
+		if trust, ok := stores.Experiences.(person.OwnerPrivateTrust); ok {
+			for _, ch := range []event.Channel{event.ChannelQQ, event.ChannelDM} {
+				if err := trust.EnsureOwnerPrivateTrust(ctx, ch, cfg.Identity.OwnerIDs); err != nil {
+					_ = closer()
+					return nil, fmt.Errorf("初始化主人私聊信任绑定(%s)：%w", ch, err)
+				}
+			}
+		}
+	}
 	selfPerceptionSvc, err := buildSelfPerceptionService(cfg, stores, now)
 	if err != nil {
 		_ = closer()
@@ -429,8 +440,13 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 		Temporal: temporal, Persona: pack, Compiler: compiler, Contexts: stores.Contexts, Events: stores.Events,
 		Perception: stores.Perception, MessageImages: messageImages,
 		Attention: stores.Attention, Dispatcher: dispatcher, Ingest: ingestor, Reasoner: model, StrongReasoner: strongModel,
-		SelfID: cfg.Identity.SelfID, SelfName: cfg.Identity.SelfName, OwnerIDs: cfg.Identity.OwnerIDs, Workers: cfg.Worker.Count,
-		Queue: cfg.Worker.Queue, MaxLiveRunes: cfg.Worker.FastMaxRunes,
+		SelfID: cfg.Identity.SelfID, SelfName: cfg.Identity.SelfName, OwnerIDs: cfg.Identity.OwnerIDs,
+		ChannelSelfIDs: map[event.Channel]string{
+			event.ChannelLive: cfg.Channels.Live.SelfID, event.ChannelComment: cfg.Channels.Comment.SelfID,
+			event.ChannelDM: cfg.Channels.DM.SelfID, event.ChannelQQ: cfg.Channels.QQ.SelfID,
+		},
+		Workers: cfg.Worker.Count,
+		Queue:   cfg.Worker.Queue, MaxLiveRunes: cfg.Worker.FastMaxRunes,
 		MaxDeepRunes: cfg.Worker.DeepMaxRunes, Metrics: metrics, Usage: usageRecorder,
 		MaxReplyTokens:        cfg.LLM.MaxTokens,
 		MaxPrivateReplyTokens: cfg.EffectivePrivateMaxTokens(),

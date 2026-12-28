@@ -460,7 +460,7 @@ func (s *ShadowStore) RecentTimeline(ctx context.Context, audience person.Audien
 		if ev.OccurredAt.Before(since) {
 			continue
 		}
-		if threadID != "" && ev.ThreadID != threadID {
+		if threadID != "" && ev.Access.Scope == event.ScopeRoom && ev.ThreadID != threadID {
 			continue
 		}
 		out = append(out, ev)

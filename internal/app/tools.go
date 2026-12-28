@@ -53,7 +53,14 @@ type toolDeps struct {
 
 func buildToolLoop(deps toolDeps) (*toolruntime.Loop, error) {
 	tools := buildTools(deps)
-	return newToolLoopFromTools(deps.Model, tools, toolruntime.StrongMaxSteps, deps.WatchTimeout, deps.Usage, deps.DefaultModel, deps.ProviderScope)
+	return newToolLoopFromTools(deps.Model, tools, toolruntime.StrongMaxSteps, deps.WatchTimeout, deps.Usage, deps.DefaultModel, deps.ProviderScope, deps.replyTemperature())
+}
+
+func (d toolDeps) replyTemperature() float64 {
+	if d.Config != nil && d.Config.LLM.Temperature > 0 {
+		return d.Config.LLM.Temperature
+	}
+	return 0
 }
 
 var fastTierAllowedTools = map[string]bool{
@@ -70,7 +77,7 @@ func buildQQFastLoop(deps toolDeps) (*toolruntime.Loop, error) {
 			selected = append(selected, tool)
 		}
 	}
-	return newToolLoopFromTools(deps.Model, selected, toolruntime.FastMaxSteps, 0, deps.Usage, deps.DefaultModel, deps.ProviderScope)
+	return newToolLoopFromTools(deps.Model, selected, toolruntime.FastMaxSteps, 0, deps.Usage, deps.DefaultModel, deps.ProviderScope, deps.replyTemperature())
 }
 
 // buildTieredToolLoops 为 Fast 与 Strong 档分别构造固定静态工具目录的工具循环。
@@ -86,7 +93,7 @@ func buildTieredToolLoops(deps toolDeps, strongModel reasoner.Reasoner, strongMo
 	if strings.TrimSpace(strongProviderScope) == "" {
 		strongProviderScope = deps.ProviderScope
 	}
-	strongLoop, err = newToolLoopFromTools(strongModel, allTools, toolruntime.StrongMaxSteps, deps.WatchTimeout, deps.Usage, strongModelName, strongProviderScope)
+	strongLoop, err = newToolLoopFromTools(strongModel, allTools, toolruntime.StrongMaxSteps, deps.WatchTimeout, deps.Usage, strongModelName, strongProviderScope, deps.replyTemperature())
 	if err != nil {
 		return nil, nil, err
 	}
@@ -97,7 +104,7 @@ func buildTieredToolLoops(deps toolDeps, strongModel reasoner.Reasoner, strongMo
 		}
 	}
 	if len(fastTools) > 0 {
-		fastLoop, err = newToolLoopFromTools(deps.Model, fastTools, toolruntime.FastMaxSteps, 0, deps.Usage, deps.DefaultModel, deps.ProviderScope)
+		fastLoop, err = newToolLoopFromTools(deps.Model, fastTools, toolruntime.FastMaxSteps, 0, deps.Usage, deps.DefaultModel, deps.ProviderScope, deps.replyTemperature())
 		if err != nil {
 			return nil, nil, err
 		}
@@ -113,6 +120,7 @@ func newToolLoopFromTools(
 	usage *obs.UsageRecorder,
 	defaultModel string,
 	providerScope string,
+	replyTemp float64,
 ) (*toolruntime.Loop, error) {
 	registry, err := toolruntime.NewRegistry(tools...)
 	if err != nil {
@@ -128,6 +136,9 @@ func newToolLoopFromTools(
 	if err != nil {
 		return nil, err
 	}
+	if replyTemp > 0 {
+		loop.SetReplyTemperature(replyTemp)
+	}
 	if usage != nil {
 		loop.SetUsageCallback(toolStepUsageCallback(usage, defaultModel, providerScope))
 	}
@@ -140,7 +151,7 @@ func buildTools(deps toolDeps) []toolruntime.Tool {
 		if !cfg.EffectiveShadowMemoryEnabled() {
 			deps.Stores.Experiences = nil
 		}
-		if !cfg.Watch.Enabled {
+		if !cfg.Watch.Enabled || (strings.TrimSpace(cfg.Watch.RoomID) == "" && strings.TrimSpace(cfg.Channels.Live.RoomID) == "") {
 			deps.Watch = nil
 			deps.Stores.Perception = nil
 		}
@@ -153,6 +164,9 @@ func buildTools(deps toolDeps) []toolruntime.Tool {
 		tools = append(tools, toolruntime.Tool{
 			Name: "memory_search", Description: "按关键词查当前用户可见的长期记忆、偏好、情景和关系摘要",
 			Risk: "read", Run: func(ctx context.Context, args string, scope toolruntime.Scope) (toolruntime.Output, error) {
+				if scope.ContextRequest.Audience.Private && !scope.ContextRequest.PrivateMemoryAuthorized {
+					return toolruntime.Output{Summary: "没有查到相关长期记忆", Verified: true}, nil
+				}
 				query := strings.TrimSpace(args)
 				if query == "" {
 					query = toolTriggerText(scope)
@@ -183,6 +197,9 @@ func buildTools(deps toolDeps) []toolruntime.Tool {
 		tools = append(tools, toolruntime.Tool{
 			Name: "viewer_profile", Description: "查当前观众或指定 UID 的可见档案、稳定偏好和最近话题",
 			Risk: "read", Run: func(ctx context.Context, args string, scope toolruntime.Scope) (toolruntime.Output, error) {
+				if scope.ContextRequest.Audience.Private && !scope.ContextRequest.PrivateMemoryAuthorized {
+					return toolruntime.Output{Summary: "没有可见观众档案", Verified: true}, nil
+				}
 				ownerID := strings.TrimSpace(args)
 				if ownerID == "" {
 					ownerID = scope.ActorID

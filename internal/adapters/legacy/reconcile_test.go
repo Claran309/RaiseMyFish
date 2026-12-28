@@ -46,7 +46,7 @@ func TestReconcileSanitizedFixturesDryRunImportRerunAndIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := backend.Memory.Upsert(ctx, memory.Item{
-		ID: manualEditedID, Kind: memory.KindFact, Scope: event.ScopeRoom, OwnerID: "u-alpha",
+		ID: manualEditedID, Kind: memory.KindFact, Scope: event.ScopeRoom, OwnerID: "u-alpha", ThreadID: "live:100",
 		Content: "人工更正后的正式事实", Authority: memory.AuthorityFact, Status: memory.StatusActive,
 		Importance: 0.9, Confidence: 0.95, Strength: 1, ValidFrom: now.Add(-time.Hour), CreatedAt: now.Add(-time.Hour),
 	}); err != nil {
@@ -61,7 +61,7 @@ func TestReconcileSanitizedFixturesDryRunImportRerunAndIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := backend.Memory.Upsert(ctx, memory.Item{
-		ID: archivedTargetID, Kind: memory.KindPreference, Scope: event.ScopeRoom, OwnerID: "u-alpha",
+		ID: archivedTargetID, Kind: memory.KindPreference, Scope: event.ScopeRoom, OwnerID: "u-alpha", ThreadID: "live:100",
 		Content: "我喜欢红茶", Authority: memory.AuthorityFact, Status: memory.StatusArchived,
 		Importance: 0.7, Confidence: 0.8, Strength: 0.2, ValidFrom: now.Add(-time.Hour), CreatedAt: now.Add(-time.Hour),
 	}); err != nil {

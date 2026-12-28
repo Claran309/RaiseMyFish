@@ -42,6 +42,7 @@ type Deps struct {
 	Reasoner              reasoner.Reasoner
 	StrongReasoner        reasoner.Reasoner
 	SelfID                string
+	ChannelSelfIDs        map[event.Channel]string
 	SelfName              string
 	OwnerIDs              []string
 	Workers               int
@@ -381,9 +382,10 @@ func (p *Pool) process(ctx context.Context, j job) {
 	if j.opportunity.Channel == event.ChannelQQ && route.Tier == toolruntime.TierFast && p.deps.QQFastToolLoop != nil {
 		activeRT.toolLoop = p.deps.QQFastToolLoop
 	}
+	selfID := p.selfIDFor(j.opportunity.Channel)
 	req := corecontext.Request{
 		SnapshotID: snapshotID, ThreadID: j.opportunity.ThreadID, EventSeq: sc.LastSeq,
-		Scene: sc, Audience: audience, SelfID: p.deps.SelfID, SelfNames: []string{p.deps.SelfName},
+		Scene: sc, Audience: audience, SelfID: selfID, SelfNames: []string{p.deps.SelfName},
 		OwnerIDs: append([]string(nil), p.deps.OwnerIDs...),
 		Opportunity: &corecontext.Opportunity{
 			ID: j.opportunity.ID, AddresseeID: j.opportunity.AddresseeID,
@@ -479,7 +481,7 @@ func (p *Pool) process(ctx context.Context, j job) {
 			PromptPlan: snapshot.PromptPlan,
 			Scope: toolruntime.Scope{
 				ContextRequest: req, ThreadID: j.opportunity.ThreadID,
-				ActorID: j.opportunity.AddresseeID, SelfID: p.deps.SelfID, Topic: j.opportunity.Topic,
+				ActorID: j.opportunity.AddresseeID, SelfID: selfID, Topic: j.opportunity.Topic,
 			},
 		})
 		p.deps.Metrics.Observe("tool_loop", p.deps.Now().UTC().Sub(toolStart))
@@ -654,7 +656,7 @@ func (p *Pool) process(ctx context.Context, j job) {
 					actionKey = dmKey
 				}
 			} else if j.opportunity.Channel == event.ChannelComment {
-				if commentKey, ok := event.CommentReplyIdempotencyKey(source, p.deps.SelfID); ok {
+				if commentKey, ok := event.CommentReplyIdempotencyKey(source, selfID); ok {
 					actionKey = commentKey
 				}
 			}
@@ -667,7 +669,7 @@ func (p *Pool) process(ctx context.Context, j job) {
 	proposal := action.Proposal{
 		IdempotencyKey: actionKey,
 		ThreadID:       j.opportunity.ThreadID,
-		Channel:        j.opportunity.Channel, OpportunityID: j.opportunity.ID, ActorID: p.deps.SelfID,
+		Channel:        j.opportunity.Channel, OpportunityID: j.opportunity.ID, ActorID: selfID,
 		AddresseeID: j.opportunity.AddresseeID, ReplyToEventID: replyTo, Text: text,
 		Mode: j.opportunity.Mode, ContextSnapshotID: snapshot.ID,
 		EvidenceEventIDs: append([]string(nil), evidenceEvents...), Metadata: metadata,
@@ -935,4 +937,16 @@ func (p *Pool) LockCount() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return len(p.locks)
+}
+
+func (p *Pool) selfIDFor(ch event.Channel) string {
+	if p != nil && p.deps.ChannelSelfIDs != nil {
+		if id := strings.TrimSpace(p.deps.ChannelSelfIDs[ch]); id != "" {
+			return id
+		}
+	}
+	if p == nil {
+		return ""
+	}
+	return p.deps.SelfID
 }

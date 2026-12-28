@@ -546,7 +546,8 @@ func (p recentProvider) Provide(_ context.Context, req corecontext.Request) (cor
 	lines := make([]string, 0, len(turns))
 	items := make([]corecontext.ItemRef, 0, len(turns))
 	for _, ref := range req.Scene.Recent[start:] {
-		isSelf := (p.dep.SelfID != "" && ref.ActorID == p.dep.SelfID) || ref.Kind == event.KindActionSent
+		reqSelfID := strings.TrimSpace(req.SelfID)
+		isSelf := (p.dep.SelfID != "" && ref.ActorID == p.dep.SelfID) || (reqSelfID != "" && ref.ActorID == reqSelfID) || ref.Kind == event.KindActionSent
 		ownerID := ref.ActorID
 		if isSelf && ref.Scope == event.ScopeUserPrivate {
 			ownerID = ref.AddresseeID
