@@ -38,7 +38,7 @@ func (t inboundTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	case "/x/msgfeed/at", "/x/msgfeed/reply":
 		msgfeed.CaptureContext(req.Context(), body)
 	default:
-		body = dm.DecodeMedia(req.Context(), body)
+		body = dm.DecodeMedia(req.Context(), req.URL.Query().Get("talker_id"), body)
 	}
 	if len(body) > limit {
 		return nil, errors.New("入站响应转换超限")

@@ -124,7 +124,7 @@ func (c *DM) VerifyInboundReply(ctx context.Context, incoming event.Event) (stri
 	if err != nil || self.MID != recv {
 		return "unknown", ""
 	}
-	return verifyDMSessionReply(ctx, c.client.DMSessionMessagesPage, recv, peer, key, target, incoming.OccurredAt)
+	return verifyDMSessionReply(collectordm.WithMediaDecode(ctx), c.client.DMSessionMessagesPage, recv, peer, key, target, incoming.OccurredAt)
 }
 
 func verifyDMSessionReply(ctx context.Context, fetch func(context.Context, string, int, string) (bili.DMMessagePage, error), recv, peer, key string, target uint64, occurredAt time.Time) (string, string) {

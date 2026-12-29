@@ -140,10 +140,17 @@ export function wbiQuery(room, raw, seconds = Math.round(Date.now() / 1000)) {
   return `${query}&w_rid=${createHash('md5').update(query + mixin).digest('hex')}`
 }
 
-function boundedText(value, max = 128) {
+function boundedText(value, max = 128, allowMultiline = false) {
+  const forbidden = allowMultiline ? /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/ : /[\u0000-\u001f\u007f]/
   if (typeof value !== 'string' || !value.trim() || value.length > 2 * max ||
-      [...value].length > max || !value.isWellFormed() || /[\u0000-\u001f\u007f]/.test(value)) throw failure('invalid_message')
+      [...value].length > max || !value.isWellFormed() || forbidden.test(value)) throw failure('invalid_message')
   return value.trim()
+}
+
+function platformTokenID(value) {
+  if (typeof value !== 'string' && typeof value !== 'number') return null
+  if (typeof value === 'number' && !Number.isSafeInteger(value)) return null
+  return /^[A-Za-z0-9_.:-]{1,128}$/.test(String(value ?? '')) ? String(value) : null
 }
 
 function integer(value, min = 0) {
@@ -160,9 +167,9 @@ function interaction(cmd, d, room, selfId) {
   const uid = decimalID(d.uid)
   if (!uid || !decimalID(room) || !decimalID(selfId)) throw failure('invalid_message')
   if (uid === String(selfId)) return null
-  const stamp = d.start_time ?? d.timestamp ?? d.ts
-  if (!decimalID(stamp) || ![10,13].includes(String(stamp).length)) throw failure('missing_timestamp')
-  const ms = Number(stamp) * (String(stamp).length === 10 ? 1000 : 1)
+  const stamp = [d.start_time, d.timestamp, d.ts].map(decimalID).find(v => v && (v.length === 10 || v.length === 13))
+  if (!stamp) throw failure('missing_timestamp')
+  const ms = Number(stamp) * (stamp.length === 10 ? 1000 : 1)
   const base = { room_id: String(room), from_id: uid, from_name: boundedText(d.uname ?? d.username ?? d.user_info?.uname ?? d.uinfo?.base?.name), at: new Date(ms).toISOString() }
   // 平台原始标识单独保留，命令命名空间与累计数量用于稳定重放。
   const key = (...parts) => createHash('sha256').update(JSON.stringify(parts)).digest('hex')
@@ -170,12 +177,12 @@ function interaction(cmd, d, room, selfId) {
     const id = decimalID(d.id_str ?? d.id)
     if (!id) throw failure('missing_message_id')
     return { ...base, kind: 'super_chat', msg_id: 'sc_' + key(id), platform_id: id,
-      text: boundedText(d.message ?? d.message_jpn, 4000), price: integer(d.price, 1), duration: integer(d.time ?? d.duration, 1) }
+      text: boundedText(d.message ?? d.message_jpn, 4000, true), price: integer(d.price, 1), duration: integer(d.time ?? d.duration, 1) }
   }
   const count = integer((combo ? d.combo_num : d.num) ?? d.gift_num, 1)
   const price = integer(d.price ?? 0)
   if (gift) {
-    const id = stableID(combo ? d.combo_id ?? d.batch_combo_id : d.tid ?? d.id ?? d.rnd)
+    const id = combo ? platformTokenID(d.combo_id ?? d.batch_combo_id) : stableID(d.tid ?? d.id ?? d.rnd)
     if (!id || id === '0' || id.startsWith('-')) throw failure('missing_message_id')
     const name = boundedText(d.giftName ?? d.gift_name)
     const coin = integer((combo ? d.combo_total_coin : undefined) ?? d.total_coin ?? price * count)

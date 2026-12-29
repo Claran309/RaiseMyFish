@@ -138,7 +138,7 @@ func (f *BiliFetcher) Fetch(ctx context.Context) (Batch, error) {
 		return Batch{}, &Error{Kind: KindNetwork, Cause: err}
 	}
 	media := make(mediaBatch)
-	ctx = context.WithValue(ctx, mediaKey{}, media)
+	ctx = context.WithValue(ctx, mediaKey{}, mediaState{batch: media, includeHistory: true})
 	sessions, err := f.listSessions(ctx, client)
 	if err != nil {
 		release()
@@ -477,6 +477,9 @@ func (f *BiliFetcher) fetchSession(ctx context.Context, client *bili.Client, sel
 		for _, m := range items {
 			if selfID != "" && m.SenderUID == selfID {
 				recordOutbound(m.MsgKey, m.Seqno, m.Timestamp)
+				continue
+			}
+			if m.SenderUID != peer {
 				continue
 			}
 			if m.Seqno != "" && compareDecimal(m.Seqno, floor) <= 0 {

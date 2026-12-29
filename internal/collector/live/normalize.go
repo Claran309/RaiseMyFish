@@ -11,6 +11,7 @@ import (
 
 var decimal = regexp.MustCompile(`^[0-9]+$`)
 var messageID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+var platformID = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,128}$`)
 
 func canonicalID(id string) (string, bool) {
 	if !decimal.MatchString(id) {
@@ -60,7 +61,7 @@ func normalize(f wireFrame, room, self string) (event.Event, bool, error) {
 		return invalid()
 	}
 	if f.Kind != "" {
-		if len(f.FromID) > 128 || strings.TrimSpace(f.FromName) == "" || f.Price < 0 || f.TotalCoin < 0 || f.Battery < 0 || f.Duration < 0 || f.Count < 0 || f.PlatformID != "" && !messageID.MatchString(f.PlatformID) || utf8.RuneCountInString(f.GiftName) > 128 || strings.ContainsRune(f.GiftName, 0) || len(f.CoinType) > 64 {
+		if len(f.FromID) > 128 || strings.TrimSpace(f.FromName) == "" || f.Price < 0 || f.TotalCoin < 0 || f.Battery < 0 || f.Duration < 0 || f.Count < 0 || f.PlatformID != "" && !platformID.MatchString(f.PlatformID) || utf8.RuneCountInString(f.GiftName) > 128 || strings.ContainsRune(f.GiftName, 0) || len(f.CoinType) > 64 {
 			return invalid()
 		}
 		switch f.Kind {

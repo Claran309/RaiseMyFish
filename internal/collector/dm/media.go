@@ -91,15 +91,37 @@ func describeMedia(typ, raw string) (string, []string) {
 
 type mediaKey struct{}
 type mediaBatch map[[2]string]mediaInfo
+type mediaState struct {
+	batch          mediaBatch
+	includeHistory bool
+}
 type mediaInfo struct {
 	typ    string
 	images []string
 }
 
+// WithMediaDecode 为私信远程核验启用可回复富媒体解码，但不改写撤回与系统提示等历史消息。
+func WithMediaDecode(ctx context.Context) context.Context {
+	if _, ok := ctx.Value(mediaKey{}).(mediaState); ok {
+		return ctx
+	}
+	return context.WithValue(ctx, mediaKey{}, mediaState{batch: make(mediaBatch), includeHistory: false})
+}
+
+func jsonFieldID(m map[string]any, key string) string {
+	switch v := m[key].(type) {
+	case json.Number:
+		return v.String()
+	case string:
+		return v
+	}
+	return ""
+}
+
 // DecodeMedia 在共享客户端过滤无 content 字段的卡片前提取可读摘要。
-// 附加信息按本轮发送者和消息键隔离，不把原始卡片写入事件。
-func DecodeMedia(ctx context.Context, body []byte) []byte {
-	batch, ok := ctx.Value(mediaKey{}).(mediaBatch)
+// 附加信息按本轮会话对端与消息键隔离，不把系统提示或他方历史类型提升为可回复正文。
+func DecodeMedia(ctx context.Context, talkerID string, body []byte) []byte {
+	state, ok := ctx.Value(mediaKey{}).(mediaState)
 	if !ok {
 		return body
 	}
@@ -112,29 +134,39 @@ func DecodeMedia(ctx context.Context, body []byte) []byte {
 	}
 	data, _ := env["data"].(map[string]any)
 	changed := false
+	reqPeer := strings.TrimSpace(talkerID)
 	for _, key := range []string{"session_list", "messages"} {
 		items, _ := data[key].([]any)
 		for _, item := range items {
-			m, _ := item.(map[string]any)
+			row, _ := item.(map[string]any)
+			m := row
+			peerID := reqPeer
 			if key == "session_list" {
-				m, _ = m["last_msg"].(map[string]any)
+				peerID = strings.TrimSpace(jsonFieldID(row, "talker_id"))
+				m, _ = row["last_msg"].(map[string]any)
 			}
-			id := func(k string) string {
-				switch v := m[k].(type) {
-				case json.Number:
-					return v.String()
-				case string:
-					return v
-				}
-				return ""
+			if m == nil {
+				continue
 			}
-			typ := id("msg_type")
+			typ := jsonFieldID(m, "msg_type")
 			if typ == "" || typ == "1" || !validMID(typ) {
+				continue
+			}
+			sender := strings.TrimSpace(jsonFieldID(m, "sender_uid"))
+			if historyMedia(typ) && (!state.includeHistory || peerID == "" || sender != peerID) {
+				if key == "messages" {
+					m["content"] = ""
+					changed = true
+				}
 				continue
 			}
 			raw, _ := m["content"].(string)
 			text, images := describeMedia(typ, raw)
-			batch[[2]string{id("sender_uid"), id("msg_key")}] = mediaInfo{typ, images}
+			batchPeer := peerID
+			if batchPeer == "" {
+				batchPeer = sender
+			}
+			state.batch[[2]string{batchPeer, jsonFieldID(m, "msg_key")}] = mediaInfo{typ, images}
 			// 图片同样走摘要分支，安全地址通过本轮批次单独携带。
 			// 兼容客户端文本分支；原始类型只从批次取得，不接受正文伪造。
 			m["msg_type"] = 1

@@ -452,4 +452,11 @@ func TestInteractionWire(t *testing.T) {
 			t.Fatal("负价格未拒绝")
 		}
 	}
+	var combo wireFrame
+	if err := json.Unmarshal([]byte(`{"protocol":1,"type":"event","kind":"combo_gift","room_id":"9","from_id":"2","from_name":"甲","text":"送出花 × 5","msg_id":"combo_abc","at":"2026-11-01T08:00:00Z","price":10,"count":5,"gift_name":"花","platform_id":"batch:gift:123.45"}`), &combo); err != nil {
+		t.Fatal(err)
+	}
+	if _, keep, err := normalize(combo, "9", "1"); err != nil || !keep {
+		t.Fatalf("含冒号和小数点的连击 platform_id 应通过：keep=%v err=%v", keep, err)
+	}
 }
