@@ -284,7 +284,31 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 		lessonGov.SetLessonGovernance(cognition.LessonGovernanceOptions{Constitution: pack.Constitution})
 	}
 	temporal, _ := stores.Experiences.(toolruntime.TemporalRuntime)
-	if trust, ok := stores.Experiences.(person.OwnerPrivateTrust); ok {
+	if binder, ok := stores.Experiences.(person.OwnerBinder); ok {
+		var ownerChannels []event.Channel
+		if cfg.Channels.QQ.Enabled {
+			ownerChannels = append(ownerChannels, event.ChannelQQ)
+		}
+		if cfg.Channels.DM.Enabled {
+			ownerChannels = append(ownerChannels, event.ChannelDM)
+		}
+		if cfg.Channels.Live.Enabled {
+			ownerChannels = append(ownerChannels, event.ChannelLive)
+		}
+		if cfg.Channels.Comment.Enabled {
+			ownerChannels = append(ownerChannels, event.ChannelComment)
+		}
+		for _, ch := range ownerChannels {
+			ids := cfg.OwnerIDsFor(ch)
+			if len(ids) == 0 {
+				continue
+			}
+			if err := binder.BindOwnerIdentities(ctx, ch, ids); err != nil {
+				_ = closer()
+				return nil, fmt.Errorf("初始化主人规范身份绑定(%s)：%w", ch, err)
+			}
+		}
+	} else if trust, ok := stores.Experiences.(person.OwnerPrivateTrust); ok {
 		var ownerChannels []event.Channel
 		if cfg.Channels.QQ.Enabled {
 			ownerChannels = append(ownerChannels, event.ChannelQQ)
@@ -338,6 +362,9 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 			_ = closer()
 			return nil, fmt.Errorf("同步可信群: %w", err)
 		}
+	}
+	if modeSetter, ok := stores.Experiences.(interface{ SetCrossChannelMode(string) }); ok {
+		modeSetter.SetCrossChannelMode(cfg.Memory.CrossChannelMode)
 	}
 	coreSource, _ := stores.Experiences.(contextproviders.CoreMemorySource)
 	if !cfg.EffectiveShadowMemoryEnabled() {
