@@ -1,6 +1,7 @@
 package inmem
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"slices"
@@ -138,11 +139,23 @@ func (s *ShadowStore) ListCoreMemory(ctx context.Context, u p.Audience, limit in
 	if limit <= 0 || limit > 32 {
 		limit = 32
 	}
+	var out []m.CoreMemoryIndex
+	s.visitCoreLocked(u, func(v m.CoreMemoryIndex) bool {
+		v.SourceEventID, v.WriteKey = "", ""
+		v.Embedding = nil
+		v.ValidUntil = cloneEnd(v.ValidUntil)
+		out = append(out, v)
+		return len(out) < limit
+	})
+	return out, nil
+}
+
+// 列表与检索共享可见性检查。调用方持有读锁，原始向量仅在锁内使用。
+func (s *ShadowStore) visitCoreLocked(u p.Audience, visit func(m.CoreMemoryIndex) bool) {
 	now := s.cognitionNow()
 	verified := s.isVerifiedPrivateAudienceLocked(u)
 	trusted := !verified && s.rooms[roomKey{u.Channel, u.ThreadID}].Enabled
-	var out []m.CoreMemoryIndex
-	for i := len(s.core) - 1; i >= 0 && len(out) < limit; i-- {
+	for i := len(s.core) - 1; i >= 0; i-- {
 		v := s.core[i].CoreMemoryIndex
 		if v.Status != "active" || v.ValidFrom.After(now) || v.ValidUntil != nil && !v.ValidUntil.After(now) {
 			continue
@@ -157,10 +170,83 @@ func (s *ShadowStore) ListCoreMemory(ctx context.Context, u p.Audience, limit in
 		case !s.visibleMemory(p.Access{Scope: v.Scope, OwnerPersonID: v.OwnerPersonID, Channel: v.Channel, ThreadID: v.ThreadID}, u, v.PersonID):
 			continue
 		}
-		v.SourceEventID, v.WriteKey = "", ""
-		v.Embedding = nil
-		v.ValidUntil = cloneEnd(v.ValidUntil)
-		out = append(out, v)
+		if !visit(v) {
+			return
+		}
+	}
+}
+
+// RecallCoreMemory 在可见记录中独立融合两路名次，只返回摘要和展示字段。
+func (s *ShadowStore) RecallCoreMemory(ctx context.Context, u p.Audience, q c.RecallQuery) ([]m.CoreMemoryIndex, error) {
+	if len(q.Embedding) != c.ExperienceEmbeddingDim {
+		q.Embedding = nil
+	}
+	if err := c.ValidateEmbedding(q.Embedding); err != nil {
+		return nil, err
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	now := q.Now
+	if now.IsZero() {
+		now = s.cognitionNow()
+	}
+	hours := q.NormalizedTimeWindowHours()
+	since := now.Add(-time.Duration(hours) * time.Hour)
+	pid, text := strings.TrimSpace(q.PersonID), strings.ToLower(strings.TrimSpace(q.Query))
+	tokens := m.BigramTokenizer{}.Tokenize(text)
+	words := map[string]bool{}
+	for _, w := range tokens[:min(256, len(tokens))] {
+		words[w] = true
+	}
+	type hit struct {
+		row                      m.CoreMemoryIndex
+		semantic, lexical, score float64
+	}
+	var semantic, lexical, ranked []*hit
+	s.visitCoreLocked(u, func(v m.CoreMemoryIndex) bool {
+		if pid != "" && pid != v.PersonID || hours > 0 && v.ValidFrom.Before(since) {
+			return true
+		}
+		h := &hit{row: m.CoreMemoryIndex{ID: v.ID, UpdatedAt: v.UpdatedAt, CoreMemoryInput: m.CoreMemoryInput{Summary: v.Summary, CanonicalKey: v.CanonicalKey, Origin: v.Origin, PersonID: v.PersonID, Scope: v.Scope}}}
+		if len(q.Embedding) > 0 && len(v.Embedding) == len(q.Embedding) {
+			h.semantic = cosine(v.Embedding, q.Embedding)
+			semantic = append(semantic, h)
+		}
+		if text != "" {
+			if strings.Contains(strings.ToLower(v.Summary), text) {
+				h.lexical = 1e9
+			}
+			for _, w := range (m.BigramTokenizer{}).Tokenize(v.Summary) {
+				if words[w] {
+					h.lexical++
+				}
+			}
+			if h.lexical > 0 {
+				lexical = append(lexical, h)
+			}
+		}
+		return true
+	})
+	add := func(branch []*hit, weight float64, score func(*hit) float64) {
+		slices.SortStableFunc(branch, func(a, b *hit) int { return cmp.Compare(score(b), score(a)) })
+		for i, h := range branch[:min(len(branch), c.RecallBranchTopK)] {
+			if h.score == 0 {
+				ranked = append(ranked, h)
+			}
+			h.score += weight / float64(c.RecallRRFK+i+1)
+		}
+	}
+	add(semantic, c.DefaultRecallVectorWeight, func(h *hit) float64 { return h.semantic })
+	add(lexical, c.DefaultRecallTextWeight, func(h *hit) float64 { return h.lexical })
+	slices.SortFunc(ranked, func(a, b *hit) int {
+		return cmp.Or(cmp.Compare(b.score, a.score), b.row.UpdatedAt.Compare(a.row.UpdatedAt), cmp.Compare(a.row.ID, b.row.ID))
+	})
+	var out []m.CoreMemoryIndex
+	for _, h := range ranked[:min(len(ranked), q.NormalizedLimit())] {
+		out = append(out, h.row)
 	}
 	return out, nil
 }
