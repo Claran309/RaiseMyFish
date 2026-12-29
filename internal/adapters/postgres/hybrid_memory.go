@@ -134,7 +134,7 @@ func (s *ShadowStore) ListCoreMemory(ctx context.Context, u p.Audience, limit in
 		limit = 32
 	}
 	var out []m.CoreMemoryIndex
-	err := s.WithScopedTx(ctx, u, func(tx *gorm.DB) error {
+	err := s.withScopedMemoryTx(ctx, u, nil, func(tx *gorm.DB, _ ScopedContext) error {
 		rows, err := tx.Raw(`SELECT id,scope,channel,thread_id,owner_person_id,person_id,canonical_key,summary,origin,
  shared_cross_channel,valid_from,valid_until,source_receipt_id,updated_at,status FROM core_memory_index d WHERE true`+visibleMemory+
 			" ORDER BY updated_at DESC,id LIMIT ?", append(audienceArgs(u), limit)...).Rows()
@@ -244,7 +244,7 @@ func (s *ShadowStore) RecallCoreMemory(ctx context.Context, u p.Audience, q c.Re
 		args = append(args, now.Add(-time.Duration(hours)*time.Hour))
 	}
 	var out []m.CoreMemoryIndex
-	err := s.withScopedVectorTx(ctx, u, vector != "", func(tx *gorm.DB, _ ScopedContext) error {
+	err := s.withScopedMemoryVectorTx(ctx, u, vector != "", func(tx *gorm.DB, _ ScopedContext) error {
 		query := `WITH visible AS NOT MATERIALIZED (
  SELECT d.id,d.summary,d.embedding_half,d.updated_at,d.lex_tsv` + base + `
 ), semantic AS (

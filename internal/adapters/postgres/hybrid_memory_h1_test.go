@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"testing"
 	"time"
+
+	"gorm.io/gorm"
 )
 
 func TestH1Modes(t *testing.T) {
@@ -24,6 +26,49 @@ func TestH1Modes(t *testing.T) {
 		var mode string
 		if err := pool.QueryRowContext(t.Context(), "SELECT coalesce(current_setting('app.cross_channel_mode',true),'')").Scan(&mode); err != nil || mode != "" {
 			t.Fatal(err, mode)
+		}
+		// 核验 companion_shared_all 最小权限属性、无成员提权、无 GUC fail-closed 及受限表 42501 拒绝。
+		var badAttr bool
+		if err := db.DB.WithContext(t.Context()).Raw(`
+			SELECT (r.rolsuper OR r.rolbypassrls OR r.rolcreatedb OR r.rolcreaterole OR r.rolcanlogin OR r.rolinherit
+				OR EXISTS(SELECT 1 FROM pg_auth_members m WHERE m.member = r.oid))
+			FROM pg_roles r WHERE r.rolname = 'companion_shared_all'`).Row().Scan(&badAttr); err != nil || badAttr {
+			t.Fatalf("companion_shared_all 最小权限校验失败: err=%v badAttr=%v", err, badAttr)
+		}
+		if err := db.DB.WithContext(t.Context()).Transaction(func(tx *gorm.DB) error {
+			if err := tx.Exec("SET LOCAL ROLE companion_shared_all").Error; err != nil {
+				return err
+			}
+			for _, tbl := range []string{"core_memory_index", "cog_experience"} {
+				var n int64
+				if err := tx.Raw("SELECT count(*) FROM " + tbl).Row().Scan(&n); err != nil {
+					return err
+				}
+				if n != 0 {
+					t.Fatalf("无 GUC 时 companion_shared_all 读取 %s 必须 fail-closed 返回 0 行，实际 %d", tbl, n)
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("companion_shared_all fail-closed 校验失败: %v", err)
+		}
+		for _, stmt := range []string{
+			"SELECT count(*) FROM cog_episode",
+			"SELECT count(*) FROM episode_access_stats",
+			"SELECT count(*) FROM episodic_rollups",
+			"SELECT count(*) FROM event_outbox",
+			"DELETE FROM cog_experience",
+			"DELETE FROM core_memory_index",
+		} {
+			denied := db.DB.WithContext(t.Context()).Transaction(func(tx *gorm.DB) error {
+				if err := tx.Exec("SET LOCAL ROLE companion_shared_all").Error; err != nil {
+					return err
+				}
+				return tx.Exec(stmt).Error
+			})
+			if denied == nil {
+				t.Fatalf("companion_shared_all 执行受限语句 %q 必须被权限拒绝", stmt)
+			}
 		}
 	})
 }

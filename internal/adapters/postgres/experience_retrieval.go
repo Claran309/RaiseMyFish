@@ -70,7 +70,7 @@ func (s *ShadowStore) RecallExperiences(ctx context.Context, audience p.Audience
 		args = append(args, now.Add(-time.Duration(hours)*time.Hour))
 	}
 	var semantic, lexical []c.ExperienceEvent
-	err := s.withScopedVectorTx(ctx, audience, vector != "", func(tx *gorm.DB, _ ScopedContext) error {
+	err := s.withScopedMemoryVectorTx(ctx, audience, vector != "", func(tx *gorm.DB, _ ScopedContext) error {
 		read := func(dest *[]c.ExperienceEvent, query string, params ...any) error {
 			rows, err := tx.Raw(query, params...).Rows()
 			if err != nil {
@@ -114,7 +114,7 @@ func (s *ShadowStore) RecallExperiences(ctx context.Context, audience p.Audience
 // PersonContext 读取当前受众可见的人物关系快照与最近可见经历，严禁向公开场合泄露私聊关系或经历。
 func (s *ShadowStore) PersonContext(ctx context.Context, audience p.Audience, q c.PersonContextQuery) (c.PersonContextResult, error) {
 	var out c.PersonContextResult
-	err := s.withScopedTx(ctx, audience, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}, func(tx *gorm.DB, sc ScopedContext) error {
+	err := s.withScopedMemoryTx(ctx, audience, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}, func(tx *gorm.DB, sc ScopedContext) error {
 		verifiedPrivate := sc.PrivateVerified
 
 		targetPersonID := strings.TrimSpace(q.PersonID)
@@ -333,7 +333,7 @@ func (s *ShadowStore) RecentTimeline(ctx context.Context, audience p.Audience, q
 	args = append(args, limit)
 
 	out := make([]c.ExperienceEvent, 0, limit)
-	err := s.WithScopedTx(ctx, audience, func(tx *gorm.DB) error {
+	err := s.withScopedMemoryTx(ctx, audience, nil, func(tx *gorm.DB, _ ScopedContext) error {
 		rows, err := tx.Raw(sb.String(), args...).Rows()
 		if err != nil {
 			return fmt.Errorf("查询最近时间线失败: %w", err)
