@@ -14,8 +14,27 @@ import (
 	"RaiseMyFish/internal/core/memory"
 	"RaiseMyFish/internal/core/reasoner"
 	"RaiseMyFish/internal/core/self"
+	"RaiseMyFish/internal/obs"
 	"RaiseMyFish/internal/runtime/jobs"
 )
+
+type shadowFailureFixture struct {
+	stubExperienceRetriever
+	memory.ShadowEmbeddingStore
+}
+
+func (shadowFailureFixture) ShadowEmbeddingText(context.Context, memory.ShadowEmbeddingRef) (string, error) {
+	return "合成记忆", nil
+}
+
+func TestShadowEmbeddingFailureCount(t *testing.T) {
+	failure := errors.New("暂不可用")
+	a := &App{Metrics: obs.NewMetrics(8), Embedder: &fakeEmbedder{err: failure}, Stores: Stores{Experiences: shadowFailureFixture{}}}
+	err := a.handleShadowEmbeddingJob(t.Context(), jobs.Job{Payload: []byte(`{"id":"fixture"}`)})
+	if !errors.Is(err, failure) || a.Metrics.Snapshot().VectorFailures != 1 {
+		t.Fatalf("错误 %v，向量失败计数 %d", err, a.Metrics.Snapshot().VectorFailures)
+	}
+}
 
 type fakeEmbedder struct {
 	mu    sync.Mutex

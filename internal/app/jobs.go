@@ -399,6 +399,9 @@ func (a *App) handleShadowEmbeddingJob(ctx context.Context, job jobs.Job) error 
 		defer cancel()
 		vectors, err := a.Embedder.Embed(llmmeta.WithCall(call, llmmeta.Call{Purpose: llmmeta.PurposeEmbedIndex, CorrelationID: llmmeta.SafeCorrelationID(ref.ID)}), []string{text})
 		if err != nil {
+			if a.Metrics != nil {
+				a.Metrics.IncVectorFailure()
+			}
 			return fmt.Errorf("回填记忆向量: %w", err)
 		}
 		if len(vectors) != 1 {
