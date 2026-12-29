@@ -80,6 +80,9 @@ func (c *Channel) Name() event.Channel { return event.ChannelQQ }
 
 // Start 启动 OneBot webhook 入站。
 func (c *Channel) Start(ctx context.Context, sink event.Ingestor) error {
+	if c.isClosed() {
+		return channel.ErrDisabled
+	}
 	if sink == nil {
 		return errors.New("QQ sink 不能为空")
 	}
@@ -113,22 +116,43 @@ func (c *Channel) Start(ctx context.Context, sink event.Ingestor) error {
 	if err != nil {
 		return err
 	}
-	c.server = &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
-	c.setRunning(true)
-	defer c.setRunning(false)
+	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	c.mu.Lock()
+	if c.closed || c.server != nil {
+		c.mu.Unlock()
+		_ = listener.Close()
+		return errors.New("QQ 通道已关闭或正在运行")
+	}
+	c.server, c.running = srv, true
+	c.mu.Unlock()
+	defer func() {
+		c.mu.Lock()
+		c.server, c.running = nil, false
+		c.mu.Unlock()
+	}()
 	errCh := make(chan error, 1)
-	go func() { errCh <- c.server.Serve(listener) }()
+	go func() { errCh <- srv.Serve(listener) }()
 	select {
 	case <-ctx.Done():
-		shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		return c.server.Shutdown(shutdown)
-	case err := <-errCh:
+		err = shutdownWebhook(context.WithoutCancel(ctx), srv)
+		if serveErr := <-errCh; !errors.Is(serveErr, http.ErrServerClosed) {
+			return errors.Join(err, serveErr)
+		}
+	case err = <-errCh:
 		if errors.Is(err, http.ErrServerClosed) {
 			return nil
 		}
-		return err
 	}
+	return err
+}
+
+func shutdownWebhook(parent context.Context, srv *http.Server) error {
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(ctx); err != nil {
+		return errors.Join(err, srv.Close())
+	}
+	return nil
 }
 
 func (c *Channel) authorized(r *http.Request) bool {
@@ -305,7 +329,7 @@ func idString(value any) string {
 
 // Send 通过 OneBot HTTP API 发送消息。
 func (c *Channel) Send(ctx context.Context, act action.Action) (action.Receipt, error) {
-	if c == nil || c.closed {
+	if c == nil || c.isClosed() {
 		return action.Receipt{}, &deliveryError{Code: "disabled", Cause: channel.ErrDisabled}
 	}
 	kind, target := qqTarget(act)
@@ -313,6 +337,19 @@ func (c *Channel) Send(ctx context.Context, act action.Action) (action.Receipt, 
 		return action.Receipt{}, &deliveryError{Code: "input"}
 	}
 	body := map[string]any{"message": act.Text, "auto_escape": true}
+	if ref := act.ReplyToEventID; ref != "" {
+		// 入站事件使用 qq:<自身账号>:<消息号>。兼容直接传平台消息号，拒绝跨账号引用。
+		id := strings.TrimPrefix(ref, "qq:"+c.selfID+":")
+		n, err := strconv.ParseInt(id, 10, 64)
+		if err != nil || n == 0 || strconv.FormatInt(n, 10) != id {
+			return action.Receipt{}, &deliveryError{Code: "input"}
+		}
+		body["message"] = []map[string]any{
+			{"type": "reply", "data": map[string]string{"id": id}},
+			{"type": "text", "data": map[string]string{"text": act.Text}},
+		}
+		delete(body, "auto_escape")
+	}
 	endpoint := c.endpoint + "/send_private_msg"
 	if kind == "group" {
 		endpoint = c.endpoint + "/send_group_msg"
@@ -402,21 +439,20 @@ func (c *Channel) Health() channel.Health {
 	return channel.Health{OK: c.running, Running: c.running, LastError: c.lastErr}
 }
 
-func (c *Channel) setRunning(value bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.running = value
+func (c *Channel) isClosed() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.closed
 }
 
-// Close 标记关闭。
+// Close 永久关闭通道。等待 HTTP 请求结束时不能持有状态锁。
 func (c *Channel) Close() error {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	c.closed = true
-	if c.server != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		return c.server.Shutdown(ctx)
+	srv := c.server
+	c.mu.Unlock()
+	if srv != nil {
+		return shutdownWebhook(context.Background(), srv)
 	}
 	return nil
 }
