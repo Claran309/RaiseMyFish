@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -17,8 +18,11 @@ import (
 	"RaiseMyFish/internal/config"
 	cc "RaiseMyFish/internal/core/context"
 	"RaiseMyFish/internal/core/event"
+	"RaiseMyFish/internal/core/memory"
 	"RaiseMyFish/internal/core/person"
+	"RaiseMyFish/internal/core/policy"
 	"RaiseMyFish/internal/obs"
+	"RaiseMyFish/internal/operator"
 	"RaiseMyFish/internal/runtime/worker"
 )
 
@@ -164,6 +168,17 @@ func TestPG17OneBotMemoryAndVision(t *testing.T) {
 			t.Fatal("静态目录或动态锚点缺失")
 		}
 	}
+	audit, err := a.Stores.Audit.ListAudit(ctx, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range []string{"memory_upsert", "commitment_upsert"} {
+		for _, action := range []string{"tool_authorized", "tool_executed"} {
+			if !slices.ContainsFunc(audit, func(e obs.AuditEntry) bool { return e.Subject == tool && e.Action == action }) {
+				t.Fatal(tool, action)
+			}
+		}
+	}
 	s := a.Stores.Experiences.(microSource)
 	u := person.Audience{Account: person.Account{Channel: event.ChannelQQ, ExternalUserID: "wave-peer"}, IsPrivate: true, AllowPrivateChannel: true, ThreadID: thread}
 	id, ok, err := s.LookupIdentity(ctx, u.Account)
@@ -171,9 +186,21 @@ func TestPG17OneBotMemoryAndVision(t *testing.T) {
 		t.Fatal(err)
 	}
 	u.PersonID = id.PersonID
+	denied := operator.NewToolGateway(policy.DefaultToolPolicy(), nil, nil, nil)
+	call := operator.ToolCall{Tool: "memory_upsert", Channel: string(u.Channel), ThreadID: thread, Actor: u.ExternalUserID, Private: true, Authorized: true}
+	result, err := denied.ExecuteLocal(ctx, call, func(run context.Context) (string, error) {
+		receipt, err := s.UpsertCoreMemory(run, u, memory.CoreMemoryInput{CanonicalKey: "audit-missing", Summary: "不应写入", SourceEventID: "wave-history-0"})
+		return receipt.ReceiptID, err
+	})
+	if err != nil || result.Status != "denied" || result.Code != "local_denied" {
+		t.Fatal("缺审计未拒绝", err)
+	}
 	rows, err := s.ListCoreMemory(ctx, u, 8)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if slices.ContainsFunc(rows, func(r memory.CoreMemoryIndex) bool { return r.CanonicalKey == "audit-missing" }) {
+		t.Fatal("缺审计仍写入")
 	}
 	for _, row := range rows {
 		if row.Summary == "晚上喝红茶" && row.Scope == event.ScopeUserPrivate && row.SourceReceiptID != "" && strings.Contains(calls[2], row.SourceReceiptID) && strings.Contains(calls[2], "committed") && strings.Contains(calls[3], "promise-") {

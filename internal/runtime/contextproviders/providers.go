@@ -31,6 +31,7 @@ type KnowledgeProvider interface {
 
 // Deps 是 provider 装配依赖。
 type Deps struct {
+	QQNativeVision bool
 	CoreMemory     CoreMemorySource
 	Temporal       TemporalSource
 	Lessons        c.LessonRetriever

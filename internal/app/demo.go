@@ -227,6 +227,7 @@ func NewDemo(ctx context.Context, opts DemoOptions) (*App, error) {
 	if selfPerceptionSvc != nil {
 		selfPerceptionReader = selfPerceptionSvc
 	}
+	nativeVision := qqVisionEnabled(opts.LLMEnabled, configv2.QQ{Enabled: true, NativeVisionEnabled: opts.NativeVisionEnabled})
 	compiler := opts.Compiler
 	if compiler == nil {
 		relationCache := opts.RelationCache
@@ -234,7 +235,8 @@ func NewDemo(ctx context.Context, opts DemoOptions) (*App, error) {
 			relationCache = corecontext.NewSessionRelationCache(corecontext.DefaultSessionRelationCacheOptions())
 		}
 		providers := contextproviders.All(contextproviders.Deps{
-			CoreMemory: shadow, Temporal: shadow, Lessons: shadow, LessonIdentity: shadow,
+			QQNativeVision: nativeVision,
+			CoreMemory:     shadow, Temporal: shadow, Lessons: shadow, LessonIdentity: shadow,
 			GrowthPrompt: opts.GrowthPrompt, RelationCache: relationCache,
 			Persona: opts.Persona, SelfID: opts.SelfID, Self: backend.Self, SelfPerception: selfPerceptionReader,
 			Memory: memoryRepo, Embedder: opts.Embedder, Profiles: backend.Viewer, Perception: backend.Perception,
@@ -311,7 +313,7 @@ func NewDemo(ctx context.Context, opts DemoOptions) (*App, error) {
 		CompactionSoftWatermark: cfg.Context.CompactionSoftWatermark, CompactionTailTurns: cfg.Context.CompactionTailTurns,
 		ToolFastMaxSteps: cfg.Context.ToolFastMaxSteps, ToolStrongMaxSteps: cfg.Context.ToolStrongMaxSteps,
 		Temporal: backend.Shadow(), Persona: opts.Persona, Compiler: compiler, Contexts: contextStore, Events: backend.EventLog,
-		Perception: backend.Perception, MessageImages: messageVision(opts.LLMEnabled, configv2.QQ{Enabled: true, NativeVisionEnabled: opts.NativeVisionEnabled}, opts.MessageImages),
+		Perception: backend.Perception, MessageImages: messageVision(nativeVision, opts.MessageImages),
 		Attention: backend.Attention, Dispatcher: dispatcher, Ingest: ingestor, Reasoner: model,
 		SelfID: opts.SelfID, SelfName: opts.SelfName, OwnerIDs: opts.OwnerIDs, Workers: opts.Workers, Queue: opts.Queue,
 		MaxLiveRunes: opts.MaxLiveRunes, MaxPrivateReplyTokens: cfg.EffectivePrivateMaxTokens(), ReplyTemperature: opts.ReplyTemperature, Metrics: opts.Metrics, Usage: usageRecorder, DefaultModel: "fake",

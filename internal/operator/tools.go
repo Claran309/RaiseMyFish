@@ -47,14 +47,15 @@ type ToolResult struct {
 
 // ToolGateway 负责风险等级、审批、限频、审计与幂等。
 type ToolGateway struct {
-	mu      sync.Mutex
-	policy  policy.ToolPolicy
-	tools   map[string]Tool
-	pending map[string]pendingTool
-	results map[string]ToolResult
-	store   Store
-	audit   obs.AuditStore
-	now     func() time.Time
+	mu           sync.Mutex
+	policy       policy.ToolPolicy
+	tools        map[string]Tool
+	pending      map[string]pendingTool
+	results      map[string]ToolResult
+	localPending map[string]chan struct{}
+	store        Store
+	audit        obs.AuditStore
+	now          func() time.Time
 }
 
 type pendingTool struct {
@@ -69,7 +70,7 @@ func NewToolGateway(p policy.ToolPolicy, store Store, audit obs.AuditStore, now 
 		now = time.Now
 	}
 	return &ToolGateway{
-		policy: p, tools: map[string]Tool{}, pending: map[string]pendingTool{}, results: map[string]ToolResult{},
+		policy: p, tools: map[string]Tool{}, pending: map[string]pendingTool{}, results: map[string]ToolResult{}, localPending: make(map[string]chan struct{}),
 		store: store, audit: audit, now: now,
 	}
 }
@@ -99,6 +100,9 @@ func DecideTool(p policy.ToolPolicy, risk policy.Risk, c ToolCall) policy.ToolDe
 	switch risk {
 	case RiskWriteLocal:
 		private := c.Private && (c.Channel == "dm" || c.Channel == "qq" && strings.Contains(c.ThreadID, ":private:"))
+		if len(p.Whitelist) > 0 && !p.Whitelist[c.Tool] {
+			return policy.ToolDecision{Code: "local_denied"}
+		}
 		if c.Authorized && strings.TrimSpace(c.Actor) != "" && strings.TrimSpace(c.ThreadID) != "" && !strings.Contains(strings.ToLower(c.ThreadID), ":group:") && (private || c.Reviewed && c.Channel == "operator") {
 			return policy.ToolDecision{Allowed: true, Code: "local_authorized"}
 		}
@@ -134,19 +138,59 @@ func (g *ToolGateway) Execute(ctx context.Context, call ToolCall) (ToolResult, e
 		g.mu.Unlock()
 		return ToolResult{}, fmt.Errorf("未知工具 %s", call.Tool)
 	}
+	g.mu.Unlock()
+	return g.execute(ctx, tool, call)
+}
+
+// ExecuteLocal 只在本次调用持有闭包，不向全局工具表注册携带私聊上下文的执行器。
+func (g *ToolGateway) ExecuteLocal(ctx context.Context, call ToolCall, fn func(context.Context) (string, error)) (ToolResult, error) {
+	call.Tool = strings.TrimSpace(call.Tool)
+	call.Actor = strings.TrimSpace(call.Actor)
+	if fn == nil || call.Tool == "" {
+		return ToolResult{Status: "denied", Code: "local_denied"}, nil
+	}
+	tool := Tool{Name: call.Tool, Risk: RiskWriteLocal, Timeout: 15 * time.Second, Executor: func(ctx context.Context, _ string) (string, error) { return fn(ctx) }}
+	return g.execute(ctx, tool, call)
+}
+
+func (g *ToolGateway) execute(ctx context.Context, tool Tool, call ToolCall) (ToolResult, error) {
 	decision := DecideTool(g.policy, tool.Risk, call)
 	if tool.Risk == RiskWriteLocal && (!decision.Allowed || g.audit == nil) {
-		g.mu.Unlock()
 		return ToolResult{Status: "denied", Code: "local_denied"}, nil
 	}
 	if call.IdempotencyKey != "" {
 		call.IdempotencyKey = fmt.Sprintf("%q/%q/%q/%q/%q", call.Tool, call.Actor, call.Channel, call.ThreadID, call.IdempotencyKey)
-		if result, done := g.results[call.IdempotencyKey]; done {
+		key := call.IdempotencyKey
+		if tool.Risk == RiskWriteLocal {
+			key = "local/" + key
+			call.IdempotencyKey = key
+		}
+		for {
+			g.mu.Lock()
+			if result, done := g.results[key]; done {
+				g.mu.Unlock()
+				return result, nil
+			}
+			if tool.Risk != RiskWriteLocal {
+				g.mu.Unlock()
+				break
+			}
+			if pending := g.localPending[key]; pending != nil {
+				g.mu.Unlock()
+				select {
+				case <-ctx.Done():
+					return ToolResult{}, ctx.Err()
+				case <-pending:
+					continue
+				}
+			}
+			pending := make(chan struct{})
+			g.localPending[key] = pending
 			g.mu.Unlock()
-			return result, nil
+			defer func() { g.mu.Lock(); delete(g.localPending, key); close(pending); g.mu.Unlock() }()
+			break
 		}
 	}
-	g.mu.Unlock()
 
 	if tool.Risk == RiskWriteLocal {
 		if err := g.appendAudit(ctx, call.Actor, "tool_authorized", tool.Name, decision.Code); err != nil {
@@ -240,11 +284,21 @@ func (g *ToolGateway) run(ctx context.Context, tool Tool, call ToolCall) (ToolRe
 	defer cancel()
 	output, err := tool.Executor(runCtx, call.Payload)
 	result := ToolResult{Status: "ok", Output: output}
+	action, code := "tool_executed", "ok"
 	if err != nil {
 		result = ToolResult{Status: "failed", Code: safeToolCode(err)}
-		_ = g.appendAudit(ctx, call.Actor, "tool_failed", tool.Name, result.Code)
-	} else {
-		_ = g.appendAudit(ctx, call.Actor, "tool_executed", tool.Name, "ok")
+		action, code = "tool_failed", result.Code
+	}
+	auditCtx := ctx
+	if tool.Risk == RiskWriteLocal {
+		var stop context.CancelFunc
+		auditCtx, stop = context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		defer stop()
+	}
+	if auditErr := g.appendAudit(auditCtx, call.Actor, action, tool.Name, code); auditErr != nil && tool.Risk == RiskWriteLocal {
+		// 执行可能已提交。保留失败状态阻止重放，不向调用者返回未经审计的回执。
+		result = ToolResult{Status: "failed", Code: "audit_failed"}
+		err = errors.Join(err, fmt.Errorf("记录本地写结果: %w", auditErr))
 	}
 	if call.IdempotencyKey != "" {
 		g.mu.Lock()

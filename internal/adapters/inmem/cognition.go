@@ -459,6 +459,14 @@ func (s *ShadowStore) ApplyTombstone(ctx context.Context, t c.RedactionTombstone
 		return nil
 	}
 	s.tombstones[t.SourceEventID] = t
+	now := s.cognitionNow()
+	for i := range s.core {
+		row := &s.core[i]
+		if row.SourceEventID == t.SourceEventID {
+			row.Summary, row.Embedding, row.Status = "", nil, "redacted"
+			row.ValidUntil, row.UpdatedAt = &now, now
+		}
+	}
 	if id, exists := s.bySource[t.SourceEventID]; exists {
 		e := s.experiences[id]
 		e.Body = ""

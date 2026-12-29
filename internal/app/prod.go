@@ -339,8 +339,10 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 		coreSource = nil
 	}
 	relationCache := corecontext.NewSessionRelationCache(corecontext.DefaultSessionRelationCacheOptions())
+	nativeVision := qqVisionEnabled(cfg.LLM.Enabled, cfg.Channels.QQ)
 	providers := contextproviders.All(contextproviders.Deps{
-		CoreMemory: coreSource, Temporal: source, Lessons: lessonSource, LessonIdentity: source,
+		QQNativeVision: nativeVision,
+		CoreMemory:     coreSource, Temporal: source, Lessons: lessonSource, LessonIdentity: source,
 		GrowthPrompt: stores.GrowthPrompt, RelationCache: relationCache,
 		Persona: pack, SelfID: cfg.Identity.SelfID, Self: stores.Self, SelfPerception: selfPerceptionReader, Memory: stores.Memory,
 		Embedder: embedder, Profiles: stores.Viewer, Perception: stores.Perception,
@@ -476,7 +478,7 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 			messageImages = perceptionadapter.NewMessageImages(imageModel)
 		}
 	}
-	messageImages = messageVision(cfg.LLM.Enabled, cfg.Channels.QQ, messageImages)
+	messageImages = messageVision(nativeVision, messageImages)
 	pool, err := worker.New(ctx, worker.Deps{SkillsCatalog: catalog, StrongCalibrator: strongCalibrator,
 		Audit: stores.Audit, Compactions: stores.Compactions, Calibrator: calibrator, SummaryModel: model,
 		MaxPromptTokens: cfg.Context.MaxPromptTokens, Zone2MaxTokens: cfg.Context.Zone2MaxTokens, Zone3MaxTokens: cfg.Context.Zone3MaxTokens,
@@ -617,8 +619,12 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 	return a, nil
 }
 
-func messageVision(enabled bool, qq configv2.QQ, fallback worker.MessageImageReader) worker.MessageImageReader {
-	if enabled && qq.Enabled && (qq.NativeVisionEnabled == nil || *qq.NativeVisionEnabled) {
+func qqVisionEnabled(enabled bool, qq configv2.QQ) bool {
+	return enabled && qq.Enabled && (qq.NativeVisionEnabled == nil || *qq.NativeVisionEnabled)
+}
+
+func messageVision(enabled bool, fallback worker.MessageImageReader) worker.MessageImageReader {
+	if enabled {
 		return worker.MessageImageOptions{NativeVisionEnabled: true, Fallback: fallback}
 	}
 	return fallback

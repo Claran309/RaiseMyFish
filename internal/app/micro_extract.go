@@ -130,7 +130,14 @@ func (a *App) extractMicro(ctx context.Context, events []event.Event) error {
 		return err
 	}
 	var fact struct{ Key, Quote string }
-	if reasoner.OutputTruncated(resp.FinishReason, resp.EffectiveUsage(), 256) || json.Unmarshal([]byte(cognition.StripThinking(resp.Text)), &fact) != nil {
+	raw := strings.TrimSpace(cognition.StripThinking(resp.Text))
+	if body, ok := strings.CutPrefix(raw, "```"); ok && strings.HasSuffix(body, "```") {
+		raw = strings.TrimSpace(strings.TrimSuffix(body, "```"))
+		if len(raw) >= 4 && strings.EqualFold(raw[:4], "json") {
+			raw = strings.TrimSpace(raw[4:])
+		}
+	}
+	if reasoner.OutputTruncated(resp.FinishReason, resp.EffectiveUsage(), 256) || json.Unmarshal([]byte(raw), &fact) != nil {
 		return cognition.ErrConflict
 	}
 	fact.Key = strings.TrimSpace(fact.Key)

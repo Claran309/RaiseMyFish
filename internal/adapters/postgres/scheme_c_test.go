@@ -18,6 +18,132 @@ import (
 	p "RaiseMyFish/internal/core/person"
 )
 
+func TestCorePrivacyInmem(t *testing.T) {
+	exerciseCorePrivacy(t, inmem.NewShadowStore(), nil, nil)
+}
+
+func TestPG17CorePrivacy(t *testing.T) {
+	db, s, _ := openIsolatedPGForExperience(t)
+	exerciseCorePrivacy(t, s, s, db.DB)
+}
+
+func exerciseCorePrivacy(t *testing.T, s interface {
+	p.Store
+	m.CoreMemoryStore
+	ApplyTombstone(context.Context, c.RedactionTombstone) error
+}, scoped *pg.ShadowStore, db *gorm.DB) {
+	ctx := t.Context()
+	change := func(v p.ChannelIdentity) p.Change {
+		return p.Change{Account: v.Account, Version: v.Version, Operator: p.OwnerID, Reason: "隔离测试", At: time.Now()}
+	}
+	bind := func(t *testing.T, name, target string) p.ChannelIdentity {
+		t.Helper()
+		v, err := s.ResolveOrCreate(ctx, p.Account{Channel: event.ChannelQQ, ExternalUserID: name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if target == "" {
+			target = v.PersonID
+		}
+		v, err = s.Bind(ctx, change(v), target, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	audience := func(v p.ChannelIdentity) p.Audience {
+		return p.Audience{Account: v.Account, PersonID: v.PersonID, ThreadID: "qq:test:private:" + v.ExternalUserID, IsPrivate: true, AllowPrivateChannel: true}
+	}
+	root := bind(t, "core-root", "")
+	for _, op := range []string{"unbind", "split", "bind", "revoke", "delete"} {
+		t.Run(op, func(t *testing.T) {
+			must := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			a := bind(t, "core-"+op, root.PersonID)
+			in := m.CoreMemoryInput{CanonicalKey: op, SourceEventID: "core-event-" + op, Summary: "私密测试", Embedding: make([]float32, 1024)}
+			in.Embedding[0] = 1
+			receipt, err := s.UpsertCoreMemory(ctx, audience(a), in)
+			must(err)
+			check := func(want int) {
+				t.Helper()
+				rows, err := s.ListCoreMemory(ctx, audience(root), 32)
+				must(err)
+				n := 0
+				for _, row := range rows {
+					if row.CanonicalKey == op {
+						n++
+					}
+				}
+				if n != want {
+					t.Errorf("可见核心记忆 %d，期望 %d", n, want)
+				}
+				if scoped != nil {
+					must(scoped.WithScopedTx(ctx, audience(root), func(tx *gorm.DB) error {
+						var role string
+						if err := tx.Raw("SELECT current_user,count(*) FROM core_memory_index WHERE canonical_key=?", op).Row().Scan(&role, &n); err != nil {
+							return err
+						}
+						if role != "companion_app" || n != want {
+							t.Errorf("裸 SQL %s 可见 %d，期望 %d", role, n, want)
+						}
+						return nil
+					}))
+				}
+			}
+			check(1)
+			if db != nil && op == "delete" {
+				must(pg.WithSystemTxOptions(ctx, db, pg.ScopedTxOptions{}, func(tx *gorm.DB) error {
+					var indexed bool
+					if err := tx.Raw("SELECT summary<>'' AND embedding_half IS NOT NULL AND lex_tsv IS NOT NULL FROM core_memory_index WHERE source_receipt_id=?", receipt.ReceiptID).Row().Scan(&indexed); err != nil {
+						return err
+					}
+					if !indexed {
+						return fmt.Errorf("删除前缺少核心记忆正文或索引")
+					}
+					return nil
+				}))
+			}
+			switch op {
+			case "unbind":
+				_, err = s.Unbind(ctx, change(a))
+			case "split":
+				_, err = s.SplitMerged(ctx, change(a))
+			case "bind":
+				_, err = s.Bind(ctx, change(a), p.OwnerID, true)
+			case "revoke":
+				_, err = s.Bind(ctx, change(a), root.PersonID, false)
+			case "delete":
+				err = s.ApplyTombstone(ctx, c.RedactionTombstone{SourceEventID: in.SourceEventID, OperatorID: p.OwnerID, Operation: c.PrivacyDelete, Reason: c.PrivacyRequest, At: time.Now()})
+			}
+			must(err)
+			check(0)
+			if op == "delete" {
+				if _, err := s.UpsertCoreMemory(ctx, audience(a), in); err == nil {
+					t.Error("墓碑后重写成功")
+				}
+				if db != nil {
+					must(pg.WithSystemTxOptions(ctx, db, pg.ScopedTxOptions{}, func(tx *gorm.DB) error {
+						var ok bool
+						err := tx.Raw(`SELECT status='redacted' AND summary='' AND embedding_half IS NULL AND lex_tsv IS NULL AND valid_until IS NOT NULL
+ AND source_event_id=? AND original_channel=? AND external_user_id=? AND binding_version=? FROM core_memory_index WHERE source_receipt_id=?`, in.SourceEventID, a.Channel, a.ExternalUserID, a.Version, receipt.ReceiptID).Row().Scan(&ok)
+						if err != nil {
+							return err
+						}
+						if !ok {
+							t.Error("核心记忆擦除或归属错误")
+						}
+						return nil
+					}))
+				}
+			}
+		})
+	}
+}
+
 type schemeStore interface {
 	p.Store
 	m.CoreMemoryStore

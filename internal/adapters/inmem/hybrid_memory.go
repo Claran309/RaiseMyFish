@@ -18,10 +18,15 @@ type roomKey struct {
 	channel event.Channel
 	thread  string
 }
+type coreRecord struct {
+	m.CoreMemoryIndex
+	original       p.Account
+	bindingVersion uint64
+}
 type hybridState struct {
 	vectors map[string][]float32
 	rooms   map[roomKey]m.TrustedOwnerRoom
-	core    []m.CoreMemoryIndex
+	core    []coreRecord
 }
 
 func newHybridState() hybridState {
@@ -62,12 +67,16 @@ func (s *ShadowStore) UpsertCoreMemory(ctx context.Context, u p.Audience, in m.C
 	if err := c.ValidateEmbedding(in.Embedding); err != nil {
 		return m.CoreMemoryReceipt{}, err
 	}
+	if _, deleted := s.tombstones[in.SourceEventID]; deleted {
+		return m.CoreMemoryReceipt{}, c.ErrConflict
+	}
+	version := s.accounts[u.Account].Version
 	receipt := id.New("receipt")
 	if in.WriteKey != "" {
 		receipt = in.WriteKey
 		for _, old := range s.core {
 			if old.SourceReceiptID == receipt {
-				if old.PersonID != in.PersonID || old.Summary != in.Summary || old.CanonicalKey != in.CanonicalKey || old.Origin != in.Origin {
+				if old.original != u.Account || old.bindingVersion != version || old.SourceEventID != in.SourceEventID || old.PersonID != in.PersonID || old.Summary != in.Summary || old.CanonicalKey != in.CanonicalKey || old.Origin != in.Origin {
 					return m.CoreMemoryReceipt{}, c.ErrConflict
 				}
 				return m.CoreMemoryReceipt{ReceiptID: receipt, Status: "committed", Origin: old.Origin, ValidFrom: old.ValidFrom, ValidUntil: cloneEnd(old.ValidUntil)}, nil
@@ -86,7 +95,7 @@ func (s *ShadowStore) UpsertCoreMemory(ctx context.Context, u p.Audience, in m.C
 		}
 	}
 
-	s.core = append(s.core, m.CoreMemoryIndex{ID: id.New("core"), CoreMemoryInput: in, SourceReceiptID: receipt, ValidFrom: now, UpdatedAt: now, Status: "active"})
+	s.core = append(s.core, coreRecord{original: u.Account, bindingVersion: version, CoreMemoryIndex: m.CoreMemoryIndex{ID: id.New("core"), CoreMemoryInput: in, SourceReceiptID: receipt, ValidFrom: now, UpdatedAt: now, Status: "active"}})
 	return m.CoreMemoryReceipt{ReceiptID: receipt, Status: "committed", Origin: in.Origin, ValidFrom: now, ValidUntil: cloneEnd(in.ValidUntil)}, nil
 }
 func cloneEnd(t *time.Time) *time.Time {
@@ -111,7 +120,7 @@ func (s *ShadowStore) ListCoreMemory(ctx context.Context, u p.Audience, limit in
 	trusted := !verified && s.rooms[roomKey{u.Channel, u.ThreadID}].Enabled
 	var out []m.CoreMemoryIndex
 	for i := len(s.core) - 1; i >= 0 && len(out) < limit; i-- {
-		v := s.core[i]
+		v := s.core[i].CoreMemoryIndex
 		if v.Status != "active" || v.ValidFrom.After(now) || v.ValidUntil != nil && !v.ValidUntil.After(now) {
 			continue
 		}
@@ -122,6 +131,7 @@ func (s *ShadowStore) ListCoreMemory(ctx context.Context, u p.Audience, limit in
 		} else if !s.visible(p.Access{Scope: v.Scope, OwnerPersonID: v.OwnerPersonID, Channel: v.Channel, ThreadID: v.ThreadID}, u, v.PersonID) {
 			continue
 		}
+		v.SourceEventID, v.WriteKey = "", ""
 		v.Embedding = nil
 		v.ValidUntil = cloneEnd(v.ValidUntil)
 		out = append(out, v)

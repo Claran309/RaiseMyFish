@@ -12,6 +12,21 @@ import (
 	"RaiseMyFish/internal/core/viewer"
 )
 
+func TestQQRulesFrozen(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		provider := channelRulesProvider{dep: Deps{QQNativeVision: enabled}}
+		r := context.Request{Audience: event.Audience{Channel: event.ChannelQQ}}
+		a, err := provider.Provide(t.Context(), r)
+		r.SnapshotID = "another-turn"
+		b, err2 := provider.Provide(t.Context(), r)
+		if err != nil || err2 != nil || a.Section != context.SectionChannelRules || a.Text != b.Text ||
+			strings.Contains(a.Text, "输入能力：文本及本轮用户附带的图片；未附图片或图片无法查看时不要编造画面。") != enabled ||
+			strings.Contains(a.Text, "QQ 通道当前仅支持文本、不支持查看图片。") == enabled {
+			t.Errorf("QQ 视觉 %v 规则错误或跨轮变化 %q", enabled, a.Text)
+		}
+	}
+}
+
 func TestA2Providers(t *testing.T) {
 	samples := strings.Repeat("示例文本", 1800)
 	d, _ := (personaProvider{pack: persona.Pack{Soul: "核心", Samples: samples}}).Provide(t.Context(), context.Request{})

@@ -1,10 +1,12 @@
 package toolruntime
 
 import (
+	"RaiseMyFish/internal/adapters/inmem"
 	c "RaiseMyFish/internal/core/context"
 	"RaiseMyFish/internal/core/event"
 	"RaiseMyFish/internal/core/policy"
 	"RaiseMyFish/internal/core/reasoner"
+	"RaiseMyFish/internal/obs"
 	"RaiseMyFish/internal/operator"
 	"RaiseMyFish/internal/skills"
 	"context"
@@ -87,18 +89,45 @@ func (w *testWriter) UpsertCommitment(_ context.Context, _ WriteSubject, _ Commi
 }
 func TestWriteBoundary(t *testing.T) {
 	w := &testWriter{receipt: "fixture-receipt"}
-	r, err := NewCapabilityRegistry(CapabilityOptions{Writer: w})
+	db := inmem.New()
+	r, err := NewCapabilityRegistry(CapabilityOptions{Writer: w, Gateway: operator.NewToolGateway(policy.DefaultToolPolicy(), nil, db.Audit, nil)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	s := Scope{ActorID: "a", ThreadID: "qq:self:private:a"}
 	s.ContextRequest = c.Request{ThreadID: s.ThreadID, SnapshotID: "turn", Audience: event.Audience{ActorID: "a", ThreadID: s.ThreadID, Channel: event.ChannelQQ, Private: true}, PrivateMemoryAuthorized: true, Opportunity: &c.Opportunity{ID: "opp", EventIDs: []string{"event"}, AddresseeID: "a"}}
 	mem := `{"canonical_key":"tea","content":"茶","origin":"user","shared_cross_channel":false}`
+	restricted := policy.DefaultToolPolicy()
+	restricted.Whitelist["other"] = true
+	for _, g := range []*operator.ToolGateway{nil, operator.NewToolGateway(policy.DefaultToolPolicy(), nil, nil, nil), operator.NewToolGateway(restricted, nil, db.Audit, nil)} {
+		denied, err := NewCapabilityRegistry(CapabilityOptions{Writer: w, Gateway: g})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := denied.execute(t.Context(), "memory_upsert", mem, s, nil); err == nil || w.calls != 0 {
+			t.Fatal("缺少网关、审计或白名单授权仍写入")
+		}
+	}
 	for name, args := range map[string]string{"memory_upsert": mem, "commitment_upsert": `{"kind":"reminder","action_summary":"喝茶","due_at":"2031-01-01T12:00:00Z","shared_cross_channel":false}`} {
 		e, err := r.execute(t.Context(), name, args, s, nil)
 		var v map[string]string
 		if err != nil || !e.Verified || e.SourceID != w.receipt || e.writeTurn != "turn" || json.Unmarshal([]byte(e.Summary), &v) != nil || v["status"] != "committed" || v["receipt_id"] != w.receipt || name == "memory_upsert" && v["canonical_key"] != "tea" {
 			t.Fatal(e, err)
+		}
+	}
+	again, err := r.execute(t.Context(), "memory_upsert", mem, s, nil)
+	if err != nil || again.SourceID != w.receipt || !again.Verified || w.calls != 2 {
+		t.Fatal("重放丢失回执或重复执行", err)
+	}
+	audit, err := db.Audit.ListAudit(t.Context(), 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range []string{"memory_upsert", "commitment_upsert"} {
+		for _, action := range []string{"tool_authorized", "tool_executed"} {
+			if !slices.ContainsFunc(audit, func(e obs.AuditEntry) bool { return e.Subject == tool && e.Action == action }) {
+				t.Fatal(tool, action)
+			}
 		}
 	}
 	for i := range 6 {
@@ -126,8 +155,15 @@ func TestWriteBoundary(t *testing.T) {
 		}
 	}
 	w.receipt = ""
+	s.ContextRequest.SnapshotID = "next"
 	if e, err := r.execute(t.Context(), "memory_upsert", mem, s, nil); err == nil || e.Verified {
 		t.Fatal(e)
+	}
+	audit, err = db.Audit.ListAudit(t.Context(), 20)
+	if err != nil || !slices.ContainsFunc(audit, func(e obs.AuditEntry) bool {
+		return e.Subject == "memory_upsert" && e.Action == "tool_failed" && e.Decision == "execution_failed"
+	}) {
+		t.Fatal("写入失败未审计", err)
 	}
 }
 func TestExternalPending(t *testing.T) {

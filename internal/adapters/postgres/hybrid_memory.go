@@ -66,6 +66,19 @@ func (s *ShadowStore) UpsertCoreMemory(ctx context.Context, u p.Audience, in m.C
 		if err != nil {
 			return err
 		}
+		account, err := identity(tx, u.Account)
+		if err != nil {
+			return err
+		}
+		if v.SourceEventID != "" {
+			var deleted bool
+			if err := tx.Raw("SELECT EXISTS(SELECT 1 FROM cog_redaction_tombstone WHERE source_event_id=?)", v.SourceEventID).Row().Scan(&deleted); err != nil {
+				return err
+			}
+			if deleted {
+				return c.ErrConflict
+			}
+		}
 		receiptID := id.New("receipt")
 		if v.WriteKey != "" {
 			var valid bool
@@ -73,7 +86,6 @@ func (s *ShadowStore) UpsertCoreMemory(ctx context.Context, u p.Audience, in m.C
 SELECT 1 FROM event_log e WHERE e.id=? AND e.actor_id=? AND e.channel=? AND e.thread_id=?
  AND e.scope='user_private' AND e.kind=?
  AND ((e.channel='qq' AND e.source='onebot') OR (e.channel='dm' AND e.source='bilibili-dm'))
- AND NOT EXISTS(SELECT 1 FROM cog_redaction_tombstone t WHERE t.source_event_id=e.id)
 )`, v.SourceEventID, u.ExternalUserID, u.Channel, u.ThreadID, event.KindMessage).Row().Scan(&valid); err != nil {
 				return err
 			}
@@ -81,7 +93,7 @@ SELECT 1 FROM event_log e WHERE e.id=? AND e.actor_id=? AND e.channel=? AND e.th
 				return c.ErrConflict
 			}
 			receiptID = v.WriteKey
-			row := tx.Raw("SELECT source_receipt_id,valid_from,valid_until,origin FROM core_memory_index WHERE source_receipt_id=? AND person_id=? AND canonical_key=? AND summary=? AND origin=?", receiptID, v.PersonID, v.CanonicalKey, v.Summary, v.Origin).Row()
+			row := tx.Raw("SELECT source_receipt_id,valid_from,valid_until,origin FROM core_memory_index WHERE source_receipt_id=? AND person_id=? AND canonical_key=? AND summary=? AND origin=? AND source_event_id=? AND original_channel=? AND external_user_id=? AND binding_version=?", receiptID, v.PersonID, v.CanonicalKey, v.Summary, v.Origin, v.SourceEventID, u.Channel, u.ExternalUserID, account.Version).Row()
 			err := row.Scan(&receipt.ReceiptID, &receipt.ValidFrom, &receipt.ValidUntil, &receipt.Origin)
 			if err == nil {
 				return nil
@@ -103,10 +115,10 @@ SELECT 1 FROM event_log e WHERE e.id=? AND e.actor_id=? AND e.channel=? AND e.th
 			return err
 		}
 		return tx.Raw(`INSERT INTO core_memory_index(id,scope,channel,thread_id,owner_person_id,person_id,canonical_key,summary,origin,
- shared_cross_channel,valid_from,valid_until,source_receipt_id,embedding_half,lex_tsv,updated_at)
- VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,NULLIF(?,'')::halfvec(1024),to_tsvector('simple',?),?)
+ shared_cross_channel,valid_from,valid_until,source_receipt_id,source_event_id,original_channel,external_user_id,binding_version,embedding_half,lex_tsv,updated_at)
+ VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULLIF(?,'')::halfvec(1024),to_tsvector('simple',?),?)
  RETURNING source_receipt_id,valid_from,valid_until,origin`, id.New("core"), v.Scope, v.Channel, v.ThreadID, v.OwnerPersonID, v.PersonID,
-			v.CanonicalKey, v.Summary, v.Origin, v.SharedCrossChannel, now, v.ValidUntil, receiptID, vector, m.LexicalText(v.Summary), now).
+			v.CanonicalKey, v.Summary, v.Origin, v.SharedCrossChannel, now, v.ValidUntil, receiptID, v.SourceEventID, u.Channel, u.ExternalUserID, account.Version, vector, m.LexicalText(v.Summary), now).
 			Row().Scan(&receipt.ReceiptID, &receipt.ValidFrom, &receipt.ValidUntil, &receipt.Origin)
 	})
 	if err != nil {

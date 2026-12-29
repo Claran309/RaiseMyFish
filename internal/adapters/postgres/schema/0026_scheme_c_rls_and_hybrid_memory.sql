@@ -29,7 +29,11 @@ CREATE TABLE core_memory_index (
     owner_person_id text NOT NULL DEFAULT '',
     person_id text NOT NULL,
     canonical_key text NOT NULL CHECK (btrim(canonical_key)<>''),
-    summary text NOT NULL CHECK (btrim(summary)<>''),
+    summary text NOT NULL,
+    source_event_id text NOT NULL DEFAULT '',
+    original_channel text NOT NULL DEFAULT '',
+    external_user_id text NOT NULL DEFAULT '',
+    binding_version bigint NOT NULL DEFAULT 0,
     origin text NOT NULL DEFAULT 'user_told' CHECK (origin IN
         ('user_told','group_overheard','owner_shared','web_lookup','agent_world_experience','micro_extract')),
     shared_cross_channel boolean NOT NULL DEFAULT false,
@@ -39,12 +43,17 @@ CREATE TABLE core_memory_index (
     embedding_half halfvec(1024),
     lex_tsv tsvector,
     updated_at timestamptz NOT NULL DEFAULT now(),
-    status text NOT NULL DEFAULT 'active' CHECK (status IN ('active','superseded')),
+    status text NOT NULL DEFAULT 'active' CHECK (status IN ('active','superseded','redacted')),
+    CHECK (status<>'active' OR btrim(summary)<>''),
+    CHECK (status<>'redacted' OR (summary='' AND embedding_half IS NULL AND lex_tsv IS NULL AND valid_until IS NOT NULL)),
     CHECK (scope<>'user_private' OR (owner_person_id<>'' AND person_id=owner_person_id)),
     CHECK (NOT shared_cross_channel OR (scope IN ('room','public') AND person_id='person:owner' AND owner_person_id='person:owner'))
 );
 CREATE UNIQUE INDEX core_memory_active_key ON core_memory_index
     (scope,channel,thread_id,owner_person_id,person_id,canonical_key) WHERE status='active';
+CREATE INDEX core_memory_source ON core_memory_index (source_event_id);
+CREATE INDEX core_memory_account ON core_memory_index (original_channel,external_user_id,binding_version)
+    WHERE scope='user_private' AND status='active';
 CREATE INDEX core_memory_recent ON core_memory_index (updated_at DESC,id) WHERE status='active';
 CREATE INDEX core_memory_lex ON core_memory_index USING gin (lex_tsv) WHERE status='active';
 

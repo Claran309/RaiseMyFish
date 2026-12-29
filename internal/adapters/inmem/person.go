@@ -168,6 +168,15 @@ func (s *ShadowStore) changeLocked(ctx context.Context, x person.Change, op pers
 		s.relations[p] = r
 	}
 	moved := v.PersonID != to
+	if moved || v.AllowPrivateChannel && !trust {
+		now := s.cognitionNow()
+		for i := range s.core {
+			row := &s.core[i]
+			if row.original == a && row.Scope == event.ScopeUserPrivate && row.Status == "active" {
+				row.Status, row.ValidUntil, row.UpdatedAt = "superseded", &now, now
+			}
+		}
+	}
 	v.PersonID = to
 	v.Version++
 	v.AllowPrivateChannel = trust

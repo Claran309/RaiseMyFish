@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -39,7 +40,7 @@ func TestMicroDebounce(t *testing.T) {
 		if err := s.EnsureOwnerPrivateTrust(ctx, event.ChannelQQ, []string{"peer"}); err != nil {
 			t.Fatal(err)
 		}
-		model := llm.NewFake(llm.RuleReplier(nil, `{"key":"tea","quote":"晚上喝红茶"}`))
+		model := llm.NewFake(llm.RuleReplier(nil, "```json\n"+`{"key":"tea","quote":"晚上喝红茶"}`+"\n```"))
 		a := App{Stores: Stores{Experiences: s}, Config: config.Default(), LLMEnabled: true, Reasoner: model, Now: time.Now}
 		a.Config.ShadowMemory.Enabled = true
 		done := make(chan struct{})
@@ -90,12 +91,12 @@ func TestStartupToolsAndCQR(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := loop.SchemaText()
-	if strings.Contains(before, "web_search") {
+	if strings.Contains(before, "web_search") || slices.Contains((&App{Config: cfg}).buildCapabilityManifest().Features, "feature:web_search") {
 		t.Fatal("缺少密钥仍注册搜索")
 	}
 	t.Setenv(cfg.Tools.WebSearchKeyEnv, "fixture")
 	next, err := buildToolLoop(d)
-	if err != nil || !strings.Contains(next.SchemaText(), "web_search") {
+	if err != nil || !strings.Contains(next.SchemaText(), "web_search") || !slices.Contains((&App{Config: cfg}).buildCapabilityManifest().Features, "feature:web_search") {
 		t.Fatalf("搜索槽位 %v", err)
 	}
 	for _, tool := range buildTools(d) {

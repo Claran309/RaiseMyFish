@@ -26,7 +26,11 @@ func (p channelRulesProvider) Provide(_ context.Context, req corecontext.Request
 	}
 	parts := []string{"跨线程可见边界：" + boundary}
 	if req.Scene.Channel == event.ChannelQQ || req.Audience.Channel == event.ChannelQQ {
-		parts = append(parts, "QQ 通道当前仅支持文本、不支持查看图片。")
+		if p.dep.QQNativeVision {
+			parts = append(parts, "输入能力：文本及本轮用户附带的图片；未附图片或图片无法查看时不要编造画面。")
+		} else {
+			parts = append(parts, "QQ 通道当前仅支持文本、不支持查看图片。")
+		}
 	} else {
 		parts = append(parts, "输入能力：文本；图片和画面仅限本轮明确提供的识别结果。")
 	}

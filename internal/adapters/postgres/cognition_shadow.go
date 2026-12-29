@@ -150,6 +150,11 @@ func (s *ShadowStore) ApplyTombstone(ctx context.Context, t c.RedactionTombstone
 		if r.Error != nil || r.RowsAffected == 0 {
 			return r.Error
 		}
+		// 微提取可独立于经历写入。先擦除该来源全部版本，再处理可选的经历。
+		if err := tx.Exec(`UPDATE core_memory_index SET status='redacted',summary='',embedding_half=NULL,lex_tsv=NULL,
+ valid_until=GREATEST(valid_from,rmf_now()),updated_at=rmf_now() WHERE source_event_id=?`, t.SourceEventID).Error; err != nil {
+			return err
+		}
 		status := c.Retracted
 		if t.Operation == c.PrivacyDelete {
 			status = c.Redacted

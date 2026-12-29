@@ -5,7 +5,10 @@ import (
 	"RaiseMyFish/internal/core/scene"
 	"RaiseMyFish/internal/operator"
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 )
 
@@ -18,6 +21,40 @@ func (s Scope) call(name, args string) operator.ToolCall {
 
 func (r *Registry) invoke(ctx context.Context, t Tool, args string, s Scope) (Output, error) {
 	call := s.call(t.Name, args)
+	if t.Risk == operator.RiskWriteLocal {
+		if r.gateway == nil || s.tainted {
+			return Output{}, errors.New("本地写入缺少网关或来源不可信")
+		}
+		q := s.ContextRequest
+		if q.Opportunity != nil {
+			call.IdempotencyKey = fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%q/%q/%q/%q/%q", q.SnapshotID, q.Opportunity.ID, q.Opportunity.AddresseeID, q.Opportunity.EventIDs, args))))
+		}
+		// 缓存完整回执，重放仍保留来源和提醒标记。原始参数不进入审计或幂等键。
+		var receipt struct {
+			Output   Output
+			Reminder bool
+		}
+		v, err := r.gateway.ExecuteLocal(ctx, call, func(run context.Context) (string, error) {
+			out, err := t.Run(run, args, s)
+			if err != nil {
+				return "", err
+			}
+			receipt.Output, receipt.Reminder = out, out.reminder
+			data, err := json.Marshal(receipt)
+			return string(data), err
+		})
+		if err != nil {
+			return Output{}, err
+		}
+		if v.Status != "ok" {
+			return Output{}, errors.New("本地写入未获授权或未确认")
+		}
+		if err := json.Unmarshal([]byte(v.Output), &receipt); err != nil {
+			return Output{}, fmt.Errorf("解析本地写回执: %w", err)
+		}
+		receipt.Output.reminder = receipt.Reminder
+		return receipt.Output, nil
+	}
 	d := operator.DecideTool(policy.DefaultToolPolicy(), t.Risk, call)
 	if t.Risk == policy.RiskExternal && r.gateway != nil {
 		if strings.TrimSpace(call.Actor) == "" || call.ThreadID == "" {

@@ -6,8 +6,40 @@ import (
 
 	c "RaiseMyFish/internal/core/cognition"
 	"RaiseMyFish/internal/core/event"
+	"RaiseMyFish/internal/core/memory"
 	"RaiseMyFish/internal/core/person"
 )
+
+func TestCoreErasureAtRest(t *testing.T) {
+	s := NewShadowStore()
+	ctx := t.Context()
+	if err := s.EnsureOwnerPrivateTrust(ctx, event.ChannelQQ, []string{"core-source"}); err != nil {
+		t.Fatal(err)
+	}
+	v, err := s.ResolveOrCreate(ctx, person.Account{Channel: event.ChannelQQ, ExternalUserID: "core-source"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := person.Audience{Account: v.Account, ThreadID: "qq:test:private:core-source", PersonID: v.PersonID, IsPrivate: true, AllowPrivateChannel: true}
+	in := memory.CoreMemoryInput{SourceEventID: "core-source-event", CanonicalKey: "topic", Summary: "合成摘要", Embedding: make([]float32, 1024)}
+	in.Embedding[0] = 1
+	for range 2 {
+		if _, err := s.UpsertCoreMemory(ctx, u, in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(s.core) != 2 || len(s.core[0].Embedding) != 1024 || s.core[0].Status != "superseded" {
+		t.Fatal("缺少历史版本")
+	}
+	if err := s.ApplyTombstone(ctx, c.RedactionTombstone{SourceEventID: in.SourceEventID, OperatorID: person.OwnerID, Operation: c.PrivacyDelete, Reason: c.PrivacyRequest, At: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range s.core {
+		if row.original != v.Account || row.bindingVersion != v.Version || row.Summary != "" || row.Embedding != nil || row.Status != "redacted" || row.ValidUntil == nil {
+			t.Fatal("记忆归属错误或存在残留")
+		}
+	}
+}
 
 func TestShadowErasureAtRest(t *testing.T) {
 	s := NewShadowStore()
