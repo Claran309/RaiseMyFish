@@ -948,10 +948,75 @@ func (s *Server) handleExplain(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// Snapshot 不持久化请求受众，只有可识别的公开线程才允许默认展示。
+func publicSnapshotThread(id string) bool {
+	parts := strings.Split(id, ":")
+	for _, p := range parts {
+		switch strings.ToLower(strings.TrimSpace(p)) {
+		case "", "private", "dm", "user_private", "system":
+			return false
+		}
+	}
+	switch parts[0] {
+	case "live", "comment":
+		return len(parts) > 1
+	case "qq":
+		return len(parts) == 3 && parts[1] == "group" || len(parts) == 4 && parts[2] == "group"
+	}
+	return false
+}
+
+func publicSnapshot(snap corecontext.Snapshot) bool {
+	if !publicSnapshotThread(snap.ThreadID) || snap.Manifest.ThreadID != "" && snap.Manifest.ThreadID != snap.ThreadID {
+		return false
+	}
+	for _, turn := range snap.RecentTurns {
+		if turn.Scope == event.ScopeUserPrivate || turn.Scope == event.ScopeSystem || turn.ThreadID != "" && !publicSnapshotThread(turn.ThreadID) {
+			return false
+		}
+	}
+	return true
+}
+
+// 仓储只支持前缀截取。过滤后不足一页时扩大窗口，最多读取最近 1000 条完整快照。
+func (s *Server) visibleSnapshots(r *http.Request, threadID string, limit int, private bool) ([]corecontext.Snapshot, error) {
+	const maxFetch = 1000
+	for fetch := limit; ; fetch = min(maxFetch, fetch*4) {
+		snaps, err := s.deps.Contexts.ListSnapshots(r.Context(), threadID, fetch)
+		if err != nil || private {
+			return snaps, err
+		}
+		visible := make([]corecontext.Snapshot, 0, limit)
+		for i := range snaps {
+			if publicSnapshot(snaps[i]) {
+				visible = append(visible, snaps[i])
+				if len(visible) == limit {
+					return visible, nil
+				}
+			}
+		}
+		if len(snaps) < fetch || fetch == maxFetch {
+			return visible, nil
+		}
+	}
+}
+
 func (s *Server) handleSnapshots(w http.ResponseWriter, r *http.Request) {
 	threadID := strings.TrimSpace(r.URL.Query().Get("thread_id"))
 	limit := intQuery(r, 30)
-	snaps, err := s.deps.Contexts.ListSnapshots(r.Context(), threadID, limit)
+	values := r.URL.Query()["include_private"]
+	private := len(values) == 1 && values[0] == "true"
+	if private {
+		token := strings.TrimSpace(s.deps.Token)
+		if token == "" || !s.isTokenAuthorized(r, token) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "operator_required"})
+			return
+		}
+	} else if threadID != "" && !publicSnapshotThread(threadID) {
+		writeJSON(w, http.StatusOK, map[string]any{"snapshots": []any{}})
+		return
+	}
+	snaps, err := s.visibleSnapshots(r, threadID, limit, private)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "snapshots_unavailable"})
 		return

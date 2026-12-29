@@ -361,6 +361,7 @@ func (s *SelfStore) LoadState(ctx context.Context) (self.State, error) {
 
 // SaveState 以乐观版本保存自我状态。
 func (s *SelfStore) SaveState(ctx context.Context, st self.State, expectedVersion int64) error {
+	st = self.NormalizeState(st)
 	result := s.db.WithContext(ctx).Exec(`UPDATE self_state SET energy=?,mood=?,arousal=?,social_battery=?,
 		engagement=?,stress=?,boredom=?,version=?,updated_at=? WHERE id='self' AND version=?`,
 		st.Energy, st.Mood, st.Arousal, st.SocialBattery, st.Engagement, st.Stress, st.Boredom,
