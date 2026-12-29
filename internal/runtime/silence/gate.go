@@ -74,6 +74,7 @@ type Options struct {
 	MaxLiveRunes int
 	// PrivateMaxTokens 限制私聊对话 Strong 生成的最大输出 token；零值默认 1024。
 	PrivateMaxTokens int
+	ReplyTemperature float64
 	// 零值为影子模式。主动模式也仅产生候选。
 	Active bool
 }
@@ -214,13 +215,13 @@ func (g *Gate) privateStrongMaxTokens() int {
 	return privateGateMaxTokens
 }
 
-func generate(ctx context.Context, m reasoner.Reasoner, x Snapshot, tail, purpose string, maxTokens int) (reasoner.Response, error) {
+func (g *Gate) generate(ctx context.Context, m reasoner.Reasoner, x Snapshot, tail, purpose string, maxTokens int) (reasoner.Response, error) {
 	if maxTokens <= 0 {
 		maxTokens = gateMaxTokens
 	}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	return m.Generate(ctx, reasoner.Request{System: x.System, User: x.Context + "\n" + tail, Purpose: purpose, MaxTokens: maxTokens})
+	return m.Generate(ctx, reasoner.Request{System: x.System, User: x.Context + "\n" + tail, Purpose: purpose, Temperature: g.opts.ReplyTemperature, MaxTokens: maxTokens})
 }
 
 const fastTask = `评估插话必要性，输出 JSON {"action":"SILENT|SPEAK|RECONSIDER|DM_OWNER","proposition":"具体新增信息或共鸣点","silence_reason":"原因码","utility_score":0.0,"emotion_score":0.0,"scene":"可选:familiar_vent|banter|cold_warmup|spam_flood"}。分数范围 0 到 1；刷屏闲聊或反讽保持 SILENT，熟人倾诉、抛梗玩梗、冷场暖场可按陪伴共鸣打分，冷场也可选择 RECONSIDER。`
@@ -374,7 +375,7 @@ func (g *Gate) Evaluate(ctx context.Context, d event.Delivery) (Result, error) {
 	task := "回应这条明确发给你的消息，自然贴合当前语境，不添加未经确认的事实"
 	if !private && !x.Direct {
 		stage = "fast_score"
-		raw, err := generate(ctx, g.opts.Fast, x, tail+"\n"+fastTask, "gate_fast", gateMaxTokens)
+		raw, err := g.generate(ctx, g.opts.Fast, x, tail+"\n"+fastTask, "gate_fast", gateMaxTokens)
 		if err != nil {
 			return stop("fast_unavailable")
 		}
@@ -430,7 +431,7 @@ func (g *Gate) Evaluate(ctx context.Context, d event.Delivery) (Result, error) {
 	if private {
 		strongMaxTokens = g.privateStrongMaxTokens()
 	}
-	resp, err := generate(ctx, g.opts.Strong, x, tail+"\n"+task, "gate_strong", strongMaxTokens)
+	resp, err := g.generate(ctx, g.opts.Strong, x, tail+"\n"+task, "gate_strong", strongMaxTokens)
 	if err != nil {
 		if private {
 			return Result{}, errors.New("私聊生成失败，保留待重试")

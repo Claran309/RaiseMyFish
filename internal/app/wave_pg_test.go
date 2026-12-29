@@ -138,6 +138,16 @@ func TestPG17OneBotMemoryAndVision(t *testing.T) {
 	if err := a.Room.Wait(ctx, thread); err != nil {
 		t.Fatal(err)
 	}
+	// 使用本轮入站后的状态，避免断言绑定到空状态或后续动作改变的状态。
+	state, err := a.State.Load(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	summary := state.ProactiveRestReason()
+	if summary == "" && state.Mood >= 0.68 && state.Engagement >= 0.65 {
+		summary = "心情轻快"
+	}
+	anchor := worker.BuildAAnchor(summary)
 	if _, err := a.Tick(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -164,8 +174,11 @@ func TestPG17OneBotMemoryAndVision(t *testing.T) {
 		if strings.Contains(raw, "https://img.invalid/tea") != (i == 0) || strings.Contains(raw, `"image_url"`) != (i == 0) {
 			t.Fatalf("多模态或降级异常 %d", i)
 		}
-		if !strings.Contains(string(req.Messages[0].Content), "tea 试泡红茶") || !strings.Contains(raw, worker.BuildAAnchor("")) {
-			t.Fatal("静态目录或动态锚点缺失")
+		if len(req.Messages) == 0 || !strings.Contains(string(req.Messages[0].Content), "tea 试泡红茶") {
+			t.Fatal("静态目录缺失")
+		}
+		if strings.Contains(string(req.Messages[0].Content), anchor) || !strings.Contains(raw, anchor) {
+			t.Fatal("实时锚点缺失或进入静态前缀")
 		}
 	}
 	audit, err := a.Stores.Audit.ListAudit(ctx, 100)

@@ -97,6 +97,11 @@ func TestWriteBoundary(t *testing.T) {
 	s := Scope{ActorID: "a", ThreadID: "qq:self:private:a"}
 	s.ContextRequest = c.Request{ThreadID: s.ThreadID, SnapshotID: "turn", Audience: event.Audience{ActorID: "a", ThreadID: s.ThreadID, Channel: event.ChannelQQ, Private: true}, PrivateMemoryAuthorized: true, Opportunity: &c.Opportunity{ID: "opp", EventIDs: []string{"event"}, AddresseeID: "a"}}
 	mem := `{"canonical_key":"tea","content":"茶","origin":"user","shared_cross_channel":false}`
+	r.tools["read_fixture"] = Tool{Name: "read_fixture", Risk: policy.RiskRead, MaxRunes: 2048, Timeout: r.MaxTimeout(), Run: func(context.Context, string, Scope) (Output, error) { return Output{Summary: "资料"}, nil }}
+	out := (&Loop{tools: r.Registry}).executeStep(t.Context(), []reasoner.ToolCall{{Name: "read_fixture", Arguments: "{}"}, {Name: "memory_upsert", Arguments: mem}}, s, &toolBudgetTracker{})
+	if out[0].err != nil || out[1].err == nil || w.calls != 0 {
+		t.Fatal("混合批次读后写未拦截", out[0].err, out[1].err, w.calls)
+	}
 	restricted := policy.DefaultToolPolicy()
 	restricted.Whitelist["other"] = true
 	for _, g := range []*operator.ToolGateway{nil, operator.NewToolGateway(policy.DefaultToolPolicy(), nil, nil, nil), operator.NewToolGateway(restricted, nil, db.Audit, nil)} {

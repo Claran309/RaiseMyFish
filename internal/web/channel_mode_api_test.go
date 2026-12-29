@@ -82,8 +82,9 @@ func TestAccountsChannelModeAPIAndPageAssertions(t *testing.T) {
 	defer a.Close(ctx)
 
 	ctrl := &stubChannelControl{
-		order: []event.Channel{event.ChannelLive, event.ChannelDM, event.ChannelComment},
+		order: []event.Channel{event.ChannelLive, event.ChannelDM, event.ChannelComment, event.ChannelQQ},
 		accounts: map[event.Channel]webv2.Account{
+			event.ChannelQQ: {ID: "qq", Channel: "qq", Configured: true, CanControl: true, RunMode: "auto_reply"},
 			event.ChannelLive: {
 				ID: "live", Channel: "live", Platform: "bilibili", DisplayName: "B站直播",
 				Configured: true, CanControl: true, RunMode: "auto_reply",
@@ -151,7 +152,7 @@ func TestAccountsChannelModeAPIAndPageAssertions(t *testing.T) {
 	html := pageRec.Body.String()
 	for _, needle := range []string{
 		"账号与通道",
-		"独立运行开关",
+		"独立运行开关", "QQ 通道", `ch === "qq"`,
 		"关闭",
 		"仅采集",
 		"自动回复",
@@ -164,7 +165,7 @@ func TestAccountsChannelModeAPIAndPageAssertions(t *testing.T) {
 		}
 	}
 
-	// 3. GET /api/accounts 返回三通道及全局暂停状态。
+	// 3. GET /api/accounts 返回四通道及全局暂停状态。
 	getRec := doReq(http.MethodGet, "/api/accounts", "", true)
 	if getRec.Code != http.StatusOK {
 		t.Fatalf("GET /api/accounts 失败：%d %s", getRec.Code, getRec.Body.String())
@@ -177,10 +178,13 @@ func TestAccountsChannelModeAPIAndPageAssertions(t *testing.T) {
 	if err := json.Unmarshal(getRec.Body.Bytes(), &listResp); err != nil {
 		t.Fatal(err)
 	}
-	if !listResp.ChannelControlEnabled || listResp.GlobalPaused || len(listResp.Accounts) != 3 {
+	if !listResp.ChannelControlEnabled || listResp.GlobalPaused || len(listResp.Accounts) != 4 || listResp.Accounts[3].ID != "qq" {
 		t.Fatalf("GET /api/accounts 返回异常：%+v", listResp)
 	}
 
+	if rec := doReq(http.MethodPost, "/api/accounts/qq/mode", `{"mode":"collect_only"}`, true); rec.Code != 200 || !strings.Contains(rec.Body.String(), "collect_only") {
+		t.Fatal(rec.Body.String())
+	}
 	// 4. 正常切换已配置通道 live：auto_reply -> collect_only -> off -> auto_reply。
 	for _, target := range []string{"collect_only", "off", "auto_reply"} {
 		now = now.Add(time.Minute)
@@ -212,7 +216,7 @@ func TestAccountsChannelModeAPIAndPageAssertions(t *testing.T) {
 	}
 
 	// 7. 非法通道名与非法模式返回 400。
-	if rec := doReq(http.MethodPost, "/api/accounts/qq/mode", `{"mode":"off"}`, true); rec.Code != http.StatusBadRequest {
+	if rec := doReq(http.MethodPost, "/api/accounts/unknown/mode", `{"mode":"off"}`, true); rec.Code != http.StatusBadRequest {
 		t.Fatalf("不支持的通道应返回 400，实际 %d", rec.Code)
 	}
 	if rec := doReq(http.MethodPost, "/api/accounts/live/mode", `{"mode":"turbo"}`, true); rec.Code != http.StatusBadRequest {

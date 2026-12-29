@@ -26,6 +26,9 @@ func (l *Loop) executeStep(ctx context.Context, calls []reasoner.ToolCall, scope
 		if l.tools.tools[strings.TrimSpace(call.Name)].Risk != policy.RiskRead {
 			for i, c := range calls {
 				out[i].evidence, out[i].err = l.tools.execute(stepCtx, c.Name, c.Arguments, scope, tracker)
+				if out[i].err == nil && l.tools.tools[strings.TrimSpace(c.Name)].Risk == policy.RiskRead {
+					scope.tainted = true
+				}
 			}
 			return out
 		}

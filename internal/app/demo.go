@@ -143,6 +143,7 @@ func NewDemo(ctx context.Context, opts DemoOptions) (*App, error) {
 		return nil, err
 	}
 	cfg := configv2.Default()
+	cfg.LLM.Temperature = opts.ReplyTemperature
 	cfg.Identity = configv2.Identity{SelfID: opts.SelfID, SelfName: opts.SelfName, OwnerIDs: opts.OwnerIDs}
 	cfg.Attention.LiveDirectOnly = opts.LiveDirectOnly
 	cfg.Attention.LiveRoomProactive = opts.LiveRoomProactive
@@ -181,6 +182,8 @@ func NewDemo(ctx context.Context, opts DemoOptions) (*App, error) {
 	actionPolicy.AutoApproveComment = opts.AutoApproveComment
 	actionPolicy.AutoApproveDM = opts.AutoApproveDM
 	sendGuard := newDMSendGuard(sender, backend.EventLog, backend.Actions, opts.SelfID, opts.Now)
+	sendGuard.ownerIDsFor = cfg.OwnerIDsFor
+	sendGuard.qqSelfID = opts.SelfID
 	sendGuard.allowGlobal = allowGlobal
 	sendGuard.experiences = backend.Shadow()
 	sendGuard.channelModes = channelModes
@@ -235,6 +238,7 @@ func NewDemo(ctx context.Context, opts DemoOptions) (*App, error) {
 			relationCache = corecontext.NewSessionRelationCache(corecontext.DefaultSessionRelationCacheOptions())
 		}
 		providers := contextproviders.All(contextproviders.Deps{
+			Logger:         opts.Logger,
 			QQNativeVision: nativeVision,
 			CoreMemory:     shadow, Temporal: shadow, Lessons: shadow, LessonIdentity: shadow,
 			GrowthPrompt: opts.GrowthPrompt, RelationCache: relationCache,
@@ -307,7 +311,7 @@ func NewDemo(ctx context.Context, opts DemoOptions) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
-	pool, err := worker.New(ctx, worker.Deps{
+	pool, err := worker.New(ctx, worker.Deps{SelfState: backend.Self,
 		Audit: backend.Audit, Compactions: runtimeStore, Calibrator: new(corecontext.TokenCalibrator),
 		MaxPromptTokens: cfg.Context.MaxPromptTokens, Zone2MaxTokens: cfg.Context.Zone2MaxTokens, Zone3MaxTokens: cfg.Context.Zone3MaxTokens,
 		CompactionSoftWatermark: cfg.Context.CompactionSoftWatermark, CompactionTailTurns: cfg.Context.CompactionTailTurns,

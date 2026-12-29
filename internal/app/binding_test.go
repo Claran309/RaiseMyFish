@@ -304,3 +304,19 @@ func TestA2OwnerTrustIngress(t *testing.T) {
 		}
 	}
 }
+
+func TestQQOwnerTrustOverride(t *testing.T) {
+	a, err := NewDemo(t.Context(), DemoOptions{SelfID: "fish", OwnerIDs: []string{"bili-owner"}})
+	shadowCheck(t, err)
+	defer a.Close(t.Context())
+	a.Config.Channels.QQ.OwnerIDs = []string{"qq-owner"}
+	for _, actor := range []string{"bili-owner", "qq-owner"} {
+		e := event.Event{ID: "fixture-" + actor, Channel: event.ChannelQQ, ActorID: actor, Source: "onebot", ThreadID: "qq:bot:private:" + actor, Scope: event.ScopeUserPrivate, Kind: event.KindMessage, Text: "测试"}
+		_, _, err := a.handleBinding(t.Context(), e)
+		shadowCheck(t, err)
+		id, ok, err := a.Stores.Experiences.(c.IdentityReader).LookupIdentity(t.Context(), p.Account{Channel: e.Channel, ExternalUserID: actor})
+		if err != nil || !ok || id.AllowPrivateChannel != (actor == "qq-owner") {
+			t.Fatal(ok, id.AllowPrivateChannel, err)
+		}
+	}
+}

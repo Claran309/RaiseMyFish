@@ -63,3 +63,28 @@ func TestA2ToolCatalog(t *testing.T) {
 		t.Fatal("成长工具", len(tools))
 	}
 }
+
+func TestPlatformOwnerGuard(t *testing.T) {
+	a := &App{}
+	c := &a.Config
+	c.Identity.OwnerIDs = []string{"bili-owner"}
+	c.Channels.QQ.Enabled = true
+	c.Channels.QQ.SelfID = "bot"
+	c.Channels.QQ.OwnerIDs = []string{"qq-owner"}
+	g := newDMSendGuard(nil, nil, nil, "bili", time.Now)
+	g.qqSelfID = "bot"
+	g.ownerIDsFor = c.OwnerIDsFor
+	ch, thread, owner, err := a.ownerRoute()
+	if err != nil || owner != "qq-owner" {
+		t.Fatal(owner, err)
+	}
+	act := action.Action{Proposal: action.Proposal{Channel: ch, ThreadID: thread, AddresseeID: owner, IdempotencyKey: "silence:dm_owner:fixture"}}
+	if !g.ownerNotification(act) {
+		t.Fatal("QQ 主人未通过")
+	}
+	act.ThreadID = "qq:bot:private:bili-owner"
+	act.AddresseeID = "bili-owner"
+	if g.ownerNotification(act) {
+		t.Fatal("错误授信")
+	}
+}

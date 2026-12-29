@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"RaiseMyFish/internal/core/event"
+
 	"github.com/pelletier/go-toml/v2"
 )
 
@@ -233,36 +235,40 @@ type Channels struct {
 }
 
 type BiliLive struct {
-	Enabled        bool   `toml:"enabled"`
-	RoomID         string `toml:"room_id"`
-	SelfID         string `toml:"self_id"`
-	CookieEnv      string `toml:"cookie_env"`
-	CookieFileEnv  string `toml:"cookie_file_env"`
-	NodePath       string `toml:"node_path"`
-	ScriptPath     string `toml:"script_path"`
-	SendScriptPath string `toml:"send_script_path"`
+	OwnerIDs       []string `toml:"owner_ids"`
+	Enabled        bool     `toml:"enabled"`
+	RoomID         string   `toml:"room_id"`
+	SelfID         string   `toml:"self_id"`
+	CookieEnv      string   `toml:"cookie_env"`
+	CookieFileEnv  string   `toml:"cookie_file_env"`
+	NodePath       string   `toml:"node_path"`
+	ScriptPath     string   `toml:"script_path"`
+	SendScriptPath string   `toml:"send_script_path"`
 }
 
 type BiliComment struct {
-	Enabled         bool   `toml:"enabled"`
-	SelfID          string `toml:"self_id"`
-	CookieEnv       string `toml:"cookie_env"`
-	CookieFileEnv   string `toml:"cookie_file_env"`
-	IntervalSeconds int    `toml:"interval_seconds"`
-	APIRoot         string `toml:"api_root"`
-	CursorPath      string `toml:"cursor_path"`
+	OwnerIDs        []string `toml:"owner_ids"`
+	Enabled         bool     `toml:"enabled"`
+	SelfID          string   `toml:"self_id"`
+	CookieEnv       string   `toml:"cookie_env"`
+	CookieFileEnv   string   `toml:"cookie_file_env"`
+	IntervalSeconds int      `toml:"interval_seconds"`
+	APIRoot         string   `toml:"api_root"`
+	CursorPath      string   `toml:"cursor_path"`
 }
 
 type BiliDM struct {
-	Enabled         bool   `toml:"enabled"`
-	SelfID          string `toml:"self_id"`
-	CookieEnv       string `toml:"cookie_env"`
-	CookieFileEnv   string `toml:"cookie_file_env"`
-	IntervalSeconds int    `toml:"interval_seconds"`
-	CursorPath      string `toml:"cursor_path"`
+	OwnerIDs        []string `toml:"owner_ids"`
+	Enabled         bool     `toml:"enabled"`
+	SelfID          string   `toml:"self_id"`
+	CookieEnv       string   `toml:"cookie_env"`
+	CookieFileEnv   string   `toml:"cookie_file_env"`
+	IntervalSeconds int      `toml:"interval_seconds"`
+	CursorPath      string   `toml:"cursor_path"`
 }
 
 type QQ struct {
+	OwnerIDs            []string `toml:"owner_ids"`
 	TrustedOwnerRooms   []string `toml:"trusted_owner_rooms"`
 	NativeVisionEnabled *bool    `toml:"native_vision_enabled"`
 	Enabled             bool     `toml:"enabled"`
@@ -270,6 +276,27 @@ type QQ struct {
 	Endpoint            string   `toml:"endpoint"`
 	TokenEnv            string   `toml:"token_env"`
 	WebhookAddr         string   `toml:"webhook_addr"`
+}
+
+// OwnerIDsFor 未配置时沿用全局列表，显式空数组关闭该通道的主人身份。
+func (c Config) OwnerIDsFor(ch event.Channel) []string {
+	var ids []string
+	switch ch {
+	case event.ChannelDM:
+		ids = c.Channels.DM.OwnerIDs
+	case event.ChannelQQ:
+		ids = c.Channels.QQ.OwnerIDs
+	case event.ChannelLive:
+		ids = c.Channels.Live.OwnerIDs
+	case event.ChannelComment:
+		ids = c.Channels.Comment.OwnerIDs
+	default:
+		return nil
+	}
+	if ids == nil {
+		return c.Identity.OwnerIDs
+	}
+	return ids
 }
 
 // Default 返回安全的本地默认值。

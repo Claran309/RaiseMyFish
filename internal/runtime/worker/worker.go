@@ -17,6 +17,7 @@ import (
 	"RaiseMyFish/internal/core/persona"
 	"RaiseMyFish/internal/core/reasoner"
 	"RaiseMyFish/internal/core/scene"
+	"RaiseMyFish/internal/core/self"
 	"RaiseMyFish/internal/obs"
 	"RaiseMyFish/internal/runtime/toolruntime"
 	"go.uber.org/zap"
@@ -24,6 +25,8 @@ import (
 
 // Deps 是 worker pool 依赖。
 type Deps struct {
+	OwnerIDsFor             func(event.Channel) []string
+	SelfState               self.StateStore
 	SkillsCatalog           string
 	StrongCalibrator        *corecontext.TokenCalibrator
 	Audit                   obs.AuditStore

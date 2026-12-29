@@ -447,7 +447,7 @@ func (a *App) Run(ctx context.Context, tick time.Duration) error {
 			}
 		case <-heartbeat.C:
 			if a.Presence != nil {
-				if err := retryRuntime(runCtx, func() error { return a.Presence.Heartbeat(runCtx) }); err != nil {
+				if err := retryRuntime(runCtx, func(runCtx context.Context) error { return a.Presence.Heartbeat(runCtx) }); err != nil {
 					if runCtx.Err() != nil {
 						return nil
 					}
@@ -456,7 +456,7 @@ func (a *App) Run(ctx context.Context, tick time.Duration) error {
 			}
 		case <-ready.C:
 			if a.Ready != nil {
-				err := retryRuntime(runCtx, func() error {
+				err := retryRuntime(runCtx, func(runCtx context.Context) error {
 					check, cancel := context.WithTimeout(runCtx, 3*time.Second)
 					defer cancel()
 					return a.Ready(check)
