@@ -9,6 +9,7 @@ import (
 	"errors"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // LocalWriter 必须按机会和写入内容幂等，在单一事务内复核主体、来源与跨渠道授权，写入并审计。
@@ -38,8 +39,7 @@ func objectSchema(fields, required []string, shared bool) json.RawMessage {
 		props[name] = map[string]any{"type": "string", "minLength": 1}
 	}
 	if shared {
-		props["shared_cross_channel"] = map[string]string{"type": "boolean"}
-		required = append(required, "shared_cross_channel")
+		props["shared_cross_channel"] = map[string]any{"type": "boolean", "default": false, "description": "仅主人明确要求跨渠道共享的通用约定可传 true，普通私聊记事与个人提醒请省略或传 false"}
 	}
 	b, err := json.Marshal(map[string]any{"type": "object", "properties": props, "required": required, "additionalProperties": false})
 	if err != nil {
@@ -64,13 +64,16 @@ func WriteTools(w LocalWriter) []Tool {
 		tools = append(tools, Tool{Name: name, Description: desc, Parameters: objectSchema(fields, required, true), Risk: operator.RiskWriteLocal, Timeout: DefaultDBToolTimeout, Run: func(ctx context.Context, raw string, s Scope) (Output, error) {
 			q := s.ContextRequest
 			if !operator.DecideTool(policy.DefaultToolPolicy(), operator.RiskWriteLocal, s.call(name, raw)).Allowed || s.tainted || q.Opportunity == nil || q.Opportunity.ID == "" || q.SnapshotID == "" || q.Opportunity.AddresseeID != s.ActorID || len(q.Opportunity.EventIDs) == 0 {
-				return Output{}, errors.New("缺少已授权的本轮写入来源")
+				return Output{}, RejectWrite("write_not_authorized")
 			}
 			subject := WriteSubject{q.Audience, q.Opportunity.ID, append([]string(nil), q.Opportunity.EventIDs...)}
 			var obj map[string]json.RawMessage
-			var shared *bool
+			shared := new(bool)
 			bad := parameterError{"写入参数无效"}
-			if len(raw) > 16384 || json.Unmarshal([]byte(raw), &obj) != nil || json.Unmarshal(obj["shared_cross_channel"], &shared) != nil || shared == nil {
+			if len(raw) > 16384 || json.Unmarshal([]byte(raw), &obj) != nil {
+				return Output{}, bad
+			}
+			if raw, ok := obj["shared_cross_channel"]; ok && (json.Unmarshal(raw, &shared) != nil || shared == nil) {
 				return Output{}, bad
 			}
 			delete(obj, "shared_cross_channel")
@@ -81,7 +84,7 @@ func WriteTools(w LocalWriter) []Tool {
 					continue
 				}
 				var str string
-				if json.Unmarshal(v, &str) != nil || strings.TrimSpace(str) == "" || strings.ContainsRune(str, 0) || strings.Contains(str, "rmf_data_") {
+				if json.Unmarshal(v, &str) != nil || (k == "action_summary" && strings.IndexFunc(str, unicode.IsControl) >= 0) || strings.TrimSpace(str) == "" || strings.ContainsRune(str, 0) || strings.Contains(str, "rmf_data_") {
 					return Output{}, bad
 				}
 				args[k] = strings.TrimSpace(str)
@@ -114,6 +117,10 @@ func WriteTools(w LocalWriter) []Tool {
 				}
 				id, err = w.UpsertCommitment(ctx, subject, CommitmentInput{args["action_summary"], args["kind"], due, *shared})
 			}
+			var rejected WriteRejection
+			if errors.As(err, &rejected) {
+				return Output{}, rejected
+			}
 			if err != nil || strings.TrimSpace(id) == "" {
 				return Output{}, errors.New("写入未确认")
 			}
@@ -123,4 +130,29 @@ func WriteTools(w LocalWriter) []Tool {
 		}})
 	}
 	return tools
+}
+
+// 只把固定原因及纠正建议交给模型，内部故障仍由网关统一屏蔽。
+type WriteRejection struct {
+	code string
+	parameterError
+}
+
+func (e WriteRejection) ToolFailureCode() string { return e.code }
+func (e WriteRejection) Unwrap() error           { return e.parameterError }
+func (e parameterError) ToolFailureCode() string { return "invalid_arguments" }
+func RejectWrite(code string) WriteRejection {
+	hint, ok := map[string]string{
+		"shared_cross_channel_not_allowed": "仅主人明确授权的通用记忆可共享，普通记事和提醒请省略 shared_cross_channel",
+		"due_at_in_past":                   "请核对时区并使用未来的 RFC3339 时间",
+		"invalid_reminder_action":          "仅可提醒本人明确的日常活动，请勿代办或联系他人",
+		"missing_reminder_intent":          "请先确认用户明确要求提醒",
+		"unsupported_reminder_channel":     "提醒仅支持已授权的 QQ 私聊",
+		"invalid_commitment":               "请核对约定内容和类型 reminder 或 conversation",
+		"write_not_authorized":             "请确认本人私聊已授权且来源为本轮用户消息",
+	}[code]
+	if !ok {
+		code, hint = "invalid_arguments", "请核对写入参数"
+	}
+	return WriteRejection{code, parameterError{code + " " + hint}}
 }

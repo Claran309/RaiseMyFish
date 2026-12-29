@@ -159,6 +159,7 @@ type ModelPrice struct {
 }
 
 type Memory struct {
+	CrossChannelMode            string `toml:"cross_channel_mode"`
 	MicroExtractDebounceSeconds int    `toml:"micro_extract_debounce_seconds"`
 	CQREnabled                  *bool  `toml:"cqr_enabled"`
 	EmbeddingEnabled            bool   `toml:"embedding_enabled"`
@@ -323,7 +324,7 @@ func Default() Config {
 		LLM: LLM{BaseURL: "https://api.openai.com/v1", Model: "gpt-4o-mini", APIKeyEnv: "FISH_LLM_KEY",
 			TimeoutSeconds: 60, MaxTokens: 300, PrivateMaxTokens: 1024, StructuredThinking: "auto", Temperature: 0.8},
 		Billing: Billing{Currency: "CNY"},
-		Memory: Memory{MicroExtractDebounceSeconds: 45, CQREnabled: &cqr,
+		Memory: Memory{CrossChannelMode: "scheme_c", MicroExtractDebounceSeconds: 45, CQREnabled: &cqr,
 			EmbeddingDimension: 1024, TopK: 8,
 			EmbeddingBaseURL: "https://api.openai.com/v1", EmbeddingModel: "text-embedding-3-small",
 			EmbeddingAPIKeyEnv: "FISH_EMBED_KEY", EmbeddingTimeoutSeconds: 30,
@@ -502,6 +503,9 @@ func (c Config) Validate() error {
 		if days < 1 || days > 36500 {
 			return errors.New("retention 保留天数须为 1–36500 的整数")
 		}
+	}
+	if c.Memory.CrossChannelMode != "scheme_c" && c.Memory.CrossChannelMode != "shared_all" {
+		return errors.New("memory.cross_channel_mode 仅支持 scheme_c 或 shared_all")
 	}
 	if n := c.Memory.MicroExtractDebounceSeconds; n < 30 || n > 60 {
 		return fmt.Errorf("memory.micro_extract_debounce_seconds 应为 30–60")

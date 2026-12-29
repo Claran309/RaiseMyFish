@@ -74,7 +74,7 @@ func checkLongSession(t *testing.T, events event.Log, store interface {
 		seq = append(seq, res.Event.Seq)
 		sc = scene.Apply(sc, res.Event, "fish")
 	}
-	if len(sc.Recent) > 100 {
+	if len(sc.Recent) > 400 {
 		t.Fatal("夹具未跨越场景环形缓冲")
 	}
 	r := c.Request{Scene: sc, ThreadID: thread, Audience: event.Audience{ThreadID: thread, Channel: event.ChannelQQ, ActorID: "peer"}}

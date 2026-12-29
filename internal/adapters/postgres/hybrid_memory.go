@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -170,4 +171,109 @@ func (s *ShadowStore) SearchLexical(ctx context.Context, u p.Audience, text stri
 		ids[i] = h.Experience.ID
 	}
 	return ids, nil
+}
+
+// 两表分别限量，避免一侧积压导致另一侧长期饥饿。仅扫描仍在有效期的缺向量记录。
+const pendingCore = " FROM core_memory_index WHERE status='active' AND embedding_half IS NULL AND valid_from<=rmf_now() AND (valid_until IS NULL OR valid_until>rmf_now())"
+const pendingExperience = " FROM cog_experience WHERE status='active' AND embedding IS NULL AND body<>'' AND valid_from<=rmf_now() AND (valid_until IS NULL OR valid_until>rmf_now())"
+
+func (s *ShadowStore) PendingShadowEmbeddings(ctx context.Context, limit int) ([]m.ShadowEmbeddingRef, error) {
+	var out []m.ShadowEmbeddingRef
+	limit = min(100, max(1, limit))
+	err := s.withSystemTx(ctx, &sql.TxOptions{ReadOnly: true}, func(tx *gorm.DB) error {
+		return tx.Raw("(SELECT id,true AS core"+pendingCore+" ORDER BY updated_at,id LIMIT ?) UNION ALL (SELECT id,false AS core"+pendingExperience+" ORDER BY source_seq LIMIT ?)", limit, limit).Scan(&out).Error
+	})
+	return out, err
+}
+
+func (s *ShadowStore) ShadowEmbeddingText(ctx context.Context, ref m.ShadowEmbeddingRef) (string, error) {
+	var text string
+	err := s.withSystemTx(ctx, &sql.TxOptions{ReadOnly: true}, func(tx *gorm.DB) error {
+		query := "SELECT body" + pendingExperience + " AND id=?"
+		if ref.Core {
+			query = "SELECT summary" + pendingCore + " AND id=?"
+		}
+		return tx.Raw(query, ref.ID).Row().Scan(&text)
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return text, err
+}
+
+// 向量调用不持有事务。正文变化、过期、撤回或抢先回填时，旧任务直接失效。
+func (s *ShadowStore) FillShadowEmbedding(ctx context.Context, ref m.ShadowEmbeddingRef, text string, v []float32) error {
+	vec, err := shadowVector(v)
+	if err != nil {
+		return err
+	}
+	return s.write(ctx, func(tx *gorm.DB) error {
+		if ref.Core {
+			return tx.Exec("UPDATE core_memory_index SET embedding_half=?::halfvec(1024) WHERE id=? AND summary=? AND id IN (SELECT id"+pendingCore+" AND id=?)", vec, ref.ID, text, ref.ID).Error
+		}
+		return tx.Exec("UPDATE cog_experience SET embedding=?::vector WHERE id=? AND body=? AND id IN (SELECT id"+pendingExperience+" AND id=?)", vec, ref.ID, text, ref.ID).Error
+	})
+}
+
+// RecallCoreMemory 在同一受众快照内独立排序核心记忆，不能把摘要冒充原始经历。
+func (s *ShadowStore) RecallCoreMemory(ctx context.Context, u p.Audience, q c.RecallQuery) ([]m.CoreMemoryIndex, error) {
+	var vector string
+	if len(q.Embedding) == c.ExperienceEmbeddingDim {
+		var err error
+		vector, err = shadowVector(q.Embedding)
+		if err != nil {
+			return nil, err
+		}
+	}
+	text := strings.TrimSpace(q.Query)
+	if vector == "" && text == "" {
+		return nil, nil
+	}
+	base := " FROM core_memory_index d WHERE true" + visibleMemory
+	args := audienceArgs(u)
+	if pid := strings.TrimSpace(q.PersonID); pid != "" {
+		base += " AND d.person_id=?"
+		args = append(args, pid)
+	}
+	if hours := q.NormalizedTimeWindowHours(); hours > 0 {
+		now := q.Now
+		if now.IsZero() {
+			now = effectiveNow(ctx)
+		}
+		base += " AND d.valid_from>=?"
+		args = append(args, now.Add(-time.Duration(hours)*time.Hour))
+	}
+	var out []m.CoreMemoryIndex
+	err := s.withScopedVectorTx(ctx, u, vector != "", func(tx *gorm.DB, _ ScopedContext) error {
+		query := `WITH visible AS NOT MATERIALIZED (
+ SELECT d.id,d.summary,d.embedding_half,d.updated_at,d.lex_tsv` + base + `
+), semantic AS (
+ SELECT id, row_number() OVER (ORDER BY embedding_half <=> NULLIF(?,'')::halfvec(1024),id) AS pos
+ FROM visible WHERE ?<>'' AND embedding_half IS NOT NULL ORDER BY pos LIMIT ?
+), lexical AS (
+ SELECT id,row_number() OVER (ORDER BY similarity(summary,?) DESC,updated_at DESC,id) AS pos
+ FROM visible WHERE ?<>'' AND (summary ILIKE ? OR lex_tsv @@ to_tsquery('simple',?)) ORDER BY pos LIMIT ?
+), ranked AS (
+ SELECT id,coalesce(?::float8/(?+semantic.pos),0)+coalesce(?::float8/(?+lexical.pos),0) AS score
+ FROM semantic FULL JOIN lexical USING(id)
+)
+SELECT d.id,d.summary,d.canonical_key,d.origin,d.person_id,d.scope,d.updated_at
+FROM ranked JOIN core_memory_index d USING(id) ORDER BY score DESC,d.updated_at DESC,d.id LIMIT ?`
+		tokens := m.BigramTokenizer{}.Tokenize(text)
+		params := append(args, vector, vector, c.RecallBranchTopK, text, text, "%"+escapeLikePattern(text)+"%", strings.Join(tokens[:min(len(tokens), 256)], " | "), c.RecallBranchTopK, c.DefaultRecallVectorWeight, c.RecallRRFK, c.DefaultRecallTextWeight, c.RecallRRFK, q.NormalizedLimit())
+		rows, err := tx.Raw(query, params...).Rows()
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var v m.CoreMemoryIndex
+			if err := rows.Scan(&v.ID, &v.Summary, &v.CanonicalKey, &v.Origin, &v.PersonID, &v.Scope, &v.UpdatedAt); err != nil {
+				return err
+			}
+			out = append(out, v)
+		}
+		return rows.Err()
+	})
+	return out, err
 }
