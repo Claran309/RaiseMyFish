@@ -155,6 +155,21 @@ func checkNaturalReminder(t *testing.T, revoke bool) {
 	if err := b.Attention.SaveOpportunity(ctx, attention.Opportunity{ID: s.OpportunityID, Channel: e.Channel, ThreadID: e.ThreadID, AddresseeID: e.ActorID, EventIDs: s.EventIDs, Status: attention.StatusClaimed}); err != nil {
 		t.Fatal(err)
 	}
+	for i, text := range []string{"一分钟后不要叫我喝水", "别喊我喝水", "不用再提醒我喝水", "请别 叫我喝水"} {
+		negative, subject := e, s
+		negative.ID, negative.Text = "negative-"+string(rune('a'+i)), text
+		subject.OpportunityID, subject.EventIDs = negative.ID, []string{negative.ID}
+		if _, err := b.EventLog.Append(ctx, negative); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.Attention.SaveOpportunity(ctx, attention.Opportunity{ID: subject.OpportunityID, Channel: e.Channel, ThreadID: e.ThreadID, AddresseeID: e.ActorID, EventIDs: subject.EventIDs, Status: attention.StatusClaimed}); err != nil {
+			t.Fatal(err)
+		}
+		_, err := w.UpsertCommitment(ctx, subject, toolruntime.CommitmentInput{Kind: "reminder", ActionSummary: "喝水", DueAt: now.Add(time.Minute)})
+		if rejection, ok := err.(toolruntime.WriteRejection); !ok || rejection.ToolFailureCode() != "missing_reminder_intent" {
+			t.Fatalf("否定提醒未拒绝 %q: %v", text, err)
+		}
+	}
 	if _, err := w.UpsertCommitment(ctx, s, toolruntime.CommitmentInput{Kind: "reminder", ActionSummary: "喝水", DueAt: now.Add(time.Minute)}); err != nil {
 		t.Fatal(err)
 	}
