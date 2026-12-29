@@ -2,7 +2,6 @@ package web
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -90,7 +89,7 @@ func (s *Server) handleKnowledgeUpsert(w http.ResponseWriter, r *http.Request, c
 		return
 	}
 	var input knowledge.EntryInput
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&input); err != nil {
+	if !readObject(w, r, 64<<10, &input, false) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_body", "message": "请求 JSON 格式无效"})
 		return
 	}

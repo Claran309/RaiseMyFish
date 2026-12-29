@@ -2,7 +2,6 @@ package web
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -165,7 +164,7 @@ func (s *Server) handleContinuityResolve(w http.ResponseWriter, r *http.Request)
 		Actor    string `json:"actor"`
 		Reason   string `json:"reason"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&req); err != nil {
+	if !readObject(w, r, 8192, &req, false) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
 		return
 	}
