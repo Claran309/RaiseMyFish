@@ -23,10 +23,33 @@ type coreRecord struct {
 	original       p.Account
 	bindingVersion uint64
 }
+
+func (s *ShadowStore) SetCrossChannelMode(mode string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sharedAll = mode == "shared_all"
+}
+func (s *ShadowStore) visibleMemory(a p.Access, u p.Audience, participant string) bool {
+	if s.sharedAll {
+		switch a.Scope {
+		case event.ScopeUserPrivate:
+			if !u.IsPrivate && u.Channel == event.ChannelQQ && strings.Contains(strings.ToLower(u.ThreadID), ":group:") {
+				return true
+			}
+		case event.ScopeRoom:
+			if (a.Channel == event.ChannelQQ || a.Channel == event.ChannelLive || a.Channel == event.ChannelComment) && s.isVerifiedPrivateAudienceLocked(u) {
+				return true
+			}
+		}
+	}
+	return s.visible(a, u, participant)
+}
+
 type hybridState struct {
-	vectors map[string][]float32
-	rooms   map[roomKey]m.TrustedOwnerRoom
-	core    []coreRecord
+	sharedAll bool
+	vectors   map[string][]float32
+	rooms     map[roomKey]m.TrustedOwnerRoom
+	core      []coreRecord
 }
 
 func newHybridState() hybridState {
@@ -124,11 +147,13 @@ func (s *ShadowStore) ListCoreMemory(ctx context.Context, u p.Audience, limit in
 		if v.Status != "active" || v.ValidFrom.After(now) || v.ValidUntil != nil && !v.ValidUntil.After(now) {
 			continue
 		}
-		if v.Scope == event.ScopeRoom && v.PersonID == p.OwnerID && v.OwnerPersonID == p.OwnerID && v.Origin == "owner_shared" {
-			if !v.SharedCrossChannel && !trusted && (!verified || u.PersonID != p.OwnerID) {
+		if v.Scope == event.ScopePublic && v.SharedCrossChannel && v.PersonID == p.OwnerID && v.OwnerPersonID == p.OwnerID {
+			// 0026 的显式共享行保留主人归属。
+		} else if v.Scope == event.ScopeRoom && v.PersonID == p.OwnerID && v.OwnerPersonID == p.OwnerID && v.Origin == "owner_shared" {
+			if !v.SharedCrossChannel && !(s.sharedAll && verified) && !trusted && (!verified || u.PersonID != p.OwnerID) {
 				continue
 			}
-		} else if !s.visible(p.Access{Scope: v.Scope, OwnerPersonID: v.OwnerPersonID, Channel: v.Channel, ThreadID: v.ThreadID}, u, v.PersonID) {
+		} else if !s.visibleMemory(p.Access{Scope: v.Scope, OwnerPersonID: v.OwnerPersonID, Channel: v.Channel, ThreadID: v.ThreadID}, u, v.PersonID) {
 			continue
 		}
 		v.SourceEventID, v.WriteKey = "", ""
@@ -170,7 +195,7 @@ func (s *ShadowStore) RecallExperiences(ctx context.Context, u p.Audience, q c.R
 	}
 	var semantic, lexical []candidate
 	for _, e := range s.experiences {
-		if e.Status != c.Active || !s.visible(e.Access, u, e.PersonID) || personID != "" && personID != e.PersonID || hours > 0 && e.OccurredAt.Before(since) {
+		if e.Status != c.Active || !s.visibleMemory(e.Access, u, e.PersonID) || personID != "" && personID != e.PersonID || hours > 0 && e.OccurredAt.Before(since) {
 			continue
 		}
 		if v := s.vectors[e.ID]; len(q.Embedding) > 0 && len(v) == len(q.Embedding) {

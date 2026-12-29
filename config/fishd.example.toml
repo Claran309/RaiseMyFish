@@ -125,6 +125,8 @@ allow_scripts = false
 allowed = []
 
 [memory]
+# shared_all 会让群聊可读取私聊记忆，私聊可读取群聊记忆。默认按方案 C 隔离。
+cross_channel_mode = "scheme_c"
 micro_extract_debounce_seconds = 45
 cqr_enabled = true
 embedding_enabled = false

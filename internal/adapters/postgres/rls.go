@@ -14,6 +14,13 @@ import (
 	p "RaiseMyFish/internal/core/person"
 )
 
+// 装配期设置。独立 GORM 会话携带配置，不改变共享连接池或其他仓储的默认值。
+type modeKey struct{}
+
+func (s *ShadowStore) SetCrossChannelMode(mode string) {
+	s.db = s.db.Session(&gorm.Session{NewDB: true, Context: context.WithValue(s.db.Statement.Context, modeKey{}, mode == "shared_all")})
+}
+
 type txContextKey int
 
 const (
@@ -137,6 +144,13 @@ func withScopedTxOptions(ctx context.Context, db *gorm.DB, audience p.Audience, 
 		}
 		if err := applyScopedContext(tx, sc, simNow, actor); err != nil {
 			return err
+		}
+		mode := "scheme_c"
+		if db.Statement.Context.Value(modeKey{}) == true && !(audience.IsPrivate && !sc.PrivateVerified) {
+			mode = "shared_all"
+		}
+		if err := tx.Exec("SELECT set_config('app.cross_channel_mode',?,true)", mode).Error; err != nil {
+			return fmt.Errorf("设置跨渠道模式: %w", err)
 		}
 		if err := tx.Exec(`SELECT set_config('app.trusted_owner_room', EXISTS(SELECT 1 FROM trusted_owner_rooms WHERE enabled AND channel=? AND thread_id=?)::text,true)`, sc.Channel, sc.ThreadID).Error; err != nil {
 			return fmt.Errorf("复核可信房间失败: %w", err)

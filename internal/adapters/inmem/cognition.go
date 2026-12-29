@@ -182,7 +182,7 @@ func (s *ShadowStore) QueryExperiences(ctx context.Context, q c.ExperienceQuery)
 	text := strings.ToLower(strings.TrimSpace(q.Text))
 	out := make([]c.ExperienceEvent, 0)
 	for _, ev := range s.experiences {
-		if ev.Status != c.Active || !s.visible(ev.Access, q.Audience, ev.PersonID) {
+		if ev.Status != c.Active || !s.visibleMemory(ev.Access, q.Audience, ev.PersonID) {
 			continue
 		}
 		if q.PublicInteractionsOnly && (!s.isVerifiedPrivateAudienceLocked(q.Audience) || ev.PersonID != q.Audience.PersonID || ev.Scope != event.ScopePublic && ev.Scope != event.ScopeRoom || ev.EventAuthenticity != c.RecordedInbound || ev.Original.Channel != event.ChannelQQ && ev.Original.Channel != event.ChannelLive && ev.Original.Channel != event.ChannelComment) {
@@ -282,7 +282,7 @@ func (s *ShadowStore) PersonContext(ctx context.Context, audience person.Audienc
 
 	recent := make([]c.ExperienceEvent, 0)
 	for _, ev := range s.experiences {
-		if ev.Status != c.Active || ev.PersonID != targetPersonID || !s.visible(ev.Access, audience, ev.PersonID) {
+		if ev.Status != c.Active || ev.PersonID != targetPersonID || !s.visibleMemory(ev.Access, audience, ev.PersonID) {
 			continue
 		}
 		recent = append(recent, ev)
@@ -358,7 +358,7 @@ func (s *ShadowStore) RecentTimeline(ctx context.Context, audience person.Audien
 
 	out := make([]c.ExperienceEvent, 0)
 	for _, ev := range s.experiences {
-		if ev.Status != c.Active || !s.visible(ev.Access, audience, ev.PersonID) {
+		if ev.Status != c.Active || !s.visibleMemory(ev.Access, audience, ev.PersonID) {
 			continue
 		}
 		if ev.OccurredAt.Before(since) {
@@ -387,7 +387,7 @@ func (s *ShadowStore) isVerifiedPrivateAudienceLocked(u person.Audience) bool {
 
 func (s *ShadowStore) hasVisibleAccountExperienceLocked(acc person.Account, personID string, audience person.Audience) bool {
 	for _, ev := range s.experiences {
-		if ev.Status == c.Active && ev.PersonID == personID && ev.Original == acc && s.visible(ev.Access, audience, ev.PersonID) {
+		if ev.Status == c.Active && ev.PersonID == personID && ev.Original == acc && s.visibleMemory(ev.Access, audience, ev.PersonID) {
 			return true
 		}
 	}
@@ -439,7 +439,7 @@ func (s *ShadowStore) Experience(ctx context.Context, id string, u person.Audien
 		return c.ExperienceEvent{}, err
 	}
 	e := s.experiences[id]
-	if e.Status != c.Active || !s.visible(e.Access, u, e.PersonID) {
+	if e.Status != c.Active || !s.visibleMemory(e.Access, u, e.PersonID) {
 		return c.ExperienceEvent{}, errors.New("经历不存在或不可见")
 	}
 	return e, nil

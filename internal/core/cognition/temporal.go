@@ -212,11 +212,21 @@ func Ambiguous(s string) bool {
 
 // ExplicitReminderAction 只接受单项自身活动。前缀不能为任意自由文本授予外部执行能力。
 func ExplicitReminderAction(text string) bool {
-	switch strings.TrimSpace(text) {
-	case "喝水", "吃饭", "吃药", "起床", "睡觉", "休息", "运动", "散步", "读书", "阅读", "复习", "学习", "上课", "写作业", "交作业", "开会", "交稿", "取快递", "出门", "打卡", "洗衣服", "浇花", "关灯", "拉伸", "看书", "吃早餐", "吃午饭", "吃晚饭", "跑步", "写报告", "提交报告":
-		return true
+	if strings.IndexFunc(text, func(r rune) bool {
+		return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r)
+	}) >= 0 || len([]rune(text)) > 128 || Ambiguous(text) {
+		return false
 	}
-	return false
+	s := strings.ToLower(strings.Join(strings.Fields(text), ""))
+	if len([]rune(s)) < 2 || strings.IndexFunc(s, unicode.IsLetter) < 0 || s == "提醒我" || s == "提醒" || s == "那个" || s == "到时候" {
+		return false
+	}
+	for _, bad := range []string{"删库", "删除", "清空", "执行", "命令", "脚本", "格式化", "关机", "重启", "sudo", "powershell", "cmd.exe", "rm-", "droptable", "dropdatabase", "代发", "私信", "发送", "转发", "群发", "发给", "发给他", "联系", "告诉", "让朋友", "提醒别", "叫他", "叫她", "喊他", "喊她", "给他", "给她", "代为", "打款", "红包", "交易", "退款", "充值", "密码", "验证码", "http:", "https:", "@"} {
+		if strings.Contains(s, bad) {
+			return false
+		}
+	}
+	return true
 }
 func (v CommitmentInput) NewCommitment() (Commitment, error) {
 	v.ActionSummary = strings.TrimSpace(v.ActionSummary)
