@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -19,6 +20,28 @@ import (
 )
 
 const compactionMaxTurns = 80
+
+// EndSeq 只覆盖摘要前段。低收益试探把已计入增量的尾部序号持久化在
+// 不透明快照 ID 后缀中，避免重启后重复计算长尾，也不依赖平台消息时间。
+const probeMarker = ".probe."
+
+func probeAfter(prev *c.CompactionSnapshot) int64 {
+	if prev == nil {
+		return 0
+	}
+	if prev.ThrashCount >= 3 {
+		if _, suffix, ok := strings.Cut(prev.ID, probeMarker); ok {
+			if seq, err := strconv.ParseInt(suffix, 10, 64); err == nil {
+				return max(prev.EndSeq, seq)
+			}
+		}
+	}
+	return prev.EndSeq
+}
+
+func (p *Pool) probeReady(prev *c.CompactionSnapshot, delta int) bool {
+	return delta >= 8000 || p.deps.Now().Sub(prev.CreatedAt) >= 6*time.Hour
+}
 
 type compactJob struct {
 	req   c.Request
@@ -77,14 +100,15 @@ func (p *Pool) prepareHistory(ctx context.Context, r *c.Request) {
 // 热路径只估算未裁剪的场景，满环时由后台按序补读。队满直接跳过。
 func (p *Pool) scheduleCompaction(r c.Request, s c.Snapshot) {
 	b := p.compactor
-	if b == nil || r.EventSeq <= 0 || r.Compaction != nil && r.Compaction.ThrashCount >= 3 || r.Audience.Private && !r.PrivateMemoryAuthorized {
+	if b == nil || r.EventSeq <= 0 || r.Audience.Private && !r.PrivateMemoryAuthorized {
 		return
 	}
 	fixed := 0
 	if plan := s.PromptPlan; plan != nil {
 		fixed = c.EstimateTokens(plan.Zone1Static + plan.MandatoryGuard + plan.Zone4Dynamic)
 	}
-	pending := 0
+	pending, delta := 0, 0
+	after := probeAfter(r.Compaction)
 	estimate := fixed
 	if r.Compaction != nil {
 		estimate += r.Compaction.CompactedTokenCount
@@ -92,10 +116,18 @@ func (p *Pool) scheduleCompaction(r c.Request, s c.Snapshot) {
 	for _, m := range r.Scene.Recent {
 		if r.Compaction == nil || m.Seq > r.Compaction.EndSeq {
 			pending++
-			estimate += c.EstimateTokens(m.Text) + 2
+			n := c.EstimateTokens(m.Text) + 2
+			estimate += n
+			if m.Seq > after && m.Seq <= r.EventSeq && (m.Kind == event.KindMessage || m.Kind == event.KindActionSent) && strings.TrimSpace(m.Text) != "" {
+				delta += n
+			}
 		}
 	}
-	if pending < compactionMaxTurns && float64(estimate)*r.Calibrator.Factor() < float64(p.deps.CompactionSoftWatermark) && r.Calibrator.Estimate(s.Rendered) < p.deps.CompactionSoftWatermark {
+	if r.Compaction != nil && r.Compaction.ThrashCount >= 3 {
+		if !p.probeReady(r.Compaction, delta) {
+			return
+		}
+	} else if pending < compactionMaxTurns && float64(estimate)*r.Calibrator.Factor() < float64(p.deps.CompactionSoftWatermark) && r.Calibrator.Estimate(s.Rendered) < p.deps.CompactionSoftWatermark {
 		return
 	}
 	if _, loaded := b.busy.LoadOrStore(r.ThreadID, true); loaded {
@@ -136,12 +168,14 @@ func (p *Pool) compact(ctx context.Context, j compactJob) error {
 	if err != nil {
 		return fmt.Errorf("读取快照失败: %w", err)
 	}
-	if prev.ThrashCount >= 3 || prev.EndSeq >= r.EventSeq {
+	if prev.EndSeq >= r.EventSeq {
 		return nil
 	}
 	var turns []c.RecentTurn
 	q := event.Query{HistoryAudience: &r.Audience, AfterSeq: prev.EndSeq, ThroughSeq: r.EventSeq, Limit: 256}
 	total := j.fixed + prev.CompactedTokenCount
+	delta := 0
+	after := probeAfter(&prev)
 	for {
 		rows, err := p.deps.Events.List(ctx, q)
 		if err != nil {
@@ -156,13 +190,22 @@ func (p *Pool) compact(ctx context.Context, j compactJob) error {
 				continue
 			}
 			turns = append(turns, c.RecentTurn{EventID: e.ID, ThreadID: e.ThreadID, Kind: e.Kind, ActorID: e.ActorID, Seq: e.Seq, Text: e.Text, At: e.OccurredAt, Self: e.Kind == event.KindActionSent || e.ActorID == r.SelfID})
-			total += c.EstimateTokens(e.Text) + 2
+			n := c.EstimateTokens(e.Text) + 2
+			total += n
+			if e.Seq > after {
+				delta += n
+			}
 		}
 		if len(rows) < q.Limit || total >= p.deps.CompactionSoftWatermark*2 && len(turns) > 100 {
 			break
 		}
 	}
-	if len(turns) < compactionMaxTurns && float64(total)*r.Calibrator.Factor() < float64(p.deps.CompactionSoftWatermark) {
+	probe := prev.ThrashCount >= 3
+	if probe {
+		if !p.probeReady(&prev, delta) {
+			return nil
+		}
+	} else if len(turns) < compactionMaxTurns && float64(total)*r.Calibrator.Factor() < float64(p.deps.CompactionSoftWatermark) {
 		return nil
 	}
 	head, _ := c.PlanCompactionSplit(turns, p.deps.CompactionTailTurns)
@@ -180,10 +223,14 @@ func (p *Pool) compact(ctx context.Context, j compactJob) error {
 	x.CompactedTokenCount = c.EstimateTokens(x.SummaryText) + c.EstimateTokens(string(side))
 	state, tripped := (c.ThrashState{Count: prev.ThrashCount}).Observe(x.SourceTokenCount, x.CompactedTokenCount)
 	x.ThrashCount = state.Count
+	x.CreatedAt = p.deps.Now()
+	if probe && tripped {
+		x.ID += probeMarker + strconv.FormatInt(max(after, q.AfterSeq), 10)
+	}
 	if err := p.deps.Compactions.SaveCompaction(ctx, u, x); err != nil {
 		return fmt.Errorf("保存快照失败: %w", err)
 	}
-	if tripped {
+	if tripped && !probe {
 		p.deps.Logger.Warn("会话压缩收益连续三次不足两成，已熔断", zap.String("snapshot_id", x.ID))
 		p.deps.Metrics.Observe("compaction_thrash", time.Since(start))
 	}
