@@ -470,9 +470,13 @@ func (c *Client) send(ctx context.Context, cred credential, op, method, endpoint
 	if resp.StatusCode != http.StatusOK {
 		return &Error{Op: op, Status: resp.StatusCode}
 	}
-	payload, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	const maxResponseBytes = 1 << 20
+	payload, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
 		return &Error{Op: op, Cause: errors.New("读取响应失败")}
+	}
+	if len(payload) > maxResponseBytes {
+		return &Error{Op: op, Cause: errors.New("响应超过 1 MiB")}
 	}
 	var env envelope
 	if err := json.Unmarshal(payload, &env); err != nil {

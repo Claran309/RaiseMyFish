@@ -1,7 +1,6 @@
 package web
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -135,7 +134,7 @@ func (s *Server) handleMemoryArchive(w http.ResponseWriter, r *http.Request) {
 		Confirmed bool   `json:"confirmed"`
 		Reason    string `json:"reason"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil {
+	if !readObject(w, r, 4096, &body, false) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_body"})
 		return
 	}

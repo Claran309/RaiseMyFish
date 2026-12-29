@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
-	"encoding/json"
 	"net"
 	"net/http"
 	"net/url"
@@ -164,7 +163,7 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		Token string `json:"token"`
 		Next  string `json:"next"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil {
+	if !readObject(w, r, 4096, &body, false) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_body", "message": "登录请求格式无效。"})
 		return
 	}

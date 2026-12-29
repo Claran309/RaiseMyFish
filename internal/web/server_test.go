@@ -59,6 +59,15 @@ func TestApproveReportsConfirmedDeliveryWhenEventWriteFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, raw := range []string{`{"reason":`, `{"reason":42}`, `{}{}`, "null", "{}" + strings.Repeat(" ", 4095)} {
+		bad := httptest.NewRequest(http.MethodPost, "/api/approvals/"+pending.ID+"/approve", strings.NewReader(raw))
+		bad.Header.Set("Authorization", "Bearer fixture-token")
+		rejected := httptest.NewRecorder()
+		server.Handler().ServeHTTP(rejected, bad)
+		if rejected.Code != http.StatusBadRequest || sender.Stats().Attempts != 0 {
+			t.Fatalf("无效审批体触发操作：HTTP %d，尝试 %d", rejected.Code, sender.Stats().Attempts)
+		}
+	}
 	req := httptest.NewRequest(http.MethodPost, "/api/approvals/"+pending.ID+"/approve", nil)
 	req.Header.Set("Authorization", "Bearer fixture-token")
 	rec := httptest.NewRecorder()

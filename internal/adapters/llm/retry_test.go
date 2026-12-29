@@ -149,3 +149,20 @@ func TestNetworkRetryAndTextUsage(t *testing.T) {
 		t.Fatal(err, r, tr.hits, estimate, actual)
 	}
 }
+
+func TestGenerateRejectsOversizeResponse(t *testing.T) {
+	const reply = `{"choices":[{"message":{"content":"ok"}}]}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, reply+strings.Repeat(" ", (2<<20)-len(reply))+"!")
+	}))
+	defer srv.Close()
+	c, err := NewOpenAI(OpenAIOptions{BaseURL: srv.URL, Model: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := c.Generate(t.Context(), reasoner.Request{User: "测试"})
+	var failure *reasoner.Error
+	if !errors.As(err, &failure) || failure.Retryable || failure.Code != "response_too_large" || resp.Text != "" {
+		t.Fatalf("超限响应未拒绝，文本长度 %d，错误 %v", len(resp.Text), err)
+	}
+}

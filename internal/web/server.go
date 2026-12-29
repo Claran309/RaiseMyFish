@@ -681,7 +681,10 @@ func (s *Server) handleApprove(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Reason string `json:"reason"`
 	}
-	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body)
+	if !readObject(w, r, 4096, &body, true) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_body"})
+		return
+	}
 	act, _, err := s.deps.Operator.Approve(r.Context(), id, "operator", body.Reason)
 	if err != nil {
 		message := err.Error()
@@ -699,7 +702,10 @@ func (s *Server) handleReject(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Reason string `json:"reason"`
 	}
-	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body)
+	if !readObject(w, r, 4096, &body, true) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_body"})
+		return
+	}
 	act, _, err := s.deps.Operator.Reject(r.Context(), id, "operator", body.Reason)
 	if err != nil {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "reject_failed", "message": err.Error()})
@@ -739,7 +745,10 @@ func (s *Server) handleGrowthDecision(w http.ResponseWriter, r *http.Request, ap
 	var body struct {
 		Reason string `json:"reason"`
 	}
-	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body)
+	if !readObject(w, r, 4096, &body, true) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_body"})
+		return
+	}
 	id := r.PathValue("id")
 	var (
 		entry self.GrowthLog
@@ -868,7 +877,7 @@ func (s *Server) handleAccountChannelMode(w http.ResponseWriter, r *http.Request
 		Mode   string `json:"mode"`
 		Reason string `json:"reason"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil {
+	if !readObject(w, r, 4096, &body, false) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{
 			"error":   "invalid_body",
 			"message": "请求格式无效。",
@@ -1046,7 +1055,7 @@ func (s *Server) handleOperatorAsk(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Question string `json:"question"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body); err != nil {
+	if !readObject(w, r, 64<<10, &body, false) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_body"})
 		return
 	}
@@ -1071,7 +1080,10 @@ func (s *Server) handlePause(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Reason string `json:"reason"`
 	}
-	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body)
+	if !readObject(w, r, 4096, &body, true) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_body"})
+		return
+	}
 	if err := s.deps.Operator.Pause(r.Context(), "operator", body.Reason); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "pause_failed"})
 		return
@@ -1083,7 +1095,10 @@ func (s *Server) handleResume(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Reason string `json:"reason"`
 	}
-	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body)
+	if !readObject(w, r, 4096, &body, true) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_body"})
+		return
+	}
 	if err := s.deps.Operator.Resume(r.Context(), "operator", body.Reason); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "resume_failed"})
 		return
@@ -1103,7 +1118,7 @@ func (s *Server) handleLiveRoomProactive(w http.ResponseWriter, r *http.Request)
 		Enabled *bool  `json:"enabled"`
 		Reason  string `json:"reason"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil || body.Enabled == nil {
+	if !readObject(w, r, 4096, &body, false) || body.Enabled == nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{
 			"error":   "invalid_body",
 			"message": "请提供有效的 enabled 布尔值。",
@@ -1133,7 +1148,10 @@ func (s *Server) handleWatchStart(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Reason string `json:"reason"`
 	}
-	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body)
+	if !readObject(w, r, 4096, &body, true) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_body"})
+		return
+	}
 	status, err := s.deps.WatchControl.StartWatch(r.Context(), "operator", body.Reason)
 	if err != nil {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "watch_start_failed", "message": err.Error(), "watch": status})
@@ -1150,7 +1168,10 @@ func (s *Server) handleWatchStop(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Reason string `json:"reason"`
 	}
-	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body)
+	if !readObject(w, r, 4096, &body, true) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_body"})
+		return
+	}
 	status, err := s.deps.WatchControl.StopWatch(r.Context(), "operator", body.Reason)
 	if err != nil {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "watch_stop_failed", "message": err.Error(), "watch": status})
@@ -1196,7 +1217,7 @@ func (s *Server) handleShutdown(w http.ResponseWriter, r *http.Request) {
 		Confirmed bool   `json:"confirmed"`
 		Reason    string `json:"reason"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil {
+	if !readObject(w, r, 4096, &body, false) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_body", "message": "请求体格式无效。"})
 		return
 	}
@@ -1220,7 +1241,7 @@ func (s *Server) handleInjectPresence(w http.ResponseWriter, r *http.Request) {
 		Internal   string `json:"internal"`
 		Public     string `json:"public"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body); err != nil {
+	if !readObject(w, r, 64<<10, &body, false) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_body"})
 		return
 	}
@@ -1236,7 +1257,7 @@ func (s *Server) handleMode(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Mode string `json:"mode"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil {
+	if !readObject(w, r, 4096, &body, false) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_body"})
 		return
 	}
@@ -1245,6 +1266,18 @@ func (s *Server) handleMode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "mode": body.Mode})
+}
+
+// readObject 在执行操作前校验完整请求，只有原因可选的操作允许空请求体。
+func readObject(w http.ResponseWriter, r *http.Request, limit int64, dst any, optional bool) bool {
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	if err != nil {
+		return false
+	}
+	if len(raw) == 0 {
+		return optional
+	}
+	return strings.TrimSpace(string(raw)) != "null" && json.Unmarshal(raw, dst) == nil
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {

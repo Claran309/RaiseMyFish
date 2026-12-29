@@ -190,7 +190,7 @@ test('ID仅接受显式字符串或精确整数，不接受布尔/数组或nonce
   assert.equal(normalizeMessage(numeric, '99', '8').from_id, '900719925474099312346')
   assert.equal(normalizeMessage(numeric, '99', '8').msg_id, '900719925474099312345')
   assert.equal(normalizeMessage(numeric, '99', '8').at, '2026-11-01T08:00:00.000Z')
-  for (const time of [undefined, null, 0, 'private-canary', -1]) {
+  for (const time of [undefined, null, 0, 'private-canary', -1, 17935200000, '179352000000']) {
     const message = info(); message.info[0][4] = time
     assert.throws(() => normalizeMessage(message, '99', '8'), { code: 'missing_timestamp' })
   }

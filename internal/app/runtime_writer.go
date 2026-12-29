@@ -152,7 +152,7 @@ func (w *runtimeWriter) UpsertCommitment(ctx context.Context, s tr.WriteSubject,
 			return "", tr.RejectWrite("due_at_in_past")
 		case !c.ExplicitReminderAction(in.ActionSummary):
 			return "", tr.RejectWrite("invalid_reminder_action")
-		case (!strings.Contains(e.Text, "提醒我") && !strings.Contains(e.Text, "叫我") && !strings.Contains(e.Text, "喊我")) || strings.Contains(e.Text, "别提醒") || strings.Contains(e.Text, "取消") || strings.Contains(e.Text, "不要提醒"):
+		case !hasReminderIntent(e.Text):
 			return "", tr.RejectWrite("missing_reminder_intent")
 		}
 		q.RemindAt = in.DueAt
@@ -175,6 +175,26 @@ func (w *runtimeWriter) UpsertCommitment(ctx context.Context, s tr.WriteSubject,
 		return "", c.ErrConflict
 	}
 	return out.ID, nil
+}
+
+// 以真实入站文本为准，明确否定优先于模型提取出的提醒动作。
+func hasReminderIntent(text string) bool {
+	text = strings.Join(strings.Fields(text), "")
+	if strings.Contains(text, "取消") {
+		return false
+	}
+	requested := false
+	for _, verb := range []string{"提醒", "叫", "喊"} {
+		requested = requested || strings.Contains(text, verb+"我")
+		for _, neg := range []string{"别", "不要", "不用", "不必", "无需", "不需要", "不想", "不准", "禁止"} {
+			for _, link := range []string{"", "再", "来", "再来", "你", "你再", "你来", "你再来"} {
+				if strings.Contains(text, neg+link+verb) {
+					return false
+				}
+			}
+		}
+	}
+	return requested
 }
 
 func explicitSharing(text, content string) bool {

@@ -69,3 +69,17 @@ func captureStdout(t *testing.T, fn func() int) (string, int) {
 	_ = r.Close()
 	return string(raw), code
 }
+
+func TestCtlResponseLimit(t *testing.T) {
+	const limit = 4 << 20
+	for _, size := range []int{limit, limit + 1} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, strings.Repeat("x", size))
+		}))
+		_, data, err := doJSON(t.Context(), srv.Client(), http.MethodGet, srv.URL, "", nil)
+		srv.Close()
+		if size == limit && (err != nil || len(data) != limit) || size > limit && (err == nil || len(data) != 0) {
+			t.Errorf("响应 %d 字节，返回 %d 字节，错误 %v", size, len(data), err)
+		}
+	}
+}

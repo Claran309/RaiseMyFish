@@ -116,13 +116,17 @@ func (c *OpenAI) attempt(req *http.Request) ([]byte, http.Header, *reasoner.Erro
 		return nil, nil, &reasoner.Error{Code: classifyNet(err), Retryable: transient(err), Cause: err}
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	const maxResponseBytes = 2 << 20
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	status := resp.StatusCode
 	if status < 200 || status >= 300 {
 		return data, resp.Header, &reasoner.Error{Code: fmt.Sprintf("http_%d", status), Retryable: status == 429 || status >= 500 && status < 600, Cause: err}
 	}
 	if err != nil {
 		return nil, resp.Header, &reasoner.Error{Code: "read_body", Retryable: transient(err), Cause: err}
+	}
+	if len(data) > maxResponseBytes {
+		return nil, resp.Header, &reasoner.Error{Code: "response_too_large"}
 	}
 	return data, resp.Header, nil
 }

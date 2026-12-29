@@ -425,7 +425,12 @@ func buildTools(deps toolDeps) []toolruntime.Tool {
 					if len(items)+len(core) == 0 {
 						return toolruntime.Output{Summary: "没有查到相关历史经历", Empty: true, Verified: true}, nil
 					}
-					lines := make([]string, 0, query.NormalizedLimit())
+					// 经历与核心记忆分别排序，避免经历占满全部名额。
+					limit := query.NormalizedLimit()
+					if len(core) > 0 && len(items) >= limit {
+						items = items[:limit-1]
+					}
+					lines := make([]string, 0, limit)
 					var source string
 					for _, item := range items {
 						if source == "" {
@@ -437,7 +442,7 @@ func buildTools(deps toolDeps) []toolruntime.Tool {
 						if source == "" {
 							source = v.ID
 						}
-						if len(lines) >= query.NormalizedLimit() {
+						if len(lines) >= limit {
 							break
 						}
 						lines = append(lines, "核心记忆："+v.Summary)

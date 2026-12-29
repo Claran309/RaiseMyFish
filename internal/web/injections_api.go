@@ -1,7 +1,6 @@
 package web
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -98,7 +97,7 @@ func (p injectionPayload) resolveExpiry(now time.Time) (time.Time, error) {
 
 func (s *Server) handleInjectionCreate(w http.ResponseWriter, r *http.Request) {
 	var body injectionPayload
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&body); err != nil {
+	if !readObject(w, r, 16<<10, &body, false) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_body", "message": "请求 JSON 格式无效"})
 		return
 	}
@@ -124,7 +123,7 @@ func (s *Server) handleInjectionCreate(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleInjectionUpdate(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(r.PathValue("id"))
 	var body injectionPayload
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&body); err != nil {
+	if !readObject(w, r, 16<<10, &body, false) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_body", "message": "请求 JSON 格式无效"})
 		return
 	}
@@ -153,7 +152,10 @@ func (s *Server) handleInjectionRevoke(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Reason string `json:"reason"`
 	}
-	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body)
+	if !readObject(w, r, 4096, &body, true) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_body"})
+		return
+	}
 	inj, err := s.deps.Operator.RevokeInjection(r.Context(), id, "operator", body.Reason)
 	if err != nil {
 		status := http.StatusConflict

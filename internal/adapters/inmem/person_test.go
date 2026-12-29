@@ -1,6 +1,7 @@
 package inmem
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -9,6 +10,42 @@ import (
 	"RaiseMyFish/internal/core/memory"
 	"RaiseMyFish/internal/core/person"
 )
+
+func TestRecallCoreMemoryVisibility(t *testing.T) {
+	s := NewShadowStore()
+	reader, ok := any(s).(interface {
+		RecallCoreMemory(context.Context, person.Audience, c.RecallQuery) ([]memory.CoreMemoryIndex, error)
+	})
+	if !ok {
+		t.Fatal("未实现核心记忆召回")
+	}
+	ctx := t.Context()
+	if err := s.BindOwnerIdentities(ctx, event.ChannelQQ, []string{"peer"}); err != nil {
+		t.Fatal(err)
+	}
+	u := person.Audience{Account: person.Account{Channel: event.ChannelQQ, ExternalUserID: "peer"}, ThreadID: "qq:test:private:peer", PersonID: person.OwnerID, IsPrivate: true, AllowPrivateChannel: true}
+	vec := make([]float32, c.ExperienceEmbeddingDim)
+	vec[0] = 1
+	in := memory.CoreMemoryInput{SourceEventID: "source", CanonicalKey: "tea", Summary: "茉莉茶", Embedding: vec}
+	if _, err := s.UpsertCoreMemory(ctx, u, in); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []c.RecallQuery{{Query: "茉莉"}, {Embedding: vec}} {
+		rows, err := reader.RecallCoreMemory(ctx, u, q)
+		if err != nil || len(rows) != 1 || rows[0].Summary != in.Summary || rows[0].Embedding != nil || rows[0].SourceEventID != "" {
+			t.Fatalf("召回或裁剪错误: %v", err)
+		}
+		room := person.Audience{Account: u.Account, ThreadID: "qq:group:public"}
+		if rows, err := reader.RecallCoreMemory(ctx, room, q); err != nil || len(rows) != 0 {
+			t.Fatalf("公开群隔离失败: %v", err)
+		}
+	}
+	for _, q := range []c.RecallQuery{{Query: "咖啡"}, {Query: "茉莉", PersonID: "other"}, {Query: "茉莉", TimeWindowHours: 1, Now: time.Now().Add(2 * time.Hour)}} {
+		if rows, err := reader.RecallCoreMemory(ctx, u, q); err != nil || len(rows) != 0 {
+			t.Fatalf("过滤失败: %v", err)
+		}
+	}
+}
 
 func TestCoreErasureAtRest(t *testing.T) {
 	s := NewShadowStore()

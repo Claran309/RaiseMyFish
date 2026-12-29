@@ -407,3 +407,13 @@ func TestParseEnvelopeCode(t *testing.T) {
 		})
 	}
 }
+
+func TestLiveStatusRejectsOversizeEnvelope(t *testing.T) {
+	const raw = `{"code":0,"data":{"live_status":1}}`
+	c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(raw + strings.Repeat(" ", (1<<20)-len(raw)) + "!"))
+	})
+	if _, err := c.LiveStatus(t.Context(), "1"); err == nil {
+		t.Fatal("超限响应被误判为合法直播状态")
+	}
+}

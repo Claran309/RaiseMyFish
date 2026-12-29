@@ -42,13 +42,15 @@ func (r *BudgetReservation) EstimatedOutput() int {
 // DailyBudgetPool 管理 GrowthService 独立的日/小时双窗口 Token 预算池（强制 <= 15% 预算占比与单轮 40k/8k 硬上限），
 // 所有 LLM 调用前必须通过 Reserve 原子预留，结束后经 Settle 按实际用量结算并释放未用预留。
 type DailyBudgetPool struct {
-	mu           sync.Mutex
-	dailyCap     int64
-	hourlyCap    int64
-	maxRunInput  int
-	maxRunOutput int
-	dayWindows   map[string]*budgetWindow
-	hourWindows  map[string]*budgetWindow
+	mu              sync.Mutex
+	dailyCap        int64
+	hourlyCap       int64
+	maxRunInput     int
+	maxRunOutput    int
+	dayWindows      map[string]*budgetWindow
+	hourWindows     map[string]*budgetWindow
+	minRetainedDay  string
+	minRetainedHour string
 }
 
 // NewBudgetPool 构造带日/小时双窗口的成长服务预算池，自动钳位 <= 15% 占比与 40k/8k 单次硬上限。
@@ -206,6 +208,14 @@ func (p *DailyBudgetPool) Reserve(now time.Time, priorRunIn, priorRunOut, estIn,
 	if p.dailyCap <= 0 || p.hourlyCap <= 0 {
 		return nil, fmt.Errorf("%w: 成长预算上限为零 (daily=%d hourly=%d)", c.ErrGrowthBudgetExceeded, p.dailyCap, p.hourlyCap)
 	}
+	if dKey < p.minRetainedDay || hKey < p.minRetainedHour {
+		return nil, fmt.Errorf("%w: 时钟回拨至 %s，早于预算保留边界（日 %s，小时 %s）", c.ErrGrowthBudgetExceeded, hKey, p.minRetainedDay, p.minRetainedHour)
+	}
+	// 含当前 UTC 窗口，水位只前进。每次预留也回收刚结清的过期窗口。
+	p.minRetainedDay = max(p.minRetainedDay, dayWindowKey(now.UTC().AddDate(0, 0, -6)))
+	p.minRetainedHour = max(p.minRetainedHour, hourWindowKey(now.Add(-47*time.Hour)))
+	pruneBudgetWindows(p.dayWindows, p.minRetainedDay)
+	pruneBudgetWindows(p.hourWindows, p.minRetainedHour)
 	dw := p.getOrCreateWindowLocked(p.dayWindows, dKey)
 	hw := p.getOrCreateWindowLocked(p.hourWindows, hKey)
 	if dw.used+dw.reserved+need > p.dailyCap {
@@ -318,6 +328,14 @@ func (p *DailyBudgetPool) getOrCreateWindowLocked(m map[string]*budgetWindow, ke
 		m[key] = w
 	}
 	return w
+}
+
+func pruneBudgetWindows(windows map[string]*budgetWindow, boundary string) {
+	for key, w := range windows {
+		if key < boundary && w.reserved == 0 {
+			delete(windows, key)
+		}
+	}
 }
 
 func dayWindowKey(now time.Time) string {
