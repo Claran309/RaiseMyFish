@@ -32,7 +32,7 @@ func (a *App) initJobs() error {
 	}
 	a.jobMu.Lock()
 	if a.queuedJobs == nil {
-		a.queuedJobs = map[string]struct{}{}
+		a.queuedJobs = map[string]time.Time{}
 	}
 	if a.lastJobKey == nil {
 		a.lastJobKey = map[string]string{}
@@ -177,19 +177,19 @@ func (a *App) enqueuePendingEmbeddings(ctx context.Context, limit int) error {
 	}
 	for _, item := range pending {
 		key := "embedding:" + item.ID + ":" + item.ContentHash
-		a.jobMu.Lock()
-		if _, exists := a.queuedJobs[key]; exists {
-			a.jobMu.Unlock()
+		now := a.Now().UTC()
+		if !a.reserveEmbedding(key, now) {
 			continue
 		}
-		a.jobMu.Unlock()
 		payload, _ := json.Marshal(embeddingJobPayload{MemoryID: item.ID, ContentHash: item.ContentHash})
-		if _, err := a.Stores.Jobs.Enqueue(ctx, jobEmbedding, payload, a.Now().UTC()); err != nil {
+		if _, err := a.Stores.Jobs.Enqueue(ctx, jobEmbedding, payload, now); err != nil {
+			a.jobMu.Lock()
+			if a.queuedJobs[key].Equal(now) {
+				delete(a.queuedJobs, key)
+			}
+			a.jobMu.Unlock()
 			return err
 		}
-		a.jobMu.Lock()
-		a.queuedJobs[key] = struct{}{}
-		a.jobMu.Unlock()
 	}
 	return nil
 }
@@ -296,11 +296,30 @@ func (a *App) handleSummaryJob(ctx context.Context, _ jobs.Job) error {
 }
 
 func (a *App) handleCleanupJob(ctx context.Context, _ jobs.Job) error {
-	if a.Stores.Memory == nil {
+	now := a.Now().UTC()
+	if a.Stores.Memory != nil {
+		if _, err := a.Stores.Memory.Sweep(ctx, now, 500); err != nil {
+			return err
+		}
+	}
+	if a.Stores.Retention == nil {
 		return nil
 	}
-	_, err := a.Stores.Memory.Sweep(ctx, a.Now().UTC(), 500)
-	return err
+	r := a.Config.Retention
+	cutoff := func(days int) time.Time { return now.AddDate(0, 0, -days) }
+	if r.ContextSnapshotDays <= 0 || r.GateDecisionDays <= 0 || r.DeliveryAttemptDays <= 0 {
+		return errors.New("缺少有效保留天数")
+	}
+	for range 20 {
+		n, err := a.Stores.Retention.CleanupBatch(ctx, cutoff(r.ContextSnapshotDays), cutoff(r.GateDecisionDays), cutoff(r.DeliveryAttemptDays), 500)
+		if err != nil {
+			return fmt.Errorf("清理过期运行记录：%w", err)
+		}
+		if n < 500 {
+			break
+		}
+	}
+	return nil
 }
 
 func (a *App) handleReflectionJob(ctx context.Context, _ jobs.Job) error {
@@ -308,4 +327,28 @@ func (a *App) handleReflectionJob(ctx context.Context, _ jobs.Job) error {
 		return nil
 	}
 	return a.reflectOnce(ctx)
+}
+
+// 先占位再入队，失败回滚。死信等未走成功回调的键一小时后可重新入队。
+func (a *App) reserveEmbedding(key string, now time.Time) bool {
+	a.jobMu.Lock()
+	defer a.jobMu.Unlock()
+	var oldest string
+	for k, at := range a.queuedJobs {
+		if now.Sub(at) >= time.Hour {
+			delete(a.queuedJobs, k)
+			continue
+		}
+		if oldest == "" || at.Before(a.queuedJobs[oldest]) || at.Equal(a.queuedJobs[oldest]) && k < oldest {
+			oldest = k
+		}
+	}
+	if _, ok := a.queuedJobs[key]; ok {
+		return false
+	}
+	if len(a.queuedJobs) >= 1024 {
+		delete(a.queuedJobs, oldest)
+	}
+	a.queuedJobs[key] = now
+	return true
 }

@@ -220,6 +220,7 @@ func (a *App) startSilenceGate(ctx context.Context) error {
 		return err
 	}
 
+	gate.WarmActions(a.startupActions)
 	queueCap := a.silenceQueueCap
 	if queueCap <= 0 {
 		queueCap = defaultSilenceQueueCap
@@ -1062,4 +1063,28 @@ func sharedBigramCount(a, b map[[2]rune]struct{}) int {
 		}
 	}
 	return hits
+}
+
+// 仅在启动阶段共享一次有界查询，避免向场景注入历史事件或重复投递。
+func (a *App) warmAcknowledged(ctx context.Context) error {
+	reader, ok := a.Stores.Actions.(interface {
+		RecentAcknowledged(context.Context, time.Time, time.Time, int) ([]action.Action, error)
+	})
+	if !ok {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	now := a.Now().UTC()
+	actions, err := reader.RecentAcknowledged(ctx, now.Add(-10*time.Minute), now, 512)
+	if err != nil {
+		return err
+	}
+	if a.Room != nil {
+		a.Room.WarmActions(actions)
+	}
+	if a.Config.SilenceGate.Enabled {
+		a.startupActions = actions
+	}
+	return nil
 }

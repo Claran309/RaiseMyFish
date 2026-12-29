@@ -7,6 +7,8 @@ import (
 	"sort"
 	"time"
 
+	"RaiseMyFish/internal/core/action"
+	"RaiseMyFish/internal/core/event"
 	"RaiseMyFish/internal/core/scene"
 	"RaiseMyFish/internal/core/self"
 	"go.uber.org/zap"
@@ -209,8 +211,13 @@ func capScore(value int) int {
 func (m *Manager) sweepIdle(now time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	for key, at := range m.warmReplies {
+		if now.Sub(at) >= actorCooldown {
+			delete(m.warmReplies, key)
+		}
+	}
 	for id, a := range m.actors {
-		if a.refs != 0 || a.processing.Load() || a.pending.Load() != 0 || len(a.queue) != 0 {
+		if a.refs != 0 || a.hasWork.Load() || a.processing.Load() || a.pending.Load() != 0 || len(a.queue) != 0 {
 			continue
 		}
 		if now.Sub(a.lastUsed) < m.deps.Options.ActorIdleTTL {
@@ -219,4 +226,40 @@ func (m *Manager) sweepIdle(now time.Time) {
 		delete(m.actors, id)
 		a.stop()
 	}
+}
+
+const actorCooldown = 8 * time.Second
+
+type replyKey struct {
+	channel      event.Channel
+	thread, user string
+}
+
+// WarmActions 也覆盖未入选活跃场景的线程，只短暂保留冷却键和时间。
+func (m *Manager) WarmActions(actions []action.Action) {
+	now := m.deps.Clock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.warmReplies = make(map[replyKey]time.Time)
+	for _, a := range actions[max(0, len(actions)-512):] {
+		if !a.Said() || a.AddresseeID == "" || a.AckedAt.After(now) || now.Sub(*a.AckedAt) >= actorCooldown {
+			continue
+		}
+		key := replyKey{a.Channel, a.ThreadID, a.AddresseeID}
+		if a.AckedAt.After(m.warmReplies[key]) {
+			m.warmReplies[key] = *a.AckedAt
+		}
+	}
+}
+
+func (m *Manager) cooldowns(a *actor, ch event.Channel, now time.Time) map[string]time.Time {
+	out := a.lastOpportunitySnapshot(now)
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for k, at := range m.warmReplies {
+		if k.channel == ch && k.thread == a.threadID && now.Sub(at) < actorCooldown && at.After(out[k.user]) {
+			out[k.user] = at
+		}
+	}
+	return out
 }

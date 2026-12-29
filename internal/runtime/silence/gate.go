@@ -2,6 +2,7 @@
 package silence
 
 import (
+	"container/list"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -80,16 +81,22 @@ type Options struct {
 }
 type Gate struct {
 	opts  Options
-	rooms sync.Map
+	mu    sync.Mutex
+	rooms map[s.Room]*state
+	lru   list.List
 	now   func() time.Time
 }
 type state struct {
 	sync.Mutex
+	entry        *list.Element
+	used         time.Time
+	refs         int
+	warm         s.Budget
 	loaded       bool
 	b            s.Budget
 	direct       s.DirectBudget
 	userMentions s.UserMentionLimiter
-	echo         s.Echo
+	echo         echoWindow
 }
 
 func New(o Options) (*Gate, error) {
@@ -100,21 +107,70 @@ func New(o Options) (*Gate, error) {
 	if now == nil {
 		now = time.Now
 	}
-	return &Gate{opts: o, now: now}, nil
+	return &Gate{opts: o, now: now, rooms: make(map[s.Room]*state)}, nil
 }
 
+var errRoomsBusy = errors.New("沉默门控房间缓存已满")
+
+// 缓存锁只保护索引与引用。等待房间锁和访问存储期间，引用阻止同键创建第二份状态。
 func (g *Gate) room(k s.Room) *state {
-	if v, ok := g.rooms.Load(k); ok {
-		return v.(*state)
+	g.mu.Lock()
+	now := g.now()
+	for e := g.lru.Front(); e != nil; {
+		key := e.Value.(s.Room)
+		r := g.rooms[key]
+		if now.Sub(r.used) < echoTTL && (g.rooms[k] != nil || len(g.rooms) < 1024) {
+			break
+		}
+		next := e.Next()
+		if r.refs == 0 {
+			delete(g.rooms, key)
+			g.lru.Remove(e)
+		}
+		e = next
 	}
-	v, _ := g.rooms.LoadOrStore(k, &state{})
-	return v.(*state)
+	r := g.rooms[k]
+	if r == nil {
+		if len(g.rooms) >= 1024 {
+			g.mu.Unlock()
+			return nil
+		}
+		r = &state{entry: g.lru.PushBack(k)}
+		g.rooms[k] = r
+	}
+	g.lru.MoveToBack(r.entry)
+	r.used = now
+	r.refs++
+	g.mu.Unlock()
+	r.Lock()
+	return r
+}
+
+func (g *Gate) release(r *state) {
+	r.Unlock()
+	g.mu.Lock()
+	r.refs--
+	g.mu.Unlock()
+}
+
+func (r *state) load(b s.Budget) {
+	// 持久预算已计入的发言不再扣费或累加。仅补回缺失的时间和连发记录。
+	if b.LastSpoke.IsZero() {
+		b.ConsecutiveSelf = r.warm.ConsecutiveSelf
+	}
+	if r.warm.LastSpoke.After(b.LastSpoke) {
+		b.LastSpoke = r.warm.LastSpoke
+		b.ConsecutiveSelf = max(1, b.ConsecutiveSelf)
+	}
+	r.b, r.loaded = b, true
 }
 
 func (g *Gate) Feedback(ctx context.Context, k s.Room, miss bool) error {
 	r := g.room(k)
-	r.Lock()
-	defer r.Unlock()
+	if r == nil {
+		return errRoomsBusy
+	}
+	defer g.release(r)
 	b, err := g.opts.Store.Feedback(ctx, k, g.now(), miss)
 	r.b, r.loaded = b, err == nil
 	return err
@@ -122,36 +178,42 @@ func (g *Gate) Feedback(ctx context.Context, k s.Room, miss bool) error {
 
 func (g *Gate) loadBudget(ctx context.Context, k s.Room) (s.Budget, error) {
 	r := g.room(k)
-	r.Lock()
-	defer r.Unlock()
+	if r == nil {
+		return s.Budget{}, errRoomsBusy
+	}
+	defer g.release(r)
 	if !r.loaded {
 		b, err := g.opts.Store.Load(ctx, k)
 		if err != nil {
 			return s.Budget{}, err
 		}
-		r.b, r.loaded = b, true
+		r.load(b)
 	}
 	return r.b, nil
 }
 
 func (g *Gate) check(ctx context.Context, k s.Room, peer int64) (string, s.Budget, error) {
 	r := g.room(k)
-	r.Lock()
-	defer r.Unlock()
+	if r == nil {
+		return "", s.Budget{}, errRoomsBusy
+	}
+	defer g.release(r)
 	if !r.loaded {
 		b, err := g.opts.Store.Load(ctx, k)
 		if err != nil {
 			return "", s.Budget{}, err
 		}
-		r.b, r.loaded = b, true
+		r.load(b)
 	}
 	return r.b.Check(g.now(), peer), r.b, nil
 }
 
 func (g *Gate) checkDirect(k s.Room, actorKey string) string {
 	r := g.room(k)
-	r.Lock()
-	defer r.Unlock()
+	if r == nil {
+		return "budget"
+	}
+	defer g.release(r)
 	now := g.now()
 	if reason := r.userMentions.Check(actorKey, now); reason != "" {
 		return reason
@@ -161,8 +223,10 @@ func (g *Gate) checkDirect(k s.Room, actorKey string) string {
 
 func (g *Gate) commit(ctx context.Context, k s.Room, x Snapshot, text string) (string, error) {
 	r := g.room(k)
-	r.Lock()
-	defer r.Unlock()
+	if r == nil {
+		return "", errRoomsBusy
+	}
+	defer g.release(r)
 	now := g.now()
 	if r.echo.Duplicate(text, now) || s.Repeats(text, x.RecentSelf) {
 		return "duplicate_echo", nil
@@ -179,8 +243,10 @@ func (g *Gate) commit(ctx context.Context, k s.Room, x Snapshot, text string) (s
 
 func (g *Gate) commitDirect(ctx context.Context, k s.Room, actorKey string, x Snapshot, text string) (string, error) {
 	r := g.room(k)
-	r.Lock()
-	defer r.Unlock()
+	if r == nil {
+		return "", errRoomsBusy
+	}
+	defer g.release(r)
 	now := g.now()
 	if r.echo.Duplicate(text, now) || s.Repeats(text, x.RecentSelf) {
 		return "duplicate_echo", nil

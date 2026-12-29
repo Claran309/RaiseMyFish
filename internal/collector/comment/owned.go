@@ -78,11 +78,67 @@ func (s *OwnedSource) PollWithFeed(ctx context.Context, ingest func(context.Cont
 			return err
 		}
 	}
-	var feedErr error
-	if feed != nil {
-		feedErr = feed(ctx, ingest)
+	// 通知游标只有在回调成功后才推进。遇到基线或缺页通知时，先让作品增量落库。
+	if feed == nil {
+		return s.pollAssets(ctx, ingest, refresh)
+	}
+	polled := false
+	feedErr := feed(ctx, func(ctx context.Context, notification event.Event) error {
+		var meta struct {
+			Post string `json:"post_baseline"`
+			OID  string `json:"oid"`
+			Type int    `json:"comment_type"`
+		}
+		if err := json.Unmarshal(notification.Meta, &meta); err != nil {
+			return err
+		}
+		if meta.Post != "false" {
+			return ingest(ctx, notification)
+		}
+		if !polled {
+			polled = true
+			if err := s.pollAssets(ctx, withNotificationContext(notification, ingest), refresh); err != nil {
+				return err
+			}
+		}
+		// 作品按批轮询，当前轮可能仍在补页或尚未轮到该作品。新评论由作品游标负责，
+		// 禁止没有增量资格的通知提前占用持久事件 ID。
+		if notification.At.After(s.baseline) && slices.Contains(s.targets, Target{OID: meta.OID, Type: meta.Type}) {
+			return nil
+		}
+		return ingest(ctx, notification)
+	})
+	if polled {
+		return feedErr
 	}
 	return errors.Join(feedErr, s.pollAssets(ctx, ingest, refresh))
+}
+
+// 只补充同一楼层的展示上下文，水位、回复对象和人工回复核验沿用作品证据。
+func withNotificationContext(note event.Event, ingest func(context.Context, event.Event) error) func(context.Context, event.Event) error {
+	return func(ctx context.Context, owned event.Event) error {
+		if owned.ID != note.ID {
+			return ingest(ctx, owned)
+		}
+		var src, dst map[string]json.RawMessage
+		if err := json.Unmarshal(note.Meta, &src); err != nil {
+			return err
+		}
+		if err := json.Unmarshal(owned.Meta, &dst); err != nil {
+			return err
+		}
+		for _, key := range []string{"topic_title", "root_text", "parent_text"} {
+			if value, ok := src[key]; ok {
+				dst[key] = value
+			}
+		}
+		meta, err := json.Marshal(dst)
+		if err != nil {
+			return err
+		}
+		owned.Meta = meta
+		return ingest(ctx, owned)
+	}
 }
 
 func (s *OwnedSource) pollAssets(ctx context.Context, ingest func(context.Context, event.Event) error, refresh bool) error {

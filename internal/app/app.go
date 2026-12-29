@@ -42,6 +42,9 @@ import (
 
 // Stores 是 app 组装所需的持久化端口集合。
 type Stores struct {
+	Retention interface {
+		CleanupBatch(context.Context, time.Time, time.Time, time.Time, int) (int, error)
+	}
 	Artifacts         corecontext.ArtifactStore
 	Compactions       corecontext.CompactionStore
 	Events            event.Log
@@ -70,6 +73,7 @@ type Stores struct {
 
 // App 是模块化单体的运行装配。
 type App struct {
+	startupActions         []action.Action
 	micro                  microQueue
 	Stores                 Stores
 	Persona                persona.Pack
@@ -127,7 +131,7 @@ type App struct {
 	closeErr               error
 	closers                []func() error
 	jobMu                  sync.Mutex
-	queuedJobs             map[string]struct{}
+	queuedJobs             map[string]time.Time
 	lastJobKey             map[string]string
 	background             sync.WaitGroup
 	channelRuntime         *channelRuntime
@@ -335,6 +339,12 @@ func (a *App) Run(ctx context.Context, tick time.Duration) error {
 		}
 		a.sweepStaleDMApprovals(runCtx)
 	}
+	if err := a.warmAcknowledged(runCtx); err != nil {
+		if runCtx.Err() != nil {
+			return nil
+		}
+		return fmt.Errorf("恢复近期发言：%w", err)
+	}
 	// 在后台任务、Web 控制面和通道监督器启动前完成回放，避免新入站与预热争用场景。
 	if a.Room != nil {
 		warmCtx := runCtx
@@ -363,6 +373,7 @@ func (a *App) Run(ctx context.Context, tick time.Duration) error {
 	if err := a.startShadow(runCtx); err != nil {
 		return err
 	}
+	a.startupActions = nil
 	a.startReminders(runCtx)
 	jobErr := make(chan error, 1)
 	if a.Jobs != nil {

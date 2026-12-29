@@ -158,23 +158,39 @@ func upgradeShadow(t *testing.T, ctx context.Context, db *gorm.DB) {
 	var oldTables string
 	check(t, db.Raw(`SELECT jsonb_agg(relname)::text FROM pg_class
  WHERE relnamespace=current_schema()::regnamespace AND relkind='r'`).Row().Scan(&oldTables))
-	snapshot := func() string {
+	// 0027 只允许在旧表上增加以下三个时间索引。原索引仍按完整定义和顺序比较。
+	snapshot := func(upgraded bool) string {
 		var result string
 		check(t, db.Raw(`WITH old AS (SELECT oid FROM pg_class WHERE relnamespace=current_schema()::regnamespace AND relkind='r' AND relname IN (SELECT jsonb_array_elements_text(?::jsonb)))
  SELECT jsonb_build_array(
  (SELECT jsonb_agg(to_jsonb(a) ORDER BY attrelid,attnum) FROM pg_attribute a WHERE attrelid IN (SELECT oid FROM old)),
  (SELECT jsonb_agg(pg_get_constraintdef(oid) ORDER BY oid) FROM pg_constraint WHERE conrelid IN (SELECT oid FROM old)),
- (SELECT jsonb_agg(pg_get_indexdef(indexrelid) ORDER BY indexrelid) FROM pg_index WHERE indrelid IN (SELECT oid FROM old)),
- (SELECT jsonb_agg(e) FROM event_log e))::text`, oldTables).Row().Scan(&result))
+ (SELECT jsonb_agg(pg_get_indexdef(indexrelid) ORDER BY indexrelid) FROM pg_index WHERE indrelid IN (SELECT oid FROM old)
+  AND NOT (? AND indexrelid IN (to_regclass('idx_context_expiry'),to_regclass('idx_attempt_expiry'),to_regclass('idx_action_warm')))),
+ (SELECT jsonb_agg(e) FROM event_log e))::text`, oldTables, upgraded).Row().Scan(&result))
 		return result
 	}
-	before := snapshot()
+	before := snapshot(false)
 	check(t, pg.Migrate(ctx, db))
 	check(t, pg.Ready(ctx, db))
 	check(t, pg.LegacyImportReady(ctx, db))
 	var versions string
 	check(t, db.Raw("SELECT string_agg(version::text,',' ORDER BY version) FROM refactor_schema_migrations WHERE version<=12").Row().Scan(&versions))
-	if before != snapshot() || versions != "1,2,3,4,5,6,7,8,9,10,11,12" {
+	var matched int
+	check(t, db.Raw(`SELECT count(*) FROM (VALUES
+ ('context_snapshot','idx_context_expiry','created_at'),
+ ('delivery_attempt','idx_attempt_expiry','finished_at'),
+ ('action','idx_action_warm','acked_at'),
+ ('gate_decision_log','idx_gate_expiry','created_at')
+) expected(tbl,idx,col)
+JOIN pg_index i ON i.indrelid=to_regclass(expected.tbl) AND i.indexrelid=to_regclass(expected.idx)
+WHERE i.indisvalid AND NOT i.indisunique AND i.indnatts=2
+ AND split_part(pg_get_indexdef(i.indexrelid,1,true),' ',1)=expected.col
+ AND split_part(pg_get_indexdef(i.indexrelid,2,true),' ',1)='id'`).Row().Scan(&matched))
+	if matched != 4 {
+		t.Fatalf("0027 时间索引不匹配，实际 %d", matched)
+	}
+	if before != snapshot(true) || versions != "1,2,3,4,5,6,7,8,9,10,11,12" {
 		t.Fatal("升级改变旧结构、数据或迁移顺序")
 	}
 }

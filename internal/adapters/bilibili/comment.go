@@ -452,8 +452,10 @@ func commentText(old oldevent.Event) string {
 }
 
 func (c *Comment) pollComments(ctx context.Context, sink event.Ingestor, seen map[string]bool) error {
+	// 单轮去重独立于跨轮缓存，避免缓存达到容量清空时重复写入。
+	batch := make(map[string]bool)
 	ingest := func(ctx context.Context, old oldevent.Event) error {
-		if seen[old.ID] {
+		if batch[old.ID] || seen[old.ID] {
 			return nil
 		}
 		next := mapCommentEvent(old, c.selfID, c.selfName)
@@ -468,6 +470,7 @@ func (c *Comment) pollComments(ctx context.Context, sink event.Ingestor, seen ma
 			if len(seen) >= 8192 {
 				clear(seen)
 			}
+			batch[old.ID] = true
 			seen[old.ID] = true
 			c.lastOwnedAt = time.Now().UTC()
 			c.mu.Unlock()

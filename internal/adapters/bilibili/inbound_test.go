@@ -4,6 +4,8 @@ import (
 	"RaiseMyFish/internal/adapters/inmem"
 	"RaiseMyFish/internal/bili"
 	"RaiseMyFish/internal/collector/dm"
+	"RaiseMyFish/internal/collector/msgfeed"
+	"RaiseMyFish/internal/core/channel"
 	"RaiseMyFish/internal/core/event"
 	"context"
 	"encoding/json"
@@ -183,26 +185,45 @@ func (s *commentSink) Ingest(_ context.Context, e event.Event) (event.AppendResu
 }
 
 func TestDualComments(t *testing.T) {
+	for _, gap := range []bool{false, true} {
+		t.Run(fmt.Sprintf("gap=%t", gap), func(t *testing.T) { testDualComments(t, gap) })
+	}
+}
+
+func testDualComments(t *testing.T, gap bool) {
+	baseline := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
 	ctx := t.Context()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/x/web-interface/nav":
 			fmt.Fprint(w, `{"code":0,"data":{"isLogin":true,"mid":1,"wbi_img":{"img_url":"https://img.example/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png","sub_url":"https://img.example/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.png"}}}`)
 		case "/x/msgfeed/reply", "/x/msgfeed/at":
-			fmt.Fprint(w, `{"code":0,"data":{"last_view_at":100,"cursor":{"is_end":true},"items":[{"id":55,"user":{"mid":2},"reply_time":101,"item":{"type":"reply","subject_id":9,"source_id":4,"root_id":3,"business_id":1,"source_content":"同意","title":"主题甲","target_reply_content":"前情"}}]}}`)
+			fmt.Fprintf(w, `{"code":0,"data":{"last_view_at":100,"cursor":{"is_end":%t},"items":[{"id":55,"user":{"mid":2},"reply_time":%d,"item":{"type":"reply","subject_id":9,"source_id":4,"root_id":3,"business_id":1,"source_content":"同意","title":"主题甲","target_reply_content":"前情"}}]}}`, !gap, baseline.Unix()+1)
 		case "/x/space/wbi/arc/search":
 			fmt.Fprint(w, `{"code":0,"data":{"page":{"count":1},"list":{"vlist":[{"aid":9}]}}}`)
 		case "/x/polymer/web-dynamic/v1/feed/space":
 			fmt.Fprint(w, `{"code":0,"data":{"items":[]}}`)
 		case "/x/v2/reply":
-			fmt.Fprintf(w, `{"code":0,"data":{"page":{"count":2},"replies":[{"rpid":5,"mid":2,"ctime":%d,"content":{"message":"仅列表"}},{"rpid":4,"mid":2,"ctime":%d,"content":{"message":"同意"}}]}}`, time.Now().Unix()+2, time.Now().Unix()+1)
+			fmt.Fprintf(w, `{"code":0,"data":{"page":{"count":2},"replies":[{"rpid":5,"mid":2,"ctime":%d,"content":{"message":"仅列表"}},{"rpid":4,"mid":2,"ctime":%d,"content":{"message":"同意"}}]}}`, baseline.Unix()+2, baseline.Unix()+1)
 		default:
 			fmt.Fprint(w, `{"code":0,"data":{"replies":[]}}`)
 		}
 	}))
 	defer srv.Close()
 	t.Setenv("TEST_BILI_COMMENT", "SESSDATA=test; bili_jct=test")
-	ch, err := NewComment(CommentOptions{SelfID: "1", CookieEnv: "TEST_BILI_COMMENT", APIRoot: srv.URL, Continuity: inmem.New().Continuity, OwnedAssets: true, IdentityID: "fish"}, zap.NewNop())
+	store := inmem.New().Continuity
+	// 旧版已启用作品采集，通知游标仍为空或本轮出现分页缺口。
+	for _, key := range []string{"assets:baseline", "asset:1:9"} {
+		if err := store.SaveCursor(ctx, channel.CursorRecord{AccountID: "1", Channel: event.ChannelComment, TargetKey: key, Initialized: true, CursorTime: &baseline, UpdatedAt: baseline}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if gap {
+		if err := (&MsgfeedCursorStoreAdapter{Store: store}).Save("1", msgfeed.Cursor{Initialized: true, ReplyTime: 100, AtTime: 100}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ch, err := NewComment(CommentOptions{SelfID: "1", CookieEnv: "TEST_BILI_COMMENT", APIRoot: srv.URL, Continuity: store, OwnedAssets: true, IdentityID: "fish"}, zap.NewNop())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -216,8 +237,14 @@ func TestDualComments(t *testing.T) {
 	if len(sink.events) != 2 || sink.events[0].ID != "comment:9:4" || !strings.Contains(sink.events[0].Text, "前情") || sink.events[1].Text != "仅列表" {
 		t.Fatal(sink.events)
 	}
+	if gap {
+		cur, err := (&MsgfeedCursorStoreAdapter{Store: store}).Load("1")
+		if err != nil || cur.ReplyGapReason == "" {
+			t.Fatalf("未触发分页缺口 %v", err)
+		}
+	}
 	var meta map[string]any
-	if json.Unmarshal(sink.events[0].Payload, &meta) != nil || meta["parent"] != "4" || meta["topic_title"] != "主题甲" {
+	if json.Unmarshal(sink.events[0].Payload, &meta) != nil || meta["parent"] != "4" || meta["topic_title"] != "主题甲" || meta["post_baseline"] != "true" || meta["has_gap"] == "true" {
 		t.Fatal(meta)
 	}
 }
