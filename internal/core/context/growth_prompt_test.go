@@ -677,7 +677,7 @@ func TestSessionBudgetContinuityAndCrossUserIsolation(t *testing.T) {
 		return out
 	}
 	turns := makeTurns(5)
-	limit := 2 * (EstimateTokens("阿哲："+turns[0].Text) + 2)
+	limit := 2 * (EstimateTokens(turns[0].Speaker(req.OwnerIDs)+"："+turns[0].Text) + 2)
 
 	for n := 1; n <= len(turns); n++ {
 		got, epoch, used := buildAppendOnlyHistory(req, turns[:n], true, limit)
@@ -751,5 +751,12 @@ func TestContinuousHistory(t *testing.T) {
 	p := BuildFourZonePrompt(Request{}, []SectionData{{Section: SectionRecent, Payload: turns}, {Section: SectionToolSchemas, Text: "schema"}}, FourZoneAuthState{Active: true})
 	if len(p.Zone3History) != 120 || p.Zone1Static != "" {
 		t.Fatalf("history=%d static=%q", len(p.Zone3History), p.Zone1Static)
+	}
+}
+
+func TestHistorySpeakerAnchor(t *testing.T) {
+	h, _, _ := buildAppendOnlyHistory(Request{OwnerIDs: []string{"boss"}}, []RecentTurn{{ActorID: "peer", ActorName: "主人", Scope: event.ScopePublic, Text: "你好"}, {ActorID: "boss", ActorName: "改名", Scope: event.ScopePublic, Text: "你好"}}, false, 2048)
+	if len(h) != 2 || !strings.Contains(h[0].Content, "uid=\"peer\"") || !strings.Contains(h[0].Content, "角色=用户") || !strings.Contains(h[1].Content, "平台 UID 已核验为主人") {
+		t.Fatal(h)
 	}
 }

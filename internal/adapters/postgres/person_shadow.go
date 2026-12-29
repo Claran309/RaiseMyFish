@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"gorm.io/gorm"
 
@@ -309,4 +310,42 @@ func saveRelation(tx *gorm.DB, r p.Relationship) error {
 		return err
 	}
 	return shadowCAS(tx.Exec("UPDATE person_relationship SET version=version+1,snapshot=? WHERE person_id=? AND version=?", string(data), r.PersonID, old))
+}
+
+// BindOwnerIdentities 新账号直接绑定，旧账号复用有审计、版本检查和经历重归属的绑定流程。
+func (s *ShadowStore) BindOwnerIdentities(ctx context.Context, ch event.Channel, owners []string) error {
+	trust, valid := p.OwnerBinding(ch)
+	if !valid {
+		return errors.New("无效主人通道")
+	}
+	return s.write(ctx, func(tx *gorm.DB) error {
+		if err := createPerson(tx, p.OwnerID, "owner"); err != nil {
+			return err
+		}
+		for _, uid := range owners {
+			uid = strings.TrimSpace(uid)
+			if uid == "" {
+				continue
+			}
+			a := p.Account{Channel: ch, ExternalUserID: uid}
+			v, err := identity(tx, a)
+			if errors.Is(err, sql.ErrNoRows) {
+				if err := tx.Exec("INSERT INTO person_channel_identity(channel,external_user_id,person_id,version,allow_private_channel) VALUES (?,?,?,1,?)", ch, uid, p.OwnerID, trust).Error; err != nil {
+					return err
+				}
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if v.PersonID == p.OwnerID && v.AllowPrivateChannel == trust {
+				continue
+			}
+			x := p.Change{Account: a, Version: v.Version, Operator: "system:config", Reason: "配置主人账号", At: time.Now().UTC()}
+			if err := changeIdentity(tx, x, p.Bind, p.OwnerID, trust, &v); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
