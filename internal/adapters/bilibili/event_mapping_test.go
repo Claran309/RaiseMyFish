@@ -1,6 +1,7 @@
 package bilibili
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -67,7 +68,7 @@ func TestAdaptersMapMentionAndSalience(t *testing.T) {
 		Meta: []byte(`{"recv_actor":"100","peer_id":"42","msg_key":"9001","collect_mode":"poll","collect_source":"session_msgs","time_trust":"platform","already_read":"false","post_baseline":"true"}`),
 		At:   now, CollectedAt: now,
 	})
-	if !keep || dm.AddresseeID != "100:42" || dm.Salience < 1 || dm.Scope != event.ScopeUserPrivate || !hasTag(dm.Tags, event.TagDMReplyEligible) {
+	if !keep || dm.AddresseeID != "100" || dm.Salience < 1 || dm.Scope != event.ScopeUserPrivate || !hasTag(dm.Tags, event.TagDMReplyEligible) {
 		t.Fatalf("基线后合法 DM 映射错误：%+v", dm)
 	}
 	backfillDM, keep := mapDMEvent(oldevent.Event{
@@ -88,4 +89,18 @@ func hasTag(values []string, target string) bool {
 		}
 	}
 	return false
+}
+
+func TestCommentContextAndInteraction(t *testing.T) {
+	e := mapCommentEvent(oldevent.Event{ID: "comment:9:4", Session: "9", ReplyTo: "4", Text: "同意", Meta: []byte(`{"oid":"9","comment_type":1,"parent":"4","root":"2","topic_title":"主题甲","root_text":"原文","parent_text":"前情"}`)}, "1", "鱼")
+	if !strings.Contains(e.Text, "主题甲") || !strings.Contains(e.Text, "原文") || !strings.Contains(e.Text, "前情") || e.ReplyTo != "4" || e.DedupeKey != "comment:9:4" {
+		t.Fatal(e.Text)
+	}
+	for _, k := range []string{"gift", "guard", "super_chat"} {
+		meta := []byte(`{"kind":"` + k + `","price":30}`)
+		v := mapLiveEvent(oldevent.Event{ID: "live:9:x", Meta: meta}, "1", "鱼")
+		if !hasTag(v.Tags, k) || v.Salience < 0.85 || string(v.Payload) != string(meta) {
+			t.Fatal(k)
+		}
+	}
 }

@@ -134,6 +134,12 @@ func TestOwnedSourceDiscoversOlderAssetsAndResumesAfterRestart(t *testing.T) {
 			meta.Parent != e.ReplyTo || meta.RemoteReplied != "false" || meta.PostBaseline != "true" {
 			t.Fatalf("评论需要准确身份、回复目标与出站证据：%+v %v", meta, err)
 		}
+		if e.ID == "comment:1001:303" {
+			var info map[string]any
+			if json.Unmarshal(e.Meta, &info) != nil || info["parent_rpid"] != "201" || info["root_text"] != "旧楼层" || info["parent_text"] != "旧楼层" {
+				t.Fatal("缺少楼中楼上下文")
+			}
+		}
 		received = append(received, e.ID)
 		return nil
 	}

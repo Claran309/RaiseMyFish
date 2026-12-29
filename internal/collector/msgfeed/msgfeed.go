@@ -75,8 +75,9 @@ type Message struct {
 	// OID 是评论区所在对象。
 	OID string
 	// RPID 是要回复的那条评论；Root 是楼中楼线程根（顶层为空）。
-	RPID string
-	Root string
+	RPID    string
+	Root    string
+	Context CommentContext
 	// FromID / FromName 是发消息的人。
 	FromID   string
 	FromName string
@@ -222,6 +223,32 @@ var errAuth = errors.New("消息监听鉴权失效")
 
 // poll 拉一轮并产出事件；acks 非 nil 时每条事件都要等到桥的持久化回执。
 func (c *Collector) poll(ctx context.Context, events chan<- event.Event, acks <-chan collector.DeliveryAck) error {
+	return c.Poll(ctx, func(ctx context.Context, ev event.Event) error {
+		select {
+		case events <- ev:
+		case <-ctx.Done():
+			return nil
+		}
+		if acks != nil {
+			select {
+			case ack := <-acks:
+				if ack.EventID != ev.ID {
+					return fmt.Errorf("消息监听确认错位：期望 %s，实际 %s", ev.ID, ack.EventID)
+				}
+				if ack.Err != nil {
+					return fmt.Errorf("消息事件持久化失败：%w", ack.Err)
+				}
+			case <-ctx.Done():
+				return nil
+			}
+		}
+
+		return nil
+	})
+}
+
+// Poll 同步逐条等待持久化成功后再提交本轮通知水位。
+func (c *Collector) Poll(ctx context.Context, ingest func(context.Context, event.Event) error) error {
 	batch, err := c.fetcher.Fetch(ctx)
 	if err != nil {
 		if errors.Is(err, errAuth) {
@@ -256,23 +283,11 @@ func (c *Collector) poll(ctx context.Context, events chan<- event.Event, acks <-
 		if c.saw(ev.ID) {
 			continue
 		}
-		select {
-		case events <- ev:
-		case <-ctx.Done():
-			return nil
+		if err := ingest(ctx, ev); err != nil {
+			return err
 		}
-		if acks != nil {
-			select {
-			case ack := <-acks:
-				if ack.EventID != ev.ID {
-					return fmt.Errorf("消息监听确认错位：期望 %s，实际 %s", ev.ID, ack.EventID)
-				}
-				if ack.Err != nil {
-					return fmt.Errorf("消息事件持久化失败：%w", ack.Err)
-				}
-			case <-ctx.Done():
-				return nil
-			}
+		if ctx.Err() != nil {
+			return nil
 		}
 		c.markSeen(ev.ID)
 		c.recordEvent(now)
@@ -336,6 +351,7 @@ func (c *Collector) toEvent(m Message, self string) (event.Event, bool) {
 		"oid":          oid,
 		"parent":       rpid,
 	}
+	m.Context.add(metaMap)
 	if root != "" {
 		metaMap["root"] = root
 	}

@@ -137,6 +137,8 @@ func (f *BiliFetcher) Fetch(ctx context.Context) (Batch, error) {
 		release()
 		return Batch{}, &Error{Kind: KindNetwork, Cause: err}
 	}
+	media := make(mediaBatch)
+	ctx = context.WithValue(ctx, mediaKey{}, media)
 	sessions, err := f.listSessions(ctx, client)
 	if err != nil {
 		release()
@@ -169,7 +171,17 @@ func (f *BiliFetcher) Fetch(ctx context.Context) (Batch, error) {
 			release()
 			return Batch{}, fetchErr
 		}
-		for _, m := range msgs {
+		for i, m := range msgs {
+			if extra, ok := media[[2]string{m.PeerID, m.ID}]; ok {
+				msgs[i].MsgType = extra.typ
+				if len(extra.images) > 0 {
+					msgs[i].Images = extra.images
+				}
+				if historyMedia(extra.typ) {
+					msgs[i].PostBaseline = false
+					msgs[i].OfflineResumed = false
+				}
+			}
 			if m.At.After(maxObservedAt) {
 				maxObservedAt = m.At
 			}

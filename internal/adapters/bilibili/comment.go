@@ -78,7 +78,7 @@ func NewComment(opts CommentOptions, log *zap.Logger) (*Comment, error) {
 	if timeout <= 0 {
 		timeout = 10 * time.Second
 	}
-	client, err := bili.New(bili.Options{APIRoot: opts.APIRoot, Cookie: cookie, SelfMID: opts.SelfID, Timeout: timeout})
+	client, err := bili.New(bili.Options{APIRoot: opts.APIRoot, Cookie: cookie, SelfMID: opts.SelfID, Timeout: timeout, Client: inboundHTTP(timeout)})
 	if err != nil {
 		return nil, err
 	}
@@ -201,25 +201,12 @@ func (c *Comment) Start(ctx context.Context, sink event.Ingestor) error {
 func (c *Comment) startOwned(ctx context.Context, sink event.Ingestor) error {
 	c.setRunning(true)
 	defer c.setRunning(false)
+	seen := make(map[string]bool)
 	for {
 		if ctx.Err() != nil {
 			return nil
 		}
-		err := c.owned.Poll(ctx, func(ctx context.Context, old oldevent.Event) error {
-			next := mapCommentEvent(old, c.selfID, c.selfName)
-			// 自有作品上的入站评论即使没有点名，也有确定的回复对象。
-			next.AddresseeID = c.identityID
-			if next.AddresseeID == "" {
-				next.AddresseeID = c.selfID
-			}
-			_, ingestErr := sink.Ingest(ctx, next)
-			if ingestErr == nil {
-				c.mu.Lock()
-				c.lastOwnedAt = time.Now().UTC()
-				c.mu.Unlock()
-			}
-			return ingestErr
-		})
+		err := c.pollComments(ctx, sink, seen)
 		c.mu.Lock()
 		c.lastError = ownedCommentHealthError(err)
 		c.mu.Unlock()
@@ -269,7 +256,7 @@ func mapCommentEvent(old oldevent.Event, selfID, selfName string) event.Event {
 		ID: old.ID, DedupeKey: old.ID, Source: "bilibili-comment", Channel: event.ChannelComment,
 		ThreadID: "comment:" + old.Session, ActorID: old.FromID, ActorName: old.FromName,
 		AddresseeID: hints.AddresseeID,
-		ReplyTo:     old.ReplyTo, Kind: event.KindMessage, Text: old.Text, Scope: event.ScopePublic,
+		ReplyTo:     old.ReplyTo, Kind: event.KindMessage, Text: commentText(old), Scope: event.ScopePublic,
 		Salience: hints.Salience, Tags: hints.Tags,
 		Payload: append([]byte(nil), old.Meta...), OccurredAt: old.At, ReceivedAt: old.CollectedAt,
 	}
@@ -441,3 +428,51 @@ func (c *Comment) Close() error {
 }
 
 var _ channel.Channel = (*Comment)(nil)
+
+func commentText(old oldevent.Event) string {
+	var fields struct {
+		Title  string `json:"topic_title"`
+		Root   string `json:"root_text"`
+		Parent string `json:"parent_text"`
+	}
+	if json.Unmarshal(old.Meta, &fields) != nil {
+		return old.Text
+	}
+	text := old.Text
+	if fields.Title != "" {
+		text += "\n【主题】" + fields.Title
+	}
+	if fields.Root != "" {
+		text += "\n【根评论】" + fields.Root
+	}
+	if fields.Parent != "" && fields.Parent != fields.Root {
+		text += "\n【被回复内容】" + fields.Parent
+	}
+	return text
+}
+
+func (c *Comment) pollComments(ctx context.Context, sink event.Ingestor, seen map[string]bool) error {
+	ingest := func(ctx context.Context, old oldevent.Event) error {
+		if seen[old.ID] {
+			return nil
+		}
+		next := mapCommentEvent(old, c.selfID, c.selfName)
+		// 自有作品上的入站评论即使没有点名，也有确定的回复对象。
+		next.AddresseeID = c.identityID
+		if next.AddresseeID == "" {
+			next.AddresseeID = c.selfID
+		}
+		_, ingestErr := sink.Ingest(ctx, next)
+		if ingestErr == nil {
+			c.mu.Lock()
+			if len(seen) >= 8192 {
+				clear(seen)
+			}
+			seen[old.ID] = true
+			c.lastOwnedAt = time.Now().UTC()
+			c.mu.Unlock()
+		}
+		return ingestErr
+	}
+	return c.owned.PollWithFeed(ctx, ingest, c.collector.Poll)
+}

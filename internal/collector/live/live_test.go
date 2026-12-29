@@ -436,3 +436,20 @@ func TestRetryableChildClassificationIsPreserved(t *testing.T) {
 		t.Fatal("可重试限流被误归网络中断", err)
 	}
 }
+
+func TestInteractionWire(t *testing.T) {
+	for _, kind := range []string{"gift", "combo_gift", "guard", "super_chat"} {
+		var f wireFrame
+		if err := json.Unmarshal([]byte(`{"protocol":1,"type":"event","kind":"`+kind+`","room_id":"9","from_id":"2","from_name":"甲","text":"样例","msg_id":"x","at":"2026-11-01T08:00:00Z","price":30,"count":1,"gift_name":"样例","guard_level":3,"duration":60,"platform_id":"900719925474099312345"}`), &f); err != nil {
+			t.Fatal(err)
+		}
+		e, keep, err := normalize(f, "9", "1")
+		if err != nil || !keep || !strings.Contains(string(e.Meta), `"price":30`) || !strings.Contains(string(e.Meta), "900719925474099312345") {
+			t.Error(kind, err, string(e.Meta))
+		}
+		f.Price = -1
+		if _, keep, err := normalize(f, "9", "1"); keep || err == nil {
+			t.Fatal("负价格未拒绝")
+		}
+	}
+}

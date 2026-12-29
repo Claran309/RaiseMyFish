@@ -110,7 +110,8 @@ function replyTarget(extra) {
 }
 
 export function normalizeMessage(message, room, selfId) {
-  if (!/^DANMU_MSG(?::|$)/.test(String(message?.cmd ?? ''))) return null
+  if (typeof message?.cmd !== 'string') return null
+  if (!/^DANMU_MSG(?::|$)/.test(message.cmd)) return interaction(message.cmd, message.data, room, selfId)
   const info = message.info
   const uid = decimalID(info?.[2]?.[0])
   if (!uid || !decimalID(room) || !decimalID(selfId)) throw failure('invalid_message')
@@ -137,4 +138,58 @@ export function wbiQuery(room, raw, seconds = Math.round(Date.now() / 1000)) {
   const fields = { id: room, type: 0, wts: seconds }
   const query = Object.keys(fields).sort().map(key => `${encodeURIComponent(key)}=${encodeURIComponent(String(fields[key]).replace(/[!'()*]/g, ''))}`).join('&')
   return `${query}&w_rid=${createHash('md5').update(query + mixin).digest('hex')}`
+}
+
+function boundedText(value, max = 128) {
+  if (typeof value !== 'string' || !value.trim() || value.length > 2 * max ||
+      [...value].length > max || !value.isWellFormed() || /[\u0000-\u001f\u007f]/.test(value)) throw failure('invalid_message')
+  return value.trim()
+}
+
+function integer(value, min = 0) {
+  if (typeof value === 'string' && /^[0-9]{1,16}$/.test(value)) value = Number(value)
+  if (!Number.isSafeInteger(value) || value < min) throw failure('invalid_message')
+  return value
+}
+
+function interaction(cmd, d, room, selfId) {
+  const combo = cmd === 'COMBO_SEND'
+  const gift = combo || cmd === 'SEND_GIFT'
+  const sc = cmd === 'SUPER_CHAT_MESSAGE' || cmd === 'SUPER_CHAT_MESSAGE_JPN'
+  if (!d || (!gift && !sc && cmd !== 'GUARD_BUY' && cmd !== 'USER_TOAST_MSG')) return null
+  const uid = decimalID(d.uid)
+  if (!uid || !decimalID(room) || !decimalID(selfId)) throw failure('invalid_message')
+  if (uid === String(selfId)) return null
+  const stamp = d.start_time ?? d.timestamp ?? d.ts
+  if (!decimalID(stamp) || ![10,13].includes(String(stamp).length)) throw failure('missing_timestamp')
+  const ms = Number(stamp) * (String(stamp).length === 10 ? 1000 : 1)
+  const base = { room_id: String(room), from_id: uid, from_name: boundedText(d.uname ?? d.username ?? d.user_info?.uname ?? d.uinfo?.base?.name), at: new Date(ms).toISOString() }
+  // 平台原始标识单独保留，命令命名空间与累计数量用于稳定重放。
+  const key = (...parts) => createHash('sha256').update(JSON.stringify(parts)).digest('hex')
+  if (sc) {
+    const id = decimalID(d.id_str ?? d.id)
+    if (!id) throw failure('missing_message_id')
+    return { ...base, kind: 'super_chat', msg_id: 'sc_' + key(id), platform_id: id,
+      text: boundedText(d.message ?? d.message_jpn, 4000), price: integer(d.price, 1), duration: integer(d.time ?? d.duration, 1) }
+  }
+  const count = integer((combo ? d.combo_num : d.num) ?? d.gift_num, 1)
+  const price = integer(d.price ?? 0)
+  if (gift) {
+    const id = stableID(combo ? d.combo_id ?? d.batch_combo_id : d.tid ?? d.id ?? d.rnd)
+    if (!id || id === '0' || id.startsWith('-')) throw failure('missing_message_id')
+    const name = boundedText(d.giftName ?? d.gift_name)
+    const coin = integer((combo ? d.combo_total_coin : undefined) ?? d.total_coin ?? price * count)
+    const coinType = boundedText(d.coin_type ?? 'unknown', 16)
+    return { ...base, kind: combo ? 'combo_gift' : 'gift', platform_id: id,
+      msg_id: combo ? 'combo_' + key(id, count) : 'gift_' + key(id),
+      gift_name: name, count, price, total_coin: coin, coin_type: coinType,
+      ...(coinType === 'gold' ? {battery: coin / 100} : {}), text: '送出' + name + ' × ' + count }
+  }
+  const level = integer(d.guard_level, 1)
+  if (level > 3) throw failure('invalid_message')
+  const name = boundedText(d.gift_name ?? ['', '总督', '提督', '舰长'][level])
+  // 两类大航海通知不总有共同订单号，用共同的购买事实对齐。
+  return { ...base, kind: 'guard', msg_id: 'guard_' + key(uid, level, ms, count),
+    platform_id: stableID(d.order_id ?? d.id) ?? undefined, guard_level: level, gift_name: name,
+    count, price, text: '开通' + name + ' × ' + count }
 }
