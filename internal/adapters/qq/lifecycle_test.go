@@ -78,3 +78,28 @@ func TestOutboundReply(t *testing.T) {
 		t.Errorf("发送次数 %d", hits.Load())
 	}
 }
+
+func TestOneBotReceiptEvidence(t *testing.T) {
+	for _, tc := range []struct{ raw, want string }{
+		{`{"status":"failed","data":{"message_id":1}}`, ""},
+		{`{"status":"async","retcode":0,"data":{"message_id":1}}`, ""},
+		{`{"data":{"message_id":0}}`, ""},
+		{`{"data":{"message_id":1.5}}`, ""},
+		{`{"data":{"message_id":"bad"}}`, ""},
+		{`{"data":{"message_id":9007199254740993}}`, "9007199254740993"},
+		{`{"status":"ok","retcode":0,"data":{"message_id":"-42"}}`, "-42"},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(tc.raw))
+		}))
+		c, err := New(Options{Endpoint: srv.URL, SelfID: "42"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := c.Send(t.Context(), action.Action{Proposal: action.Proposal{ThreadID: "qq:group:3", Text: "测试"}})
+		srv.Close()
+		if got.Verified != (tc.want != "") || got.PlatformMsgID != tc.want || (tc.want == "") != (err != nil) {
+			t.Errorf("回执 %s 得到 %q verified=%v err=%v", tc.raw, got.PlatformMsgID, got.Verified, err)
+		}
+	}
+}

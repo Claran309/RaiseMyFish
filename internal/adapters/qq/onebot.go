@@ -381,15 +381,18 @@ func (c *Channel) Send(ctx context.Context, act action.Action) (action.Receipt, 
 		Status  string `json:"status"`
 		Retcode int    `json:"retcode"`
 		Data    struct {
-			MessageID any `json:"message_id"`
+			MessageID json.Number `json:"message_id"`
 		} `json:"data"`
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil || json.Unmarshal(data, &out) != nil || out.Retcode != 0 {
+	const maxAckBytes = 1 << 20
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxAckBytes+1))
+	if err != nil || len(data) > maxAckBytes || json.Unmarshal(data, &out) != nil ||
+		out.Retcode != 0 || (out.Status != "" && out.Status != "ok") {
 		return action.Receipt{}, &deliveryError{Code: "unconfirmed"}
 	}
-	msgID := idString(out.Data.MessageID)
-	if msgID == "" {
+	msgID := out.Data.MessageID.String()
+	id, err := out.Data.MessageID.Int64()
+	if err != nil || id == 0 {
 		return action.Receipt{}, &deliveryError{Code: "unconfirmed"}
 	}
 	return action.Receipt{
