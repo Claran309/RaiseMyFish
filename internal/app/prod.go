@@ -77,7 +77,7 @@ func New(ctx context.Context, cfg configv2.Config) (*App, error) {
 		return nil, err
 	}
 	runtimeStore := postgres.NewRuntimeStore(store.DB)
-	return newWithStores(ctx, cfg, Stores{
+	return newWithStores(ctx, cfg, Stores{Retention: store,
 		Artifacts: runtimeStore, Compactions: runtimeStore,
 		Events: store.Events, Scenes: store.Scenes, Self: store.Self, Memory: store.Memory,
 		Actions: store.Actions, Attention: store.Attention, Contexts: store.Contexts,

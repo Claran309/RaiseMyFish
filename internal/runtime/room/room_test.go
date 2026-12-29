@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"RaiseMyFish/internal/adapters/inmem"
+	"RaiseMyFish/internal/core/action"
 	"RaiseMyFish/internal/core/attention"
 	"RaiseMyFish/internal/core/event"
 	"RaiseMyFish/internal/core/scene"
@@ -46,6 +47,15 @@ func TestActorEvictionIsBoundedAndReentryRecovers(t *testing.T) {
 	}
 	if got := manager.ActorCount(); got != threads {
 		t.Fatalf("actors 写入后应为 %d，实际 %d", threads, got)
+	}
+	for range 3 {
+		now = now.Add(9 * time.Millisecond)
+		if _, err := manager.Evaluate(ctx, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if manager.ActorCount() != 0 {
+		t.Error("定时评估不应刷新空闲时间")
 	}
 	now = now.Add(time.Hour)
 	if _, err := manager.Evaluate(ctx, now); err != nil {
@@ -260,5 +270,43 @@ func TestProjectionDoesNotWriteGlobalFallback(t *testing.T) {
 	got, err := backend.Self.GetRelationship(ctx, "", global.ActorID)
 	if err != nil || got != global {
 		t.Fatalf("全局关系应逐字段保持一致，关系 %+v，错误 %v", got, err)
+	}
+}
+
+func TestWarmActorCooldown(t *testing.T) {
+	now := time.Now()
+	at := now.Add(-time.Second)
+	b := inmem.New()
+	m := newTestManager(t, b, func() time.Time { return now }, time.Hour)
+	defer m.Close()
+	m.WarmActions([]action.Action{{Proposal: action.Proposal{ThreadID: "one", Channel: event.ChannelLive, AddresseeID: "u"}, Status: action.StatusAcked, AckedAt: &at}})
+	for _, id := range []string{"one", "two"} {
+		ingestEvent(t, t.Context(), m, event.Event{ID: id, ThreadID: id, Channel: event.ChannelLive, ActorID: "u", ActorName: "甲", AddresseeID: "fish", Kind: event.KindMessage, Text: "鱼，你好吗？", OccurredAt: now, ReceivedAt: now})
+		if err := m.Wait(t.Context(), id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := m.Evaluate(t.Context(), now)
+	if err != nil || res.Deferred != 1 || res.Opportunities != 1 {
+		t.Fatalf("预热冷却 %+v %v", res, err)
+	}
+}
+
+func TestActorCapacity(t *testing.T) {
+	b := inmem.New()
+	m, err := room.NewManager(room.Deps{Events: b.EventLog, Scenes: b.Scenes, Attention: b.Attention, Sink: discardSink{}, Options: room.Options{ActorLimit: 2}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	for i := range 5 {
+		id := fmt.Sprintf("thread-%d", i)
+		ingestEvent(t, t.Context(), m, event.Event{ID: id, ThreadID: id, Channel: event.ChannelLive, ActorID: "u", Kind: event.KindMessage, Text: "测试", OccurredAt: time.Now()})
+		if err := m.Wait(t.Context(), id); err != nil {
+			t.Fatal(err)
+		}
+		if m.ActorCount() != min(i+1, 2) {
+			t.Fatalf("容量 %d", m.ActorCount())
+		}
 	}
 }

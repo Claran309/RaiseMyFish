@@ -30,6 +30,7 @@ type Skills struct {
 
 // Config 是新架构唯一配置入口。
 type Config struct {
+	Retention      Retention      `toml:"retention"`
 	Skills         Skills         `toml:"skills"`
 	ShadowMemory   ShadowMemory   `toml:"shadow_memory"`
 	SilenceGate    SilenceGate    `toml:"silence_gate"`
@@ -304,6 +305,7 @@ func Default() Config {
 	cqr, vision := true, true
 	return Config{
 		ConfigVersion:  2,
+		Retention:      Retention{ContextSnapshotDays: 30, GateDecisionDays: 14, DeliveryAttemptDays: 30},
 		ShadowMemory:   ShadowMemory{WorkerConcurrency: 1, BatchSize: 50, QueryTimeoutMS: 3000, TxTimeoutMS: 3000},
 		SilenceGate:    SilenceGate{ShadowMode: true},
 		SelfPerception: defaultSelfPerception(),
@@ -496,6 +498,11 @@ func validThinkingMode(mode string) bool {
 
 // Validate 做结构校验，不读取凭据。
 func (c Config) Validate() error {
+	for _, days := range []int{c.Retention.ContextSnapshotDays, c.Retention.GateDecisionDays, c.Retention.DeliveryAttemptDays} {
+		if days < 1 || days > 36500 {
+			return errors.New("retention 保留天数须为 1–36500 的整数")
+		}
+	}
 	if n := c.Memory.MicroExtractDebounceSeconds; n < 30 || n > 60 {
 		return fmt.Errorf("memory.micro_extract_debounce_seconds 应为 30–60")
 	}
@@ -665,4 +672,10 @@ func (c Config) AttentionTick() time.Duration {
 
 func validPriceNumber(v float64) bool {
 	return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0
+}
+
+type Retention struct {
+	ContextSnapshotDays int `toml:"context_snapshot_days"`
+	GateDecisionDays    int `toml:"gate_decision_log_days"`
+	DeliveryAttemptDays int `toml:"delivery_attempt_days"`
 }

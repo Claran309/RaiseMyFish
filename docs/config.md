@@ -198,3 +198,15 @@ baseline migration 只允许数据库名包含 `_refactor` 或 `_test`。
 使用主人鉴权执行 `fishctl channel-mode qq` 查询，追加 `off`、`collect_only` 或 `auto_reply` 分别关闭、仅采集或恢复自动回复。也可在「账号与通道」页切换，未配置的通道保持锁定。恢复后只处理新消息，全局暂停继续生效。
 
 主动沉默门控的 Fast 和 Strong 生成均使用 `[llm].temperature`。影子巩固尚未接入真实 Reasoner，同时开启 `[shadow_memory]` 的 `consolidation_enabled` 与 `l2_enabled` 会阻止生产启动。请保持前者关闭。
+
+## 运行记录保留策略
+
+可省略 `[retention]`。按 UTC 时间计算，每天 24 小时，三个字段均须为 1–36500 的整数。零、负数、越界值及未知键会导致配置加载失败。
+
+| 字段 | 默认天数 | 删除条件 |
+|---|---:|---|
+| `context_snapshot_days` | 30 | 快照创建时间早于截止点 |
+| `gate_decision_log_days` | 14 | 门控日志创建时间早于截止点 |
+| `delivery_attempt_days` | 30 | 尝试已结束，且尝试与关联终态动作均早于截止点 |
+
+启动及每小时由 `memory.cleanup` 执行，每表每批最多 500 行，每轮最多 20 批。积压部分留待下轮。保留动作与回执，未终态、待核验、缺失关联动作及未结束尝试均跳过。清理后无法从历史记录查看相应快照或尝试详情。

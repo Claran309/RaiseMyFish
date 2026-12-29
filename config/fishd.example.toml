@@ -217,3 +217,9 @@ self_id = ""
 endpoint = ""
 token_env = "FISH_QQ_TOKEN"
 webhook_addr = "127.0.0.1:8088"
+
+# 启动及每小时分批清理，天数范围 1–36500。
+[retention]
+context_snapshot_days = 30
+gate_decision_log_days = 14
+delivery_attempt_days = 30

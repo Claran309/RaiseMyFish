@@ -32,6 +32,7 @@ type Options struct {
 	OwnerIDsFor       func(event.Channel) []string
 	ActorQueue        int
 	ActorIdleTTL      time.Duration
+	ActorLimit        int
 	AttentionMax      int
 	LiveDirectOnly    bool
 	LiveRoomProactive bool
@@ -87,6 +88,7 @@ type Manager struct {
 	cancel                 context.CancelFunc
 	mu                     sync.RWMutex
 	actors                 map[string]*actor
+	warmReplies            map[replyKey]time.Time
 	errCh                  chan error
 	closed                 chan struct{}
 	closeOnce              sync.Once
@@ -128,6 +130,9 @@ func NewManager(deps Deps) (*Manager, error) {
 	}
 	if deps.Options.ActorQueue <= 0 {
 		deps.Options.ActorQueue = 4096
+	}
+	if deps.Options.ActorLimit <= 0 {
+		deps.Options.ActorLimit = 512
 	}
 	if deps.Options.ActorIdleTTL <= 0 {
 		deps.Options.ActorIdleTTL = 30 * time.Minute
@@ -243,6 +248,22 @@ func (m *Manager) acquireOrCreate(threadID string, retain bool) (*actor, error) 
 	default:
 	}
 	a := m.actors[threadID]
+	if a == nil && len(m.actors) >= m.deps.Options.ActorLimit {
+		var oldest *actor
+		for _, v := range m.actors {
+			if v.refs != 0 || v.hasWork.Load() || v.processing.Load() || v.pending.Load() != 0 || len(v.queue) != 0 {
+				continue
+			}
+			if oldest == nil || v.lastUsed.Before(oldest.lastUsed) || v.lastUsed.Equal(oldest.lastUsed) && v.threadID < oldest.threadID {
+				oldest = v
+			}
+		}
+		if oldest == nil {
+			return nil, errors.New("房间 actor 已满且全部繁忙")
+		}
+		delete(m.actors, oldest.threadID)
+		oldest.stop()
+	}
 	if a == nil {
 		// 事件落库已注册线程，预热也只从仓储读取已注册线程。
 		now := m.deps.Clock().UTC()
@@ -365,14 +386,16 @@ func (m *Manager) Evaluate(ctx context.Context, now time.Time) (TickResult, erro
 	actors := make([]*actor, 0, len(m.actors))
 	for _, a := range m.actors {
 		a.refs++
-		a.lastUsed = now
 		actors = append(actors, a)
 	}
 	m.mu.Unlock()
 	defer func() {
+		// 定时扫描只持有引用，不能为不活跃线程续期。
+		m.mu.Lock()
 		for _, a := range actors {
-			m.release(a)
+			a.refs--
 		}
+		m.mu.Unlock()
 	}()
 	var out TickResult
 	var stateChecked, liveOptionalPaused bool
@@ -407,6 +430,7 @@ func (m *Manager) Evaluate(ctx context.Context, now time.Time) (TickResult, erro
 		if err != nil {
 			return out, err
 		}
+		a.hasWork.Store(len(active) > 0)
 		if !allowReply {
 			reason := blockReason
 			if reason == "" {
@@ -542,7 +566,7 @@ func (m *Manager) Evaluate(ctx context.Context, now time.Time) (TickResult, erro
 			RecentRoomObservations: recentRoomObs,
 			OwnerIDs:               owners, Now: now, Max: m.deps.Options.AttentionMax,
 			Overloaded: overloaded, ExistingEventIDs: existing,
-			LastOpportunityAt: a.lastOpportunitySnapshot(),
+			LastOpportunityAt: m.cooldowns(a, sc.Channel, now),
 		})
 		out.Examined += result.Examined
 		out.Merged += result.Merged
@@ -555,6 +579,7 @@ func (m *Manager) Evaluate(ctx context.Context, now time.Time) (TickResult, erro
 			if err := m.deps.Attention.SaveOpportunity(ctx, op); err != nil {
 				return out, err
 			}
+			a.hasWork.Store(true)
 			claimed, ok, err := m.deps.Attention.ClaimOpportunity(ctx, op.ID, now)
 			if err != nil {
 				return out, err

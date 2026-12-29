@@ -387,3 +387,19 @@ func (s *ActionStore) ListRepliesByTarget(ctx context.Context, ch event.Channel,
 var _ action.Lister = (*ActionStore)(nil)
 var _ action.Inspector = (*ActionStore)(nil)
 var _ action.DMReplyLookup = (*ActionStore)(nil)
+
+// RecentAcknowledged 只取已有核验回执的动作，按确认时间升序回放。
+func (s *ActionStore) RecentAcknowledged(ctx context.Context, since, until time.Time, limit int) ([]action.Action, error) {
+	var rows []actionRow
+	err := s.db.WithContext(ctx).Raw(`SELECT id,thread_id,channel,addressee_id,text,status,acked_at FROM action
+WHERE status='acked' AND acked_at>? AND acked_at<=?
+ORDER BY acked_at DESC,id DESC LIMIT ?`, since, until, min(512, max(limit, 0))).Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	out := make([]action.Action, len(rows))
+	for i, r := range rows {
+		out[len(rows)-1-i] = r.toDomain()
+	}
+	return out, nil
+}

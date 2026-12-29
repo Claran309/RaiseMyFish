@@ -44,6 +44,7 @@ type actor struct {
 	refs            int
 	retainAfterWarm bool // 由 Manager.mu 保护，在线或活跃预热获取后保留至常规空闲回收。
 	lastUsed        time.Time
+	hasWork         atomic.Bool // 含等待重试或正在处理的回复机会。
 	processing      atomic.Bool
 	replaying       atomic.Int32
 	pending         atomic.Int64
@@ -251,11 +252,22 @@ func (a *actor) snapshot(forAttention bool) scene.Scene {
 	return scene.Clone(a.scene)
 }
 
-func (a *actor) lastOpportunitySnapshot() map[string]time.Time {
-	a.mu.RLock()
-	defer a.mu.RUnlock()
+func (a *actor) lastOpportunitySnapshot(now time.Time) map[string]time.Time {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, entries := range []map[string]time.Time{a.lastRoomTopics, a.lastRoomObs} {
+		for key, at := range entries {
+			if now.Sub(at) >= attention.LiveRoomTopicCooldown {
+				delete(entries, key)
+			}
+		}
+	}
 	out := make(map[string]time.Time, len(a.lastOpportunity))
 	for k, v := range a.lastOpportunity {
+		if now.Sub(v) >= actorCooldown {
+			delete(a.lastOpportunity, k)
+			continue
+		}
 		out[k] = v
 	}
 	return out
@@ -264,19 +276,19 @@ func (a *actor) lastOpportunitySnapshot() map[string]time.Time {
 func (a *actor) markOpportunity(op attention.Opportunity) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.lastOpportunity[op.AddresseeID] = op.CreatedAt
+	rememberAt(a.lastOpportunity, op.AddresseeID, op.CreatedAt, actorCooldown)
 	if op.Kind == attention.KindLiveRoom {
 		if a.lastRoomTopics == nil {
 			a.lastRoomTopics = map[string]time.Time{}
 		}
 		if op.Topic != "" {
-			a.lastRoomTopics[op.Topic] = op.CreatedAt
+			rememberAt(a.lastRoomTopics, op.Topic, op.CreatedAt, attention.LiveRoomTopicCooldown)
 		}
 		if a.lastRoomObs == nil {
 			a.lastRoomObs = map[string]time.Time{}
 		}
 		if op.ObservationID != "" {
-			a.lastRoomObs[op.ObservationID] = op.CreatedAt
+			rememberAt(a.lastRoomObs, op.ObservationID, op.CreatedAt, attention.LiveRoomTopicCooldown)
 		}
 	}
 }
@@ -288,7 +300,7 @@ func (a *actor) recentRoomEvidence(now time.Time, cooldown time.Duration) (topic
 	if len(a.lastRoomTopics) > 0 {
 		topics = make(map[string]struct{}, len(a.lastRoomTopics))
 		for k, at := range a.lastRoomTopics {
-			if !at.Before(cutoff) {
+			if at.After(cutoff) {
 				topics[k] = struct{}{}
 			}
 		}
@@ -296,10 +308,34 @@ func (a *actor) recentRoomEvidence(now time.Time, cooldown time.Duration) (topic
 	if len(a.lastRoomObs) > 0 {
 		obs = make(map[string]struct{}, len(a.lastRoomObs))
 		for k, at := range a.lastRoomObs {
-			if !at.Before(cutoff) {
+			if at.After(cutoff) {
 				obs[k] = struct{}{}
 			}
 		}
 	}
 	return topics, obs
+}
+
+// 调用方持有 actor 写锁。同一时刻按键排序，回放旧机会不能覆盖新冷却。
+func rememberAt(entries map[string]time.Time, key string, at time.Time, ttl time.Duration) {
+	var oldest string
+	for k, v := range entries {
+		if at.Sub(v) >= ttl {
+			delete(entries, k)
+			continue
+		}
+		if oldest == "" || v.Before(entries[oldest]) || v.Equal(entries[oldest]) && k < oldest {
+			oldest = k
+		}
+	}
+	if key == "" || !at.After(entries[key]) {
+		return
+	}
+	if _, ok := entries[key]; !ok && len(entries) >= 1024 {
+		if at.Before(entries[oldest]) {
+			return
+		}
+		delete(entries, oldest)
+	}
+	entries[key] = at
 }
