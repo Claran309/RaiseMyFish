@@ -5,12 +5,31 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"RaiseMyFish/internal/core/action"
 	"go.uber.org/zap"
 )
+
+func TestLocalRejectionDefinitelyNotSent(t *testing.T) {
+	for _, ch := range []action.Sender{&Live{}, &DM{}, &Comment{}} {
+		var act action.Action
+		if _, live := ch.(*Live); live {
+			act.ThreadID, act.Text = "live:1", strings.Repeat("字", 41)
+		}
+		r, err := ch.Send(t.Context(), act)
+		if err == nil || !action.DefinitelyNotSent(r, err) {
+			t.Errorf("%T 本地输入拒绝被误判为未知: %v", ch, err)
+		}
+	}
+	for _, code := range []string{"network", "unknown", "unconfirmed"} {
+		if action.DefinitelyNotSent(action.Receipt{}, &deliveryError{Code: code}) {
+			t.Errorf("不可假定 %s 未发", code)
+		}
+	}
+}
 
 func TestLiveAttemptTargetsNumericRoom(t *testing.T) {
 	t.Setenv("FISH_TEST_BILI_COOKIE", "SESSDATA=x; bili_jct=y")

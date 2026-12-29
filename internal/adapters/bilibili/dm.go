@@ -320,11 +320,11 @@ func (c *DM) Send(ctx context.Context, act action.Action) (action.Receipt, error
 		peer = dmPeerFromThread(act.ThreadID)
 	}
 	if !digits(peer) {
-		return action.Receipt{}, &deliveryError{Code: "input"}
+		return action.Receipt{}, &action.Error{Code: "input", Permanent: true}
 	}
 	text := strings.TrimSpace(act.Text)
 	if text == "" || utf8.RuneCountInString(text) > 500 {
-		return action.Receipt{}, &deliveryError{Code: "input"}
+		return action.Receipt{}, &action.Error{Code: "input", Permanent: true}
 	}
 	msgID, err := c.client.SendMessage(ctx, peer, text)
 	if err != nil {

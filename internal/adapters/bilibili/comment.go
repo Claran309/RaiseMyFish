@@ -275,7 +275,7 @@ func (c *Comment) Send(ctx context.Context, act action.Action) (action.Receipt, 
 	}
 	oid := strings.TrimPrefix(act.ThreadID, "comment:")
 	if !digits(oid) {
-		return action.Receipt{}, &deliveryError{Code: "input"}
+		return action.Receipt{}, &action.Error{Code: "input", Permanent: true}
 	}
 	var target commentTarget
 	if len(act.Metadata) > 0 {
@@ -285,7 +285,7 @@ func (c *Comment) Send(ctx context.Context, act action.Action) (action.Receipt, 
 		target.Parent = commentRPID(act.ReplyToEventID)
 	}
 	if !digits(target.Parent) {
-		return action.Receipt{}, &deliveryError{Code: "input"}
+		return action.Receipt{}, &action.Error{Code: "input", Permanent: true}
 	}
 	if target.CommentType == 0 {
 		target.CommentType = 1
@@ -295,7 +295,7 @@ func (c *Comment) Send(ctx context.Context, act action.Action) (action.Receipt, 
 	}
 	text := strings.TrimSpace(act.Text)
 	if text == "" || !utf8.ValidString(text) || strings.ContainsRune(text, 0) {
-		return action.Receipt{}, &deliveryError{Code: "input"}
+		return action.Receipt{}, &action.Error{Code: "input", Permanent: true}
 	}
 	if runes := []rune(text); len(runes) > 200 {
 		text = string(runes[:200])
@@ -309,7 +309,7 @@ func (c *Comment) Send(ctx context.Context, act action.Action) (action.Receipt, 
 	form.Set("csrf", c.csrf)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.apiRoot+"/x/v2/reply/add", strings.NewReader(form.Encode()))
 	if err != nil {
-		return action.Receipt{}, &deliveryError{Code: "input", Cause: err}
+		return action.Receipt{}, &action.Error{Code: "input", Permanent: true, Cause: err}
 	}
 	req.Header.Set("Cookie", c.cookie)
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")

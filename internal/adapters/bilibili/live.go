@@ -269,11 +269,11 @@ func (c *Live) Verify(ctx context.Context, act action.Action) (action.Receipt, e
 func (c *Live) attempt(act action.Action) (sender.Attempt, sender.Permit, error) {
 	room := strings.TrimPrefix(act.ThreadID, "live:")
 	if !digits(room) {
-		return sender.Attempt{}, sender.Permit{}, &deliveryError{Code: "input"}
+		return sender.Attempt{}, sender.Permit{}, &action.Error{Code: "input", Permanent: true}
 	}
 	text := strings.TrimSpace(act.Text)
 	if text == "" || len([]rune(text)) > 40 {
-		return sender.Attempt{}, sender.Permit{}, &deliveryError{Code: "input"}
+		return sender.Attempt{}, sender.Permit{}, &action.Error{Code: "input", Permanent: true}
 	}
 	id := actionAttemptID(act.ID)
 	nonce := actionNonce(act.ID)
