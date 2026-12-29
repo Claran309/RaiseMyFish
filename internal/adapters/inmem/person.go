@@ -2,11 +2,14 @@ package inmem
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	c "RaiseMyFish/internal/core/cognition"
 	"RaiseMyFish/internal/core/event"
@@ -112,7 +115,11 @@ func (s *ShadowStore) ensureIdentity(a person.Account) person.ChannelIdentity {
 	if v, ok := s.accounts[a]; ok {
 		return v
 	}
-	v := person.ChannelIdentity{Account: a, PersonID: s.newPerson(), Version: 1}
+	// 内存回放的首次建档须可复现，解绑仍由 newPerson 创建全新主体。
+	sum := sha256.Sum256([]byte(string(a.Channel) + "\x00" + a.ExternalUserID))
+	key := fmt.Sprintf("person:initial-%x", sum[:16])
+	s.relations[key] = person.Relationship{PersonID: key, Role: "stranger"}
+	v := person.ChannelIdentity{Account: a, PersonID: key, Version: 1}
 	s.accounts[a] = v
 	return v
 }
@@ -241,4 +248,37 @@ func (s *ShadowStore) visible(access person.Access, u person.Audience, participa
 	v, ok := s.accounts[u.Account]
 	u.AllowPrivateChannel = u.AllowPrivateChannel && ok && v.PersonID == u.PersonID && v.AllowPrivateChannel
 	return person.Visible(access, u, participant...)
+}
+
+// BindOwnerIdentities 新账号直接绑定，旧账号复用有审计、版本检查和经历重归属的绑定流程。
+func (s *ShadowStore) BindOwnerIdentities(ctx context.Context, ch event.Channel, owners []string) error {
+	trust, valid := person.OwnerBinding(ch)
+	if !valid {
+		return errors.New("无效主人通道")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	for _, uid := range owners {
+		uid = strings.TrimSpace(uid)
+		if uid == "" {
+			continue
+		}
+		a := person.Account{Channel: ch, ExternalUserID: uid}
+		v, ok := s.accounts[a]
+		if !ok {
+			s.accounts[a] = person.ChannelIdentity{Account: a, PersonID: person.OwnerID, Version: 1, AllowPrivateChannel: trust}
+			continue
+		}
+		if v.PersonID == person.OwnerID && v.AllowPrivateChannel == trust {
+			continue
+		}
+		x := person.Change{Account: a, Version: v.Version, Operator: "system:config", Reason: "配置主人账号", At: time.Now().UTC()}
+		if _, err := s.changeLocked(ctx, x, person.Bind, person.OwnerID, trust); err != nil {
+			return err
+		}
+	}
+	return nil
 }

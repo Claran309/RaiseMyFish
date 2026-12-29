@@ -264,6 +264,8 @@ type ParticipantCard struct {
 
 // RecentTurn 是本线程最近原文。
 type RecentTurn struct {
+	PersonID    string
+	Alias       string
 	Seq         int64
 	Attempt     bool
 	ToolCalls   []HistoryToolCall

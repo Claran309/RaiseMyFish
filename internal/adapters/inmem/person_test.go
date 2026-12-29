@@ -76,3 +76,35 @@ func TestShadowErasureAtRest(t *testing.T) {
 		}
 	}
 }
+
+func TestBindOwnerIdentities(t *testing.T) {
+	s := NewShadowStore()
+	ctx := t.Context()
+	for _, ch := range []event.Channel{event.ChannelQQ, event.ChannelDM, event.ChannelComment, event.ChannelLive} {
+		a := person.Account{Channel: ch, ExternalUserID: "legacy"}
+		old, err := s.ResolveOrCreate(ctx, a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			if err := s.BindOwnerIdentities(ctx, ch, []string{" legacy ", "fresh", ""}); err != nil {
+				t.Fatal(err)
+			}
+			for _, uid := range []string{"legacy", "fresh", "ordinary"} {
+				a.ExternalUserID = uid
+				v, err := s.ResolveOrCreate(ctx, a)
+				if err != nil {
+					t.Fatal(err)
+				}
+				owner := uid != "ordinary"
+				if (v.PersonID == person.OwnerID) != owner || v.AllowPrivateChannel != (owner && (ch == event.ChannelQQ || ch == event.ChannelDM)) || uid == "legacy" && v.Version != old.Version+1 || uid != "legacy" && v.Version != 1 {
+					t.Fatal(v)
+				}
+				again, err := s.ResolveOrCreate(ctx, a)
+				if err != nil || again != v {
+					t.Fatal(again, err)
+				}
+			}
+		}
+	}
+}

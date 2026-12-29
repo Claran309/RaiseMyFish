@@ -86,6 +86,23 @@ type Store interface {
 	SaveRelationship(context.Context, Relationship) error
 }
 
+// OwnerBinder 仅在启动时由可信配置指定规范主人，普通私聊授权不改变主体。
+type OwnerBinder interface {
+	BindOwnerIdentities(context.Context, event.Channel, []string) error
+}
+
+// OwnerBinding 区分可绑定通道及其私聊授权。
+func OwnerBinding(ch event.Channel) (private bool, valid bool) {
+	switch ch {
+	case event.ChannelDM, event.ChannelQQ:
+		return true, true
+	case event.ChannelLive, event.ChannelComment:
+		return false, true
+	default:
+		return false, false
+	}
+}
+
 // OwnerPrivateTrust 只供配置装配和经来源核验的主人私聊使用，不改变账号所属主体。
 type OwnerPrivateTrust interface {
 	EnsureOwnerPrivateTrust(context.Context, event.Channel, []string) error
