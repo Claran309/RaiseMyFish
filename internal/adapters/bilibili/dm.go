@@ -58,7 +58,7 @@ func NewDM(opts DMOptions, log *zap.Logger) (*DM, error) {
 	if timeout <= 0 {
 		timeout = 10 * time.Second
 	}
-	client, err := bili.New(bili.Options{Cookie: cookie, SelfMID: opts.SelfID, Timeout: timeout})
+	client, err := bili.New(bili.Options{Cookie: cookie, SelfMID: opts.SelfID, Timeout: timeout, Client: inboundHTTP(timeout)})
 	if err != nil {
 		return nil, err
 	}
@@ -206,7 +206,7 @@ func (c *DM) Start(ctx context.Context, sink event.Ingestor) error {
 			c.log.Warn("私信采集报告异常", zap.String("action", "dm_collect_error"))
 		case old := <-events:
 			next, keep := mapDMEvent(old)
-			if !keep {
+			if !keep || next.AddresseeID != strings.TrimSpace(c.selfID) {
 				acks <- collector.DeliveryAck{EventID: old.ID}
 				continue
 			}
@@ -239,6 +239,9 @@ func mapDMEvent(old oldevent.Event) (event.Event, bool) {
 	recvActor := strMeta(oldevent.MetaRecvActor)
 	peerID := strMeta("peer_id")
 	if sRecv, sPeer, ok := oldevent.SplitDMSession(old.Session); ok {
+		if recvActor != "" && recvActor != sRecv || peerID != "" && peerID != sPeer {
+			return event.Event{}, false
+		}
 		if recvActor == "" {
 			recvActor = sRecv
 		}
@@ -279,7 +282,7 @@ func mapDMEvent(old oldevent.Event) (event.Event, bool) {
 	next := event.Event{
 		ID: old.ID, DedupeKey: old.ID, Source: "bilibili-dm", Channel: event.ChannelDM,
 		ThreadID: threadID, ActorID: old.FromID, ActorName: old.FromName,
-		AddresseeID: old.Session, Kind: event.KindMessage, Text: old.Text,
+		AddresseeID: recvActor, Kind: event.KindMessage, Text: old.Text,
 		Scope: event.ScopeUserPrivate, Payload: append([]byte(nil), old.Meta...),
 		OccurredAt: old.At, ReceivedAt: old.CollectedAt,
 	}

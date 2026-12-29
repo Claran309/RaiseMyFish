@@ -81,18 +81,28 @@ func (a *App) deliverReminder(ctx context.Context, s c.TemporalStore, v c.Commit
 	if err != nil {
 		return err
 	}
-	if e.Kind != event.KindMessage || e.ActorID != v.Original.ExternalUserID || e.Channel != v.Original.Channel || e.ThreadID != v.DeliveryThread || e.Scope != v.Scope {
+	if e.Channel != event.ChannelQQ && e.Channel != event.ChannelLive || e.Kind != event.KindMessage || e.ActorID != v.Original.ExternalUserID || e.Channel != v.Original.Channel || e.ThreadID != v.DeliveryThread || e.Scope != v.Scope {
 		return c.ErrConflict
 	}
 	// 过期批次可能在新租约已完成或主人取消后才运行，不能再创建动作。
 	now := a.Now()
-	truth, err := s.TruthAt(ctx, person.Audience{Account: v.Original, PersonID: v.PersonID, ThreadID: e.ThreadID, IsPrivate: e.Scope == event.ScopeUserPrivate, AllowPrivateChannel: true}, now)
+	who, found, err := s.LookupIdentity(ctx, v.Original)
+	if err != nil {
+		return err
+	}
+	if !found || !validReminder(v, who, now) {
+		return c.ErrConflict
+	}
+	truth, err := s.TruthAt(ctx, person.Audience{Account: v.Original, PersonID: v.PersonID, ThreadID: e.ThreadID, IsPrivate: e.Scope == event.ScopeUserPrivate, AllowPrivateChannel: who.AllowPrivateChannel}, now)
 	if err != nil {
 		return err
 	}
 	current := false
 	for _, item := range truth.Commitments {
 		if item.ID == v.ID && item.LeaseLockedUntil.Equal(v.LeaseLockedUntil) && item.LeaseLockedUntil.After(now) {
+			if item.Origin != v.Origin || item.SourceEventID != v.SourceEventID || item.IdempotencyKey != v.IdempotencyKey || item.ActionSummary != v.ActionSummary || item.DeliveryThread != v.DeliveryThread || !item.RemindAt.Equal(v.RemindAt) || !validReminder(item, who, now) {
+				return c.ErrConflict
+			}
 			current = true
 			break
 		}
@@ -154,9 +164,16 @@ func (g *dmSendGuard) validateReminder(ctx context.Context, act action.Action) e
 		return &action.Error{Code: "reminder_read", Retryable: true, Cause: err}
 	}
 	for _, v := range truth.Commitments {
-		if v.SourceEventID == e.ID && v.Scope == e.Scope && v.Original == acc && v.DeliveryThread == e.ThreadID && reminderKey+v.IdempotencyKey == act.IdempotencyKey && "提醒你："+v.ActionSummary == act.Text && !v.RemindAt.IsZero() && !v.RemindAt.After(now) {
+		if v.SourceEventID == e.ID && v.Scope == e.Scope && v.Original == acc && v.DeliveryThread == e.ThreadID && reminderKey+v.IdempotencyKey == act.IdempotencyKey && "提醒你："+v.ActionSummary == act.Text && validReminder(v, who, now) {
 			return nil
 		}
 	}
 	return denied
+}
+
+// 显式指令与工具写入使用不同的键，均以当前有效承诺为准。
+func validReminder(v c.Commitment, who person.ChannelIdentity, now time.Time) bool {
+	return v.Status == "active" && v.CapabilityTag == "reminder" && v.Debtor == "agent" && v.Creditor == "user" &&
+		v.PersonID == who.PersonID && v.BindingVersion == who.Version && (v.Scope != event.ScopeUserPrivate || who.AllowPrivateChannel) &&
+		!v.RemindAt.IsZero() && !v.RemindAt.After(now) && c.ExplicitReminderAction(v.ActionSummary)
 }

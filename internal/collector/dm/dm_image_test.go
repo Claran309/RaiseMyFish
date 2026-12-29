@@ -14,7 +14,7 @@ func TestToEventImageOnlyMessage(t *testing.T) {
 		ID:     "9201",
 		PeerID: "2002",
 		Text:   "",
-		Images: []string{"https://i0.hdslb.com/bfs/a.jpg", "http://evil.example/x.jpg"},
+		Images: []string{"https://i0.hdslb.com/bfs/a.jpg", "file:///invalid.jpg"},
 	}, time.Unix(1700000000, 0), "1001")
 	if !ok {
 		t.Fatalf("纯图片消息应产出事件")
@@ -39,7 +39,7 @@ func TestToEventImageOnlyMessage(t *testing.T) {
 		t.Fatalf("images 解析失败：%v", err)
 	}
 	if len(urls) != 1 || urls[0] != "https://i0.hdslb.com/bfs/a.jpg" {
-		t.Errorf("只应保留 https 图片：%+v", urls)
+		t.Errorf("应过滤非网络地址：%+v", urls)
 	}
 }
 
@@ -53,5 +53,13 @@ func TestToEventTextMessageHasNoImages(t *testing.T) {
 	_ = json.Unmarshal(ev.Meta, &meta)
 	if _, exists := meta["images"]; exists {
 		t.Errorf("文本消息不应带 images：%s", ev.Meta)
+	}
+}
+
+func TestImageValidation(t *testing.T) {
+	ev, _, ok := (&Collector{}).toEvent(Message{ID: "3", PeerID: "2", Images: []string{"https://", "https://user@host/x", "javascript:x", "http://img.example/a", "https://img.example/b", "https://img.example/c", "https://img.example/d", "https://img.example/e"}}, time.Now(), "1")
+	var meta map[string]string
+	if !ok || json.Unmarshal(ev.Meta, &meta) != nil || meta["images"] != `["http://img.example/a","https://img.example/b","https://img.example/c","https://img.example/d"]` {
+		t.Fatal(meta["images"])
 	}
 }

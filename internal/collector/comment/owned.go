@@ -67,10 +67,32 @@ func NewOwnedSource(client *bili.Client, cookie, selfID, api string, timeout tim
 
 // Poll 轮流扫描目标与根楼层，避免最新作品一直占用轮询预算。
 func (s *OwnedSource) Poll(ctx context.Context, ingest func(context.Context, event.Event) error) error {
-	if len(s.targets) == 0 || !s.now().Before(s.refreshAt) {
-		if err := s.refresh(ctx); err != nil {
+	return s.PollWithFeed(ctx, ingest, nil)
+}
+
+// PollWithFeed 先验证账号、固定旧水位，再独立推进通知和作品游标。
+func (s *OwnedSource) PollWithFeed(ctx context.Context, ingest func(context.Context, event.Event) error, feed func(context.Context, func(context.Context, event.Event) error) error) error {
+	refresh := len(s.targets) == 0 || !s.now().Before(s.refreshAt)
+	if refresh {
+		if err := s.prepare(ctx); err != nil {
 			return err
 		}
+	}
+	var feedErr error
+	if feed != nil {
+		feedErr = feed(ctx, ingest)
+	}
+	return errors.Join(feedErr, s.pollAssets(ctx, ingest, refresh))
+}
+
+func (s *OwnedSource) pollAssets(ctx context.Context, ingest func(context.Context, event.Event) error, refresh bool) error {
+	if refresh {
+		targets, err := DiscoverOwned(ctx, s.client, s.account)
+		if err != nil {
+			return err
+		}
+		s.targets = targets
+		s.refreshAt = s.now().Add(10 * time.Minute)
 	}
 	if len(s.targets) == 0 {
 		return nil
@@ -98,7 +120,7 @@ func (s *OwnedSource) Poll(ctx context.Context, ingest func(context.Context, eve
 	return errors.Join(pollErrors...)
 }
 
-func (s *OwnedSource) refresh(ctx context.Context) error {
+func (s *OwnedSource) prepare(ctx context.Context) error {
 	user, err := s.client.Nav(ctx)
 	if err != nil {
 		return fmt.Errorf("验证评论账号：%w", err)
@@ -137,12 +159,6 @@ func (s *OwnedSource) refresh(ctx context.Context) error {
 			return err
 		}
 	}
-	targets, err := DiscoverOwned(ctx, s.client, s.account)
-	if err != nil {
-		return err
-	}
-	s.targets = targets
-	s.refreshAt = s.now().Add(10 * time.Minute)
 	return nil
 }
 

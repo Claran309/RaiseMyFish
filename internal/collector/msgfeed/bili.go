@@ -117,6 +117,8 @@ func (s *BiliSource) Fetch(ctx context.Context) (Batch, error) {
 	}
 
 	// 先各拉第一页：首次接入要用 last_view_at / 最新一条建立基线。
+	details := make(contextBatch)
+	ctx = context.WithValue(ctx, contextKey{}, details)
 	replyPage, err := client.MsgfeedReplies(ctx, "", 0)
 	if err != nil {
 		return Batch{}, classify("拉回复消息", err)
@@ -209,6 +211,7 @@ func (s *BiliSource) Fetch(ctx context.Context) (Batch, error) {
 	evidence := make(map[string]replyEvidence)
 	remainingChecks := 12
 	check := func(msg Message, item bili.MsgfeedItem) Message {
+		msg.Context = details[[3]string{item.ID, item.SubjectID, item.SourceID}]
 		if s.VerifyReply == nil || !msg.PostBaseline || msg.HasGap {
 			return msg
 		}

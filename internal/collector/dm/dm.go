@@ -76,7 +76,8 @@ type Message struct {
 	// PeerName 是对方昵称。
 	PeerName string
 	// Text 是正文；纯图片消息为「[图片]」占位。
-	Text string
+	Text    string
+	MsgType string
 	// Images 是图片消息的图片 URL（已通过 http(s) 校验；空表示无图）。
 	Images []string
 	// At 是平台原始时间；为零表示平台未提供有效时间戳，严禁使用采集时刻替代。
@@ -324,12 +325,7 @@ func (c *Collector) toEvent(m Message, now time.Time, recvActor string) (event.E
 	id := strings.TrimSpace(m.ID)
 	peer := strings.TrimSpace(m.PeerID)
 	text := strings.TrimSpace(m.Text)
-	images := make([]string, 0, len(m.Images))
-	for _, raw := range m.Images {
-		if u := strings.TrimSpace(raw); strings.HasPrefix(u, "https://") && len(images) < 4 {
-			images = append(images, u)
-		}
-	}
+	images := safeImages(m.Images)
 	if text == "" && len(images) > 0 {
 		// 纯图片消息也要成为事件：正文用占位，图片放 Meta 供视觉识别。
 		text = "[图片]"
@@ -384,7 +380,7 @@ func (c *Collector) toEvent(m Message, now time.Time, recvActor string) (event.E
 	// 平台已读与回复处理分离：
 	// 未读消息，或已有会话游标且经完整会话流核对确认同账号之后无出站的「手机只读」消息，均可保持 post_baseline=true。
 	readEligible := readStatus == ReadStatusUnread || (readStatus == ReadStatusRead && m.RemoteReplied == "false")
-	postBaseline := m.PostBaseline && mode == "poll" && sourceKind == "session_msgs" && timeTrust == "platform" &&
+	postBaseline := !historyMedia(m.MsgType) && m.PostBaseline && mode == "poll" && sourceKind == "session_msgs" && timeTrust == "platform" &&
 		readEligible && m.RemoteReplied != "true" && !m.HasGap
 	metaFields := map[string]string{
 		event.MetaRecvActor: recvActor,
@@ -396,6 +392,9 @@ func (c *Collector) toEvent(m Message, now time.Time, recvActor string) (event.E
 		"read_status":       readStatus,
 		"already_read":      alreadyReadVal,
 		"post_baseline":     boolString(postBaseline),
+	}
+	if m.MsgType != "" {
+		metaFields["msg_type"] = m.MsgType
 	}
 	if seq := strings.TrimSpace(m.Seqno); seq != "" {
 		metaFields["msg_seqno"] = seq
@@ -511,6 +510,7 @@ type Session struct {
 	LastMsg struct {
 		MsgKey    json.RawMessage `json:"msg_key"`
 		SenderUID json.RawMessage `json:"sender_uid"`
+		MsgType   json.RawMessage `json:"msg_type"`
 		Content   string          `json:"content"`
 		Timestamp int64           `json:"timestamp"`
 	} `json:"last_msg"`
@@ -538,7 +538,8 @@ func ParseSessions(body []byte, selfID string) ([]Message, error) {
 		peer := rawID(s.TalkerID)
 		msgID := rawID(s.LastMsg.MsgKey)
 		sender := rawID(s.LastMsg.SenderUID)
-		text := strings.TrimSpace(s.LastMsg.Content)
+		typ := rawID(s.LastMsg.MsgType)
+		text, images := describeMedia(typ, s.LastMsg.Content)
 		if peer == "" || msgID == "" || text == "" {
 			continue
 		}
@@ -550,8 +551,8 @@ func ParseSessions(body []byte, selfID string) ([]Message, error) {
 			at = time.Unix(s.LastMsg.Timestamp, 0)
 		}
 		out = append(out, Message{
-			ID:           msgID,
-			PeerID:       peer,
+			ID:     msgID,
+			PeerID: peer, MsgType: typ, Images: images,
 			Text:         text,
 			At:           at,
 			CollectMode:  "session_summary",
