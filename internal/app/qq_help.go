@@ -13,13 +13,67 @@ import (
 	"RaiseMyFish/internal/runtime/toolruntime"
 )
 
-func isQQHelp(text, selfID string) bool {
-	text = strings.TrimSpace(text)
-	text = strings.TrimPrefix(text, "【@我】")
-	if selfID != "" {
-		text = strings.TrimPrefix(text, "[CQ:at,qq="+selfID+"]")
+func isQQHelp(e event.Event, selfID string) bool {
+	text, mentioned := strings.CutPrefix(strings.TrimSpace(e.Text), "【@我】")
+	if !mentioned && selfID != "" {
+		text, mentioned = strings.CutPrefix(text, "[CQ:at,qq="+selfID+"]")
 	}
-	return strings.EqualFold(strings.TrimSpace(text), "/help")
+	addressed := mentioned || selfID != "" && e.AddresseeID == selfID
+	return (e.Private() || addressed) && strings.EqualFold(strings.TrimSpace(text), "/help")
+}
+
+type qqHelpCooldown struct {
+	start time.Time
+	delay time.Duration // 零值表示正在提交，不可驱逐。
+}
+
+// 只在检查和预占时持锁，不跨线程阻塞外发。
+func (a *App) reserveQQHelp(thread string) bool {
+	const limit = 1024
+	a.qqHelpMu.Lock()
+	defer a.qqHelpMu.Unlock()
+	now := a.Now()
+	if a.qqHelpThreads == nil {
+		a.qqHelpThreads = make(map[string]qqHelpCooldown)
+	}
+	if c, ok := a.qqHelpThreads[thread]; ok && (c.delay == 0 || now.Sub(c.start) < c.delay) {
+		return false
+	}
+	if len(a.qqHelpThreads) >= limit {
+		var oldest string
+		for key, c := range a.qqHelpThreads {
+			if c.delay == 0 {
+				continue
+			}
+			if now.Sub(c.start) >= c.delay {
+				delete(a.qqHelpThreads, key)
+			} else if oldest == "" || c.start.Before(a.qqHelpThreads[oldest].start) {
+				oldest = key
+			}
+		}
+		if len(a.qqHelpThreads) >= limit {
+			if oldest == "" {
+				return false
+			}
+			delete(a.qqHelpThreads, oldest)
+		}
+	}
+	a.qqHelpThreads[thread] = qqHelpCooldown{}
+	return true
+}
+
+func (a *App) finishQQHelp(thread string, private, success bool) {
+	a.qqHelpMu.Lock()
+	defer a.qqHelpMu.Unlock()
+	if !success {
+		delete(a.qqHelpThreads, thread)
+		return
+	}
+	delay := 20 * time.Second
+	if private {
+		delay = 8 * time.Second
+	}
+	a.qqHelpThreads[thread] = qqHelpCooldown{start: a.Now(), delay: delay}
 }
 
 func (a *App) qqHelpText() string {
@@ -77,7 +131,13 @@ func (a *App) handleQQHelp(ctx context.Context, e event.Event) (event.AppendResu
 			return res, nil
 		}
 	}
+	if !a.reserveQQHelp(e.ThreadID) {
+		return res, nil
+	}
 	act, err := a.Dispatcher.Submit(ctx, p)
+	// 明确失败可能只体现在动作状态中。待审批和结果未知仍需防刷。
+	accepted := act.Said() || err == nil && (act.Status == action.StatusWaitingApproval || act.Status == action.StatusUnknown)
+	a.finishQQHelp(e.ThreadID, e.Private(), accepted)
 	if act.Said() {
 		return res, errors.Join(err, recordActionEvent(ctx, a.Room, a.Config.Identity.SelfName, act))
 	}

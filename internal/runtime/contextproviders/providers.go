@@ -219,7 +219,7 @@ func (p triggerProvider) Provide(ctx context.Context, req corecontext.Request) (
 		if name == "" {
 			name = req.Opportunity.AddresseeID
 		}
-		lines = append(lines, "本轮要回复："+corecontext.SpeakerText(name)+" "+resolve(req.Opportunity.AddresseeID, name).Speaker(req.OwnerIDs))
+		lines = append(lines, "本轮要回复："+resolve(req.Opportunity.AddresseeID, name).Speaker(req.OwnerIDs))
 	}
 	if req.Opportunity.Reason != "" {
 		lines = append(lines, "触发原因："+req.Opportunity.Reason)

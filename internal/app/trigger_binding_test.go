@@ -82,7 +82,7 @@ func TestInterleavedUsersBindToolsAndContextToOwnTrigger(t *testing.T) {
 		t.Fatalf("A 的机会快照缺少稳定触发段：%+v", snaps)
 	}
 	if !strings.Contains(target, "本轮触发") || !strings.Contains(target, "查我的猫") ||
-		!strings.Contains(target, "本轮要回复：甲") {
+		!strings.Contains(target, `本轮要回复：uid="u-a"`) || !strings.Contains(target, `昵称="甲"`) {
 		t.Fatalf("触发段未明确回复对象与事件：\n%s", target)
 	}
 }

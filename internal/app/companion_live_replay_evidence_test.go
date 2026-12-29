@@ -100,7 +100,7 @@ func (r *companionReplay) reply(e event.Event, status attention.Status, wantCall
 		r.t.Fatalf("快照触发证据不符，弹幕=%s，triggers=%+v，%v", e.ID, snap.Triggers, err)
 	}
 	triggerText := replaySection(snap.Rendered, "本轮触发")
-	if !strings.Contains(triggerText, "本轮要回复："+e.ActorName) || !strings.Contains(triggerText, e.Text) {
+	if !strings.Contains(triggerText, fmt.Sprintf("本轮要回复：uid=%q", e.ActorID)) || !strings.Contains(triggerText, fmt.Sprintf("昵称=%q", e.ActorName)) || !strings.Contains(triggerText, e.Text) {
 		r.t.Fatalf("快照没有显式绑定目标和触发文本：%s", triggerText)
 	}
 	if r.modelCount(op.ID) != wantCalls {

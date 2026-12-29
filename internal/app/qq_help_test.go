@@ -1,15 +1,123 @@
 package app
 
 import (
+	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"RaiseMyFish/internal/adapters/dryrun"
+	"RaiseMyFish/internal/core/action"
 	"RaiseMyFish/internal/core/channel"
 	"RaiseMyFish/internal/core/event"
 	"RaiseMyFish/internal/core/reasoner"
 )
+
+func TestQQHelpFailedSend(t *testing.T) {
+	ctx := t.Context()
+	sender := dryrun.New()
+	sender.FailNext(&action.Error{Permanent: true})
+	a, err := NewDemo(ctx, DemoOptions{Sender: sender, AutoApproveDM: true})
+	shadowCheck(t, err)
+	defer func() { shadowCheck(t, a.Close(ctx)) }()
+	a.Config.Channels.QQ.Enabled = true
+	for _, id := range []string{"failed", "next"} {
+		_, err = a.Ingest(ctx, event.Event{ID: id, ActorID: "peer", Channel: event.ChannelQQ, ThreadID: "qq:bot:private:peer", Source: "onebot", Scope: event.ScopeUserPrivate, Kind: event.KindMessage, Text: "/help", OccurredAt: time.Now(), ReceivedAt: time.Now()})
+		shadowCheck(t, err)
+	}
+	if sender.Stats().Sent != 1 {
+		t.Fatal(sender.Stats())
+	}
+}
+
+func TestQQHelpBounded(t *testing.T) {
+	now := time.Now()
+	a := &App{Now: func() time.Time { return now }}
+	for i := range 1100 {
+		key := fmt.Sprintf("group-%d", i)
+		if !a.reserveQQHelp(key) {
+			t.Fatal(i)
+		}
+		a.finishQQHelp(key, false, true)
+		if len(a.qqHelpThreads) > 1024 {
+			t.Fatal(len(a.qqHelpThreads))
+		}
+		now = now.Add(time.Millisecond)
+	}
+	if a.reserveQQHelp("group-1099") || !a.reserveQQHelp("group-0") {
+		t.Fatal("应驱逐最旧线程")
+	}
+	a.finishQQHelp("group-0", false, false)
+	var admitted atomic.Int32
+	var wg sync.WaitGroup
+	for range 20 {
+		wg.Go(func() {
+			if a.reserveQQHelp("group-0") {
+				admitted.Add(1)
+			}
+		})
+	}
+	wg.Wait()
+	if admitted.Load() != 1 {
+		t.Fatal("提交失败后应允许一次重试", admitted.Load())
+	}
+}
+
+func TestQQHelpBareGroup(t *testing.T) {
+	ctx := t.Context()
+	sender := dryrun.New()
+	a, err := NewDemo(ctx, DemoOptions{Sender: sender, AutoApproveDM: true})
+	shadowCheck(t, err)
+	defer func() { shadowCheck(t, a.Close(ctx)) }()
+	a.Config.Channels.QQ.Enabled = true
+	e := event.Event{ID: "bare", ActorID: "peer", Channel: event.ChannelQQ, ThreadID: "qq:group:g", Source: "onebot", Scope: event.ScopeRoom, Kind: event.KindMessage, Text: "/help", OccurredAt: time.Now(), ReceivedAt: time.Now()}
+	res, err := a.Ingest(ctx, e)
+	shadowCheck(t, err)
+	shadowCheck(t, a.Room.Wait(ctx, e.ThreadID))
+	if !res.Inserted || sender.Stats().Attempts != 0 {
+		t.Fatal(res, sender.Stats())
+	}
+}
+
+func TestQQHelpCooldown(t *testing.T) {
+	for _, group := range []bool{false, true} {
+		t.Run(fmt.Sprintf("group=%t", group), func(t *testing.T) {
+			ctx := t.Context()
+			base := time.Now().UTC()
+			var elapsed atomic.Int64
+			now := func() time.Time { return base.Add(time.Duration(elapsed.Load())) }
+			sender := dryrun.NewWithClock(now)
+			var calls atomic.Int32
+			a, err := NewDemo(ctx, DemoOptions{Sender: sender, Now: now, AutoApproveDM: true, Script: func(reasoner.Request) (reasoner.Response, error) {
+				calls.Add(1)
+				return reasoner.Response{}, nil
+			}})
+			shadowCheck(t, err)
+			defer func() { shadowCheck(t, a.Close(ctx)) }()
+			a.Config.Channels.QQ.Enabled = true
+			e := event.Event{ActorID: "peer", Channel: event.ChannelQQ, ThreadID: "qq:bot:private:peer", Source: "onebot", Scope: event.ScopeUserPrivate, Kind: event.KindMessage, Text: "/help", AddresseeID: a.channelSelfID(event.ChannelQQ)}
+			delay := 8 * time.Second
+			if group {
+				e.ThreadID, e.Scope, e.Text = "qq:group:g", event.ScopeRoom, "【@我】 /help"
+				delay = 20 * time.Second
+			}
+			for i, offset := range []time.Duration{0, delay - time.Millisecond, delay} {
+				elapsed.Store(int64(offset))
+				e.ID, e.OccurredAt, e.ReceivedAt = fmt.Sprintf("help-%d", i), now(), now()
+				res, err := a.Ingest(ctx, e)
+				shadowCheck(t, err)
+				shadowCheck(t, a.Room.Wait(ctx, e.ThreadID))
+				_, err = a.Tick(ctx)
+				shadowCheck(t, err)
+				if !res.Inserted || res.Event.AddresseeID != "" || sender.Stats().Attempts != int64(1+i/2) || calls.Load() != 0 {
+					t.Fatal(i, res, sender.Stats(), calls.Load())
+				}
+			}
+		})
+	}
+}
 
 func TestQQHelp(t *testing.T) {
 	ctx := t.Context()
@@ -69,8 +177,18 @@ func TestQQHelp(t *testing.T) {
 
 func TestQQHelpGuards(t *testing.T) {
 	for _, bad := range []string{"【@他人】 /help", "[CQ:at,qq=other] /help", "/help me", "say /help"} {
-		if isQQHelp(bad, "bot") {
+		if isQQHelp(event.Event{Text: bad, Scope: event.ScopeUserPrivate}, "bot") {
 			t.Error(bad)
+		}
+	}
+	for _, e := range []event.Event{
+		{Scope: event.ScopeRoom, Text: "【@我】 /help"},
+		{Scope: event.ScopeRoom, Text: "[CQ:at,qq=bot] /help"},
+		{Scope: event.ScopeRoom, Text: "/help", AddresseeID: "bot"},
+		{Scope: event.ScopeUserPrivate, Text: "【@我】 /help"},
+	} {
+		if !isQQHelp(e, "bot") {
+			t.Error(e)
 		}
 	}
 	ctx := t.Context()

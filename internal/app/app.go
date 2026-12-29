@@ -139,6 +139,8 @@ type App struct {
 	channelRuntime         *channelRuntime
 	channelModes           *channelModeController
 	instanceID             string
+	qqHelpMu               sync.Mutex
+	qqHelpThreads          map[string]qqHelpCooldown
 	channelMu              sync.Mutex
 	channelCtrlMu          sync.Mutex
 	channelParentCtx       context.Context
@@ -199,7 +201,7 @@ func (a *App) Ingest(ctx context.Context, e event.Event) (event.AppendResult, er
 			return result, err
 		}
 
-		if e.Channel == event.ChannelQQ && isQQHelp(e.Text, a.channelSelfID(e.Channel)) {
+		if e.Channel == event.ChannelQQ && isQQHelp(e, a.channelSelfID(e.Channel)) {
 			return a.handleQQHelp(ctx, e)
 		}
 		// QQ 已由绑定入口解析，其余平台在首次生成上下文前建立稳定账号映射。
