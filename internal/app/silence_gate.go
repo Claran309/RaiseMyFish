@@ -1073,11 +1073,16 @@ func (a *App) warmAcknowledged(ctx context.Context) error {
 	if !ok {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	timeout := a.warmAckTimeout
+	if timeout <= 0 {
+		timeout = 2 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	now := a.Now().UTC()
 	actions, err := reader.RecentAcknowledged(ctx, now.Add(-10*time.Minute), now, 512)
 	if err != nil {
+		a.startupActions = nil
 		return err
 	}
 	if a.Room != nil {

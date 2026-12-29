@@ -74,6 +74,7 @@ type Stores struct {
 // App 是模块化单体的运行装配。
 type App struct {
 	startupActions         []action.Action
+	warmAckTimeout         time.Duration
 	micro                  microQueue
 	Stores                 Stores
 	Persona                persona.Pack
@@ -343,7 +344,25 @@ func (a *App) Run(ctx context.Context, tick time.Duration) error {
 		if runCtx.Err() != nil {
 			return nil
 		}
-		return fmt.Errorf("恢复近期发言：%w", err)
+		a.startupActions = nil
+		if a.Stores.Audit != nil {
+			reason := "query_error"
+			if errors.Is(err, context.DeadlineExceeded) {
+				reason = "timeout"
+			}
+			now := a.Now().UTC()
+			auditCtx, auditCancel := context.WithTimeout(runCtx, time.Second)
+			_ = a.Stores.Audit.AppendAudit(auditCtx, obs.AuditEntry{
+				ID:       fmt.Sprintf("startup-warm-degraded-%d", now.UnixNano()),
+				Actor:    "system",
+				Action:   "startup.warm_actions_degraded",
+				Subject:  "action_ledger",
+				Decision: "degraded",
+				Detail:   reason,
+				At:       now,
+			})
+			auditCancel()
+		}
 	}
 	// 在后台任务、Web 控制面和通道监督器启动前完成回放，避免新入站与预热争用场景。
 	if a.Room != nil {

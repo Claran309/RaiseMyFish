@@ -20,7 +20,9 @@ func (g *Gate) WarmActions(actions []action.Action) {
 		}
 		at := *a.AckedAt
 		r.echo.Remember(a.Text, at)
-		r.warm.LastSpoke = at
+		if at.After(r.warm.LastSpoke) {
+			r.warm.LastSpoke = at
+		}
 		if now.Sub(at) < s.DirectUserWindow {
 			if a.AddresseeID != "" {
 				r.userMentions.Record(a.AddresseeID, at)
