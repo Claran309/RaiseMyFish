@@ -235,9 +235,13 @@ func doJSON(ctx context.Context, client *http.Client, method, url, token string,
 		return 0, nil, errors.New("请求 fishd 失败")
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	const maxResponseBytes = 4 << 20
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
 		return resp.StatusCode, nil, err
+	}
+	if len(data) > maxResponseBytes {
+		return resp.StatusCode, nil, errors.New("fishd 响应超过 4 MiB")
 	}
 	return resp.StatusCode, data, nil
 }
