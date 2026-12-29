@@ -30,6 +30,7 @@ func NewConsolidationRunner(s ConsolidationBackend, r c.ConsolidationReasoner) *
 	return &ConsolidationRunner{MaxAttempts: 3, Store: s, Reasoner: r, Limits: c.Limits{Count: 50, Page: 50, Tokens: 8192}, Hourly: c.Amount{Tokens: 100000, Cost: 100000}, Daily: c.Amount{Tokens: 500000, Cost: 500000}}
 }
 
+// MockReasoner 仅供离线夹具显式构造。
 type MockReasoner struct{}
 
 func (MockReasoner) Propose(ctx context.Context, in c.ReasonerInput) (c.Proposal, c.Usage, error) {
@@ -51,6 +52,9 @@ func (MockReasoner) Propose(ctx context.Context, in c.ReasonerInput) (c.Proposal
 func (r *ConsolidationRunner) Step(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	if r.Reasoner == nil {
+		return errors.New("未配置巩固 Reasoner")
+	}
 	q := r.Store.ConsolidationQueue()
 	batch, err := q.Claim(ctx, "consolidation", 1, time.Now().UTC())
 	if err != nil || len(batch) == 0 {

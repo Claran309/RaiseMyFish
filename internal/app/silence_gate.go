@@ -41,6 +41,7 @@ type silenceEnqueueItem struct {
 // 主动门控独立消费持久队列，也须在生成和执行显式指令前拦截旧对话。
 type currentConversationSource struct {
 	gatesilence.Source
+	modes  *channelModeController
 	direct func(event.Event) bool
 	since  time.Time
 	now    func() time.Time
@@ -51,6 +52,13 @@ func (q currentConversationSource) Claim(ctx context.Context) (event.Delivery, e
 		d, err := q.Source.Claim(ctx)
 		if err != nil || !gatesilence.ShadowTarget(d.Event) {
 			return d, err
+		}
+		allow, watermark, _ := q.modes.roomGate(d.Event.Channel)
+		if !allow || eventPredatesSince(d.Event, watermark) {
+			if err := q.Finish(ctx, d, time.Time{}); err != nil {
+				return event.Delivery{}, err
+			}
+			continue
 		}
 		// 直播泛聊已有专属开关、水位和拒绝审计，继续交给门控处理。
 		if d.Event.Channel == event.ChannelLive && !q.direct(d.Event) {
@@ -192,7 +200,7 @@ func (a *App) startSilenceGate(ctx context.Context) error {
 	}
 	startAt := now().UTC()
 	if active {
-		deps.source = currentConversationSource{Source: deps.source, direct: a.isDirectSilenceEventForApp, since: startAt.Truncate(time.Second), now: now}
+		deps.source = currentConversationSource{modes: a.channelModes, Source: deps.source, direct: a.isDirectSilenceEventForApp, since: startAt.Truncate(time.Second), now: now}
 	}
 	gate, err := gatesilence.New(gatesilence.Options{
 		Fast:             a.Reasoner,
@@ -203,6 +211,7 @@ func (a *App) startSilenceGate(ctx context.Context) error {
 		Now:              a.Now,
 		CheckProactive:   a.checkSilenceProactiveDelivery,
 		PrepareTurn:      a.prepareSilenceTurn,
+		ReplyTemperature: a.Config.LLM.Temperature,
 		PrivateMaxTokens: a.Config.EffectivePrivateMaxTokens(),
 		Active:           active,
 	})
@@ -340,16 +349,19 @@ func (a *App) enqueueSilenceShadow(res event.AppendResult) {
 }
 
 func (a *App) ownerRoute() (event.Channel, string, string, error) {
-	for _, raw := range a.Config.Identity.OwnerIDs {
-		owner := strings.TrimSpace(raw)
-		if owner == "" || strings.Contains(owner, ":") {
+	for _, ch := range []event.Channel{event.ChannelDM, event.ChannelQQ} {
+		if ch == event.ChannelDM && !a.Config.Channels.DM.Enabled || ch == event.ChannelQQ && !a.Config.Channels.QQ.Enabled {
 			continue
 		}
-		if a.Config.Channels.DM.Enabled {
-			return event.ChannelDM, "dm:" + a.channelSelfID(event.ChannelDM) + ":" + owner, owner, nil
-		}
-		if a.Config.Channels.QQ.Enabled {
-			return event.ChannelQQ, "qq:" + a.channelSelfID(event.ChannelQQ) + ":private:" + owner, owner, nil
+		for _, raw := range a.Config.OwnerIDsFor(ch) {
+			owner := strings.TrimSpace(raw)
+			if owner == "" || strings.Contains(owner, ":") {
+				continue
+			}
+			if ch == event.ChannelDM {
+				return ch, "dm:" + a.channelSelfID(ch) + ":" + owner, owner, nil
+			}
+			return ch, "qq:" + a.channelSelfID(ch) + ":private:" + owner, owner, nil
 		}
 	}
 	return "", "", "", &action.Error{Code: "dm_owner_unavailable", Permanent: true}
@@ -550,7 +562,7 @@ func (a *App) prepareSilenceTurn(ctx context.Context, d event.Delivery, snap gat
 		},
 		SelfID:    a.channelSelfID(e.Channel),
 		SelfNames: []string{a.Config.Identity.SelfName},
-		OwnerIDs:  append([]string(nil), a.Config.Identity.OwnerIDs...),
+		OwnerIDs:  append([]string(nil), a.Config.OwnerIDsFor(e.Channel)...),
 		Opportunity: &corecontext.Opportunity{
 			ID:          "silence:" + e.ID,
 			AddresseeID: e.ActorID,
@@ -759,7 +771,7 @@ func (a *App) isFamiliarSilenceActor(ctx context.Context, e event.Event) bool {
 	if actorID == "" {
 		return false
 	}
-	if corecontext.IsOwnerActor(actorID, a.Config.Identity.OwnerIDs) {
+	if corecontext.IsOwnerActor(actorID, a.Config.OwnerIDsFor(e.Channel)) {
 		return true
 	}
 	if a.Stores.Self == nil || strings.TrimSpace(e.ThreadID) == "" {

@@ -182,6 +182,7 @@ web_search_key_env = "FISH_WEB_SEARCH_KEY"
 web_search_timeout_seconds = 10
 
 [channels.live]
+# owner_ids = []  # 省略继承 identity.owner_ids，空数组禁用该通道主人身份
 enabled = false
 room_id = ""
 self_id = ""
@@ -191,6 +192,7 @@ node_path = "node"
 script_path = "tools/bili-whale/danmaku-await.mjs"
 send_script_path = "tools/bili-whale/danmaku.mjs"
 [channels.comment]
+# owner_ids = []  # 省略继承 identity.owner_ids，空数组禁用该通道主人身份
 enabled = false
 self_id = ""
 cookie_env = "FISH_BILI_COOKIE"
@@ -199,6 +201,7 @@ interval_seconds = 60
 api_root = "https://api.bilibili.com"
 cursor_path = "state/comment-cursor.json"
 [channels.dm]
+# owner_ids = []  # 省略继承 identity.owner_ids，空数组禁用该通道主人身份
 enabled = false
 self_id = ""
 cookie_env = "FISH_BILI_COOKIE"
@@ -206,6 +209,7 @@ cookie_file_env = "FISH_BILI_COOKIE_FILE"
 interval_seconds = 120
 cursor_path = "state/dm-cursor.json"
 [channels.qq]
+# owner_ids = []  # 省略继承 identity.owner_ids，空数组禁用该通道主人身份
 trusted_owner_rooms = [] # 填写完整的 qq:group: 群线程标识
 native_vision_enabled = true
 enabled = false

@@ -80,13 +80,13 @@ func (a *App) extractMemoryBatch(ctx context.Context, limit int) error {
 	}
 	stats.Scanned = len(events)
 
-	budget := newExtractBudget(a.Stores.Memory, a.Config.Identity.OwnerIDs, a.Now().UTC())
+	budget := newExtractBudget(a.Stores.Memory, nil, a.Now().UTC())
 	selfIDs := a.allSelfIDs()
 	for _, e := range events {
 		if e.Seq > stats.LastSeq {
 			stats.LastSeq = e.Seq
 		}
-		for _, candidate := range memory.ExtractEvent(e, a.Config.Identity.OwnerIDs, selfIDs...) {
+		for _, candidate := range memory.ExtractEvent(e, a.Config.OwnerIDsFor(e.Channel), selfIDs...) {
 			inserted, budgeted, err := a.persistExtraction(ctx, candidate, budget)
 			if err != nil {
 				return err

@@ -551,3 +551,17 @@ func TestDirectMentionLongLiveReplyFittedAndEmptyReason(t *testing.T) {
 		t.Fatalf("空回复应明确返回 empty_reply：out=%+v err=%v", outEmpty, err)
 	}
 }
+
+func TestActiveTemperature(t *testing.T) {
+	g, d, fast, strong, _ := fixture(t)
+	g.opts.Active = true
+	g.opts.ReplyTemperature = 0.37
+	if _, err := g.Evaluate(t.Context(), d); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []*model{fast, strong} {
+		if len(m.calls) != 1 || m.calls[0].Temperature != 0.37 {
+			t.Fatal("温度未透传")
+		}
+	}
+}

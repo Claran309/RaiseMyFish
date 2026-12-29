@@ -61,6 +61,8 @@ func (p memoryProvider) legacy(ctx context.Context, req corecontext.Request) (co
 		cancel()
 		if err == nil && len(vectors) == 1 {
 			queryVector = vectors[0]
+		} else {
+			p.dep.warnFallback("embedding")
 		}
 	}
 	brief, err := memory.BuildBrief(ctx, p.dep.Memory, nil, memory.Query{

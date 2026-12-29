@@ -725,7 +725,7 @@
       return "";
     };
 
-    const isManagedChannel = (ch) => ch === "live" || ch === "dm" || ch === "comment";
+    const isManagedChannel = (ch) => ch === "live" || ch === "dm" || ch === "comment" || ch === "qq";
 
     const renderModeSwitch = (a, globalPaused, controlEnabled) => {
       const ch = a.channel || a.id;
@@ -825,14 +825,14 @@
             : "") +
           '<div class="alert alert-info"><div><strong>安全与能力边界说明</strong><div style="margin-top:4px">' +
           UI.esc(capNote) +
-          "<br>各通道独立开关（关闭 / 仅采集 / 自动回复）即时生效、重启保留并写入审计；房间专用入口继续禁止启用私信。凭据原文（Cookie / Token）不会进入任何页面、接口响应或日志。</div></div>" +
+          "<br>直播、私信、评论和 QQ 通道独立开关（关闭 / 仅采集 / 自动回复）即时生效、重启保留并写入审计；房间专用入口继续禁止启用私信。凭据原文（Cookie / Token）不会进入任何页面、接口响应或日志。</div></div>" +
           '<div class="row">' +
           '<button class="btn btn-sm" type="button" disabled title="尚未接通">扫码登录（未接通）</button>' +
           '<button class="btn btn-sm" type="button" disabled title="尚未接通">凭据续期（未接通）</button>' +
           '<button class="btn btn-sm" type="button" disabled title="尚未接通">切换账号（未接通）</button>' +
           "</div></div>" +
           (list.length === 0
-            ? UI.renderEmpty("当前未启用外部平台通道", "可能处于本地演示/影子测试模式，或尚未在配置中开启 live/comment/dm 通道。")
+            ? UI.renderEmpty("当前未启用外部平台通道", "可能处于本地演示/影子测试模式，或尚未在配置中开启 live/comment/dm/qq 通道。")
             : '<div class="grid-2">' +
               list
                 .map(

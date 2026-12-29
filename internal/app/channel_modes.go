@@ -142,47 +142,37 @@ func initialChannelModeState(cfg configv2.Config, ch event.Channel, isMounted bo
 		return st
 	}
 
+	var enabled bool
 	switch ch {
 	case event.ChannelLive:
-		if cfg.Channels.Live.Enabled && isMounted {
-			st.Configured = true
-			st.CanControl = true
-			st.Mode = channel.ModeAutoReply
-			return st
-		}
-		reason := describeUnconfiguredChannel(cfg, ch, isMounted)
-		st.UnconfiguredReason = reason
-		st.ModeLockedReason = reason
-		return st
+		enabled = cfg.Channels.Live.Enabled
 	case event.ChannelDM:
-		if cfg.Channels.DM.Enabled && isMounted {
-			st.Configured = true
-			st.CanControl = true
-			st.Mode = channel.ModeAutoReply
-			return st
-		}
-		reason := describeUnconfiguredChannel(cfg, ch, isMounted)
-		st.UnconfiguredReason = reason
-		st.ModeLockedReason = reason
-		return st
+		enabled = cfg.Channels.DM.Enabled
 	case event.ChannelComment:
-		if cfg.Channels.Comment.Enabled && isMounted {
-			st.Configured = true
-			st.CanControl = true
-			st.Mode = channel.ModeAutoReply
-			return st
-		}
-		reason := describeUnconfiguredChannel(cfg, ch, isMounted)
-		st.UnconfiguredReason = reason
-		st.ModeLockedReason = reason
-		return st
+		enabled = cfg.Channels.Comment.Enabled
+	case event.ChannelQQ:
+		enabled = cfg.Channels.QQ.Enabled
 	default:
 		return st
 	}
+	if enabled && isMounted {
+		st.Configured, st.CanControl, st.Mode = true, true, channel.ModeAutoReply
+	} else {
+		st.UnconfiguredReason = describeUnconfiguredChannel(cfg, ch, isMounted)
+		st.ModeLockedReason = st.UnconfiguredReason
+	}
+	return st
 }
 
 func describeUnconfiguredChannel(cfg configv2.Config, ch event.Channel, isMounted bool) string {
 	switch ch {
+	case event.ChannelQQ:
+		if !cfg.Channels.QQ.Enabled {
+			return "配置未启用 QQ 通道（channels.qq.enabled=false）"
+		}
+		if !isMounted {
+			return "QQ 通道未完成装配"
+		}
 	case event.ChannelDM:
 		if !cfg.Channels.DM.Enabled {
 			if cfg.Attention.LiveDirectOnly {

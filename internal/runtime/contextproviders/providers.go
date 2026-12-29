@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 
+	"go.uber.org/zap"
 	"sort"
 	"strings"
 	"time"
@@ -31,6 +32,7 @@ type KnowledgeProvider interface {
 
 // Deps 是 provider 装配依赖。
 type Deps struct {
+	Logger         *zap.Logger
 	QQNativeVision bool
 	CoreMemory     CoreMemorySource
 	Temporal       TemporalSource
@@ -55,6 +57,14 @@ type Deps struct {
 	FactGuard      self.FactGuard
 	TimeZone       string
 	Now            func() time.Time
+}
+
+func (d Deps) warnFallback(component string) {
+	logger := d.Logger
+	if logger == nil {
+		logger = zap.NewNop()
+	}
+	logger.Warn("上下文提供者降级", zap.String("component", component))
 }
 
 func resolveDisplayLocation(tz string) *time.Location {
@@ -431,7 +441,9 @@ func (p participantProvider) Provide(ctx context.Context, req corecontext.Reques
 					Kinds: []memory.Kind{memory.KindPreference, memory.KindFact, memory.KindRelationship, memory.KindEpisode},
 					Text:  queryText, Limit: 5, Now: req.Now,
 				})
-				if searchErr == nil {
+				if searchErr != nil {
+					p.dep.warnFallback("participant_memory")
+				} else {
 					for _, match := range matches {
 						if match.Item.OwnerID != id {
 							continue
@@ -617,6 +629,7 @@ func (p policyProvider) Provide(ctx context.Context, req corecontext.Request) (c
 			if shouldCheckFact(text) {
 				result, err := p.dep.FactGuard.Check(ctx, policy.ClaimFromText(text))
 				if err != nil {
+					p.dep.warnFallback("fact_guard")
 					hints = append(hints, "事实检测不可用；必须明确承认不确定，不得编造。")
 				} else {
 					hints = append(hints, fmt.Sprintf("核查事实：%s。%s", result.Verdict, result.Summary))

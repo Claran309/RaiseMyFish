@@ -14,6 +14,7 @@ import (
 	"RaiseMyFish/internal/core/perception"
 	"RaiseMyFish/internal/core/reasoner"
 	"RaiseMyFish/internal/core/scene"
+	"RaiseMyFish/internal/core/self"
 	"RaiseMyFish/internal/obs"
 	"RaiseMyFish/internal/runtime/toolruntime"
 	"go.uber.org/zap"
@@ -60,10 +61,14 @@ func (p *Pool) runTurn(ctx context.Context, j job, start time.Time, boundSource 
 		activeRT.toolLoop = p.deps.QQFastToolLoop
 	}
 	selfID := p.selfIDFor(j.opportunity.Channel)
+	owners := p.deps.OwnerIDs
+	if lookup := p.deps.OwnerIDsFor; lookup != nil {
+		owners = lookup(audience.Channel)
+	}
 	req := corecontext.Request{
 		SnapshotID: snapshotID, ThreadID: j.opportunity.ThreadID, EventSeq: sc.LastSeq,
 		Scene: sc, Audience: audience, SelfID: selfID, SelfNames: []string{p.deps.SelfName},
-		OwnerIDs: append([]string(nil), p.deps.OwnerIDs...),
+		OwnerIDs: append([]string(nil), owners...),
 		Opportunity: &corecontext.Opportunity{
 			ID: j.opportunity.ID, AddresseeID: j.opportunity.AddresseeID,
 			AddresseeName: j.opportunity.AddresseeName, Topic: j.opportunity.Topic,
@@ -71,7 +76,7 @@ func (p *Pool) runTurn(ctx context.Context, j job, start time.Time, boundSource 
 			Mode: j.opportunity.Mode, Reason: j.opportunity.Reason, Deadline: j.opportunity.Deadline,
 			MergeReason: j.opportunity.MergeReason, Triggers: triggerProjection(j.opportunity.Triggers),
 		},
-		Now: start, MaxPromptTokens: p.deps.MaxPromptTokens, Zone2MaxTokens: p.deps.Zone2MaxTokens, Zone3MaxTokens: p.deps.Zone3MaxTokens, Calibrator: activeRT.calibrator, SkillsCatalog: p.deps.SkillsCatalog, AAnchor: BuildAAnchor(""),
+		Now: start, MaxPromptTokens: p.deps.MaxPromptTokens, Zone2MaxTokens: p.deps.Zone2MaxTokens, Zone3MaxTokens: p.deps.Zone3MaxTokens, Calibrator: activeRT.calibrator, SkillsCatalog: p.deps.SkillsCatalog,
 	}
 	useTools := p.useToolsForRoute(j.opportunity, route, activeRT.toolLoop)
 
@@ -83,9 +88,7 @@ func (p *Pool) runTurn(ctx context.Context, j job, start time.Time, boundSource 
 	}
 	compileCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	// 路由取真实场景，历史读取另外核验账号。旧记忆与档案提供者也必须默认拒绝。
-	if req.Audience.Private {
-		req.PrivateMemoryAuthorized = qqHistoryAllowed(compileCtx, p.deps.Temporal, req)
-	}
+	p.prepareTrustedContext(compileCtx, &req)
 	if j.opportunity.Kind == attention.KindLiveRoom {
 		var evidence []perception.Observation
 		var err error
@@ -341,4 +344,21 @@ func (p *Pool) generate(ctx context.Context, rt tierRuntime, r reasoner.Request,
 		}
 	}
 	return resp, err
+}
+
+// 始终按当前账号复核，丢弃调用方携带的授权标志。锚点只用可信状态枚举。
+func (p *Pool) prepareTrustedContext(ctx context.Context, req *corecontext.Request) {
+	req.Audience.PrivateVerified = false
+	req.PrivateMemoryAuthorized = req.Audience.Private && qqHistoryAllowed(ctx, p.deps.Temporal, *req)
+	req.Audience.PrivateVerified = req.PrivateMemoryAuthorized
+	summary := ""
+	if p.deps.SelfState != nil {
+		if state, err := self.ReadStateAt(ctx, p.deps.SelfState, req.Now); err == nil {
+			summary = state.ProactiveRestReason()
+			if summary == "" && state.Mood >= 0.68 && state.Engagement >= 0.65 {
+				summary = "心情轻快"
+			}
+		}
+	}
+	req.AAnchor = BuildAAnchor(summary)
 }

@@ -713,8 +713,8 @@ func TestChannelModeRoomOnlyForbidsDMAndUnconfiguredShowsReason(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(accounts) != 3 {
-		t.Fatalf("账号页应始终展示弹幕/私信/评论 3 个通道，实际 %d", len(accounts))
+	if len(accounts) != 4 {
+		t.Fatalf("账号页应始终展示弹幕/私信/评论/QQ 4 个通道，实际 %d", len(accounts))
 	}
 	byID := map[string]struct {
 		configured bool
@@ -1276,5 +1276,72 @@ func TestChannelModePauseOrCloseWhileCheckingSourceStopsBeforeSender(t *testing.
 				t.Fatalf("停发/暂停生效后绝不得调用底层发送器，实际发送 %d 次", sentCount)
 			}
 		})
+	}
+}
+
+func TestQQManagedMode(t *testing.T) {
+	cfg := configv2.Default()
+	cfg.Channels.QQ.Enabled = true
+	c, err := newChannelModeController(t.Context(), cfg, []channel.Channel{newControllableChannel(event.ChannelQQ)}, nil, time.Now, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []channel.RunMode{channel.ModeCollectOnly, channel.ModeOff, channel.ModeAutoReply} {
+		_, _, err = c.set(t.Context(), event.ChannelQQ, mode, "operator", "")
+		allow, _, _ := c.roomGate(event.ChannelQQ)
+		if err != nil || allow != (mode == channel.ModeAutoReply) || (c.admitModeOnly(event.ChannelQQ) == nil) != allow {
+			t.Fatal(mode, allow, err)
+		}
+	}
+}
+
+func TestProductionConsolidationBlocked(t *testing.T) {
+	a := &App{}
+	a.Config.ShadowMemory.Enabled = true
+	a.Config.ShadowMemory.ConsolidationEnabled = true
+	a.Config.ShadowMemory.L2Enabled = true
+	a.Stores.Events = &postgres.EventStore{}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	if _, err := New(ctx, a.Config); err == nil || !strings.Contains(err.Error(), "Reasoner") {
+		t.Fatal("生产装配未提前阻断", err)
+	}
+	if err := a.startConsolidation(ctx); err == nil || !strings.Contains(err.Error(), "Reasoner") {
+		t.Fatal("未阻断模拟巩固", err)
+	}
+}
+
+func TestQQSupervisorToggle(t *testing.T) {
+	ch := newControllableChannel(event.ChannelQQ)
+	a, err := NewDemo(t.Context(), DemoOptions{SelfID: "bot", Channels: []channel.Channel{ch}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close(t.Context())
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- a.Run(ctx, 5*time.Second) }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
+			t.Error(err)
+		}
+	}()
+	waitSignal(t, ch.startedCh, "QQ 启动")
+	for _, mode := range []channel.RunMode{channel.ModeOff, channel.ModeCollectOnly, channel.ModeAutoReply} {
+		acc, err := a.SetChannelMode(t.Context(), event.ChannelQQ, mode, "operator", "")
+		if err != nil || acc.RunMode != string(mode) {
+			t.Fatal(err, acc)
+		}
+		switch mode {
+		case channel.ModeOff:
+			waitSignal(t, ch.stoppedCh, "QQ 停止")
+		case channel.ModeCollectOnly:
+			waitSignal(t, ch.startedCh, "QQ 恢复采集")
+		case channel.ModeAutoReply:
+			if acc.AutoReplySince == nil || ch.startCount.Load() != 2 {
+				t.Fatal("水位缺失或重复启动")
+			}
+		}
 	}
 }

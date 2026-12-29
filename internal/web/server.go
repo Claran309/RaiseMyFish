@@ -860,7 +860,7 @@ func (s *Server) handleAccountChannelMode(w http.ResponseWriter, r *http.Request
 	if !channel.IsManagedChannel(ch) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{
 			"error":   "invalid_channel",
-			"message": "仅支持调整 live（弹幕）、dm（私信）、comment（评论）通道开关。",
+			"message": "仅支持调整 live（弹幕）、dm（私信）、comment（评论）、qq（QQ）通道开关。",
 		})
 		return
 	}

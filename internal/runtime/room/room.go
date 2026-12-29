@@ -29,6 +29,7 @@ type Options struct {
 	SelfID            string
 	SelfName          string
 	OwnerIDs          []string
+	OwnerIDsFor       func(event.Channel) []string
 	ActorQueue        int
 	ActorIdleTTL      time.Duration
 	AttentionMax      int
@@ -526,6 +527,10 @@ func (m *Manager) Evaluate(ctx context.Context, now time.Time) (TickResult, erro
 			recentRoomTopics, recentRoomObs = a.recentRoomEvidence(now, attention.LiveRoomTopicCooldown)
 			recentRoomTopics, recentRoomObs = m.mergePersistedRoomEvidence(ctx, sc.ThreadID, active, now, attention.LiveRoomTopicCooldown, recentRoomTopics, recentRoomObs)
 		}
+		owners := m.deps.Options.OwnerIDs
+		if lookup := m.deps.Options.OwnerIDsFor; lookup != nil {
+			owners = lookup(sc.Channel)
+		}
 		result := attention.Evaluate(attention.Request{
 			Scene: sc, Visuals: visuals, SelfID: m.deps.Options.selfID(sc.Channel), SelfNames: names(m.deps.Options.SelfName),
 			LiveDirectOnly:         m.deps.Options.LiveDirectOnly,
@@ -535,7 +540,7 @@ func (m *Manager) Evaluate(ctx context.Context, now time.Time) (TickResult, erro
 			ProactiveSince:         proactiveSince,
 			RecentRoomTopics:       recentRoomTopics,
 			RecentRoomObservations: recentRoomObs,
-			OwnerIDs:               m.deps.Options.OwnerIDs, Now: now, Max: m.deps.Options.AttentionMax,
+			OwnerIDs:               owners, Now: now, Max: m.deps.Options.AttentionMax,
 			Overloaded: overloaded, ExistingEventIDs: existing,
 			LastOpportunityAt: a.lastOpportunitySnapshot(),
 		})
