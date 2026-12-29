@@ -1,8 +1,8 @@
 # RaiseMyFish · 项目实时状态页（Status）
 
 > **状态** `Active Ledger` · 2026-12-29
-> - Batch R1 已通过 [PR #25](https://github.com/Claran309/RaiseMyFish/pull/25) 合入 `master @ d021888ce723870078d11d3f71189270cb8be6a4`（PR CI Run `52306610074` 与合并后 `master` CI Run `52307171360` 均 4/4 PASS）。
-> - **Batch R2（`fix/a2-skills-memory-and-scheme-c`）** 已完成五大模块实现、本地全量原生 PG17（328 PASS / 0 FAIL / 0 SKIP）、增量 `golangci-lint v2.15.0`（0 issues）与异构独立 R3 两轮收敛审查（`APPROVE WITH NOTES`，绑定代码 SHA `7b8ac83b59aa0896fedd886a756608b1a80b1ac0`）。`stage4/m5-world-autonomy`、`task/m52-runtime`、Holdout 与 `v2.0.3 LIVE` 继续冻结未触碰。
+> - Batch R1 已通过 [PR #25](https://github.com/Claran309/RaiseMyFish/pull/25) 合入 `master @ d021888ce723870078d11d3f71189270cb8be6a4`（PR CI Run `52306610074` 与合并后 `master` CI Run `52307171360` 均 4/4 PASS）；Batch R2 已通过 [PR #26](https://github.com/Claran309/RaiseMyFish/pull/26) 合入 `master @ 2c563171c6bbadaa613bc12f144449c54935b796`（PR CI Run `52475525399` 与合并后 `master` CI Run `52476017927` 均 4/4 PASS）。
+> - **Batch R3（`fix/a2-bili-and-ops`）** 已完成 B 站评论 `msgfeed` 双源与上下文、DM `AddresseeID`/富媒体与核验闭环、直播礼物/SC/大航海协议、`reminders` 对齐、QQ 纳入 `ManagedChannels`/`fishctl`/Web 面板、生产 `MockReasoner` 阻断及 PR #24 / R2 留存 8 项清零（0 新增迁移，保持 `0001..0026`），通过本地全量原生 PG17（343 PASS / 0 FAIL / 0 SKIP）、Node 离线测试（55/55 PASS）、增量 `golangci-lint v2.15.0`（0 issues）与异构独立 R3 两轮收敛审查（`APPROVE WITH NOTES`，绑定代码 SHA `aab6051d9ac3ebc66231c966c50bf8dc6a2a6d54`）。`stage4/m5-world-autonomy`、`task/m52-runtime`、Holdout 与 `v2.0.3 LIVE` 继续冻结未触碰。
 > - M3.6 与 M4 已通过 PR #18 合入 `master`，M4.5 已通过 PR #19 合入 `master`，V4-M4.6（[PR #20](https://github.com/Claran309/RaiseMyFish/pull/20)）、V4-M4.7（[PR #21](https://github.com/Claran309/RaiseMyFish/pull/21)）、V4-M4.8（[PR #22](https://github.com/Claran309/RaiseMyFish/pull/22)）、V4-M4.9（[PR #23](https://github.com/Claran309/RaiseMyFish/pull/23)）及 A2 首轮核心对话修复（[PR #24](https://github.com/Claran309/RaiseMyFish/pull/24) → `master @ dcb7ae9e92cb438d1e46f9e8fbb042d4bf8c1559`）均已合入 `master`。
 
 ---
