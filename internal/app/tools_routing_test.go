@@ -4,14 +4,48 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"RaiseMyFish/internal/adapters/inmem"
 	"RaiseMyFish/internal/adapters/llm"
 	"RaiseMyFish/internal/core/cognition"
+	"RaiseMyFish/internal/core/memory"
 	"RaiseMyFish/internal/core/person"
+	"RaiseMyFish/internal/runtime/toolruntime"
 )
+
+type fullRecallFixture struct{ stubExperienceRetriever }
+
+func (fullRecallFixture) RecallExperiences(_ context.Context, _ person.Audience, q cognition.RecallQuery) ([]cognition.RecalledExperience, error) {
+	rows := make([]cognition.RecalledExperience, q.NormalizedLimit())
+	for i := range rows {
+		rows[i].Experience = cognition.ExperienceEvent{ID: "exp", Body: "茶"}
+	}
+	return rows, nil
+}
+
+func (fullRecallFixture) RecallCoreMemory(context.Context, person.Audience, cognition.RecallQuery) ([]memory.CoreMemoryIndex, error) {
+	return []memory.CoreMemoryIndex{{ID: "core", CoreMemoryInput: memory.CoreMemoryInput{Summary: "茉莉茶"}}}, nil
+}
+
+func TestRecallReservesCoreSlot(t *testing.T) {
+	for _, tool := range buildTools(toolDeps{Stores: Stores{Experiences: fullRecallFixture{}}, Now: time.Now}) {
+		if tool.Name != "recall_experiences" {
+			continue
+		}
+		for limit, source := range map[int]string{1: "core", 2: "exp"} {
+			out, err := tool.Run(t.Context(), fmt.Sprintf(`{"query":"茶","limit":%d}`, limit), toolruntime.Scope{})
+			if err != nil || out.SourceID != source || strings.Count(out.Summary, "\n") != limit-1 || !strings.Contains(out.Summary, "核心记忆：茉莉茶") {
+				t.Errorf("limit=%d 返回 %+v, %v", limit, out, err)
+			}
+		}
+		return
+	}
+	t.Fatal("召回工具未注册")
+}
 
 type stubExperienceRetriever struct{}
 
