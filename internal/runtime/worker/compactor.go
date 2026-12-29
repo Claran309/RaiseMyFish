@@ -224,7 +224,7 @@ func (p *Pool) compact(ctx context.Context, j compactJob) error {
 	state, tripped := (c.ThrashState{Count: prev.ThrashCount}).Observe(x.SourceTokenCount, x.CompactedTokenCount)
 	x.ThrashCount = state.Count
 	x.CreatedAt = p.deps.Now()
-	if probe && tripped {
+	if tripped {
 		x.ID += probeMarker + strconv.FormatInt(max(after, q.AfterSeq), 10)
 	}
 	if err := p.deps.Compactions.SaveCompaction(ctx, u, x); err != nil {
