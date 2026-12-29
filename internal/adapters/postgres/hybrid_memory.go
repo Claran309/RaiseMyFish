@@ -260,7 +260,9 @@ func (s *ShadowStore) RecallCoreMemory(ctx context.Context, u p.Audience, q c.Re
 SELECT d.id,d.summary,d.canonical_key,d.origin,d.person_id,d.scope,d.updated_at
 FROM ranked JOIN core_memory_index d USING(id) ORDER BY score DESC,d.updated_at DESC,d.id LIMIT ?`
 		tokens := m.BigramTokenizer{}.Tokenize(text)
-		params := append(args, vector, vector, c.RecallBranchTopK, text, text, "%"+escapeLikePattern(text)+"%", strings.Join(tokens[:min(len(tokens), 256)], " | "), c.RecallBranchTopK, c.DefaultRecallVectorWeight, c.RecallRRFK, c.DefaultRecallTextWeight, c.RecallRRFK, q.NormalizedLimit())
+		params := make([]any, 0, len(args)+14)
+		params = append(params, args...)
+		params = append(params, vector, vector, c.RecallBranchTopK, text, text, "%"+escapeLikePattern(text)+"%", strings.Join(tokens[:min(len(tokens), 256)], " | "), c.RecallBranchTopK, c.DefaultRecallVectorWeight, c.RecallRRFK, c.DefaultRecallTextWeight, c.RecallRRFK, q.NormalizedLimit())
 		rows, err := tx.Raw(query, params...).Rows()
 		if err != nil {
 			return err

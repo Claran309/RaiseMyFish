@@ -146,7 +146,7 @@ func withScopedTxOptions(ctx context.Context, db *gorm.DB, audience p.Audience, 
 			return err
 		}
 		mode := "scheme_c"
-		if db.Statement.Context.Value(modeKey{}) == true && !(audience.IsPrivate && !sc.PrivateVerified) {
+		if db.Statement.Context.Value(modeKey{}) == true && (!audience.IsPrivate || sc.PrivateVerified) {
 			mode = "shared_all"
 		}
 		if err := tx.Exec("SELECT set_config('app.cross_channel_mode',?,true)", mode).Error; err != nil {

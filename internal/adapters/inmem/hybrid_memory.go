@@ -147,13 +147,14 @@ func (s *ShadowStore) ListCoreMemory(ctx context.Context, u p.Audience, limit in
 		if v.Status != "active" || v.ValidFrom.After(now) || v.ValidUntil != nil && !v.ValidUntil.After(now) {
 			continue
 		}
-		if v.Scope == event.ScopePublic && v.SharedCrossChannel && v.PersonID == p.OwnerID && v.OwnerPersonID == p.OwnerID {
+		switch {
+		case v.Scope == event.ScopePublic && v.SharedCrossChannel && v.PersonID == p.OwnerID && v.OwnerPersonID == p.OwnerID:
 			// 0026 的显式共享行保留主人归属。
-		} else if v.Scope == event.ScopeRoom && v.PersonID == p.OwnerID && v.OwnerPersonID == p.OwnerID && v.Origin == "owner_shared" {
-			if !v.SharedCrossChannel && !(s.sharedAll && verified) && !trusted && (!verified || u.PersonID != p.OwnerID) {
+		case v.Scope == event.ScopeRoom && v.PersonID == p.OwnerID && v.OwnerPersonID == p.OwnerID && v.Origin == "owner_shared":
+			if !v.SharedCrossChannel && (!s.sharedAll || !verified) && !trusted && (!verified || u.PersonID != p.OwnerID) {
 				continue
 			}
-		} else if !s.visibleMemory(p.Access{Scope: v.Scope, OwnerPersonID: v.OwnerPersonID, Channel: v.Channel, ThreadID: v.ThreadID}, u, v.PersonID) {
+		case !s.visibleMemory(p.Access{Scope: v.Scope, OwnerPersonID: v.OwnerPersonID, Channel: v.Channel, ThreadID: v.ThreadID}, u, v.PersonID):
 			continue
 		}
 		v.SourceEventID, v.WriteKey = "", ""
