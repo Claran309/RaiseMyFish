@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"time"
@@ -9,6 +10,7 @@ import (
 	"gorm.io/gorm"
 
 	c "RaiseMyFish/internal/core/cognition"
+	"RaiseMyFish/internal/core/event"
 	"RaiseMyFish/internal/core/id"
 	m "RaiseMyFish/internal/core/memory"
 	p "RaiseMyFish/internal/core/person"
@@ -21,10 +23,30 @@ func (s *ShadowStore) SetTrustedOwnerRoom(ctx context.Context, r m.TrustedOwnerR
 	if !r.Valid() {
 		return errors.New("可信房间配置无效")
 	}
+	return s.write(ctx, func(tx *gorm.DB) error { return setTrustedOwnerRoom(tx, r) })
+}
+
+// SyncTrustedOwnerRooms 在同一事务撤销旧权限、应用启动配置。
+func (s *ShadowStore) SyncTrustedOwnerRooms(ctx context.Context, rooms []string) error {
 	return s.write(ctx, func(tx *gorm.DB) error {
-		return tx.Exec(`INSERT INTO trusted_owner_rooms(channel,thread_id,enabled,added_by) VALUES (?,?,?,?)
- ON CONFLICT(channel,thread_id) DO UPDATE SET enabled=excluded.enabled,added_by=excluded.added_by`, r.Channel, r.ThreadID, r.Enabled, r.AddedBy).Error
+		if err := tx.Exec("UPDATE trusted_owner_rooms SET enabled=false WHERE enabled").Error; err != nil {
+			return err
+		}
+		for _, room := range rooms {
+			r := m.TrustedOwnerRoom{Channel: event.ChannelQQ, ThreadID: room, AddedBy: p.OwnerID, Enabled: true}
+			if !r.Valid() {
+				return errors.New("无效可信群")
+			}
+			if err := setTrustedOwnerRoom(tx, r); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
+}
+func setTrustedOwnerRoom(tx *gorm.DB, r m.TrustedOwnerRoom) error {
+	return tx.Exec(`INSERT INTO trusted_owner_rooms(channel,thread_id,enabled,added_by) VALUES (?,?,?,?)
+ ON CONFLICT(channel,thread_id) DO UPDATE SET enabled=excluded.enabled,added_by=excluded.added_by`, r.Channel, r.ThreadID, r.Enabled, r.AddedBy).Error
 }
 
 // UpsertCoreMemory 与身份治理共用写锁。取锁之后读取时钟，避免并发等待产生逆序版本。
@@ -44,6 +66,30 @@ func (s *ShadowStore) UpsertCoreMemory(ctx context.Context, u p.Audience, in m.C
 		if err != nil {
 			return err
 		}
+		receiptID := id.New("receipt")
+		if v.WriteKey != "" {
+			var valid bool
+			if err := tx.Raw(`SELECT EXISTS(
+SELECT 1 FROM event_log e WHERE e.id=? AND e.actor_id=? AND e.channel=? AND e.thread_id=?
+ AND e.scope='user_private' AND e.kind=?
+ AND ((e.channel='qq' AND e.source='onebot') OR (e.channel='dm' AND e.source='bilibili-dm'))
+ AND NOT EXISTS(SELECT 1 FROM cog_redaction_tombstone t WHERE t.source_event_id=e.id)
+)`, v.SourceEventID, u.ExternalUserID, u.Channel, u.ThreadID, event.KindMessage).Row().Scan(&valid); err != nil {
+				return err
+			}
+			if !valid {
+				return c.ErrConflict
+			}
+			receiptID = v.WriteKey
+			row := tx.Raw("SELECT source_receipt_id,valid_from,valid_until,origin FROM core_memory_index WHERE source_receipt_id=? AND person_id=? AND canonical_key=? AND summary=? AND origin=?", receiptID, v.PersonID, v.CanonicalKey, v.Summary, v.Origin).Row()
+			err := row.Scan(&receipt.ReceiptID, &receipt.ValidFrom, &receipt.ValidUntil, &receipt.Origin)
+			if err == nil {
+				return nil
+			}
+			if !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+		}
 		var vector string
 		if len(v.Embedding) == c.ExperienceEmbeddingDim {
 			vector, err = shadowVector(v.Embedding)
@@ -60,7 +106,7 @@ func (s *ShadowStore) UpsertCoreMemory(ctx context.Context, u p.Audience, in m.C
  shared_cross_channel,valid_from,valid_until,source_receipt_id,embedding_half,lex_tsv,updated_at)
  VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,NULLIF(?,'')::halfvec(1024),to_tsvector('simple',?),?)
  RETURNING source_receipt_id,valid_from,valid_until,origin`, id.New("core"), v.Scope, v.Channel, v.ThreadID, v.OwnerPersonID, v.PersonID,
-			v.CanonicalKey, v.Summary, v.Origin, v.SharedCrossChannel, now, v.ValidUntil, id.New("receipt"), vector, m.LexicalText(v.Summary), now).
+			v.CanonicalKey, v.Summary, v.Origin, v.SharedCrossChannel, now, v.ValidUntil, receiptID, vector, m.LexicalText(v.Summary), now).
 			Row().Scan(&receipt.ReceiptID, &receipt.ValidFrom, &receipt.ValidUntil, &receipt.Origin)
 	})
 	if err != nil {

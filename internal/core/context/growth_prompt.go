@@ -626,6 +626,10 @@ func BuildFourZonePrompt(req Request, included []SectionData, auth FourZoneAuthS
 		}
 		z1Parts = append(z1Parts, formatPromptSection(sec, data.Text))
 	}
+	if req.SkillsCatalog != "" && len(req.SkillsCatalog) <= req.MaxPromptTokens/50 {
+		plan.Active = true
+		z1Parts = append(z1Parts, req.SkillsCatalog)
+	}
 	plan.Zone1Static = strings.Join(z1Parts, "\n\n")
 
 	// 仅消费经过编译器过滤的历史。
@@ -642,6 +646,9 @@ func BuildFourZonePrompt(req Request, included []SectionData, auth FourZoneAuthS
 			continue
 		}
 		guardParts = append(guardParts, formatPromptSection(sec, data.Text))
+	}
+	if req.AAnchor != "" {
+		guardParts = append(guardParts, req.AAnchor)
 	}
 	plan.MandatoryGuard = strings.Join(guardParts, "\n\n")
 

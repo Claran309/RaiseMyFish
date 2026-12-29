@@ -247,7 +247,7 @@ func (r *Registry) execute(ctx context.Context, name, args string, scope Scope, 
 	failed := true
 	defer func() { r.breaker.finish(tool.Name, state, failed) }()
 	output, err := r.invoke(runCtx, tool, strings.TrimSpace(args), scope)
-	if err == nil && !(tool.Risk == operator.RiskWriteLocal && output.Verified && output.SourceID != "") {
+	if err == nil && (tool.Risk != operator.RiskWriteLocal || !output.Verified || output.SourceID == "") {
 		err = runCtx.Err()
 	}
 	var invalid parameterError

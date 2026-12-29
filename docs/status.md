@@ -1,6 +1,7 @@
 # RaiseMyFish · 项目实时状态页（Status）
 
-> **状态** `Active Ledger` · 2026-12-28
+> **状态** `Active Ledger` · 2026-12-29
+> - Batch R1 已通过 [PR #25](https://github.com/Claran309/RaiseMyFish/pull/25) 合入 `master @ d021888ce723870078d11d3f71189270cb8be6a4`。
 > - M3.6 与 M4 已通过 PR #18 合入 `master`，M4.5 已通过 PR #19 合入 `master`，M4.6 开发基线 `19ecdbbffbefc2d6f4337e5bc3db17b8d268f8fc`。
 > - V4-M4.6（[PR #20](https://github.com/Claran309/RaiseMyFish/pull/20)）、V4-M4.7（[PR #21](https://github.com/Claran309/RaiseMyFish/pull/21)）、V4-M4.8（[PR #22](https://github.com/Claran309/RaiseMyFish/pull/22)）、V4-M4.9（[PR #23](https://github.com/Claran309/RaiseMyFish/pull/23)）及 A2 首轮核心对话修复（[PR #24](https://github.com/Claran309/RaiseMyFish/pull/24) → `master @ dcb7ae9e92cb438d1e46f9e8fbb042d4bf8c1559`）均已合入 `master`。
 > - **Batch R1（`fix/a2-runtime-core-and-context`）** 已完成代码实现、本地全量原生 PG17（318 PASS / 0 SKIP）、增量 `golangci-lint v2.15.0`（0 issues）与异构独立 R3 只读审查（`APPROVE WITH NOTES`，绑定代码 SHA `76b74813edd59a8a1a927827a65bc3de4ae1550d`）。`stage4/m5-world-autonomy`、`task/m52-runtime`、Holdout 与 `v2.0.3 LIVE` 继续冻结未触碰。

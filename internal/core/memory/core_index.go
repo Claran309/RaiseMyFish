@@ -22,6 +22,8 @@ func (r TrustedOwnerRoom) Valid() bool {
 }
 
 type CoreMemoryInput struct {
+	// 工具写入使用确定性回执，重放不覆盖后续修正。
+	WriteKey, SourceEventID                                          string
 	Scope                                                            event.Scope
 	Channel                                                          event.Channel
 	ThreadID, OwnerPersonID, PersonID, CanonicalKey, Summary, Origin string

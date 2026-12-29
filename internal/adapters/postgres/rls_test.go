@@ -260,7 +260,7 @@ func TestPG17ForceRLSCompanionAppFailClosedAndZeroBleed(t *testing.T) {
 		t.Fatalf("授权烤冷面私聊失败: %v", err)
 	}
 
-	// 晚风吹过南岸保持未授权私聊（allow_private_channel = false）
+	// 先以有效授权建立历史私密数据，再撤权验证读写隔离。
 	nanan, err := shadow.ResolveOrCreate(ctx, nananAcc)
 	if err != nil {
 		t.Fatalf("创建南岸身份失败: %v", err)
@@ -313,8 +313,27 @@ func TestPG17ForceRLSCompanionAppFailClosedAndZeroBleed(t *testing.T) {
 		"阿哲私密备忘：最近在准备考研复试", "study.goal", "准备考研复试", "督促背单词")
 	laodanPrivExp := seedRecord(laodan, "exp-laodan-priv", 2, p.Access{Scope: event.ScopeUserPrivate, OwnerPersonID: laodan.PersonID},
 		"烤冷面私密备忘：下周去成都出差", "travel.plan", "下周去成都出差", "记住带充电宝")
-	seedRecord(nanan, "exp-nanan-priv", 3, p.Access{Scope: event.ScopeUserPrivate, OwnerPersonID: nanan.PersonID},
+	setPrivate := func(allow bool) {
+		t.Helper()
+		next, err := shadow.Bind(ctx, p.Change{Account: nananAcc, Version: nanan.Version, Operator: p.OwnerID, Reason: "验证私聊撤权", At: now}, nanan.PersonID, allow)
+		if err != nil || next.AllowPrivateChannel != allow || next.PersonID != nanan.PersonID {
+			t.Fatalf("切换私聊授权到 %t 失败: %v", allow, err)
+		}
+		nanan = next
+	}
+	setPrivate(true)
+	history := seedRecord(nanan, "exp-nanan-priv", 3, p.Access{Scope: event.ScopeUserPrivate, OwnerPersonID: nanan.PersonID},
 		"南岸未授权私密备忘：密码箱在书柜底层", "home.note", "书柜底层收纳", "整理书柜")
+	setPrivate(false)
+	// 使用当前绑定版本，避免因版本过期而误判撤权保护生效。
+	history.BindingVersion = nanan.Version
+	if _, err := shadow.PutCommitment(ctx, c.CommitmentInput{
+		Origin: c.OriginOf(history), Final: true, Debtor: "agent", Creditor: "user",
+		ActionSummary: "整理书架", CapabilityTag: "conversation",
+		IdempotencyKey: "idem-revoked", DueAt: now.Add(2 * time.Hour),
+	}); !errors.Is(err, c.ErrConflict) {
+		t.Fatalf("撤权后私密承诺应被拒绝: %v", err)
+	}
 	seedRecord(nanan, "exp-room-901", 4, p.Access{Scope: event.ScopeRoom, Channel: event.ChannelQQ, ThreadID: "qq:group:90101"},
 		"南岸在夜宵群说今天想吃生煎包", "food.room", "群里约生煎包", "群内分享宵夜菜单")
 	seedRecord(azhe, "exp-room-902", 5, p.Access{Scope: event.ScopeRoom, Channel: event.ChannelQQ, ThreadID: "qq:group:90202"},

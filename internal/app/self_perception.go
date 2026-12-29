@@ -297,6 +297,11 @@ func wrapRoutingObservedReasoner(base reasoner.Reasoner, tier string, svc *selfp
 	return obs
 }
 
+func (r *routingObservedReasoner) HasPromptUsageCallback() bool {
+	v, ok := r.base.(interface{ HasPromptUsageCallback() bool })
+	return ok && v.HasPromptUsageCallback()
+}
+
 func (r *routingObservedReasoner) Generate(ctx context.Context, req reasoner.Request) (reasoner.Response, error) {
 	resp, err := r.base.Generate(ctx, req)
 	r.observe(ctx, err)

@@ -2,6 +2,7 @@ package inmem
 
 import (
 	c "RaiseMyFish/internal/core/cognition"
+	"RaiseMyFish/internal/core/event"
 	"RaiseMyFish/internal/core/person"
 	"context"
 	"slices"
@@ -174,7 +175,7 @@ func (s *ShadowStore) PutCommitment(ctx context.Context, in c.CommitmentInput) (
 	if err := ctx.Err(); err != nil {
 		return c.Commitment{}, err
 	}
-	if !s.validOrigin(in.Origin) {
+	if !s.validOrigin(in.Origin) || in.Scope == event.ScopeUserPrivate && !s.accounts[in.Original].AllowPrivateChannel {
 		return c.Commitment{}, c.ErrConflict
 	}
 	v, err := in.NewCommitment()

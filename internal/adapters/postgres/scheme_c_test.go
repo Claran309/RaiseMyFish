@@ -187,7 +187,7 @@ func exerciseScheme(t *testing.T, s schemeStore, db *pg.ShadowStore) {
 		must(db.WithScopedTx(ctx, a, func(tx *gorm.DB) error {
 			var n int
 			var role string
-			if err := tx.Raw("SELECT current_user,count(*) FROM cog_experience WHERE scope='user_private'").Row().Scan(&role, &n); err != nil {
+			if err := tx.Raw("SELECT current_user,count(*) FILTER (WHERE scope='user_private') FROM cog_experience").Row().Scan(&role, &n); err != nil {
 				return err
 			}
 			if role != "companion_app" || n != 0 {
@@ -213,6 +213,15 @@ func exerciseScheme(t *testing.T, s schemeStore, db *pg.ShadowStore) {
 			}
 			return nil
 		}))
+	}
+	if db != nil {
+		must(db.SyncTrustedOwnerRooms(ctx, []string{small.ThreadID}))
+		must(db.SyncTrustedOwnerRooms(ctx, nil))
+		rows, err = s.ListCoreMemory(ctx, small, 5)
+		must(err)
+		if len(rows) != 1 {
+			t.Fatal("配置移除后仍能读取小群约定")
+		}
 	}
 	cfg.Enabled = false
 	must(s.SetTrustedOwnerRoom(ctx, cfg))

@@ -132,6 +132,7 @@ func Mandatory(s Section) bool {
 
 // Request 是编译一次上下文所需的只读输入。
 type Request struct {
+	SkillsCatalog, AAnchor                          string
 	MaxPromptTokens, Zone2MaxTokens, Zone3MaxTokens int
 	Compaction                                      *CompactionSnapshot
 	Calibrator                                      *TokenCalibrator

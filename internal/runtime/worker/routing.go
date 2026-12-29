@@ -135,6 +135,7 @@ func purposeForReply(tier toolruntime.Tier, degraded bool) string {
 }
 
 type tierRuntime struct {
+	calibrator    *cc.TokenCalibrator
 	reasoner      reasoner.Reasoner
 	model         string
 	providerScope string
@@ -160,7 +161,7 @@ func (p *Pool) runtimeForTier(tier toolruntime.Tier) tierRuntime {
 			loop = p.deps.ToolLoop
 		}
 		return tierRuntime{
-			reasoner:      r,
+			calibrator: p.deps.StrongCalibrator, reasoner: r,
 			model:         model,
 			providerScope: scope,
 			toolLoop:      loop,
@@ -171,7 +172,7 @@ func (p *Pool) runtimeForTier(tier toolruntime.Tier) tierRuntime {
 		loop = p.deps.ToolLoop
 	}
 	return tierRuntime{
-		reasoner:      p.deps.Reasoner,
+		calibrator: p.deps.Calibrator, reasoner: p.deps.Reasoner,
 		model:         strings.TrimSpace(p.deps.DefaultModel),
 		providerScope: strings.TrimSpace(p.deps.ProviderScope),
 		toolLoop:      loop,

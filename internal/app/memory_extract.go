@@ -111,20 +111,6 @@ func (a *App) extractMemoryBatch(ctx context.Context, limit int) error {
 			}
 		}
 	}
-	for _, candidate := range memory.ExtractEpisodes(events, a.Config.Identity.OwnerIDs, selfIDs...) {
-		inserted, budgeted, err := a.persistExtraction(ctx, candidate, budget)
-		if err != nil {
-			return err
-		}
-		if budgeted {
-			stats.Budgeted++
-			continue
-		}
-		if inserted {
-			stats.Inserted++
-			stats.Episodes++
-		}
-	}
 	if stats.LastSeq > 0 {
 		if err := cursorStore.SaveMemoryExtractSeq(ctx, memoryExtractKey, stats.LastSeq); err != nil {
 			return err

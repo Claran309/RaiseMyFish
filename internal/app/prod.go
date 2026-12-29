@@ -42,6 +42,7 @@ import (
 	"RaiseMyFish/internal/runtime/room"
 	"RaiseMyFish/internal/runtime/toolruntime"
 	"RaiseMyFish/internal/runtime/worker"
+	"RaiseMyFish/internal/skills"
 	webv2 "RaiseMyFish/internal/web"
 	"RaiseMyFish/internal/webtools"
 	"go.uber.org/zap"
@@ -311,9 +312,35 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 	if selfPerceptionSvc != nil {
 		selfPerceptionReader = selfPerceptionSvc
 	}
+	var registry *skills.Registry
+	var catalog string
+	if cfg.Skills.Enabled {
+		registry, err = skills.New(skills.Options{Dir: cfg.Skills.Dir, Allowed: cfg.Skills.Allowed, AllowScripts: cfg.Skills.AllowScripts})
+		if err == nil {
+			err = registry.Reload()
+		}
+		if err != nil {
+			_ = closer()
+			return nil, fmt.Errorf("加载技能: %w", err)
+		}
+		catalog = registry.RenderCatalog(cfg.Context.MaxPromptTokens)
+	}
+	if db, ok := stores.Experiences.(*postgres.ShadowStore); ok {
+		syncCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		err := db.SyncTrustedOwnerRooms(syncCtx, cfg.Channels.QQ.TrustedOwnerRooms)
+		cancel()
+		if err != nil {
+			_ = closer()
+			return nil, fmt.Errorf("同步可信群: %w", err)
+		}
+	}
+	coreSource, _ := stores.Experiences.(contextproviders.CoreMemorySource)
+	if !cfg.EffectiveShadowMemoryEnabled() {
+		coreSource = nil
+	}
 	relationCache := corecontext.NewSessionRelationCache(corecontext.DefaultSessionRelationCacheOptions())
 	providers := contextproviders.All(contextproviders.Deps{
-		Temporal: source, Lessons: lessonSource, LessonIdentity: source,
+		CoreMemory: coreSource, Temporal: source, Lessons: lessonSource, LessonIdentity: source,
 		GrowthPrompt: stores.GrowthPrompt, RelationCache: relationCache,
 		Persona: pack, SelfID: cfg.Identity.SelfID, Self: stores.Self, SelfPerception: selfPerceptionReader, Memory: stores.Memory,
 		Embedder: embedder, Profiles: stores.Viewer, Perception: stores.Perception,
@@ -325,7 +352,7 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 		_ = closer()
 		return nil, err
 	}
-	calibrator := new(corecontext.TokenCalibrator)
+	calibrator, strongCalibrator := corecontext.NewTokenCalibrator(), corecontext.NewTokenCalibrator()
 	var model reasoner.Reasoner
 	var strongModel reasoner.Reasoner
 	if cfg.LLM.Enabled {
@@ -340,22 +367,18 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 			return nil, err
 		}
 		model = openai
-		if cfg.HasStrongLLM() {
-			sBaseURL, sModel, sAPIKey, sTimeout := cfg.EffectiveStrongLLM()
-			strongOpenAI, err := llm.NewOpenAI(llm.OpenAIOptions{
-				OnPromptUsage: calibrator.Observe,
-				BaseURL:       sBaseURL, APIKey: sAPIKey, Model: sModel,
-				StructuredThinking: cfg.EffectiveStructuredThinking(),
-				Timeout:            sTimeout,
-			})
-			if err != nil {
-				_ = closer()
-				return nil, err
-			}
-			strongModel = strongOpenAI
-		} else {
-			strongModel = model
+		sBaseURL, sModel, sAPIKey, sTimeout := cfg.EffectiveStrongLLM()
+		strongOpenAI, err := llm.NewOpenAI(llm.OpenAIOptions{
+			OnPromptUsage: strongCalibrator.Observe,
+			BaseURL:       sBaseURL, APIKey: sAPIKey, Model: sModel,
+			StructuredThinking: cfg.EffectiveStructuredThinking(),
+			Timeout:            sTimeout,
+		})
+		if err != nil {
+			_ = closer()
+			return nil, err
 		}
+		strongModel = strongOpenAI
 	} else {
 		model = llm.NewFake(llm.RuleReplier(nil, "嗯，我在。"))
 		strongModel = model
@@ -390,7 +413,12 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 	strongProviderScope := reasonerProviderScope(strongModel, strongBaseURL)
 	watchToolTimeout := time.Duration(cfg.Watch.Seconds+cfg.Watch.VisionTimeoutSeconds+
 		cfg.Watch.ASRTimeoutSeconds+15) * time.Second
-	toolConfig := toolDeps{SpillStore: toolruntime.NewRuntimeSpill(stores.Artifacts, temporal),
+	toolPolicy := policy.DefaultToolPolicy()
+	for _, name := range cfg.Policy.ToolWhitelist {
+		toolPolicy.Whitelist[strings.TrimSpace(name)] = true
+	}
+	tools := operator.NewToolGateway(toolPolicy, stores.Operator, stores.Audit, now)
+	toolConfig := toolDeps{Skills: registry, Gateway: tools, SpillStore: toolruntime.NewRuntimeSpill(stores.Artifacts, temporal),
 		Config: &cfg,
 		Model:  model, Stores: stores, Embedder: embedder, Knowledge: knowledgeProvider,
 		Watch: watchSource, WatchRuntime: watchState, WatchStreamID: watchStreamID(cfg),
@@ -448,7 +476,8 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 			messageImages = perceptionadapter.NewMessageImages(imageModel)
 		}
 	}
-	pool, err := worker.New(ctx, worker.Deps{
+	messageImages = messageVision(cfg.LLM.Enabled, cfg.Channels.QQ, messageImages)
+	pool, err := worker.New(ctx, worker.Deps{SkillsCatalog: catalog, StrongCalibrator: strongCalibrator,
 		Audit: stores.Audit, Compactions: stores.Compactions, Calibrator: calibrator, SummaryModel: model,
 		MaxPromptTokens: cfg.Context.MaxPromptTokens, Zone2MaxTokens: cfg.Context.Zone2MaxTokens, Zone3MaxTokens: cfg.Context.Zone3MaxTokens,
 		CompactionSoftWatermark: cfg.Context.CompactionSoftWatermark, CompactionTailTurns: cfg.Context.CompactionTailTurns,
@@ -524,11 +553,6 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 		return nil, err
 	}
 	opRef.Store(operatorService)
-	toolPolicy := policy.DefaultToolPolicy()
-	for _, name := range cfg.Policy.ToolWhitelist {
-		toolPolicy.Whitelist[strings.TrimSpace(name)] = true
-	}
-	tools := operator.NewToolGateway(toolPolicy, stores.Operator, stores.Audit, now)
 	channelRT := newChannelRuntime(channels)
 	runtimeCtrl := &lateRuntimeControls{}
 	var webServer *webv2.Server
@@ -591,6 +615,13 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 	}
 	cleanupChannels = false
 	return a, nil
+}
+
+func messageVision(enabled bool, qq configv2.QQ, fallback worker.MessageImageReader) worker.MessageImageReader {
+	if enabled && qq.Enabled && (qq.NativeVisionEnabled == nil || *qq.NativeVisionEnabled) {
+		return worker.MessageImageOptions{NativeVisionEnabled: true, Fallback: fallback}
+	}
+	return fallback
 }
 
 func growthDecisionStore(repo self.Repository) self.GrowthDecisionStore {

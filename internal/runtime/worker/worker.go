@@ -24,6 +24,8 @@ import (
 
 // Deps 是 worker pool 依赖。
 type Deps struct {
+	SkillsCatalog           string
+	StrongCalibrator        *corecontext.TokenCalibrator
 	Audit                   obs.AuditStore
 	Compactions             corecontext.CompactionStore
 	Calibrator              *corecontext.TokenCalibrator
@@ -122,6 +124,9 @@ func New(ctx context.Context, deps Deps) (*Pool, error) {
 	}
 	if deps.Calibrator == nil {
 		deps.Calibrator = new(corecontext.TokenCalibrator)
+	}
+	if deps.StrongCalibrator == nil {
+		deps.StrongCalibrator = corecontext.NewTokenCalibrator()
 	}
 	if deps.Workers <= 0 {
 		deps.Workers = 4

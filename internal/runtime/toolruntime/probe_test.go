@@ -17,7 +17,7 @@ func TestPanicProbe(t *testing.T) {
 				t.Fatal("未触发 panic")
 			}
 		}()
-		r.execute(t.Context(), "probe", "", Scope{}, nil)
+		_, _ = r.execute(t.Context(), "probe", "", Scope{}, nil)
 	}()
 	if r.breaker.begin("probe") != nil {
 		t.Fatal("未重新熔断")

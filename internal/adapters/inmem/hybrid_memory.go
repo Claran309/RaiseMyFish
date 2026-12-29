@@ -62,6 +62,18 @@ func (s *ShadowStore) UpsertCoreMemory(ctx context.Context, u p.Audience, in m.C
 	if err := c.ValidateEmbedding(in.Embedding); err != nil {
 		return m.CoreMemoryReceipt{}, err
 	}
+	receipt := id.New("receipt")
+	if in.WriteKey != "" {
+		receipt = in.WriteKey
+		for _, old := range s.core {
+			if old.SourceReceiptID == receipt {
+				if old.PersonID != in.PersonID || old.Summary != in.Summary || old.CanonicalKey != in.CanonicalKey || old.Origin != in.Origin {
+					return m.CoreMemoryReceipt{}, c.ErrConflict
+				}
+				return m.CoreMemoryReceipt{ReceiptID: receipt, Status: "committed", Origin: old.Origin, ValidFrom: old.ValidFrom, ValidUntil: cloneEnd(old.ValidUntil)}, nil
+			}
+		}
+	}
 	in.Embedding = slices.Clone(in.Embedding)
 	for i := range s.core {
 		old := &s.core[i]
@@ -73,7 +85,7 @@ func (s *ShadowStore) UpsertCoreMemory(ctx context.Context, u p.Audience, in m.C
 			}
 		}
 	}
-	receipt := id.New("receipt")
+
 	s.core = append(s.core, m.CoreMemoryIndex{ID: id.New("core"), CoreMemoryInput: in, SourceReceiptID: receipt, ValidFrom: now, UpdatedAt: now, Status: "active"})
 	return m.CoreMemoryReceipt{ReceiptID: receipt, Status: "committed", Origin: in.Origin, ValidFrom: now, ValidUntil: cloneEnd(in.ValidUntil)}, nil
 }
@@ -104,7 +116,7 @@ func (s *ShadowStore) ListCoreMemory(ctx context.Context, u p.Audience, limit in
 			continue
 		}
 		if v.Scope == event.ScopeRoom && v.PersonID == p.OwnerID && v.OwnerPersonID == p.OwnerID && v.Origin == "owner_shared" {
-			if !v.SharedCrossChannel && !trusted && !(verified && u.PersonID == p.OwnerID) {
+			if !v.SharedCrossChannel && !trusted && (!verified || u.PersonID != p.OwnerID) {
 				continue
 			}
 		} else if !s.visible(p.Access{Scope: v.Scope, OwnerPersonID: v.OwnerPersonID, Channel: v.Channel, ThreadID: v.ThreadID}, u, v.PersonID) {

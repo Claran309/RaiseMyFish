@@ -70,6 +70,7 @@ type Stores struct {
 
 // App 是模块化单体的运行装配。
 type App struct {
+	micro                  microQueue
 	Stores                 Stores
 	Persona                persona.Pack
 	State                  *self.StateService
@@ -196,12 +197,14 @@ func (a *App) Ingest(ctx context.Context, e event.Event) (event.AppendResult, er
 		} else if a.Metrics != nil {
 			a.Metrics.IncDeduped()
 		}
+		a.queueMicro(res)
 		a.enqueueSilenceShadow(res)
 		a.recordSelfPerceptionInteraction(ctx, res)
 		return res, nil
 	}
 	res, err := a.Room.Ingest(ctx, prepared)
 	if err == nil {
+		a.queueMicro(res)
 		a.enqueueSilenceShadow(res)
 		a.recordSelfPerceptionInteraction(ctx, res)
 	}
@@ -544,6 +547,10 @@ func (a *App) startShadow(ctx context.Context) error {
 	}
 	if err := a.startGrowth(ctx); err != nil {
 		return err
+	}
+	if a.microEnabled() {
+		a.background.Add(1)
+		go func() { defer a.background.Done(); a.runMicro(ctx, time.Second) }()
 	}
 	if consumer != nil {
 		a.background.Add(1)

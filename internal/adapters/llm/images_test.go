@@ -24,7 +24,9 @@ func TestImageWire(t *testing.T) {
 			content = append(content, m.Content)
 		}
 		requests <- content
-		w.Write([]byte(`{"choices":[{"message":{"content":"ok"}}]}`))
+		if _, err := w.Write([]byte(`{"choices":[{"message":{"content":"ok"}}]}`)); err != nil {
+			t.Error(err)
+		}
 	}))
 	defer srv.Close()
 	client, err := NewOpenAI(OpenAIOptions{BaseURL: srv.URL, APIKey: "test", Model: "m", Timeout: time.Second})
