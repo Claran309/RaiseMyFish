@@ -315,6 +315,13 @@ func safeToolCode(err error) string {
 	if errors.Is(err, context.Canceled) {
 		return "cancelled"
 	}
+	var reason interface{ ToolFailureCode() string }
+	if errors.As(err, &reason) {
+		switch code := reason.ToolFailureCode(); code {
+		case "invalid_arguments", "invalid_reminder_action", "due_at_in_past", "missing_reminder_intent", "shared_cross_channel_not_allowed", "invalid_commitment", "write_not_authorized", "unsupported_reminder_channel":
+			return code
+		}
+	}
 	return "execution_failed"
 }
 
@@ -322,7 +329,11 @@ func (g *ToolGateway) appendAudit(ctx context.Context, actor, action, subject, d
 	if g.audit == nil {
 		return nil
 	}
-	return g.audit.AppendAudit(ctx, obs.AuditEntry{
+	detail := ""
+	if action == "tool_failed" {
+		detail = decision
+	}
+	return g.audit.AppendAudit(ctx, obs.AuditEntry{Detail: detail,
 		ID: "tool-audit-" + rand.Text(), Actor: actor,
 		Action: action, Subject: subject, Decision: decision, At: g.now().UTC(),
 	})

@@ -153,7 +153,7 @@ func (a *App) extractMicro(ctx context.Context, events []event.Event) error {
 		if !strings.Contains(e.Text, fact.Quote) {
 			continue
 		}
-		_, err = store.UpsertCoreMemory(ctx, u, memory.CoreMemoryInput{SourceEventID: e.ID, WriteKey: writeKey("micro", u.PersonID, e.ID, fact.Key, fact.Quote), CanonicalKey: "micro:" + fact.Key, Summary: fact.Quote, Origin: "micro_extract"})
+		_, err = store.UpsertCoreMemory(ctx, u, memory.CoreMemoryInput{SourceEventID: e.ID, WriteKey: writeKey("micro", u.PersonID, e.ID, fact.Key, fact.Quote), CanonicalKey: "micro:" + fact.Key, Summary: fact.Quote, Origin: "micro_extract", Embedding: indexVector(ctx, a.Embedder, fact.Quote)})
 		return err
 	}
 	return cognition.ErrConflict

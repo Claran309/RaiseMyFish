@@ -139,6 +139,9 @@ func newToolLoopFromTools(
 		options.Skills = deps.Skills
 		if deps.Config == nil || deps.Config.EffectiveShadowMemoryEnabled() {
 			options.Writer = newRuntimeWriter(deps.Stores, deps.SelfID, deps.Now)
+			if w, ok := options.Writer.(*runtimeWriter); ok {
+				w.SetEmbedder(deps.Embedder)
+			}
 		}
 		if deps.Config != nil {
 			options.WebSearchKey = os.Getenv(deps.Config.Tools.WebSearchKeyEnv)
@@ -399,27 +402,49 @@ func buildTools(deps toolDeps) []toolruntime.Tool {
 						}
 					}
 					now := scopeNow(scope, deps.Now)
-					items, err := deps.Stores.Experiences.RecallExperiences(ctx, aud, cognition.RecallQuery{
+					query := cognition.RecallQuery{
 						Query:           req.Query,
 						Embedding:       queryVec,
 						PersonID:        req.PersonID,
 						TimeWindowHours: req.TimeWindowHours,
 						Limit:           req.Limit,
-						Now:             now,
-					})
+						Now:             now}
+					items, err := deps.Stores.Experiences.RecallExperiences(ctx, aud, query)
 					if err != nil {
 						return toolruntime.Output{}, err
 					}
-					if len(items) == 0 {
+					var core []memory.CoreMemoryIndex
+					if store, ok := deps.Stores.Experiences.(interface {
+						RecallCoreMemory(context.Context, person.Audience, cognition.RecallQuery) ([]memory.CoreMemoryIndex, error)
+					}); ok {
+						core, err = store.RecallCoreMemory(ctx, aud, query)
+						if err != nil {
+							return toolruntime.Output{}, err
+						}
+					}
+					if len(items)+len(core) == 0 {
 						return toolruntime.Output{Summary: "没有查到相关历史经历", Empty: true, Verified: true}, nil
 					}
-					lines := make([]string, 0, len(items))
+					lines := make([]string, 0, query.NormalizedLimit())
+					var source string
 					for _, item := range items {
+						if source == "" {
+							source = item.Experience.ID
+						}
 						lines = append(lines, formatExperienceLine(item.Experience))
+					}
+					for _, v := range core {
+						if source == "" {
+							source = v.ID
+						}
+						if len(lines) >= query.NormalizedLimit() {
+							break
+						}
+						lines = append(lines, "核心记忆："+v.Summary)
 					}
 					return toolruntime.Output{
 						Summary:  strings.Join(lines, "\n"),
-						SourceID: items[0].Experience.ID,
+						SourceID: source,
 						Verified: true,
 					}, nil
 				},

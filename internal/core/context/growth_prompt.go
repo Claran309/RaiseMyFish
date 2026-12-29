@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"RaiseMyFish/internal/core/event"
+	"RaiseMyFish/internal/core/person"
 	"RaiseMyFish/internal/core/reasoner"
 )
 
@@ -768,14 +769,7 @@ func buildAppendOnlyHistory(req Request, turns []RecentTurn, allowPrivate bool, 
 			})
 			continue
 		}
-		name := strings.TrimSpace(turn.ActorName)
-		if name == "" {
-			name = strings.TrimSpace(turn.ActorID)
-		}
-		content := text
-		if name != "" {
-			content = name + "：" + text
-		}
+		content := turn.Speaker(req.OwnerIDs) + "：" + SpeakerText(text)
 		if req.Compaction != nil || turn.Seq > 0 || !turn.At.IsZero() {
 			content = retained(turn, content)
 		}
@@ -991,4 +985,27 @@ func appendZone4Block(b *strings.Builder, title, text string, lines []string, bu
 func sha256Hex(data []byte) string {
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
+}
+
+// Speaker 仅从系统身份字段判定角色。昵称与称呼作为带引号的数据展示。
+func (t RecentTurn) Speaker(owners []string) string {
+	role := "用户"
+	if t.Self {
+		role = "助手"
+	} else if IsOwnerActor(t.ActorID, owners) || t.PersonID == person.OwnerID {
+		role = "主人（平台 UID 已核验为主人）"
+	}
+	label := fmt.Sprintf("uid=%q 角色=%s", t.ActorID, role)
+	if t.PersonID != "" {
+		label += fmt.Sprintf(" person_id=%q", t.PersonID)
+	}
+	if t.Alias != "" {
+		label += fmt.Sprintf(" 称呼=%q", t.Alias)
+	}
+	return label + fmt.Sprintf(" 昵称=%q", t.ActorName)
+}
+
+// SpeakerText 防止正文换行冒充下一条系统身份行。
+func SpeakerText(text string) string {
+	return strings.NewReplacer("\r", "\\r", "\n", "\\n", "\u2028", "\\u2028", "\u2029", "\\u2029").Replace(text)
 }

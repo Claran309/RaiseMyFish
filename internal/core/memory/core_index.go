@@ -79,6 +79,10 @@ func PrepareCoreMemory(u person.Audience, in CoreMemoryInput, now time.Time) (Co
 		if in.SharedCrossChannel || in.Channel != "" || in.ThreadID != "" || (in.Origin != "user_told" && in.Origin != "micro_extract") {
 			return CoreMemoryInput{}, denied
 		}
+	case event.ScopePublic:
+		if u.PersonID != person.OwnerID || !in.SharedCrossChannel || in.Origin != "owner_shared" || in.Channel != "" || in.ThreadID != "" {
+			return CoreMemoryInput{}, denied
+		}
 	case event.ScopeRoom:
 		if u.PersonID != person.OwnerID || (in.Channel != event.ChannelQQ && in.Channel != event.ChannelLive && in.Channel != event.ChannelComment) || strings.TrimSpace(in.ThreadID) == "" || (!in.SharedCrossChannel && in.Origin != "owner_shared") || (in.Origin != "owner_shared" && in.Origin != "user_told") {
 			return CoreMemoryInput{}, denied
@@ -88,4 +92,15 @@ func PrepareCoreMemory(u person.Audience, in CoreMemoryInput, now time.Time) (Co
 		return CoreMemoryInput{}, denied
 	}
 	return in, nil
+}
+
+// ShadowEmbeddingRef 只进入任务队列，禁止序列化私聊正文。
+type ShadowEmbeddingRef struct {
+	ID   string `json:"id"`
+	Core bool   `json:"core"`
+}
+type ShadowEmbeddingStore interface {
+	PendingShadowEmbeddings(context.Context, int) ([]ShadowEmbeddingRef, error)
+	ShadowEmbeddingText(context.Context, ShadowEmbeddingRef) (string, error)
+	FillShadowEmbedding(context.Context, ShadowEmbeddingRef, string, []float32) error
 }

@@ -16,8 +16,16 @@ import (
 	p "RaiseMyFish/internal/core/person"
 )
 
+const sharedMemoryGate = `(current_setting('app.cross_channel_mode',true)='shared_all' AND (
+ (d.scope='user_private' AND current_setting('app.scope',true)='room'
+  AND current_setting('app.channel',true)='qq' AND lower(current_setting('app.thread_id',true)) LIKE '%:group:%')
+ OR (d.scope='room' AND d.channel IN ('qq','live','comment')
+  AND current_setting('app.private_verified',true)='true'
+  AND current_setting('app.scope',true) IN ('user_private','system'))
+))`
+
 // 正文和向量查询共用数据库强制受众门。账号、主体、信任在同一语句快照复核。
-const visibleShadow = ` AND d.status='active' AND (
+const visibleShadow = ` AND d.status='active' AND (` + sharedMemoryGate + ` OR
  d.scope='public' OR (d.scope='room' AND d.channel=? AND d.thread_id=?)
  OR ((d.scope='user_private' OR (d.scope='system' AND d.owner_person_id='person:owner'))
  AND d.owner_person_id=? AND ? AND ? AND EXISTS (
@@ -25,7 +33,7 @@ const visibleShadow = ` AND d.status='active' AND (
  AND a.person_id=d.owner_person_id AND a.allow_private_channel)))`
 
 // 仅经历与核心索引有可验证的参与主体；不可用于整屋摘要、工具产物等。
-const visibleMemory = ` AND d.status='active' AND d.valid_from<=rmf_now() AND (d.valid_until IS NULL OR d.valid_until>rmf_now()) AND (
+const visibleMemory = ` AND d.status='active' AND d.valid_from<=rmf_now() AND (d.valid_until IS NULL OR d.valid_until>rmf_now()) AND (` + sharedMemoryGate + ` OR
  d.scope='public'
  OR (d.scope='room' AND (
     (current_setting('app.scope',true)='room' AND d.channel=? AND d.thread_id=? AND d.thread_id<>'' AND d.origin<>'owner_shared')
@@ -68,7 +76,7 @@ func scanExperience(row interface{ Scan(...any) error }) (c.ExperienceEvent, err
 func (s *ShadowStore) Experience(ctx context.Context, id string, u p.Audience) (c.ExperienceEvent, error) {
 	const query = experienceByID + visibleMemory
 	var out c.ExperienceEvent
-	err := s.WithScopedTx(ctx, u, func(tx *gorm.DB) error {
+	err := s.withScopedMemoryTx(ctx, u, nil, func(tx *gorm.DB, _ ScopedContext) error {
 		var err error
 		out, err = scanExperience(tx.Raw(query, append([]any{id}, audienceArgs(u)...)...).Row())
 		return err

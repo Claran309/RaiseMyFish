@@ -197,7 +197,7 @@ func applyParticipant(s Scene, e event.Event) Scene {
 	return s
 }
 
-const recentLimit = 100
+const recentLimit = 400
 
 func applyRecent(s Scene, e event.Event) Scene {
 	s.Recent = append(s.Recent, RecentEvent{

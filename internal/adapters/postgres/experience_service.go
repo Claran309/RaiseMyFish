@@ -274,7 +274,7 @@ func (s *ShadowStore) QueryExperiences(ctx context.Context, q c.ExperienceQuery)
 	args = append(args, q.NormalizedLimit())
 
 	out := make([]c.ExperienceEvent, 0)
-	err := s.WithScopedTx(ctx, q.Audience, func(tx *gorm.DB) error {
+	err := s.withScopedMemoryTx(ctx, q.Audience, nil, func(tx *gorm.DB, _ ScopedContext) error {
 		rows, err := tx.Raw(sb.String(), args...).Rows()
 		if err != nil {
 			return fmt.Errorf("查询影子经历失败: %w", err)

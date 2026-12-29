@@ -137,7 +137,7 @@ func TestScenario600PerMinuteBounded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(sc.Recent) > 100 || len(sc.OpenQuestions) > 40 {
+	if len(sc.Recent) > 400 || len(sc.OpenQuestions) > 40 {
 		t.Fatalf("场景必须保持有界：recent=%d questions=%d", len(sc.Recent), len(sc.OpenQuestions))
 	}
 	deferred, dropped, opportunities := 0, 0, 0

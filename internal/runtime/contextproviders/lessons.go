@@ -26,6 +26,7 @@ func (p channelRulesProvider) Provide(_ context.Context, req corecontext.Request
 	}
 	parts := []string{"跨线程可见边界：" + boundary}
 	if req.Scene.Channel == event.ChannelQQ || req.Audience.Channel == event.ChannelQQ {
+		parts = append(parts, "QQ 回复禁止使用 Markdown，包括 **加粗**、# 标题、代码块和反引号。列表、清单与汇总统一用纯文本编号（如 1. 内容），逐项换行。")
 		if p.dep.QQNativeVision {
 			parts = append(parts, "输入能力：文本及本轮用户附带的图片；未附图片或图片无法查看时不要编造画面。")
 		} else {

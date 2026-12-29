@@ -14,11 +14,12 @@ import (
 )
 
 const (
-	jobEmbedding  = "memory.embedding"
-	jobSummary    = "memory.summary"
-	jobReflection = "self.reflection"
-	jobCleanup    = "memory.cleanup"
-	jobExtract    = "memory.extract"
+	jobShadowEmbedding = "memory.shadow_embedding"
+	jobEmbedding       = "memory.embedding"
+	jobSummary         = "memory.summary"
+	jobReflection      = "self.reflection"
+	jobCleanup         = "memory.cleanup"
+	jobExtract         = "memory.extract"
 )
 
 type embeddingJobPayload struct {
@@ -39,11 +40,12 @@ func (a *App) initJobs() error {
 	}
 	a.jobMu.Unlock()
 	runner, err := jobs.NewRunner(a.Stores.Jobs, map[string]jobs.Handler{
-		jobEmbedding:  a.handleEmbeddingJob,
-		jobSummary:    a.handleSummaryJob,
-		jobReflection: a.handleReflectionJob,
-		jobCleanup:    a.handleCleanupJob,
-		jobExtract:    a.handleExtractJob,
+		jobEmbedding:       a.handleEmbeddingJob,
+		jobShadowEmbedding: a.handleShadowEmbeddingJob,
+		jobSummary:         a.handleSummaryJob,
+		jobReflection:      a.handleReflectionJob,
+		jobCleanup:         a.handleCleanupJob,
+		jobExtract:         a.handleExtractJob,
 	}, "fishd", 3, a.Metrics, a.Now)
 	if err != nil {
 		return fmt.Errorf("装配异步任务执行器：%w", err)
@@ -164,7 +166,33 @@ func (a *App) enqueuePeriodicJobs(ctx context.Context, startup bool) error {
 }
 
 func (a *App) enqueuePendingEmbeddings(ctx context.Context, limit int) error {
-	if a.Embedder == nil || a.Stores.Jobs == nil || a.Stores.Memory == nil {
+	if a.Embedder == nil || a.Stores.Jobs == nil {
+		return nil
+	}
+	if s, ok := a.Stores.Experiences.(memory.ShadowEmbeddingStore); ok {
+		refs, err := s.PendingShadowEmbeddings(ctx, limit)
+		if err != nil {
+			return fmt.Errorf("扫描待回填记忆: %w", err)
+		}
+		for _, ref := range refs {
+			payload, err := json.Marshal(ref)
+			if err != nil {
+				return err
+			}
+			now := a.Now().UTC()
+			key := jobShadowEmbedding + string(payload)
+			if !a.reserveEmbedding(key, now) {
+				continue
+			}
+			if _, err = a.Stores.Jobs.Enqueue(ctx, jobShadowEmbedding, payload, now); err != nil {
+				a.jobMu.Lock()
+				delete(a.queuedJobs, key)
+				a.jobMu.Unlock()
+				return err
+			}
+		}
+	}
+	if a.Stores.Memory == nil {
 		return nil
 	}
 	store, ok := a.Stores.Memory.(memory.EmbeddingStore)
@@ -351,4 +379,41 @@ func (a *App) reserveEmbedding(key string, now time.Time) bool {
 	}
 	a.queuedJobs[key] = now
 	return true
+}
+
+func (a *App) handleShadowEmbeddingJob(ctx context.Context, job jobs.Job) error {
+	s, ok := a.Stores.Experiences.(memory.ShadowEmbeddingStore)
+	if !ok || a.Embedder == nil {
+		return nil
+	}
+	var ref memory.ShadowEmbeddingRef
+	if json.Unmarshal(job.Payload, &ref) != nil || ref.ID == "" {
+		return errors.New("影子向量任务无效")
+	}
+	text, err := s.ShadowEmbeddingText(ctx, ref)
+	if err != nil {
+		return err
+	}
+	if text != "" {
+		call, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		vectors, err := a.Embedder.Embed(llmmeta.WithCall(call, llmmeta.Call{Purpose: llmmeta.PurposeEmbedIndex, CorrelationID: llmmeta.SafeCorrelationID(ref.ID)}), []string{text})
+		if err != nil {
+			return fmt.Errorf("回填记忆向量: %w", err)
+		}
+		if len(vectors) != 1 {
+			return errors.New("向量条数无效")
+		}
+		if err = s.FillShadowEmbedding(ctx, ref, text, vectors[0]); err != nil {
+			return err
+		}
+	}
+	payload, err := json.Marshal(ref)
+	if err != nil {
+		return err
+	}
+	a.jobMu.Lock()
+	delete(a.queuedJobs, jobShadowEmbedding+string(payload))
+	a.jobMu.Unlock()
+	return nil
 }

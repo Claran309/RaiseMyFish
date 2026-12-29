@@ -21,6 +21,7 @@ import (
 	"RaiseMyFish/internal/core/event"
 	"RaiseMyFish/internal/core/memory"
 	"RaiseMyFish/internal/core/perception"
+	"RaiseMyFish/internal/core/person"
 	"RaiseMyFish/internal/core/persona"
 	"RaiseMyFish/internal/core/reasoner"
 	"RaiseMyFish/internal/core/scene"
@@ -138,6 +139,8 @@ type App struct {
 	channelRuntime         *channelRuntime
 	channelModes           *channelModeController
 	instanceID             string
+	qqHelpMu               sync.Mutex
+	qqHelpThreads          map[string]qqHelpCooldown
 	channelMu              sync.Mutex
 	channelCtrlMu          sync.Mutex
 	channelParentCtx       context.Context
@@ -172,6 +175,23 @@ func (a *App) DryRunStats() (dryrun.Stats, bool) {
 	return simulated.Stats(), true
 }
 
+// ensureSpeaker 对已建档的高频入站只读查询，避免逐条占用影子写事务锁。
+func (a *App) ensureSpeaker(ctx context.Context, account person.Account) error {
+	ids, ok := a.Stores.Experiences.(person.Store)
+	if !ok {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if reader, ok := ids.(cognition.IdentityReader); ok {
+		if _, found, err := reader.LookupIdentity(ctx, account); err != nil || found {
+			return err
+		}
+	}
+	_, err := ids.ResolveOrCreate(ctx, account)
+	return err
+}
+
 // Ingest 把事件写入事件日志并交给线程场景 actor。
 // 对私信/评论入站，严格按「事件落库 → 登记回复处理账本 → 投递场景与注意力」顺序执行，
 // 确保账本写入阻塞或失败时，事件不会提前暴露给注意力/生成/发送，进程恢复重采后可无缝接续。
@@ -179,6 +199,16 @@ func (a *App) Ingest(ctx context.Context, e event.Event) (event.AppendResult, er
 	if e.Kind == event.KindMessage {
 		if result, handled, err := a.handleBinding(ctx, e); handled || err != nil {
 			return result, err
+		}
+
+		if e.Channel == event.ChannelQQ && isQQHelp(e, a.channelSelfID(e.Channel)) {
+			return a.handleQQHelp(ctx, e)
+		}
+		// QQ 已由绑定入口解析，其余平台在首次生成上下文前建立稳定账号映射。
+		if e.ActorID != "" && (e.Channel == event.ChannelLive || e.Channel == event.ChannelDM || e.Channel == event.ChannelComment) {
+			if err := a.ensureSpeaker(ctx, person.Account{Channel: e.Channel, ExternalUserID: e.ActorID}); err != nil {
+				return event.AppendResult{}, fmt.Errorf("解析入站账号：%w", err)
+			}
 		}
 	}
 	prepared, pendingRec := a.prepareInboundContinuity(ctx, e)

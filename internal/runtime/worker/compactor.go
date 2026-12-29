@@ -18,6 +18,8 @@ import (
 	"go.uber.org/zap"
 )
 
+const compactionMaxTurns = 80
+
 type compactJob struct {
 	req   c.Request
 	fixed int
@@ -82,16 +84,18 @@ func (p *Pool) scheduleCompaction(r c.Request, s c.Snapshot) {
 	if plan := s.PromptPlan; plan != nil {
 		fixed = c.EstimateTokens(plan.Zone1Static + plan.MandatoryGuard + plan.Zone4Dynamic)
 	}
+	pending := 0
 	estimate := fixed
 	if r.Compaction != nil {
 		estimate += r.Compaction.CompactedTokenCount
 	}
 	for _, m := range r.Scene.Recent {
 		if r.Compaction == nil || m.Seq > r.Compaction.EndSeq {
+			pending++
 			estimate += c.EstimateTokens(m.Text) + 2
 		}
 	}
-	if len(r.Scene.Recent) < 100 && float64(estimate)*r.Calibrator.Factor() < float64(p.deps.CompactionSoftWatermark) && r.Calibrator.Estimate(s.Rendered) < p.deps.CompactionSoftWatermark {
+	if pending < compactionMaxTurns && float64(estimate)*r.Calibrator.Factor() < float64(p.deps.CompactionSoftWatermark) && r.Calibrator.Estimate(s.Rendered) < p.deps.CompactionSoftWatermark {
 		return
 	}
 	if _, loaded := b.busy.LoadOrStore(r.ThreadID, true); loaded {
@@ -158,7 +162,7 @@ func (p *Pool) compact(ctx context.Context, j compactJob) error {
 			break
 		}
 	}
-	if float64(total)*r.Calibrator.Factor() < float64(p.deps.CompactionSoftWatermark) {
+	if len(turns) < compactionMaxTurns && float64(total)*r.Calibrator.Factor() < float64(p.deps.CompactionSoftWatermark) {
 		return nil
 	}
 	head, _ := c.PlanCompactionSplit(turns, p.deps.CompactionTailTurns)

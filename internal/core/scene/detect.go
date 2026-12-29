@@ -45,12 +45,12 @@ func cleanAlias(raw string) string {
 		}
 	}
 	for i, r := range raw {
-		if strings.ContainsRune("，,。.!！?？；;、 \t\r\n“”\"'「」『』", r) {
+		if strings.ContainsRune("，,。.!！?？；;、\r\n“”\"'「」『』", r) {
 			raw = raw[:i]
 			break
 		}
 	}
-	raw = strings.TrimSpace(raw)
+	raw = strings.Join(strings.Fields(raw), " ")
 	if raw == "" || utf8.RuneCountInString(raw) > 16 {
 		return ""
 	}

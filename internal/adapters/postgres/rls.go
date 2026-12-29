@@ -14,6 +14,13 @@ import (
 	p "RaiseMyFish/internal/core/person"
 )
 
+// 装配期设置。独立 GORM 会话携带配置，不改变共享连接池或其他仓储的默认值。
+type modeKey struct{}
+
+func (s *ShadowStore) SetCrossChannelMode(mode string) {
+	s.db = s.db.Session(&gorm.Session{NewDB: true, Context: context.WithValue(s.db.Statement.Context, modeKey{}, mode == "shared_all")})
+}
+
 type txContextKey int
 
 const (
@@ -108,10 +115,18 @@ func (s *ShadowStore) WithScopedTxOptions(ctx context.Context, audience p.Audien
 }
 
 func (s *ShadowStore) withScopedTx(ctx context.Context, audience p.Audience, opts *sql.TxOptions, fn func(tx *gorm.DB, sc ScopedContext) error) error {
-	return withScopedTxOptions(ctx, s.db, audience, ScopedTxOptions{TxOpts: opts}, fn)
+	return withScopedTxCore(ctx, s.db, audience, ScopedTxOptions{TxOpts: opts}, false, fn)
+}
+
+func (s *ShadowStore) withScopedMemoryTx(ctx context.Context, audience p.Audience, opts *sql.TxOptions, fn func(tx *gorm.DB, sc ScopedContext) error) error {
+	return withScopedTxCore(ctx, s.db, audience, ScopedTxOptions{TxOpts: opts}, true, fn)
 }
 
 func withScopedTxOptions(ctx context.Context, db *gorm.DB, audience p.Audience, cfg ScopedTxOptions, fn func(tx *gorm.DB, sc ScopedContext) error) error {
+	return withScopedTxCore(ctx, db, audience, cfg, false, fn)
+}
+
+func withScopedTxCore(ctx context.Context, db *gorm.DB, audience p.Audience, cfg ScopedTxOptions, allowSharedAllRole bool, fn func(tx *gorm.DB, sc ScopedContext) error) error {
 	if db == nil {
 		return errors.New("数据库未初始化")
 	}
@@ -138,15 +153,38 @@ func withScopedTxOptions(ctx context.Context, db *gorm.DB, audience p.Audience, 
 		if err := applyScopedContext(tx, sc, simNow, actor); err != nil {
 			return err
 		}
+		mode := "scheme_c"
+		if db.Statement.Context.Value(modeKey{}) == true && (!audience.IsPrivate || sc.PrivateVerified) {
+			mode = "shared_all"
+		}
+		if err := tx.Exec("SELECT set_config('app.cross_channel_mode',?,true)", mode).Error; err != nil {
+			return fmt.Errorf("设置跨渠道模式: %w", err)
+		}
 		if err := tx.Exec(`SELECT set_config('app.trusted_owner_room', EXISTS(SELECT 1 FROM trusted_owner_rooms WHERE enabled AND channel=? AND thread_id=?)::text,true)`, sc.Channel, sc.ThreadID).Error; err != nil {
 			return fmt.Errorf("复核可信房间失败: %w", err)
+		}
+		if allowSharedAllRole && mode == "shared_all" {
+			if err := tx.Exec("SET LOCAL ROLE NONE").Error; err != nil {
+				return fmt.Errorf("重置事务角色失败: %w", err)
+			}
+			if err := tx.Exec("SET LOCAL ROLE companion_shared_all").Error; err != nil {
+				return fmt.Errorf("切换非特权角色 companion_shared_all 失败: %w", err)
+			}
 		}
 		return fn(tx, sc)
 	}, opts)
 }
 
 func (s *ShadowStore) withScopedVectorTx(ctx context.Context, audience p.Audience, vector bool, fn func(tx *gorm.DB, sc ScopedContext) error) error {
-	return s.withScopedTx(ctx, audience, &sql.TxOptions{Isolation: sql.LevelReadCommitted, ReadOnly: true}, func(tx *gorm.DB, sc ScopedContext) error {
+	return s.withScopedVectorTxCore(ctx, audience, vector, false, fn)
+}
+
+func (s *ShadowStore) withScopedMemoryVectorTx(ctx context.Context, audience p.Audience, vector bool, fn func(tx *gorm.DB, sc ScopedContext) error) error {
+	return s.withScopedVectorTxCore(ctx, audience, vector, true, fn)
+}
+
+func (s *ShadowStore) withScopedVectorTxCore(ctx context.Context, audience p.Audience, vector, allowSharedAllRole bool, fn func(tx *gorm.DB, sc ScopedContext) error) error {
+	return withScopedTxCore(ctx, s.db, audience, ScopedTxOptions{TxOpts: &sql.TxOptions{Isolation: sql.LevelReadCommitted, ReadOnly: true}}, allowSharedAllRole, func(tx *gorm.DB, sc ScopedContext) error {
 		if vector {
 			var supported bool
 			if err := tx.Raw("SELECT string_to_array(extversion,'.')::int[] >= ARRAY[0,8,0] FROM pg_extension WHERE extname='vector'").Row().Scan(&supported); err != nil {
