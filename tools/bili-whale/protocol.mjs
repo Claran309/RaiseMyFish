@@ -124,8 +124,8 @@ export function normalizeMessage(message, room, selfId) {
   const rawTime = info?.[0]?.[4]
   if (typeof rawTime !== 'string' && typeof rawTime !== 'number') throw failure('missing_timestamp')
   if (typeof rawTime === 'number' && !Number.isSafeInteger(rawTime)) throw failure('missing_timestamp')
-  if (!/^[0-9]{10,13}$/.test(String(rawTime ?? ''))) throw failure('missing_timestamp')
-  const timestamp = Number(rawTime) * (String(rawTime).length <= 10 ? 1000 : 1)
+  if (!/^[1-9][0-9]{9}(?:[0-9]{3})?$/.test(String(rawTime))) throw failure('missing_timestamp')
+  const timestamp = Number(rawTime) * (String(rawTime).length === 10 ? 1000 : 1)
   const date = new Date(timestamp)
   if (!Number.isSafeInteger(timestamp) || !Number.isFinite(date.getTime())) throw failure('missing_timestamp')
   if (typeof info?.[1] !== 'string' || typeof info?.[2]?.[1] !== 'string') throw failure('invalid_message')
