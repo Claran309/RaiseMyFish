@@ -187,8 +187,10 @@ func hasReminderIntent(text string) bool {
 	for _, verb := range []string{"提醒", "叫", "喊"} {
 		requested = requested || strings.Contains(text, verb+"我")
 		for _, neg := range []string{"别", "不要", "不用", "不必", "无需", "不需要", "不想", "不准", "禁止"} {
-			if strings.Contains(text, neg+verb) || strings.Contains(text, neg+"再"+verb) {
-				return false
+			for _, link := range []string{"", "再", "来", "再来", "你", "你再", "你来", "你再来"} {
+				if strings.Contains(text, neg+link+verb) {
+					return false
+				}
 			}
 		}
 	}

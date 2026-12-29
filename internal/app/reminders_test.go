@@ -126,6 +126,9 @@ func TestExplicitCommandCannotBypassFelicity(t *testing.T) {
 }
 
 func TestReminderNaturalDelivery(t *testing.T) {
+	if !hasReminderIntent("别忘了提醒我喝水") {
+		t.Fatal("正向提醒不应被拒绝")
+	}
 	t.Run("正常履约", func(t *testing.T) { checkNaturalReminder(t, false) })
 	t.Run("领单后撤权", func(t *testing.T) { checkNaturalReminder(t, true) })
 }
@@ -155,7 +158,7 @@ func checkNaturalReminder(t *testing.T, revoke bool) {
 	if err := b.Attention.SaveOpportunity(ctx, attention.Opportunity{ID: s.OpportunityID, Channel: e.Channel, ThreadID: e.ThreadID, AddresseeID: e.ActorID, EventIDs: s.EventIDs, Status: attention.StatusClaimed}); err != nil {
 		t.Fatal(err)
 	}
-	for i, text := range []string{"一分钟后不要叫我喝水", "别喊我喝水", "不用再提醒我喝水", "请别 叫我喝水"} {
+	for i, text := range []string{"一分钟后不要叫我喝水", "别喊我喝水", "不用再提醒我喝水", "请别 叫我喝水", "不用你再提醒我喝水", "不需要你叫我喝水", "不要再来喊我喝水"} {
 		negative, subject := e, s
 		negative.ID, negative.Text = "negative-"+string(rune('a'+i)), text
 		subject.OpportunityID, subject.EventIDs = negative.ID, []string{negative.ID}
