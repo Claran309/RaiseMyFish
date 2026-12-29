@@ -95,7 +95,7 @@ func (c *Channel) Start(ctx context.Context, sink event.Ingestor) error {
 		var p oneBotEvent
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
 		decoder.UseNumber()
-		if err := decoder.Decode(&p); err != nil {
+		if err := decoder.Decode(&p); err != nil || decoder.Decode(new(any)) != io.EOF {
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
