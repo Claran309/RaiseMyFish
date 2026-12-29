@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -58,7 +59,7 @@ type Comment struct {
 	running     bool
 	lastError   string
 	lastOwnedAt time.Time
-	closed      bool
+	closed      atomic.Bool
 }
 
 // NewComment 构造评论通道，不联网。
@@ -270,7 +271,7 @@ type commentTarget struct {
 
 // Send 直接 POST 评论回复；code=0 且 rpid 是平台接受回执。
 func (c *Comment) Send(ctx context.Context, act action.Action) (action.Receipt, error) {
-	if c == nil || c.closed {
+	if c == nil || c.closed.Load() {
 		return action.Receipt{}, &deliveryError{Code: "disabled", Cause: channel.ErrDisabled}
 	}
 	oid := strings.TrimPrefix(act.ThreadID, "comment:")
@@ -421,9 +422,7 @@ func (c *Comment) setError(err error) {
 
 // Close 标记关闭。
 func (c *Comment) Close() error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.closed = true
+	c.closed.Store(true)
 	return nil
 }
 

@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -42,7 +43,7 @@ type DM struct {
 	mu        sync.RWMutex
 	running   bool
 	lastError string
-	closed    bool
+	closed    atomic.Bool
 }
 
 // NewDM 构造私信通道，不联网。
@@ -312,7 +313,7 @@ func mapDMEvent(old oldevent.Event) (event.Event, bool) {
 
 // Send 直接调用B站私信发送；平台 msg_key 是接受回执，不做只读伪造核验。
 func (c *DM) Send(ctx context.Context, act action.Action) (action.Receipt, error) {
-	if c == nil || c.closed {
+	if c == nil || c.closed.Load() {
 		return action.Receipt{}, &deliveryError{Code: "disabled", Cause: channel.ErrDisabled}
 	}
 	peer := strings.TrimSpace(act.AddresseeID)
@@ -381,9 +382,7 @@ func (c *DM) setError(err error) {
 
 // Close 标记关闭。
 func (c *DM) Close() error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.closed = true
+	c.closed.Store(true)
 	return nil
 }
 

@@ -13,6 +13,25 @@ import (
 	"go.uber.org/zap"
 )
 
+func TestConcurrentCloseAndSend(t *testing.T) {
+	for _, ch := range []interface {
+		action.Sender
+		Close() error
+	}{&Live{}, &DM{}, &Comment{}} {
+		done := make(chan error, 1)
+		go func() { done <- ch.Close() }()
+		// 空动作只走本地拒绝，不触网。
+		_, _ = ch.Send(t.Context(), action.Action{})
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		_, err := ch.Send(t.Context(), action.Action{})
+		if e, ok := err.(*deliveryError); !ok || e.Code != "disabled" {
+			t.Fatalf("%T 关闭后仍接受发送: %v", ch, err)
+		}
+	}
+}
+
 func TestLocalRejectionDefinitelyNotSent(t *testing.T) {
 	for _, ch := range []action.Sender{&Live{}, &DM{}, &Comment{}} {
 		var act action.Action

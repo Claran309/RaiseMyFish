@@ -11,6 +11,7 @@ import (
 	"math/big"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	collectorlive "RaiseMyFish/internal/collector/live"
@@ -56,7 +57,7 @@ type Live struct {
 	mu        sync.RWMutex
 	running   bool
 	lastError string
-	closed    bool
+	closed    atomic.Bool
 }
 
 // NewLive 构造直播通道；只做静态校验，不连接平台。
@@ -216,7 +217,7 @@ func mapLiveEvent(old oldevent.Event, selfID, selfName string) event.Event {
 
 // Send 通过 NodeTransport 完成 prepare → commit → result。
 func (c *Live) Send(ctx context.Context, act action.Action) (action.Receipt, error) {
-	if c == nil || c.closed {
+	if c == nil || c.closed.Load() {
 		return action.Receipt{}, &deliveryError{Code: "disabled", Cause: channel.ErrDisabled}
 	}
 	attempt, permit, err := c.attempt(act)
@@ -381,9 +382,7 @@ func safeError(err error) string {
 
 // Close 标记通道关闭。
 func (c *Live) Close() error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.closed = true
+	c.closed.Store(true)
 	return nil
 }
 
