@@ -21,9 +21,11 @@ import (
 
 // ShadowStore 共享身份、经历、派生证据及治理的数据库事务边界。
 type ShadowStore struct {
-	db         *gorm.DB
-	lessonMu   sync.RWMutex
-	lessonOpts c.LessonGovernanceOptions
+	embeddingScanMu            sync.Mutex
+	coreAfter, experienceAfter string
+	db                         *gorm.DB
+	lessonMu                   sync.RWMutex
+	lessonOpts                 c.LessonGovernanceOptions
 }
 
 func NewShadowStore(db *gorm.DB) *ShadowStore { return &ShadowStore{db: db} }

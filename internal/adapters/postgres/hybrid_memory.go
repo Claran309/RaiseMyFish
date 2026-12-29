@@ -178,12 +178,36 @@ const pendingCore = " FROM core_memory_index WHERE status='active' AND embedding
 const pendingExperience = " FROM cog_experience WHERE status='active' AND embedding IS NULL AND body<>'' AND valid_from<=rmf_now() AND (valid_until IS NULL OR valid_until>rmf_now())"
 
 func (s *ShadowStore) PendingShadowEmbeddings(ctx context.Context, limit int) ([]m.ShadowEmbeddingRef, error) {
+	// 每表独立按不可变主键轮转。游标仅影响扫描顺序，重启后从头复查。
+	s.embeddingScanMu.Lock()
+	defer s.embeddingScanMu.Unlock()
 	var out []m.ShadowEmbeddingRef
 	limit = min(100, max(1, limit))
+	core, experience := s.coreAfter, s.experienceAfter
 	err := s.withSystemTx(ctx, &sql.TxOptions{ReadOnly: true}, func(tx *gorm.DB) error {
-		return tx.Raw("(SELECT id,true AS core"+pendingCore+" ORDER BY updated_at,id LIMIT ?) UNION ALL (SELECT id,false AS core"+pendingExperience+" ORDER BY source_seq LIMIT ?)", limit, limit).Scan(&out).Error
+		scan := func(base string, after *string) error {
+			var page []m.ShadowEmbeddingRef
+			if err := tx.Raw(base+" AND id>? ORDER BY id LIMIT ?", *after, limit+1).Scan(&page).Error; err != nil {
+				return err
+			}
+			*after = ""
+			if len(page) > limit {
+				page = page[:limit]
+				*after = page[limit-1].ID
+			}
+			out = append(out, page...)
+			return nil
+		}
+		if err := scan("SELECT id,true AS core"+pendingCore, &core); err != nil {
+			return err
+		}
+		return scan("SELECT id,false AS core"+pendingExperience, &experience)
 	})
-	return out, err
+	if err != nil {
+		return nil, err
+	}
+	s.coreAfter, s.experienceAfter = core, experience
+	return out, nil
 }
 
 func (s *ShadowStore) ShadowEmbeddingText(ctx context.Context, ref m.ShadowEmbeddingRef) (string, error) {

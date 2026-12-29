@@ -13,6 +13,29 @@ import (
 	p "RaiseMyFish/internal/core/person"
 )
 
+func TestPG17PendingShadowEmbeddingsRotate(t *testing.T) {
+	_, shadow, svc := openIsolatedPGForExperience(t)
+	ctx := t.Context()
+	acc := p.Account{Channel: event.ChannelLive, ExternalUserID: "rotation"}
+	if _, err := shadow.ResolveOrCreate(ctx, acc); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 3; i++ {
+		id := fmt.Sprintf("rotate-%d", i)
+		_, err := svc.IngestExperience(ctx, c.ExperienceIngestInput{ID: id, SourceEventID: id, SourceSeq: int64(i), OccurredAt: time.Now().Add(-time.Hour), Original: acc, Access: p.Access{Scope: event.ScopeRoom, Channel: acc.Channel, ThreadID: "live:rotation"}, IngestSource: c.IngestInboundEvent, Body: "待回填"})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 首批不回填，模拟连续失败。下一轮仍须看到尾项，之后还须重访首项。
+	for _, want := range []string{"rotate-1", "rotate-3", "rotate-1"} {
+		refs, err := shadow.PendingShadowEmbeddings(ctx, 2)
+		if err != nil || len(refs) == 0 || len(refs) > 2 || refs[0].ID != want {
+			t.Fatalf("期望 %s，得到 %v，错误 %v", want, refs, err)
+		}
+	}
+}
+
 func TestPG17RecallExperiencesHybridShortWordAndZeroNaN(t *testing.T) {
 	_, shadow, svc := openIsolatedPGForExperience(t)
 	ctx := t.Context()
