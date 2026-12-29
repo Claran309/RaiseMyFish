@@ -202,10 +202,10 @@ func AuditCommitmentReply(text, turn string, trace []Evidence) CommitmentAudit {
 		if !e.Verified || e.Empty || e.SourceID == "" || turn == "" || e.writeTurn != turn {
 			continue
 		}
-		if e.Tool == "create_commitment" {
+		if e.Tool == "create_commitment" || e.Tool == "commitment_upsert" && e.reminder {
 			hasReminder = true
 		}
-		if e.Tool == "record_state" {
+		if e.Tool == "record_state" || e.Tool == "memory_upsert" {
 			hasStateReceipt = true
 		}
 	}

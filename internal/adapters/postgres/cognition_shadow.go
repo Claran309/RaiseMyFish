@@ -12,6 +12,7 @@ import (
 	"gorm.io/gorm"
 
 	c "RaiseMyFish/internal/core/cognition"
+	"RaiseMyFish/internal/core/memory"
 	p "RaiseMyFish/internal/core/person"
 )
 
@@ -22,6 +23,24 @@ const visibleShadow = ` AND d.status='active' AND (
  AND d.owner_person_id=? AND ? AND ? AND EXISTS (
  SELECT 1 FROM person_channel_identity a WHERE a.channel=? AND a.external_user_id=?
  AND a.person_id=d.owner_person_id AND a.allow_private_channel)))`
+
+// 仅经历与核心索引有可验证的参与主体；不可用于整屋摘要、工具产物等。
+const visibleMemory = ` AND d.status='active' AND d.valid_from<=rmf_now() AND (d.valid_until IS NULL OR d.valid_until>rmf_now()) AND (
+ d.scope='public'
+ OR (d.scope='room' AND (
+    (current_setting('app.scope',true)='room' AND d.channel=? AND d.thread_id=? AND d.thread_id<>'' AND d.origin<>'owner_shared')
+    OR (d.person_id='person:owner' AND (d.shared_cross_channel OR (
+      d.origin='owner_shared' AND d.owner_person_id='person:owner'
+      AND current_setting('app.scope',true)='room' AND current_setting('app.trusted_owner_room',true)='true'
+      AND EXISTS(SELECT 1 FROM trusted_owner_rooms t WHERE t.enabled
+       AND t.channel=current_setting('app.channel',true) AND t.thread_id=current_setting('app.thread_id',true)))))))
+ OR (?<>'' AND ? AND ? AND current_setting('app.private_verified',true)='true'
+    AND EXISTS(SELECT 1 FROM person_channel_identity a WHERE a.channel=? AND a.external_user_id=?
+      AND a.person_id=current_setting('app.person_id',true) AND a.allow_private_channel
+      AND ((d.scope='room' AND d.channel IN ('qq','live','comment') AND d.person_id=a.person_id)
+        OR (d.scope='user_private' AND d.owner_person_id=a.person_id)
+        OR (d.scope='system' AND a.person_id='person:owner' AND d.owner_person_id=a.person_id))))
+ )`
 
 const currentUnit = ` AND d.valid_from<=statement_timestamp() AND (d.valid_until IS NULL OR d.valid_until>statement_timestamp())`
 
@@ -47,7 +66,7 @@ func scanExperience(row interface{ Scan(...any) error }) (c.ExperienceEvent, err
 }
 
 func (s *ShadowStore) Experience(ctx context.Context, id string, u p.Audience) (c.ExperienceEvent, error) {
-	const query = experienceByID + visibleShadow
+	const query = experienceByID + visibleMemory
 	var out c.ExperienceEvent
 	err := s.WithScopedTx(ctx, u, func(tx *gorm.DB) error {
 		var err error
@@ -105,9 +124,9 @@ func recordExperienceTx(e c.ExperienceEvent) func(*gorm.DB) error {
 		if !e.OccurredAt.IsZero() {
 			occurredAt = e.OccurredAt.UTC().Truncate(time.Microsecond)
 		}
-		return tx.Exec("INSERT INTO cog_experience ("+experienceFields+") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,COALESCE(?,now()))",
+		return tx.Exec("INSERT INTO cog_experience ("+experienceFields+",lex_tsv) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,COALESCE(?,now()),to_tsvector('simple',?))",
 			e.ID, e.SourceEventID, e.SourceSeq, e.Original.Channel, e.Original.ExternalUserID, e.PersonID, e.BindingVersion, e.Scope, e.OwnerPersonID, e.ThreadID, e.Channel,
-			e.EventAuthenticity, e.ClaimVeracity, e.SourceType, e.Status, e.ReceiptID, e.SupersedesID, e.Body, occurredAt).Error
+			e.EventAuthenticity, e.ClaimVeracity, e.SourceType, e.Status, e.ReceiptID, e.SupersedesID, e.Body, occurredAt, memory.LexicalText(e.Body)).Error
 	}
 }
 
@@ -131,12 +150,17 @@ func (s *ShadowStore) ApplyTombstone(ctx context.Context, t c.RedactionTombstone
 		if r.Error != nil || r.RowsAffected == 0 {
 			return r.Error
 		}
+		// 微提取可独立于经历写入。先擦除该来源全部版本，再处理可选的经历。
+		if err := tx.Exec(`UPDATE core_memory_index SET status='redacted',summary='',embedding_half=NULL,lex_tsv=NULL,
+ valid_until=GREATEST(valid_from,rmf_now()),updated_at=rmf_now() WHERE source_event_id=?`, t.SourceEventID).Error; err != nil {
+			return err
+		}
 		status := c.Retracted
 		if t.Operation == c.PrivacyDelete {
 			status = c.Redacted
 		}
 		var id string
-		err := tx.Raw("UPDATE cog_experience SET body='',embedding=NULL,status=?,veracity='retracted' WHERE source_event_id=? RETURNING id", status, t.SourceEventID).Row().Scan(&id)
+		err := tx.Raw("UPDATE cog_experience SET body='',lex_tsv=NULL,embedding=NULL,status=?,veracity='retracted' WHERE source_event_id=? RETURNING id", status, t.SourceEventID).Row().Scan(&id)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}

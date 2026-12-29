@@ -132,7 +132,7 @@ func (u Audience) PrivateSession() bool {
 }
 
 // Visible 仅使用已由仓储复核的受众，角色或昵称不能替代授权。
-func Visible(a Access, u Audience) bool {
+func Visible(a Access, u Audience, participant ...string) bool {
 	if !a.Valid() {
 		return false
 	}
@@ -140,6 +140,9 @@ func Visible(a Access, u Audience) bool {
 	case event.ScopePublic:
 		return true
 	case event.ScopeRoom:
+		if u.PrivateSession() && len(participant) > 0 {
+			return (a.Channel == event.ChannelQQ || a.Channel == event.ChannelLive || a.Channel == event.ChannelComment) && u.AllowPrivateChannel && u.PersonID != "" && u.PersonID == participant[0]
+		}
 		return u.Channel == a.Channel && u.ThreadID == a.ThreadID
 	default:
 		return u.PersonID == a.OwnerPersonID && u.PrivateSession() && u.AllowPrivateChannel

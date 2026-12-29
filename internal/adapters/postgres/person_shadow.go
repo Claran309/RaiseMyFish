@@ -215,6 +215,12 @@ func changeIdentity(tx *gorm.DB, x p.Change, op p.Operation, to string, trust bo
 	if err := tx.Exec("INSERT INTO person_identity_merge_log(channel,external_user_id,version,entry) VALUES (?,?,?,?)", x.Channel, x.ExternalUserID, x.Version, string(data)).Error; err != nil {
 		return err
 	}
+	if v.PersonID != to || v.AllowPrivateChannel && !trust {
+		if err := tx.Exec(`UPDATE core_memory_index SET status='superseded',valid_until=GREATEST(valid_from,rmf_now()),updated_at=rmf_now()
+ WHERE original_channel=? AND external_user_id=? AND scope='user_private' AND status='active'`, x.Channel, x.ExternalUserID).Error; err != nil {
+			return err
+		}
+	}
 	*result = next
 	if err := reassign(tx, next); err != nil {
 		return err

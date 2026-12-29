@@ -38,46 +38,47 @@ import (
 
 // DemoOptions 构造 fake channel + fake LLM + dry-run sender 的完整运行链。
 type DemoOptions struct {
-	Persona            persona.Pack
-	SelfID             string
-	SelfName           string
-	OwnerIDs           []string
-	Script             llm.Script
-	Reasoner           reasoner.Reasoner
-	Sender             *dryrun.Sender
-	ActionSender       action.Sender
-	Workers            int
-	Queue              int
-	MaxLiveRunes       int
-	MaxTokens          int
-	ReplyTemperature   float64
-	AutoApproveLive    *bool
-	AutoApproveComment bool
-	AutoApproveDM      bool
-	Metrics            *obs.Metrics
-	Now                func() time.Time
-	Backend            *inmem.Backend
-	Memory             memory.Repository
-	Logger             *zap.Logger
-	OperatorToken      string
-	Knowledge          contextproviders.KnowledgeProvider
-	ToolEvidence       []corecontext.ToolEvidence
-	ToolWhitelist      []string
-	Embedder           memory.Embedder
-	LLMEnabled         bool
-	WatchSource        perception.Source
-	MessageImages      worker.MessageImageReader
-	WatchStreamID      string
-	WebSearcher        webtools.Searcher
-	Contexts           corecontext.Store
-	Compiler           *corecontext.Compiler
-	GrowthPrompt       corecontext.GrowthPromptSource
-	RelationCache      *corecontext.SessionRelationCache
-	Channels           []channel.Channel
-	LiveDirectOnly     bool
-	LiveRoomProactive  bool
-	SilenceGate        *configv2.SilenceGate
-	SelfPerception     *configv2.SelfPerception
+	Persona             persona.Pack
+	SelfID              string
+	SelfName            string
+	OwnerIDs            []string
+	Script              llm.Script
+	Reasoner            reasoner.Reasoner
+	Sender              *dryrun.Sender
+	ActionSender        action.Sender
+	Workers             int
+	Queue               int
+	MaxLiveRunes        int
+	MaxTokens           int
+	ReplyTemperature    float64
+	AutoApproveLive     *bool
+	AutoApproveComment  bool
+	AutoApproveDM       bool
+	Metrics             *obs.Metrics
+	Now                 func() time.Time
+	Backend             *inmem.Backend
+	Memory              memory.Repository
+	Logger              *zap.Logger
+	OperatorToken       string
+	Knowledge           contextproviders.KnowledgeProvider
+	ToolEvidence        []corecontext.ToolEvidence
+	ToolWhitelist       []string
+	Embedder            memory.Embedder
+	LLMEnabled          bool
+	NativeVisionEnabled *bool
+	WatchSource         perception.Source
+	MessageImages       worker.MessageImageReader
+	WatchStreamID       string
+	WebSearcher         webtools.Searcher
+	Contexts            corecontext.Store
+	Compiler            *corecontext.Compiler
+	GrowthPrompt        corecontext.GrowthPromptSource
+	RelationCache       *corecontext.SessionRelationCache
+	Channels            []channel.Channel
+	LiveDirectOnly      bool
+	LiveRoomProactive   bool
+	SilenceGate         *configv2.SilenceGate
+	SelfPerception      *configv2.SelfPerception
 }
 
 // NewDemo 构造一个完全内存、无真实外呼的运行实例。
@@ -226,6 +227,7 @@ func NewDemo(ctx context.Context, opts DemoOptions) (*App, error) {
 	if selfPerceptionSvc != nil {
 		selfPerceptionReader = selfPerceptionSvc
 	}
+	nativeVision := qqVisionEnabled(opts.LLMEnabled, configv2.QQ{Enabled: true, NativeVisionEnabled: opts.NativeVisionEnabled})
 	compiler := opts.Compiler
 	if compiler == nil {
 		relationCache := opts.RelationCache
@@ -233,7 +235,8 @@ func NewDemo(ctx context.Context, opts DemoOptions) (*App, error) {
 			relationCache = corecontext.NewSessionRelationCache(corecontext.DefaultSessionRelationCacheOptions())
 		}
 		providers := contextproviders.All(contextproviders.Deps{
-			Temporal: shadow, Lessons: shadow, LessonIdentity: shadow,
+			QQNativeVision: nativeVision,
+			CoreMemory:     shadow, Temporal: shadow, Lessons: shadow, LessonIdentity: shadow,
 			GrowthPrompt: opts.GrowthPrompt, RelationCache: relationCache,
 			Persona: opts.Persona, SelfID: opts.SelfID, Self: backend.Self, SelfPerception: selfPerceptionReader,
 			Memory: memoryRepo, Embedder: opts.Embedder, Profiles: backend.Viewer, Perception: backend.Perception,
@@ -283,7 +286,12 @@ func NewDemo(ctx context.Context, opts DemoOptions) (*App, error) {
 	if searcher == nil {
 		searcher, _ = webtools.NewHTTP(webtools.Options{})
 	}
-	toolLoop, err := buildToolLoop(toolDeps{SpillStore: toolruntime.NewRuntimeSpill(runtimeStore, backend.Shadow()),
+	toolPolicy := policy.DefaultToolPolicy()
+	for _, name := range opts.ToolWhitelist {
+		toolPolicy.Whitelist[name] = true
+	}
+	toolGateway := operator.NewToolGateway(toolPolicy, backend.Operator, backend.Audit, opts.Now)
+	toolLoop, err := buildToolLoop(toolDeps{Gateway: toolGateway, SpillStore: toolruntime.NewRuntimeSpill(runtimeStore, backend.Shadow()),
 		Model: model, Stores: Stores{Artifacts: runtimeStore, Compactions: runtimeStore, Experiences: backend.Shadow(),
 			Events: backend.EventLog, Scenes: backend.Scenes, Self: backend.Self, Memory: memoryRepo,
 			Actions: backend.Actions, Attention: backend.Attention, Contexts: backend.Contexts,
@@ -305,7 +313,7 @@ func NewDemo(ctx context.Context, opts DemoOptions) (*App, error) {
 		CompactionSoftWatermark: cfg.Context.CompactionSoftWatermark, CompactionTailTurns: cfg.Context.CompactionTailTurns,
 		ToolFastMaxSteps: cfg.Context.ToolFastMaxSteps, ToolStrongMaxSteps: cfg.Context.ToolStrongMaxSteps,
 		Temporal: backend.Shadow(), Persona: opts.Persona, Compiler: compiler, Contexts: contextStore, Events: backend.EventLog,
-		Perception: backend.Perception, MessageImages: opts.MessageImages,
+		Perception: backend.Perception, MessageImages: messageVision(nativeVision, opts.MessageImages),
 		Attention: backend.Attention, Dispatcher: dispatcher, Ingest: ingestor, Reasoner: model,
 		SelfID: opts.SelfID, SelfName: opts.SelfName, OwnerIDs: opts.OwnerIDs, Workers: opts.Workers, Queue: opts.Queue,
 		MaxLiveRunes: opts.MaxLiveRunes, MaxPrivateReplyTokens: cfg.EffectivePrivateMaxTokens(), ReplyTemperature: opts.ReplyTemperature, Metrics: opts.Metrics, Usage: usageRecorder, DefaultModel: "fake",
@@ -359,11 +367,6 @@ func NewDemo(ctx context.Context, opts DemoOptions) (*App, error) {
 		return nil, err
 	}
 	opRef.Store(operatorService)
-	toolPolicy := policy.DefaultToolPolicy()
-	for _, name := range opts.ToolWhitelist {
-		toolPolicy.Whitelist[name] = true
-	}
-	toolGateway := operator.NewToolGateway(toolPolicy, backend.Operator, backend.Audit, opts.Now)
 	a := &App{
 		Stores: Stores{Artifacts: runtimeStore, Compactions: runtimeStore, Experiences: backend.Shadow(),
 			Events: backend.EventLog, Scenes: backend.Scenes, Self: backend.Self, Memory: memoryRepo,

@@ -1,9 +1,11 @@
 package policy
 
 import (
+	"slices"
 	"testing"
 	"time"
 
+	"RaiseMyFish/internal/core/event"
 	"RaiseMyFish/internal/core/self"
 )
 
@@ -33,4 +35,19 @@ func stringsContains(s, sub string) bool {
 		}
 	}
 	return false
+}
+
+func TestSchemeCScopes(t *testing.T) {
+	u := event.Audience{Channel: event.ChannelQQ, ThreadID: "qq:private:fixture", ActorID: "alpha", Private: true}
+	if slices.Contains(AllowedScopes(u), event.ScopeRoom) || CanRead(event.ScopeRoom, "alpha", u) {
+		t.Fatal("未核验跨场景")
+	}
+	u.PrivateVerified = true
+	if !slices.Contains(AllowedScopes(u), event.ScopeRoom) || !CanRead(event.ScopeRoom, "alpha", u) || CanRead(event.ScopeRoom, "beta", u) {
+		t.Fatal("参与者边界")
+	}
+	u.ThreadID = "qq:group:fixture"
+	if slices.Contains(AllowedScopes(u), event.ScopeUserPrivate) || CanRead(event.ScopeUserPrivate, "alpha", u) {
+		t.Fatal("伪造私聊")
+	}
 }

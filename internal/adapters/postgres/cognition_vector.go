@@ -64,11 +64,11 @@ func (s *ShadowStore) Nearest(ctx context.Context, unit bool, u p.Audience, valu
 	}
 	const selectDistance = `SELECT id,distance FROM (
  SELECT d.id,d.embedding <=> ?::vector AS distance FROM `
-	const rank = visibleShadow + `
+	const rank = `
  AND d.embedding IS NOT NULL AND vector_norm(d.embedding)>0
  ) ranked WHERE distance BETWEEN 0 AND 2 ORDER BY distance,id LIMIT ?`
-	const experiences = selectDistance + "cog_experience d WHERE d.storage_tier='hot'" + rank
-	const units = selectDistance + "cog_unit d WHERE true" + currentUnit + rank
+	const experiences = selectDistance + "cog_experience d WHERE d.storage_tier='hot'" + visibleMemory + rank
+	const units = selectDistance + "cog_unit d WHERE true" + currentUnit + visibleShadow + rank
 	query := experiences
 	if unit {
 		query = units

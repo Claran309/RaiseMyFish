@@ -182,3 +182,11 @@ web_search_timeout_seconds = 10
 
 baseline migration 只允许数据库名包含 `_refactor` 或 `_test`。
 迁移账本为 `refactor_schema_migrations`，不读取旧 `schema_migrations`。
+
+## Batch R2 对话配置
+
+- `[skills]` 默认关闭。启用时提供 `dir` 和可选的 `allowed` 名称列表。`allow_scripts` 默认关闭，模型只获得正文与附件读取工具。启动时冻结目录，最多使用提示窗口的 2%。
+- `[channels.qq].native_vision_enabled` 默认开启。QQ 与主模型启用后，可独立于看播配置传入最多四张图片，每个 HTTP(S) 链接不超过 2048 字节。模型拒绝图片时，本轮退回文本。`trusted_owner_rooms` 填完整群线程名（如 `qq:group:small`），启动时全量替换，空列表撤销授权。可信群只增加主人明确共享的约定，不能读取私聊。
+- `[memory].micro_extract_debounce_seconds` 默认 45 秒，可设 30 至 60 秒。启用主模型和影子记忆后，仅从授权私聊的近期本人消息摘录事实。待提取批次仅在进程内保留。`cqr_enabled` 默认开启，仅对含指代或省略的短检索词尝试改写。
+- `[policy].tool_whitelist` 为空时，已授权私聊可使用本地写工具。配置非空名单后，需显式列出允许的 `memory_upsert` 和／或 `commitment_upsert`。白名单不能替代私聊授权和审计。
+- `web_search` 需要同时设置 `[tools].web_search_url` 和 `web_search_key_env` 指向的非空密钥。能力目录变更需重启。

@@ -1,0 +1,227 @@
+package inmem
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"time"
+
+	c "RaiseMyFish/internal/core/cognition"
+	"RaiseMyFish/internal/core/event"
+	"RaiseMyFish/internal/core/id"
+	m "RaiseMyFish/internal/core/memory"
+	p "RaiseMyFish/internal/core/person"
+)
+
+type roomKey struct {
+	channel event.Channel
+	thread  string
+}
+type coreRecord struct {
+	m.CoreMemoryIndex
+	original       p.Account
+	bindingVersion uint64
+}
+type hybridState struct {
+	vectors map[string][]float32
+	rooms   map[roomKey]m.TrustedOwnerRoom
+	core    []coreRecord
+}
+
+func newHybridState() hybridState {
+	return hybridState{vectors: make(map[string][]float32), rooms: make(map[roomKey]m.TrustedOwnerRoom)}
+}
+
+var _ m.CoreMemoryStore = (*ShadowStore)(nil)
+
+// SetTrustedOwnerRoom 只供已鉴权的治理端使用。
+func (s *ShadowStore) SetTrustedOwnerRoom(ctx context.Context, r m.TrustedOwnerRoom) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !r.Valid() {
+		return errors.New("可信房间配置无效")
+	}
+	s.rooms[roomKey{r.Channel, r.ThreadID}] = r
+	return nil
+}
+
+func (s *ShadowStore) UpsertCoreMemory(ctx context.Context, u p.Audience, in m.CoreMemoryInput) (m.CoreMemoryReceipt, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return m.CoreMemoryReceipt{}, err
+	}
+	u.AllowPrivateChannel = s.isVerifiedPrivateAudienceLocked(u)
+	now := s.cognitionNow().UTC().Truncate(time.Microsecond)
+	in, err := m.PrepareCoreMemory(u, in, now)
+	if err != nil {
+		return m.CoreMemoryReceipt{}, err
+	}
+	if len(in.Embedding) != c.ExperienceEmbeddingDim {
+		in.Embedding = nil
+	}
+	if err := c.ValidateEmbedding(in.Embedding); err != nil {
+		return m.CoreMemoryReceipt{}, err
+	}
+	if _, deleted := s.tombstones[in.SourceEventID]; deleted {
+		return m.CoreMemoryReceipt{}, c.ErrConflict
+	}
+	version := s.accounts[u.Account].Version
+	receipt := id.New("receipt")
+	if in.WriteKey != "" {
+		receipt = in.WriteKey
+		for _, old := range s.core {
+			if old.SourceReceiptID == receipt {
+				if old.original != u.Account || old.bindingVersion != version || old.SourceEventID != in.SourceEventID || old.PersonID != in.PersonID || old.Summary != in.Summary || old.CanonicalKey != in.CanonicalKey || old.Origin != in.Origin {
+					return m.CoreMemoryReceipt{}, c.ErrConflict
+				}
+				return m.CoreMemoryReceipt{ReceiptID: receipt, Status: "committed", Origin: old.Origin, ValidFrom: old.ValidFrom, ValidUntil: cloneEnd(old.ValidUntil)}, nil
+			}
+		}
+	}
+	in.Embedding = slices.Clone(in.Embedding)
+	for i := range s.core {
+		old := &s.core[i]
+		if old.Status == "active" && old.Scope == in.Scope && old.PersonID == in.PersonID && old.OwnerPersonID == in.OwnerPersonID && old.CanonicalKey == in.CanonicalKey && old.Channel == in.Channel && old.ThreadID == in.ThreadID {
+			old.Status = "superseded"
+			old.UpdatedAt = now
+			if old.ValidUntil == nil || old.ValidUntil.After(now) {
+				old.ValidUntil = &now
+			}
+		}
+	}
+
+	s.core = append(s.core, coreRecord{original: u.Account, bindingVersion: version, CoreMemoryIndex: m.CoreMemoryIndex{ID: id.New("core"), CoreMemoryInput: in, SourceReceiptID: receipt, ValidFrom: now, UpdatedAt: now, Status: "active"}})
+	return m.CoreMemoryReceipt{ReceiptID: receipt, Status: "committed", Origin: in.Origin, ValidFrom: now, ValidUntil: cloneEnd(in.ValidUntil)}, nil
+}
+func cloneEnd(t *time.Time) *time.Time {
+	if t == nil {
+		return nil
+	}
+	v := *t
+	return &v
+}
+
+func (s *ShadowStore) ListCoreMemory(ctx context.Context, u p.Audience, limit int) ([]m.CoreMemoryIndex, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if limit <= 0 || limit > 32 {
+		limit = 32
+	}
+	now := s.cognitionNow()
+	verified := s.isVerifiedPrivateAudienceLocked(u)
+	trusted := !verified && s.rooms[roomKey{u.Channel, u.ThreadID}].Enabled
+	var out []m.CoreMemoryIndex
+	for i := len(s.core) - 1; i >= 0 && len(out) < limit; i-- {
+		v := s.core[i].CoreMemoryIndex
+		if v.Status != "active" || v.ValidFrom.After(now) || v.ValidUntil != nil && !v.ValidUntil.After(now) {
+			continue
+		}
+		if v.Scope == event.ScopeRoom && v.PersonID == p.OwnerID && v.OwnerPersonID == p.OwnerID && v.Origin == "owner_shared" {
+			if !v.SharedCrossChannel && !trusted && (!verified || u.PersonID != p.OwnerID) {
+				continue
+			}
+		} else if !s.visible(p.Access{Scope: v.Scope, OwnerPersonID: v.OwnerPersonID, Channel: v.Channel, ThreadID: v.ThreadID}, u, v.PersonID) {
+			continue
+		}
+		v.SourceEventID, v.WriteKey = "", ""
+		v.Embedding = nil
+		v.ValidUntil = cloneEnd(v.ValidUntil)
+		out = append(out, v)
+	}
+	return out, nil
+}
+
+func (s *ShadowStore) RecallExperiences(ctx context.Context, u p.Audience, q c.RecallQuery) ([]c.RecalledExperience, error) {
+	if len(q.Embedding) != c.ExperienceEmbeddingDim {
+		q.Embedding = nil
+	}
+	if err := c.ValidateEmbedding(q.Embedding); err != nil {
+		return nil, err
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	now := q.Now
+	if now.IsZero() {
+		now = s.cognitionNow()
+	}
+	hours := q.NormalizedTimeWindowHours()
+	since := now.Add(-time.Duration(hours) * time.Hour)
+	text := strings.ToLower(strings.TrimSpace(q.Query))
+	personID := strings.TrimSpace(q.PersonID)
+	tokens := m.BigramTokenizer{}.Tokenize(text)
+	words := map[string]bool{}
+	for _, w := range tokens[:min(256, len(tokens))] {
+		words[w] = true
+	}
+	type candidate struct {
+		e     c.ExperienceEvent
+		score float64
+	}
+	var semantic, lexical []candidate
+	for _, e := range s.experiences {
+		if e.Status != c.Active || !s.visible(e.Access, u, e.PersonID) || personID != "" && personID != e.PersonID || hours > 0 && e.OccurredAt.Before(since) {
+			continue
+		}
+		if v := s.vectors[e.ID]; len(q.Embedding) > 0 && len(v) == len(q.Embedding) {
+			semantic = append(semantic, candidate{e, cosine(v, q.Embedding)})
+		}
+		if text == "" {
+			continue
+		}
+		var score float64
+		for _, w := range (m.BigramTokenizer{}).Tokenize(e.Body) {
+			if words[w] {
+				score++
+			}
+		}
+		if strings.Contains(strings.ToLower(e.Body), text) {
+			score += 1e9
+		}
+		if score > 0 {
+			lexical = append(lexical, candidate{e, score})
+		}
+	}
+	rank := func(list []candidate) []c.ExperienceEvent {
+		slices.SortFunc(list, func(a, b candidate) int {
+			if a.score > b.score {
+				return -1
+			}
+			if a.score < b.score {
+				return 1
+			}
+			return compareExperienceDesc(a.e, b.e)
+		})
+		var result []c.ExperienceEvent
+		for _, v := range list[:min(len(list), c.RecallBranchTopK)] {
+			result = append(result, v.e)
+		}
+		return result
+	}
+	return c.FuseExperiences(rank(semantic), rank(lexical), now, q.NormalizedLimit()), nil
+}
+
+var _ m.LexicalSearcher = (*ShadowStore)(nil)
+
+// SearchLexical 返回按词法名次排序的可见经历 ID，不调用嵌入服务。
+func (s *ShadowStore) SearchLexical(ctx context.Context, u p.Audience, text string, limit int) ([]string, error) {
+	hits, err := s.RecallExperiences(ctx, u, c.RecallQuery{Query: text, Limit: limit})
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, len(hits))
+	for i, h := range hits {
+		ids[i] = h.Experience.ID
+	}
+	return ids, nil
+}

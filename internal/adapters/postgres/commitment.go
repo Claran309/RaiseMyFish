@@ -8,6 +8,7 @@ import (
 	"time"
 
 	c "RaiseMyFish/internal/core/cognition"
+	"RaiseMyFish/internal/core/event"
 	"github.com/jackc/pgx/v5/stdlib"
 	"gorm.io/gorm"
 )
@@ -47,6 +48,15 @@ func (s *ShadowStore) PutCommitment(ctx context.Context, in c.CommitmentInput) (
 		source, err := checkOrigin(tx, in.Origin)
 		if err != nil {
 			return err
+		}
+		if in.Scope == event.ScopeUserPrivate {
+			a, err := identity(tx, in.Original)
+			if err != nil {
+				return err
+			}
+			if !a.AllowPrivateChannel {
+				return c.ErrConflict
+			}
 		}
 		v.SourceEventID = source.SourceEventID
 		old, err := readPromises(tx, promiseQuery+" WHERE x.idempotency_key=?", v.IdempotencyKey)

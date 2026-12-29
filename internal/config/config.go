@@ -18,8 +18,17 @@ func (c Config) EffectiveShadowMemoryEnabled() bool {
 	return c.ShadowMemory.Enabled || c.Growth.Enabled
 }
 
+// Skills 控制启动时的技能目录。
+type Skills struct {
+	Enabled      bool     `toml:"enabled"`
+	Dir          string   `toml:"dir"`
+	AllowScripts bool     `toml:"allow_scripts"`
+	Allowed      []string `toml:"allowed"`
+}
+
 // Config 是新架构唯一配置入口。
 type Config struct {
+	Skills         Skills         `toml:"skills"`
 	ShadowMemory   ShadowMemory   `toml:"shadow_memory"`
 	SilenceGate    SilenceGate    `toml:"silence_gate"`
 	SelfPerception SelfPerception `toml:"self_perception"`
@@ -147,15 +156,17 @@ type ModelPrice struct {
 }
 
 type Memory struct {
-	EmbeddingEnabled         bool   `toml:"embedding_enabled"`
-	EmbeddingDimension       int    `toml:"embedding_dimension"`
-	TopK                     int    `toml:"top_k"`
-	EmbeddingBaseURL         string `toml:"embedding_base_url"`
-	EmbeddingModel           string `toml:"embedding_model"`
-	EmbeddingAPIKeyEnv       string `toml:"embedding_api_key_env"`
-	EmbeddingTimeoutSeconds  int    `toml:"embedding_timeout_seconds"`
-	EmbeddingBatchSize       int    `toml:"embedding_batch_size"`
-	EmbeddingBackfillSeconds int    `toml:"embedding_backfill_seconds"`
+	MicroExtractDebounceSeconds int    `toml:"micro_extract_debounce_seconds"`
+	CQREnabled                  *bool  `toml:"cqr_enabled"`
+	EmbeddingEnabled            bool   `toml:"embedding_enabled"`
+	EmbeddingDimension          int    `toml:"embedding_dimension"`
+	TopK                        int    `toml:"top_k"`
+	EmbeddingBaseURL            string `toml:"embedding_base_url"`
+	EmbeddingModel              string `toml:"embedding_model"`
+	EmbeddingAPIKeyEnv          string `toml:"embedding_api_key_env"`
+	EmbeddingTimeoutSeconds     int    `toml:"embedding_timeout_seconds"`
+	EmbeddingBatchSize          int    `toml:"embedding_batch_size"`
+	EmbeddingBackfillSeconds    int    `toml:"embedding_backfill_seconds"`
 }
 
 // Knowledge 是审核后知识文件的读取配置。
@@ -252,15 +263,18 @@ type BiliDM struct {
 }
 
 type QQ struct {
-	Enabled     bool   `toml:"enabled"`
-	SelfID      string `toml:"self_id"`
-	Endpoint    string `toml:"endpoint"`
-	TokenEnv    string `toml:"token_env"`
-	WebhookAddr string `toml:"webhook_addr"`
+	TrustedOwnerRooms   []string `toml:"trusted_owner_rooms"`
+	NativeVisionEnabled *bool    `toml:"native_vision_enabled"`
+	Enabled             bool     `toml:"enabled"`
+	SelfID              string   `toml:"self_id"`
+	Endpoint            string   `toml:"endpoint"`
+	TokenEnv            string   `toml:"token_env"`
+	WebhookAddr         string   `toml:"webhook_addr"`
 }
 
 // Default 返回安全的本地默认值。
 func Default() Config {
+	cqr, vision := true, true
 	return Config{
 		ConfigVersion:  2,
 		ShadowMemory:   ShadowMemory{WorkerConcurrency: 1, BatchSize: 50, QueryTimeoutMS: 3000, TxTimeoutMS: 3000},
@@ -280,7 +294,7 @@ func Default() Config {
 		LLM: LLM{BaseURL: "https://api.openai.com/v1", Model: "gpt-4o-mini", APIKeyEnv: "FISH_LLM_KEY",
 			TimeoutSeconds: 60, MaxTokens: 300, PrivateMaxTokens: 1024, StructuredThinking: "auto", Temperature: 0.8},
 		Billing: Billing{Currency: "CNY"},
-		Memory: Memory{
+		Memory: Memory{MicroExtractDebounceSeconds: 45, CQREnabled: &cqr,
 			EmbeddingDimension: 1024, TopK: 8,
 			EmbeddingBaseURL: "https://api.openai.com/v1", EmbeddingModel: "text-embedding-3-small",
 			EmbeddingAPIKeyEnv: "FISH_EMBED_KEY", EmbeddingTimeoutSeconds: 30,
@@ -309,7 +323,7 @@ func Default() Config {
 				CursorPath: "state/comment-cursor.json"},
 			DM: BiliDM{CookieEnv: "FISH_BILI_COOKIE", CookieFileEnv: "FISH_BILI_COOKIE_FILE",
 				IntervalSeconds: 120, CursorPath: "state/dm-cursor.json"},
-			QQ: QQ{TokenEnv: "FISH_QQ_TOKEN", WebhookAddr: "127.0.0.1:8088"},
+			QQ: QQ{NativeVisionEnabled: &vision, TokenEnv: "FISH_QQ_TOKEN", WebhookAddr: "127.0.0.1:8088"},
 		},
 	}
 }
@@ -455,6 +469,14 @@ func validThinkingMode(mode string) bool {
 
 // Validate 做结构校验，不读取凭据。
 func (c Config) Validate() error {
+	if n := c.Memory.MicroExtractDebounceSeconds; n < 30 || n > 60 {
+		return fmt.Errorf("memory.micro_extract_debounce_seconds 应为 30–60")
+	}
+	for _, room := range c.Channels.QQ.TrustedOwnerRooms {
+		if !strings.HasPrefix(room, "qq:group:") || strings.TrimSpace(strings.TrimPrefix(room, "qq:group:")) == "" {
+			return fmt.Errorf("可信群须为 QQ 群线程")
+		}
+	}
 	if !c.ShadowMemory.validSchedule() {
 		return errors.New("shadow_memory L3 必须关闭，调度参数须非负且时间不超过一天")
 	}

@@ -13,6 +13,7 @@ import (
 	c "RaiseMyFish/internal/core/cognition"
 	"RaiseMyFish/internal/core/event"
 	"RaiseMyFish/internal/core/id"
+	"RaiseMyFish/internal/core/memory"
 	p "RaiseMyFish/internal/core/person"
 )
 
@@ -131,22 +132,12 @@ func (s *ShadowStore) IngestExperience(ctx context.Context, in c.ExperienceInges
 			}
 		}
 
-		if vectorLiteral != "" {
-			if err := tx.Exec("INSERT INTO cog_experience ("+experienceFields+",embedding) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?::vector)",
-				ev.ID, ev.SourceEventID, ev.SourceSeq, ev.Original.Channel, ev.Original.ExternalUserID, ev.PersonID, ev.BindingVersion,
-				ev.Scope, ev.OwnerPersonID, ev.ThreadID, ev.Channel,
-				ev.EventAuthenticity, ev.ClaimVeracity, ev.SourceType, ev.Status, ev.ReceiptID, ev.SupersedesID, ev.Body, ev.OccurredAt, vectorLiteral).Error; err != nil {
-				return fmt.Errorf("写入带向量经历失败: %w", err)
-			}
-		} else {
-			if err := tx.Exec("INSERT INTO cog_experience ("+experienceFields+",embedding) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)",
-				ev.ID, ev.SourceEventID, ev.SourceSeq, ev.Original.Channel, ev.Original.ExternalUserID, ev.PersonID, ev.BindingVersion,
-				ev.Scope, ev.OwnerPersonID, ev.ThreadID, ev.Channel,
-				ev.EventAuthenticity, ev.ClaimVeracity, ev.SourceType, ev.Status, ev.ReceiptID, ev.SupersedesID, ev.Body, ev.OccurredAt).Error; err != nil {
-				return fmt.Errorf("写入经历失败: %w", err)
-			}
+		if err := tx.Exec("INSERT INTO cog_experience ("+experienceFields+",embedding,lex_tsv) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULLIF(?,'')::vector,to_tsvector('simple',?))",
+			ev.ID, ev.SourceEventID, ev.SourceSeq, ev.Original.Channel, ev.Original.ExternalUserID, ev.PersonID, ev.BindingVersion,
+			ev.Scope, ev.OwnerPersonID, ev.ThreadID, ev.Channel,
+			ev.EventAuthenticity, ev.ClaimVeracity, ev.SourceType, ev.Status, ev.ReceiptID, ev.SupersedesID, ev.Body, ev.OccurredAt, vectorLiteral, memory.LexicalText(ev.Body)).Error; err != nil {
+			return fmt.Errorf("写入经历失败: %w", err)
 		}
-
 		wm, err := advanceFastWatermarkTx(tx, ev.SourceSeq)
 		if err != nil {
 			return err
@@ -246,16 +237,19 @@ func advanceFastWatermarkTx(tx *gorm.DB, seq int64) (c.WatermarkState, error) {
 	return wm, nil
 }
 
-// QueryExperiences 将隐私边界（status='active' + visibleShadow）直接下推至 SQL 查询内部，
+// QueryExperiences 将隐私边界（status='active' + visibleMemory）直接下推至 SQL 查询内部，
 // 支持按 PersonID、ThreadID、时间窗与文本子串/trgm 过滤，按 occurred_at DESC, source_seq DESC 排序。
 func (s *ShadowStore) QueryExperiences(ctx context.Context, q c.ExperienceQuery) ([]c.ExperienceEvent, error) {
 	var sb strings.Builder
 	sb.WriteString("SELECT ")
 	sb.WriteString(experienceFields)
 	sb.WriteString(" FROM cog_experience d WHERE true")
-	sb.WriteString(visibleShadow)
+	sb.WriteString(visibleMemory)
 
 	args := audienceArgs(q.Audience)
+	if q.PublicInteractionsOnly {
+		sb.WriteString(" AND d.scope IN ('public','room') AND d.original_channel IN ('qq','live','comment') AND d.authenticity='recorded_inbound' AND d.person_id=current_setting('app.person_id',true) AND current_setting('app.private_verified',true)='true'")
+	}
 	if personID := strings.TrimSpace(q.PersonID); personID != "" {
 		sb.WriteString(" AND d.person_id=?")
 		args = append(args, personID)

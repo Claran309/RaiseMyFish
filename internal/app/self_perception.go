@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"os"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -93,7 +94,7 @@ func (a *App) buildCapabilityManifest() selfperception.CapabilityManifest {
 	}
 
 	var features []string
-	if a.Config.Channels.QQ.Enabled {
+	if a.Config.Channels.QQ.Enabled && !qqVisionEnabled(a.Config.LLM.Enabled, a.Config.Channels.QQ) {
 		features = append(features, "qq_text_only")
 	}
 	if a.Config.Watch.Enabled {
@@ -111,7 +112,7 @@ func (a *App) buildCapabilityManifest() selfperception.CapabilityManifest {
 	if a.Config.Memory.EmbeddingEnabled {
 		features = append(features, "embedding")
 	}
-	if strings.TrimSpace(a.Config.Tools.WebSearchURL) != "" {
+	if strings.TrimSpace(a.Config.Tools.WebSearchURL) != "" && strings.TrimSpace(os.Getenv(a.Config.Tools.WebSearchKeyEnv)) != "" {
 		features = append(features, "web_search")
 	}
 	if a.Config.SilenceGate.Enabled {
@@ -295,6 +296,11 @@ func wrapRoutingObservedReasoner(base reasoner.Reasoner, tier string, svc *selfp
 		return &routingObservedToolReasoner{routingObservedReasoner: obs, toolBase: tr}
 	}
 	return obs
+}
+
+func (r *routingObservedReasoner) HasPromptUsageCallback() bool {
+	v, ok := r.base.(interface{ HasPromptUsageCallback() bool })
+	return ok && v.HasPromptUsageCallback()
 }
 
 func (r *routingObservedReasoner) Generate(ctx context.Context, req reasoner.Request) (reasoner.Response, error) {

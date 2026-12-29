@@ -1,4 +1,4 @@
-// Package toolruntime 执行受预算约束的只读工具循环。
+// Package toolruntime 执行受预算约束的分级工具循环。
 package toolruntime
 
 import (
@@ -15,6 +15,7 @@ import (
 	corecontext "RaiseMyFish/internal/core/context"
 	"RaiseMyFish/internal/core/policy"
 	"RaiseMyFish/internal/core/reasoner"
+	"RaiseMyFish/internal/operator"
 )
 
 // Tier 表示工具循环档位。
@@ -55,6 +56,8 @@ var errToolWallBudgetExceeded = errors.New("单轮工具总墙钟预算耗尽")
 
 // Scope 是本轮工具查询的隐私边界。
 type Scope struct {
+	Reviewed       bool
+	tainted        bool
 	ContextRequest corecontext.Request
 	ThreadID       string
 	ActorID        string
@@ -64,13 +67,14 @@ type Scope struct {
 
 // Output 是工具结果进入下一轮 prompt 的最小载荷。
 type Output struct {
+	reminder bool
 	Summary  string
 	SourceID string
 	Verified bool
 	Empty    bool
 }
 
-// Tool 是一个只读工具。
+// Tool 是一个受风险策略约束的工具。
 type Tool struct {
 	Name             string
 	Description      string
@@ -84,6 +88,7 @@ type Tool struct {
 
 // Registry 是稳定顺序的工具集合。
 type Registry struct {
+	gateway *operator.ToolGateway
 	breaker *CircuitBreaker
 	tools   map[string]Tool
 	order   []string
@@ -109,6 +114,7 @@ func NewRegistry(tools ...Tool) (*Registry, error) {
 		if tool.Timeout <= 0 {
 			tool.Timeout = 6 * time.Second
 		}
+		tool.Parameters = append(json.RawMessage(nil), tool.Parameters...)
 		registry.tools[tool.Name] = tool
 		registry.order = append(registry.order, tool.Name)
 	}
@@ -175,7 +181,7 @@ func (r *Registry) Definitions() []reasoner.ToolDefinition {
 	out := make([]reasoner.ToolDefinition, 0, len(r.order))
 	for _, name := range r.order {
 		tool := r.tools[name]
-		params := tool.Parameters
+		params := append(json.RawMessage(nil), tool.Parameters...)
 		if len(params) == 0 {
 			params = json.RawMessage(`{"type":"object","properties":{}}`)
 		}
@@ -203,8 +209,8 @@ func (r *Registry) execute(ctx context.Context, name, args string, scope Scope, 
 	if !ok {
 		return Evidence{}, fmt.Errorf("未知工具：%s", name)
 	}
-	if tool.Risk != policy.RiskRead {
-		return Evidence{}, fmt.Errorf("工具 %s 需要审批，不能在只读循环内执行", tool.Name)
+	if tool.Risk == operator.RiskWriteLocal && (!operator.DecideTool(policy.DefaultToolPolicy(), tool.Risk, scope.call(tool.Name, args)).Allowed || scope.tainted) {
+		return Evidence{}, errors.New("本地写入未授权或来源不可信")
 	}
 	// 旧记忆和观众档案仓储只接收事件受众，工具边界必须另外核对长期授权。
 	if a := scope.ContextRequest.Audience; a.Private && (tool.Name == "memory_search" || tool.Name == "viewer_profile") {
@@ -238,19 +244,29 @@ func (r *Registry) execute(ctx context.Context, name, args string, scope Scope, 
 		return Evidence{}, errors.New("工具暂不可用，请直接基于已有信息回复")
 	}
 	start := time.Now()
-	output, err := tool.Run(runCtx, strings.TrimSpace(args), scope)
-	if err == nil {
+	failed := true
+	defer func() { r.breaker.finish(tool.Name, state, failed) }()
+	output, err := r.invoke(runCtx, tool, strings.TrimSpace(args), scope)
+	if err == nil && (tool.Risk != operator.RiskWriteLocal || !output.Verified || output.SourceID == "") {
 		err = runCtx.Err()
 	}
 	var invalid parameterError
-	r.breaker.finish(tool.Name, state, err != nil && !errors.As(err, &invalid))
+	failed = err != nil && !errors.As(err, &invalid)
 	var summary string
 	if err == nil {
 		var store SpillStore
 		if tracker != nil {
 			store = tracker.spill
 		}
-		summary = summarize(runCtx, scope, tool, output.Summary, store)
+		if tool.Risk == policy.RiskRead && strings.TrimSpace(output.Summary) != "" {
+			open, close := referenceBoundary(&tool)
+			if tool.MaxRunes <= 0 {
+				return Evidence{}, errors.New("工具资料边界预算不足")
+			}
+			summary = open + cleanReference(summarize(runCtx, scope, tool, output.Summary, store)) + close
+		} else {
+			summary = output.Summary
+		}
 	}
 	if trackWall {
 		tracker.add(time.Since(start))
@@ -266,7 +282,14 @@ func (r *Registry) execute(ctx context.Context, name, args string, scope Scope, 
 	if summary == "" {
 		summary = "没有查到相关内容"
 	}
-	return Evidence{
+	turn := ""
+	if tool.Risk == operator.RiskWriteLocal {
+		turn = scope.ContextRequest.SnapshotID
+	}
+	if tool.Risk != policy.RiskRead {
+		args = ""
+	}
+	return Evidence{writeTurn: turn, reminder: output.reminder,
 		Tool: tool.Name, Args: clip(strings.TrimSpace(args), 100),
 		Summary: summary, SourceID: output.SourceID, Verified: output.Verified, Empty: isEmpty,
 	}, nil
@@ -274,6 +297,7 @@ func (r *Registry) execute(ctx context.Context, name, args string, scope Scope, 
 
 // Evidence 是工具查证结果；失败工具不会进入 Evidence。
 type Evidence struct {
+	reminder  bool
 	writeTurn string
 	Tool      string
 	Args      string
@@ -285,6 +309,7 @@ type Evidence struct {
 
 // Request 是一次工具循环输入。
 type Request struct {
+	Images         *reasoner.TurnImages
 	System         string
 	Context        string
 	Question       string
@@ -573,12 +598,17 @@ func (l *Loop) runNative(ctx context.Context, req Request, native reasoner.ToolR
 		callStart := time.Now()
 		defs := l.tools.Definitions()
 		payload, _ := json.Marshal([]any{messages, defs})
-		response, err := native.GenerateTools(ctx, reasoner.ToolRequest{EstimatedPromptTokens: corecontext.EstimateTokens(string(payload)),
+		nativeReq := reasoner.ToolRequest{EstimatedPromptTokens: corecontext.EstimateTokens(string(payload)),
 			DisableThinking: req.Tier == TierFast,
 			System:          systemPrompt, Context: req.Context, Question: req.Question,
-			Messages: messages, CacheBreakpoints: breakpoints, Tools: defs,
+			Messages: req.Images.Attach(messages), CacheBreakpoints: breakpoints, Tools: defs,
 			MaxTokens: maxTokens, Temperature: nativeTemp, TraceID: req.TraceID, ContextID: req.ContextID,
-		})
+		}
+		response, err := native.GenerateTools(ctx, nativeReq)
+		if ctx.Err() == nil && req.Images.Reject(err) {
+			nativeReq.Messages = messages
+			response, err = native.GenerateTools(ctx, nativeReq)
+		}
 		latency := response.Latency
 		if latency <= 0 {
 			latency = time.Since(callStart)
@@ -676,6 +706,9 @@ func (l *Loop) runNative(ctx context.Context, req Request, native reasoner.ToolR
 				if !output.Empty {
 					result.EffectiveToolCalls++
 				}
+				if l.tools.tools[strings.TrimSpace(call.Name)].Risk == policy.RiskRead {
+					req.Scope.tainted = true
+				}
 				result.Evidence = append(result.Evidence, output)
 				content = fmt.Sprintf("工具 %s 结果：\n%s", call.Name, output.Summary)
 			}
@@ -746,13 +779,16 @@ func (l *Loop) runJSON(ctx context.Context, req Request, result Result) Result {
 		}
 		result.ToolCalls++
 		evidence, toolErr := l.tools.execute(ctx, decision.action, decision.args, req.Scope, tracker)
+		if toolErr == nil && l.tools.tools[strings.TrimSpace(decision.action)].Risk == policy.RiskRead {
+			req.Scope.tainted = true
+		}
 		result.Tools = append(result.Tools, decision.action)
 		if errors.Is(toolErr, errToolWallBudgetExceeded) {
 			return l.fallback(ctx, req, result, "tool_wall_budget")
 		}
 		if toolErr != nil {
 			result.Evidence = append(result.Evidence, Evidence{
-				Tool: decision.action, Args: clip(strings.TrimSpace(decision.args), 100),
+				Tool:    decision.action,
 				Summary: toolFailureText(toolErr), Verified: false, Empty: true,
 			})
 			if guard.repeatedFailure(decision.action, decision.args, true) || guard.recordOutcome(true) {
@@ -837,7 +873,7 @@ func (l *Loop) next(ctx context.Context, req Request, evidence []Evidence) (deci
 	}
 	callStart := time.Now()
 	modelReq.EstimatedPromptTokens = corecontext.EstimateTokens(modelReq.System + modelReq.User)
-	response, err := l.reasoner.Generate(ctx, modelReq)
+	response, err := req.Images.Generate(ctx, l.reasoner, modelReq)
 	latency := response.Latency
 	if latency <= 0 {
 		latency = time.Since(callStart)
@@ -972,7 +1008,7 @@ func (l *Loop) generateReply(ctx context.Context, req Request, result Result) Re
 	}
 	callStart := time.Now()
 	modelReq.EstimatedPromptTokens = corecontext.EstimateTokens(modelReq.System + modelReq.User)
-	response, err := l.reasoner.Generate(ctx, modelReq)
+	response, err := req.Images.Generate(ctx, l.reasoner, modelReq)
 	latency := response.Latency
 	if latency <= 0 {
 		latency = time.Since(callStart)

@@ -259,7 +259,11 @@ func TestM47PrivateChatBudgetAndTruncationGuards(t *testing.T) {
 			if strings.Contains(acts[0].Text, "工具链截断残句") {
 				t.Fatalf("%s 绝不应交付工具链截断残句: %q", chCase.name, acts[0].Text)
 			}
-			if acts[0].Text != answer {
+			want := answer
+			if chCase.channel == event.ChannelQQ {
+				want = strings.TrimSuffix(want, "。")
+			}
+			if acts[0].Text != want {
 				t.Fatalf("%s 必须保留主回复，实际: %q", chCase.name, acts[0].Text)
 			}
 		})

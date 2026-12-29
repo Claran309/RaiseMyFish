@@ -36,9 +36,9 @@ var strongIntentMarkers = []string{
 
 // SelectRouteTier 按渠道与确定性规则将本轮机会路由到 Fast 或 Strong 固定前缀档位。
 // - KindLiveRoom 主动插话固定走 Fast 且 0 步工具；
-// - dm / qq_private（isPrivate 或 sceneKind==KindDM）走 Strong 档（max_steps=3）；
+// - dm / qq_private（isPrivate 或 sceneKind==KindDM）走 Strong 档（StrongMaxSteps=4）；
 // - 公开渠道（live / comment）中被明确要求详细解释或回忆历史时走 Strong 档；
-// - 其余 live 弹幕、qq_group、普通 comment 走 Fast 档（max_steps=1）。
+// - 其余 live 弹幕、qq_group、普通 comment 走 Fast 档（FastMaxSteps=2）。
 func SelectRouteTier(op attention.Opportunity, sceneKind scene.Kind, isPrivate bool) RouteDecision {
 	if op.Kind == attention.KindLiveRoom {
 		return RouteDecision{
@@ -135,6 +135,7 @@ func purposeForReply(tier toolruntime.Tier, degraded bool) string {
 }
 
 type tierRuntime struct {
+	calibrator    *cc.TokenCalibrator
 	reasoner      reasoner.Reasoner
 	model         string
 	providerScope string
@@ -160,7 +161,7 @@ func (p *Pool) runtimeForTier(tier toolruntime.Tier) tierRuntime {
 			loop = p.deps.ToolLoop
 		}
 		return tierRuntime{
-			reasoner:      r,
+			calibrator: p.deps.StrongCalibrator, reasoner: r,
 			model:         model,
 			providerScope: scope,
 			toolLoop:      loop,
@@ -171,7 +172,7 @@ func (p *Pool) runtimeForTier(tier toolruntime.Tier) tierRuntime {
 		loop = p.deps.ToolLoop
 	}
 	return tierRuntime{
-		reasoner:      p.deps.Reasoner,
+		calibrator: p.deps.Calibrator, reasoner: p.deps.Reasoner,
 		model:         strings.TrimSpace(p.deps.DefaultModel),
 		providerScope: strings.TrimSpace(p.deps.ProviderScope),
 		toolLoop:      loop,

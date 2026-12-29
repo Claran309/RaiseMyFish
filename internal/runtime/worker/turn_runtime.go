@@ -71,11 +71,16 @@ func (p *Pool) runTurn(ctx context.Context, j job, start time.Time, boundSource 
 			Mode: j.opportunity.Mode, Reason: j.opportunity.Reason, Deadline: j.opportunity.Deadline,
 			MergeReason: j.opportunity.MergeReason, Triggers: triggerProjection(j.opportunity.Triggers),
 		},
-		Now: start, MaxPromptTokens: p.deps.MaxPromptTokens, Zone2MaxTokens: p.deps.Zone2MaxTokens, Zone3MaxTokens: p.deps.Zone3MaxTokens, Calibrator: p.deps.Calibrator,
+		Now: start, MaxPromptTokens: p.deps.MaxPromptTokens, Zone2MaxTokens: p.deps.Zone2MaxTokens, Zone3MaxTokens: p.deps.Zone3MaxTokens, Calibrator: activeRT.calibrator, SkillsCatalog: p.deps.SkillsCatalog, AAnchor: BuildAAnchor(""),
 	}
 	useTools := p.useToolsForRoute(j.opportunity, route, activeRT.toolLoop)
 
-	req.MessageImages = p.describeBoundImages(ctx, boundSource, audience, j.opportunity.ID)
+	var images *reasoner.TurnImages
+	if opt, ok := p.deps.MessageImages.(interface{ nativeVision() bool }); ok && opt.nativeVision() && audience.Channel == event.ChannelQQ {
+		images = &reasoner.TurnImages{URLs: boundImageURLs(boundSource, audience)}
+	} else {
+		req.MessageImages = p.describeBoundImages(ctx, boundSource, audience, j.opportunity.ID)
+	}
 	compileCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	// 路由取真实场景，历史读取另外核验账号。旧记忆与档案提供者也必须默认拒绝。
 	if req.Audience.Private {
@@ -145,7 +150,7 @@ func (p *Pool) runTurn(ctx context.Context, j job, start time.Time, boundSource 
 	}
 	if useTools {
 		toolStart := p.deps.Now().UTC()
-		toolResult := activeRT.toolLoop.Run(ctx, toolruntime.Request{
+		toolResult := activeRT.toolLoop.Run(ctx, toolruntime.Request{Images: images,
 			System: p.deps.Persona.SystemPrompt(), Context: snapshot.Rendered,
 			Question: replyQuestion(j.opportunity, isPrivateChat), TraceID: j.opportunity.ID, ContextID: snapshot.ID,
 			Tier: route.Tier, MaxSteps: route.MaxSteps, MaxTokens: replyMaxTokens,
@@ -218,7 +223,7 @@ func (p *Pool) runTurn(ctx context.Context, j job, start time.Time, boundSource 
 		genReq.EstimatedPromptTokens = corecontext.EstimateTokens(genReq.System + genReq.User)
 		generateStart := p.deps.Now().UTC()
 		generateCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
-		resp, err := p.generate(generateCtx, genRT.reasoner, genReq)
+		resp, err := p.generate(generateCtx, genRT, genReq, images)
 		cancel()
 		nowAfter := p.deps.Now().UTC()
 		p.deps.Metrics.Observe("generate", nowAfter.Sub(start))
@@ -240,7 +245,7 @@ func (p *Pool) runTurn(ctx context.Context, j job, start time.Time, boundSource 
 			fallbackReq.EstimatedPromptTokens = genReq.EstimatedPromptTokens
 			fallbackStart := p.deps.Now().UTC()
 			fallbackCtx, fallbackCancel := context.WithTimeout(ctx, 45*time.Second)
-			resp, err = p.generate(fallbackCtx, fastRT.reasoner, fallbackReq)
+			resp, err = p.generate(fallbackCtx, fastRT, fallbackReq, images)
 			fallbackCancel()
 			nowFallback := p.deps.Now().UTC()
 			p.deps.Metrics.Observe("generate", nowFallback.Sub(start))
@@ -314,6 +319,7 @@ func (p *Pool) runTurn(ctx context.Context, j job, start time.Time, boundSource 
 		review.ToolEvidence = append(slices.Clone(snapshot.ToolEvidence), corecontext.ToolEvidence{Tool: "message_image", SourceID: img.EventID, Summary: img.Description})
 	}
 	text = p.reflectReply(ctx, review, j.opportunity, isPrivateChat, text, len(evidence) > 0 || (j.opportunity.Channel != event.ChannelQQ && !roomReply && len(j.opportunity.EventIDs) > 1))
+	text = SanitizeAssistantDrift(text, j.opportunity.Channel == event.ChannelQQ)
 	audit := toolruntime.AuditCommitmentReply(text, req.SnapshotID, trace)
 	if len(audit.UnverifiedMemory) > 0 || audit.ProxyPhrase != "" || audit.UnverifiedReminder {
 		p.deps.Logger.Info("commitment_audit", zap.String("snapshot_id", req.SnapshotID), zap.Any("flags", audit))
@@ -326,11 +332,12 @@ func (p *Pool) runTurn(ctx context.Context, j job, start time.Time, boundSource 
 }
 
 // OpenAI 已在每次实际请求完成时回调，其他推理端口按本次用量校准一次。
-func (p *Pool) generate(ctx context.Context, model reasoner.Reasoner, r reasoner.Request) (reasoner.Response, error) {
-	resp, err := model.Generate(ctx, r)
+func (p *Pool) generate(ctx context.Context, rt tierRuntime, r reasoner.Request, images *reasoner.TurnImages) (reasoner.Response, error) {
+	model := rt.reasoner
+	resp, err := images.Generate(ctx, model, r)
 	if source, ok := model.(interface{ HasPromptUsageCallback() bool }); !ok || !source.HasPromptUsageCallback() {
-		if actual := resp.EffectiveUsage().PromptTokens; actual != nil && p.deps.Calibrator != nil {
-			p.deps.Calibrator.Observe(r.EstimatedPromptTokens, *actual)
+		if actual := resp.EffectiveUsage().PromptTokens; actual != nil && rt.calibrator != nil {
+			rt.calibrator.Observe(r.EstimatedPromptTokens, *actual)
 		}
 	}
 	return resp, err

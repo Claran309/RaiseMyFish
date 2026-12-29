@@ -118,7 +118,15 @@ currency = "CNY"
 # cached_input_per_1m = 0.54
 # output_per_1m = 4.32
 
+[skills]
+enabled = false
+dir = "skills"
+allow_scripts = false
+allowed = []
+
 [memory]
+micro_extract_debounce_seconds = 45
+cqr_enabled = true
 embedding_enabled = false
 embedding_dimension = 1024
 top_k = 8
@@ -198,6 +206,8 @@ cookie_file_env = "FISH_BILI_COOKIE_FILE"
 interval_seconds = 120
 cursor_path = "state/dm-cursor.json"
 [channels.qq]
+trusted_owner_rooms = [] # 填写完整的 qq:group: 群线程标识
+native_vision_enabled = true
 enabled = false
 self_id = ""
 endpoint = ""

@@ -87,6 +87,8 @@ func (s ThrashState) Observe(source, compacted int) (ThrashState, bool) {
 	return s, s.ThrashTripped
 }
 
+func NewTokenCalibrator() *TokenCalibrator { return new(TokenCalibrator) }
+
 // TokenCalibrator 使用未校准的请求估算和实际 prompt_tokens 更新有界指数均值。
 // 每个模型独立持有实例，零值可用。
 type TokenCalibrator struct {

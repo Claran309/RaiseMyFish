@@ -11,6 +11,7 @@ import (
 
 // Request 是一次生成请求；Prompt 可能含隐私，禁止直接写日志。
 type Request struct {
+	ImageURLs             []string `json:"-"`
 	System                string
 	User                  string
 	Messages              []Message
@@ -82,6 +83,7 @@ type ToolCall struct {
 // Message 是 OpenAI 兼容工具对话中的一条消息，保留 assistant tool_calls
 // 与 tool_call_id 的完整顺序。
 type Message struct {
+	ImageURLs []string `json:"-"`
 	// ReasoningContent 仅供同轮工具往返，禁止序列化到历史或日志。
 	ReasoningContent string `json:"-"`
 	Role             string

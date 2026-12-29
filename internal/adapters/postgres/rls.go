@@ -138,6 +138,9 @@ func withScopedTxOptions(ctx context.Context, db *gorm.DB, audience p.Audience, 
 		if err := applyScopedContext(tx, sc, simNow, actor); err != nil {
 			return err
 		}
+		if err := tx.Exec(`SELECT set_config('app.trusted_owner_room', EXISTS(SELECT 1 FROM trusted_owner_rooms WHERE enabled AND channel=? AND thread_id=?)::text,true)`, sc.Channel, sc.ThreadID).Error; err != nil {
+			return fmt.Errorf("复核可信房间失败: %w", err)
+		}
 		return fn(tx, sc)
 	}, opts)
 }
@@ -150,6 +153,9 @@ func (s *ShadowStore) withScopedVectorTx(ctx context.Context, audience p.Audienc
 				return err
 			}
 			if supported {
+				if err := tx.Exec("SET LOCAL hnsw.ef_search = 150").Error; err != nil {
+					return err
+				}
 				if err := tx.Exec("SET LOCAL hnsw.iterative_scan = 'relaxed_order'").Error; err != nil {
 					return err
 				}
