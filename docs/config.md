@@ -190,3 +190,11 @@ baseline migration 只允许数据库名包含 `_refactor` 或 `_test`。
 - `[memory].micro_extract_debounce_seconds` 默认 45 秒，可设 30 至 60 秒。启用主模型和影子记忆后，仅从授权私聊的近期本人消息摘录事实。待提取批次仅在进程内保留。`cqr_enabled` 默认开启，仅对含指代或省略的短检索词尝试改写。
 - `[policy].tool_whitelist` 为空时，已授权私聊可使用本地写工具。配置非空名单后，需显式列出允许的 `memory_upsert` 和／或 `commitment_upsert`。白名单不能替代私聊授权和审计。
 - `web_search` 需要同时设置 `[tools].web_search_url` 和 `web_search_key_env` 指向的非空密钥。能力目录变更需重启。
+
+### 通道身份与运行开关
+
+四个通道表 `[channels.live]`、`[channels.comment]`、`[channels.dm]` 和 `[channels.qq]` 分别支持字符串数组 `owner_ids`。省略时继承 `[identity].owner_ids`，显式配置时完整替换，`[]` 表示本通道无主人。多平台部署建议将全局列表设为空，按通道分别填写 B 站 UID 和 QQ 号。未拆分的旧配置仍会在各通道信任同值账号。修改配置不会自动撤销数据库里已授予的私聊权限。主人通知优先使用启用且有主人 ID 的 DM，其次使用 QQ。
+
+使用主人鉴权执行 `fishctl channel-mode qq` 查询，追加 `off`、`collect_only` 或 `auto_reply` 分别关闭、仅采集或恢复自动回复。也可在「账号与通道」页切换，未配置的通道保持锁定。恢复后只处理新消息，全局暂停继续生效。
+
+主动沉默门控的 Fast 和 Strong 生成均使用 `[llm].temperature`。影子巩固尚未接入真实 Reasoner，同时开启 `[shadow_memory]` 的 `consolidation_enabled` 与 `l2_enabled` 会阻止生产启动。请保持前者关闭。

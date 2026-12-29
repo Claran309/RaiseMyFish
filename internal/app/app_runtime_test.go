@@ -23,8 +23,13 @@ func TestA2ManifestAndShadow(t *testing.T) {
 		t.Error("私聊入队")
 	}
 	f := a.buildCapabilityManifest().Features
-	if slices.Contains(f, "feature:vision") || !slices.Contains(f, "feature:qq_text_only") || !slices.Contains(f, "feature:watch_vision") {
+	if slices.Contains(f, "feature:vision") || !slices.Contains(f, "feature:qq_text_only") || slices.Contains(f, "feature:watch") || slices.Contains(f, "feature:watch_vision") {
 		t.Error(f)
+	}
+	a.Config.Channels.Live.Enabled = true
+	f = a.buildCapabilityManifest().Features
+	if !slices.Contains(f, "feature:watch") || !slices.Contains(f, "feature:watch_vision") {
+		t.Fatal(f)
 	}
 }
 

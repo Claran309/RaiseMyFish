@@ -489,3 +489,22 @@ func TestRunToBusCommitsAfterPublishSucceeds(t *testing.T) {
 		t.Fatalf("应发布并提交各一次，实际 publish=%d commit=%d", pub.calls.Load(), committed.Load())
 	}
 }
+
+func TestRichSessions(t *testing.T) {
+	msgs, err := ParseSessions([]byte(`{"data":{"session_list":[{"talker_id":2,"last_msg":{"msg_key":3,"msg_type":7,"content":"{\"title\":\"样例\"}"}}]}}`), "1")
+	if err != nil || len(msgs) != 1 || msgs[0].Text != "[视频分享] 样例" {
+		t.Fatal(msgs, err)
+	}
+}
+
+func TestMediaDescriptions(t *testing.T) {
+	for typ, want := range map[string]string{"2": "[图片]", "5": "[消息已撤回]", "6": "[表情] 样例", "10": "[动态分享] 样例", "18": "[系统提示]"} {
+		text, _ := describeMedia(typ, `{"title":"样例"}`)
+		if text != want {
+			t.Fatal(typ, text)
+		}
+		if historyMedia(typ) != (typ == "5" || typ == "18") {
+			t.Fatal(typ)
+		}
+	}
+}

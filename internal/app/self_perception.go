@@ -97,7 +97,7 @@ func (a *App) buildCapabilityManifest() selfperception.CapabilityManifest {
 	if a.Config.Channels.QQ.Enabled && !qqVisionEnabled(a.Config.LLM.Enabled, a.Config.Channels.QQ) {
 		features = append(features, "qq_text_only")
 	}
-	if a.Config.Watch.Enabled {
+	if a.Config.Channels.Live.Enabled && a.Config.Watch.Enabled {
 		features = append(features, "watch")
 		if a.Config.Watch.VisionEnabled {
 			features = append(features, "watch_vision")

@@ -196,7 +196,10 @@ func mapLiveEvent(old oldevent.Event, selfID, selfName string) event.Event {
 	kind := strings.ToLower(strings.TrimSpace(meta.Kind))
 	if strings.Contains(kind, "gift") || strings.Contains(kind, "super_chat") ||
 		strings.Contains(kind, "guard") || strings.Contains(kind, "paid") {
-		hints.Tags = append(hints.Tags, "gift", strings.TrimSpace(meta.Kind))
+		hints.Tags = append(hints.Tags, "gift")
+		if kind != "gift" {
+			hints.Tags = append(hints.Tags, kind)
+		}
 		if hints.Salience < 0.85 {
 			hints.Salience = 0.85
 		}

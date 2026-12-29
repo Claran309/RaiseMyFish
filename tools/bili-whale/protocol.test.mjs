@@ -369,3 +369,38 @@ test('平台原始时间仅接受字符串或安全整数，拒绝容器与其�
     assert.equal(normalizeMessage(message, '99', '8').at, '2026-11-01T08:00:00.000Z')
   }
 })
+
+test('礼物和连击使用平台标识与时间，保留金额及数量', () => {
+  const data = parseWireJSON('{"uid":900719925474099312345,"uname":"甲","giftName":"花","num":2,"total_coin":200,"coin_type":"gold","tid":900719925474099312346,"timestamp":1793520000}')
+  const v = normalizeMessage({cmd:'SEND_GIFT', data}, '9', '1')
+  assert.equal(v.platform_id,'900719925474099312346')
+  assert.equal(v.from_id,'900719925474099312345')
+  assert.equal(v.at,'2026-11-01T08:00:00.000Z')
+  assert.equal(v.count,2)
+  assert.equal(v.battery,2)
+  const combo = count => normalizeMessage({cmd:'COMBO_SEND', data:{...data,tid:null,combo_id:'batch:gift:123.45', combo_num:count,combo_total_coin:500,start_time:0}}, '9','1')
+  assert.equal(combo(5).count,5)
+  assert.equal(combo(5).platform_id,'batch:gift:123.45')
+  assert.equal(combo(5).at,'2026-11-01T08:00:00.000Z')
+  assert.equal(combo(5).msg_id,combo(5).msg_id)
+  assert.notEqual(combo(5).msg_id,combo(6).msg_id)
+})
+test('醒目留言双语同键，大航海购买与通知同键', () => {
+  const data = {uid:2,user_info:{uname:'甲'},id:'900719925474099312345',message:'第一行\n第二行',price:30,time:60,start_time:1793520000}
+  const frame = cmd => normalizeMessage({cmd,data},'9','1')
+  const sc = frame('SUPER_CHAT_MESSAGE')
+  assert.equal(sc.msg_id,frame('SUPER_CHAT_MESSAGE_JPN').msg_id)
+  assert.equal(sc.duration,60)
+  assert.equal(sc.price,30)
+  assert.equal(sc.text,'第一行\n第二行')
+  const guard = cmd => normalizeMessage({cmd,data:{uid:2,username:'甲',guard_level:3,num:1,price:100,start_time:data.start_time}},'9','1')
+  assert.equal(guard('GUARD_BUY').msg_id,guard('USER_TOAST_MSG').msg_id)
+  assert.equal(guard('USER_TOAST_MSG').gift_name,'舰长')
+})
+test('互动丢弃自身，缺标识或越界不回显', () => {
+  const data = {uid:2,uname:'secret',giftName:'花',num:1,tid:'t',timestamp:1793520000}
+  assert.equal(normalizeMessage({cmd:'SEND_GIFT',data},'9','2'),null)
+  for (const change of [{tid:null},{tid:2**54},{num:-1},{timestamp:null},{uname:'x'.repeat(129)},{giftName:{}},{num:[]},{price:1.1}]) {
+    assert.throws(()=>normalizeMessage({cmd:'SEND_GIFT',data:{...data,...change}},'9','1'), e => !e.message.includes('secret') && ['invalid_message','missing_timestamp','missing_message_id'].includes(e.code))
+  }
+})

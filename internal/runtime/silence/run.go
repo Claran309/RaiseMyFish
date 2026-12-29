@@ -37,9 +37,13 @@ func (g *Gate) Run(ctx context.Context, q Source, submit func(context.Context, e
 		}
 	}()
 	defer func() { cancel(); <-done }()
+	// 队首已到期却未能领取时逐步退避，通知和取消仍立即唤醒。
+	const initial = 250 * time.Millisecond
+	backoff := initial
 	for ctx.Err() == nil {
 		err := g.step(ctx, q, submit)
 		if err == nil {
+			backoff = initial
 			continue
 		}
 		if !errors.Is(err, event.ErrNotFound) {
@@ -51,11 +55,18 @@ func (g *Gate) Run(ctx context.Context, q Source, submit func(context.Context, e
 		if err != nil {
 			return err
 		}
-		delay := min(5*time.Second, max(50*time.Millisecond, time.Until(next)))
+		delay := min(5*time.Second, time.Until(next))
+		if delay <= 0 {
+			delay = backoff
+			backoff = min(5*time.Second, backoff*2)
+		} else {
+			backoff = initial
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-wake:
+			backoff = initial
 		case <-time.After(delay):
 		}
 	}

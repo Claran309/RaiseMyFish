@@ -1124,14 +1124,15 @@ func (d *optionalID) UnmarshalJSON(data []byte) error {
 }
 
 type apiReply struct {
-	Rpid    decimal    `json:"rpid"`
-	Mid     decimal    `json:"mid"`
-	Ctime   int64      `json:"ctime"`
-	Root    optionalID `json:"root"`
-	Parent  optionalID `json:"parent"`
-	Rcount  int        `json:"rcount"`
-	Replies []apiReply `json:"replies"`
-	Member  struct {
+	RootText, ParentText, TopicTitle string     `json:"-"`
+	Rpid                             decimal    `json:"rpid"`
+	Mid                              decimal    `json:"mid"`
+	Ctime                            int64      `json:"ctime"`
+	Root                             optionalID `json:"root"`
+	Parent                           optionalID `json:"parent"`
+	Rcount                           int        `json:"rcount"`
+	Replies                          []apiReply `json:"replies"`
+	Member                           struct {
 		Mid   decimal `json:"mid"`
 		UName string  `json:"uname"`
 	} `json:"member"`
@@ -1149,6 +1150,11 @@ type apiPicture struct {
 type envelope struct {
 	Code int `json:"code"`
 	Data struct {
+		Root struct {
+			Rpid    json.RawMessage
+			Content struct{ Message string }
+		}
+		Title   string
 		Replies []apiReply `json:"replies"`
 		Page    struct {
 			Count int `json:"count"`
@@ -1212,6 +1218,24 @@ func (c *Collector) fetchPage(parent context.Context, cookie string, target Targ
 	}
 	if env.Code != 0 {
 		return replyPage{}, &Error{Kind: codeKind(env.Code), Cause: fmt.Errorf("平台返回 code %d", env.Code)}
+	}
+	// 同一页的父楼和平台返回的根楼仅用于上下文，不能覆盖发送锚点。
+	texts := make(map[string]string)
+	clip := func(v string) string {
+		r := []rune(strings.Join(strings.Fields(strings.ReplaceAll(v, "\x00", " ")), " "))
+		return string(r[:min(240, len(r))])
+	}
+	if root != "" && strings.Trim(string(env.Data.Root.Rpid), "\"") == root {
+		texts[root] = clip(env.Data.Root.Content.Message)
+	}
+	for _, r := range env.Data.Replies {
+		texts[string(r.Rpid)] = clip(r.Content.Message)
+	}
+	for i := range env.Data.Replies {
+		r := &env.Data.Replies[i]
+		r.RootText = texts[string(r.Root)]
+		r.ParentText = texts[string(r.Parent)]
+		r.TopicTitle = clip(env.Data.Title)
 	}
 	return replyPage{Replies: env.Data.Replies, Count: env.Data.Page.Count}, nil
 }
@@ -1296,7 +1320,12 @@ func (c *Collector) normalizeReply(target Target, r apiReply, mode string, dedup
 		Root        string   `json:"root,omitempty"`
 		Parent      string   `json:"parent,omitempty"`
 		Pics        []string `json:"pics,omitempty"`
-	}{"bili-comment", target.Type, string(r.Root), string(r.Parent), pics})
+		OID         string   `json:"oid"`
+		ParentRPID  string   `json:"parent_rpid,omitempty"`
+		RootText    string   `json:"root_text,omitempty"`
+		ParentText  string   `json:"parent_text,omitempty"`
+		TopicTitle  string   `json:"topic_title,omitempty"`
+	}{"bili-comment", target.Type, string(r.Root), string(r.Parent), pics, target.OID, string(r.Parent), r.RootText, r.ParentText, r.TopicTitle})
 	if err != nil {
 		return invalid()
 	}

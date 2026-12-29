@@ -54,12 +54,13 @@ var ManagedChannels = []event.Channel{
 	event.ChannelLive,
 	event.ChannelDM,
 	event.ChannelComment,
+	event.ChannelQQ,
 }
 
 // IsManagedChannel 判断通道是否属于受控三态开关范围。
 func IsManagedChannel(ch event.Channel) bool {
 	switch ch {
-	case event.ChannelLive, event.ChannelDM, event.ChannelComment:
+	case event.ChannelLive, event.ChannelDM, event.ChannelComment, event.ChannelQQ:
 		return true
 	default:
 		return false

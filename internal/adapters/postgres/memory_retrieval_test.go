@@ -126,3 +126,39 @@ func TestMemoryPublicAndRoomThreads(t *testing.T) {
 		}
 	}
 }
+
+func TestVerifiedRoomSearch(t *testing.T) {
+	store := integrationStore(t)
+	defer store.Close()
+	now := time.Now().UTC()
+	prefix := fmt.Sprintf("verified-%d-", now.UnixNano())
+	for _, owner := range []string{"reader", "other", "collision"} {
+		key := prefix + owner
+		thread := "qq:self:group:fixture"
+		if owner == "collision" {
+			thread = "live:fixture"
+			owner = "reader"
+		}
+		_, err := store.Memory.Upsert(t.Context(), memory.Item{ID: key, Kind: memory.KindFact, Scope: event.ScopeRoom, OwnerID: owner, ThreadID: thread, Content: prefix, ContentHash: key, Authority: memory.AuthorityFact, ValidFrom: now})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, verified := range []bool{false, true} {
+		a := event.Audience{Channel: event.ChannelQQ, Private: true, PrivateVerified: verified, ActorID: "reader", ThreadID: "qq:self:private:reader"}
+		rows, err := store.Memory.Search(t.Context(), memory.Query{ThreadID: a.ThreadID, Audience: a, Text: prefix, Now: now, Limit: 20})
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, v := range rows {
+			if v.Item.ID == prefix+"other" || v.Item.ID == prefix+"collision" {
+				t.Fatal("跨人泄露")
+			}
+			found = found || v.Item.ID == prefix+"reader"
+		}
+		if found != verified {
+			t.Fatal(verified, found)
+		}
+	}
+}

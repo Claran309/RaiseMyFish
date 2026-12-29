@@ -134,6 +134,21 @@ func (s *ShadowStore) Claim(ctx context.Context) (event.Delivery, error) {
 
 // ClaimDomains 按指定事件域集合认领一条到期 outbox 记录；未指定域时保持全量向后兼容。
 func (s *ShadowStore) ClaimDomains(ctx context.Context, domains ...event.Domain) (event.Delivery, error) {
+	// 每条死信单独提交，避免队首耗尽重试后把可领记录误报为空。
+	// 限制连续清理数量，避免大量坏记录独占消费循环。
+	for range 8 {
+		if err := ctx.Err(); err != nil {
+			return event.Delivery{}, err
+		}
+		d, err := s.claimOne(ctx, domains)
+		if err != nil || d.Token != "" {
+			return d, err
+		}
+	}
+	return event.Delivery{}, event.ErrNotFound
+}
+
+func (s *ShadowStore) claimOne(ctx context.Context, domains []event.Domain) (event.Delivery, error) {
 	var d event.Delivery
 	err := s.withSystemTx(ctx, nil, func(tx *gorm.DB) error {
 		var row struct {
@@ -179,9 +194,6 @@ func (s *ShadowStore) ClaimDomains(ctx context.Context, domains ...event.Domain)
 		d = event.Delivery{Event: e, Owner: row.OwnerPersonID, Token: token, Reconsider: row.Reconsider, Attempts: row.Attempts}
 		return nil
 	})
-	if err == nil && d.Token == "" {
-		return d, event.ErrNotFound
-	}
 	return d, err
 }
 

@@ -3,6 +3,8 @@ package contextproviders
 import (
 	"context"
 	"errors"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -53,8 +55,9 @@ func TestMemoryProviderUsesEmbeddingAndFallsBackOnFailure(t *testing.T) {
 	if len(capture.query.Embedding) != 2 || capture.query.Text == "" {
 		t.Fatalf("查询未使用 embedding：%+v", capture.query)
 	}
+	core, logs := observer.New(zap.WarnLevel)
 	embed.err = errors.New("向量不可用")
-	_, err = (memoryProvider{dep: Deps{
+	_, err = (memoryProvider{dep: Deps{Logger: zap.New(core),
 		Memory: capture, Embedder: embed, Now: func() time.Time { return now },
 	}}).Provide(context.Background(), corecontext.Request{
 		Scene: sc, ThreadID: sc.ThreadID,
@@ -63,6 +66,9 @@ func TestMemoryProviderUsesEmbeddingAndFallsBackOnFailure(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("向量失败不应让记忆 provider 失败：%v", err)
+	}
+	if logs.Len() != 1 || logs.All()[0].ContextMap()["component"] != "embedding" || len(logs.All()[0].ContextMap()) != 1 {
+		t.Fatal("降级告警缺失或携带额外内容")
 	}
 	if len(capture.query.Embedding) != 0 || capture.query.Text == "" {
 		t.Fatalf("向量失败时应降级文本检索：%+v", capture.query)

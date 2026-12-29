@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"RaiseMyFish/internal/adapters/inmem"
+	"RaiseMyFish/internal/core/action"
+	"RaiseMyFish/internal/core/attention"
 	c "RaiseMyFish/internal/core/cognition"
 	cc "RaiseMyFish/internal/core/context"
 	"RaiseMyFish/internal/core/event"
@@ -14,7 +16,7 @@ import (
 	"RaiseMyFish/internal/runtime/toolruntime"
 )
 
-func TestCommitmentTraceAndDelivery(t *testing.T) {
+func TestReminderCommitmentTraceAndDelivery(t *testing.T) {
 	for _, unknown := range []bool{true, false} {
 		ctx := t.Context()
 		backend := inmem.New()
@@ -120,5 +122,93 @@ func TestExplicitCommandCannotBypassFelicity(t *testing.T) {
 		if err != nil || len(truth.Edges)+len(truth.Commitments) > 0 {
 			t.Fatalf("拒收后出现状态或承诺 %v", err)
 		}
+	}
+}
+
+func TestReminderNaturalDelivery(t *testing.T) {
+	t.Run("正常履约", func(t *testing.T) { checkNaturalReminder(t, false) })
+	t.Run("领单后撤权", func(t *testing.T) { checkNaturalReminder(t, true) })
+}
+func checkNaturalReminder(t *testing.T, revoke bool) {
+	ctx := t.Context()
+	b := inmem.New()
+	app, err := NewDemo(ctx, DemoOptions{Backend: b, AutoApproveDM: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := app.Close(ctx); err != nil {
+			t.Error(err)
+		}
+	}()
+	shadow := b.Shadow()
+	if err := shadow.EnsureOwnerPrivateTrust(ctx, event.ChannelQQ, []string{"peer"}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Add(-time.Hour)
+	w := newRuntimeWriter(app.Stores, "fish", func() time.Time { return now })
+	e := event.Event{ID: "source", Channel: event.ChannelQQ, ThreadID: "qq:fish:private:peer", ActorID: "peer", Source: "onebot", Kind: event.KindMessage, Scope: event.ScopeUserPrivate, Text: "一分钟后提醒我喝水", OccurredAt: now}
+	if _, err := b.EventLog.Append(ctx, e); err != nil {
+		t.Fatal(err)
+	}
+	s := toolruntime.WriteSubject{OpportunityID: "first", EventIDs: []string{e.ID}, Audience: event.Audience{ActorID: e.ActorID, ThreadID: e.ThreadID, Channel: e.Channel, Private: true}}
+	if err := b.Attention.SaveOpportunity(ctx, attention.Opportunity{ID: s.OpportunityID, Channel: e.Channel, ThreadID: e.ThreadID, AddresseeID: e.ActorID, EventIDs: s.EventIDs, Status: attention.StatusClaimed}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.UpsertCommitment(ctx, s, toolruntime.CommitmentInput{Kind: "reminder", ActionSummary: "喝水", DueAt: now.Add(time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	batch, err := shadow.ClaimReminders(ctx, 1)
+	if err != nil || len(batch) != 1 {
+		t.Fatal(err, len(batch))
+	}
+	v := batch[0]
+	g := dmSendGuard{events: b.EventLog, experiences: shadow, now: time.Now}
+	act := action.Action{Proposal: action.Proposal{Channel: e.Channel, ThreadID: e.ThreadID, AddresseeID: e.ActorID, ReplyToEventID: e.ID, Text: "提醒你：喝水", IdempotencyKey: "commitment:" + v.IdempotencyKey}}
+	if err := g.validateReminder(ctx, act); err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range []func(*action.Action){
+		func(x *action.Action) { x.ThreadID += ":other" },
+		func(x *action.Action) { x.AddresseeID = "other" },
+		func(x *action.Action) { x.Channel = event.ChannelDM },
+		func(x *action.Action) { x.Channel = event.ChannelComment },
+		func(x *action.Action) { x.Text += "!" },
+		func(x *action.Action) { x.IdempotencyKey += "!" },
+	} {
+		x := act
+		change(&x)
+		if g.validateReminder(ctx, x) == nil {
+			t.Fatal("伪造通过")
+		}
+	}
+	g.now = func() time.Time { return now }
+	if g.validateReminder(ctx, act) == nil {
+		t.Fatal("提前放行")
+	}
+	g.now = time.Now
+	if revoke {
+		_, err := shadow.Unbind(ctx, person.Change{Account: v.Original, Version: v.BindingVersion, Operator: person.OwnerID, Reason: "合成撤权", At: time.Now()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if g.validateReminder(ctx, act) == nil || app.deliverReminder(ctx, shadow, v) == nil {
+			t.Fatal("撤权后放行")
+		}
+		if stats, _ := app.DryRunStats(); stats.Sent != 0 {
+			t.Fatal(stats)
+		}
+		return
+	}
+	forged := v
+	forged.ActionSummary = "开会"
+	if app.deliverReminder(ctx, shadow, forged) == nil {
+		t.Error("篡改领单未拒绝")
+	}
+	if err := app.deliverReminder(ctx, shadow, v); err != nil {
+		t.Fatal(err)
+	}
+	if stats, ok := app.DryRunStats(); !ok || stats.Sent != 1 || g.validateReminder(ctx, act) == nil {
+		t.Fatal(stats)
 	}
 }

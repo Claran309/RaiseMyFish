@@ -436,3 +436,27 @@ func TestRetryableChildClassificationIsPreserved(t *testing.T) {
 		t.Fatal("可重试限流被误归网络中断", err)
 	}
 }
+
+func TestInteractionWire(t *testing.T) {
+	for _, kind := range []string{"gift", "combo_gift", "guard", "super_chat"} {
+		var f wireFrame
+		if err := json.Unmarshal([]byte(`{"protocol":1,"type":"event","kind":"`+kind+`","room_id":"9","from_id":"2","from_name":"甲","text":"样例","msg_id":"x","at":"2026-11-01T08:00:00Z","price":30,"count":1,"gift_name":"样例","guard_level":3,"duration":60,"platform_id":"900719925474099312345"}`), &f); err != nil {
+			t.Fatal(err)
+		}
+		e, keep, err := normalize(f, "9", "1")
+		if err != nil || !keep || !strings.Contains(string(e.Meta), `"price":30`) || !strings.Contains(string(e.Meta), "900719925474099312345") {
+			t.Error(kind, err, string(e.Meta))
+		}
+		f.Price = -1
+		if _, keep, err := normalize(f, "9", "1"); keep || err == nil {
+			t.Fatal("负价格未拒绝")
+		}
+	}
+	var combo wireFrame
+	if err := json.Unmarshal([]byte(`{"protocol":1,"type":"event","kind":"combo_gift","room_id":"9","from_id":"2","from_name":"甲","text":"送出花 × 5","msg_id":"combo_abc","at":"2026-11-01T08:00:00Z","price":10,"count":5,"gift_name":"花","platform_id":"batch:gift:123.45"}`), &combo); err != nil {
+		t.Fatal(err)
+	}
+	if _, keep, err := normalize(combo, "9", "1"); err != nil || !keep {
+		t.Fatalf("含冒号和小数点的连击 platform_id 应通过：keep=%v err=%v", keep, err)
+	}
+}

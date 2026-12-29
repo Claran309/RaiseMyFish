@@ -51,6 +51,9 @@ import (
 
 // New 从 v2 配置装配生产运行实例。
 func New(ctx context.Context, cfg configv2.Config) (*App, error) {
+	if err := checkConsolidation(cfg.ShadowMemory); err != nil {
+		return nil, err
+	}
 	dsn, err := cfg.DSN()
 	if err != nil {
 		return nil, err
@@ -172,7 +175,7 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 	var sender action.Sender
 	if cfg.Action.DryRun {
 		guard := newDMSendGuard(dryrun.New(), stores.Events, stores.Actions, expectedDMSelfID, now)
-		guard.ownerIDs = cfg.Identity.OwnerIDs
+		guard.ownerIDsFor = cfg.OwnerIDsFor
 		guard.qqSelfID = strings.TrimSpace(cfg.Channels.QQ.SelfID)
 		guard.allowGlobal = allowGlobal
 		guard.experiences = stores.Experiences
@@ -188,7 +191,7 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 			return nil, errors.New("未启用任何通道，无法装配真实发送器")
 		}
 		router := newChannelRouterWithLedger(channels, stores.Events, stores.Actions, expectedDMSelfID, now)
-		router.guard.ownerIDs = cfg.Identity.OwnerIDs
+		router.guard.ownerIDsFor = cfg.OwnerIDsFor
 		router.guard.qqSelfID = strings.TrimSpace(cfg.Channels.QQ.SelfID)
 		router.guard.allowGlobal = allowGlobal
 		router.guard.experiences = stores.Experiences
@@ -281,20 +284,22 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 		lessonGov.SetLessonGovernance(cognition.LessonGovernanceOptions{Constitution: pack.Constitution})
 	}
 	temporal, _ := stores.Experiences.(toolruntime.TemporalRuntime)
-	if len(cfg.Identity.OwnerIDs) > 0 {
-		if trust, ok := stores.Experiences.(person.OwnerPrivateTrust); ok {
-			var ownerChannels []event.Channel
-			if cfg.Channels.QQ.Enabled {
-				ownerChannels = append(ownerChannels, event.ChannelQQ)
+	if trust, ok := stores.Experiences.(person.OwnerPrivateTrust); ok {
+		var ownerChannels []event.Channel
+		if cfg.Channels.QQ.Enabled {
+			ownerChannels = append(ownerChannels, event.ChannelQQ)
+		}
+		if cfg.Channels.DM.Enabled {
+			ownerChannels = append(ownerChannels, event.ChannelDM)
+		}
+		for _, ch := range ownerChannels {
+			ids := cfg.OwnerIDsFor(ch)
+			if len(ids) == 0 {
+				continue
 			}
-			if cfg.Channels.DM.Enabled {
-				ownerChannels = append(ownerChannels, event.ChannelDM)
-			}
-			for _, ch := range ownerChannels {
-				if err := trust.EnsureOwnerPrivateTrust(ctx, ch, cfg.Identity.OwnerIDs); err != nil {
-					_ = closer()
-					return nil, fmt.Errorf("初始化主人私聊信任绑定(%s)：%w", ch, err)
-				}
+			if err := trust.EnsureOwnerPrivateTrust(ctx, ch, ids); err != nil {
+				_ = closer()
+				return nil, fmt.Errorf("初始化主人私聊信任绑定(%s)：%w", ch, err)
 			}
 		}
 	}
@@ -340,7 +345,10 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 	}
 	relationCache := corecontext.NewSessionRelationCache(corecontext.DefaultSessionRelationCacheOptions())
 	nativeVision := qqVisionEnabled(cfg.LLM.Enabled, cfg.Channels.QQ)
+	workerLogger := zap.New(zapcore.NewCore(zapcore.NewJSONEncoder(zap.NewProductionEncoderConfig()),
+		zapcore.Lock(os.Stderr), zap.WarnLevel))
 	providers := contextproviders.All(contextproviders.Deps{
+		Logger:         workerLogger,
 		QQNativeVision: nativeVision,
 		CoreMemory:     coreSource, Temporal: source, Lessons: lessonSource, LessonIdentity: source,
 		GrowthPrompt: stores.GrowthPrompt, RelationCache: relationCache,
@@ -451,7 +459,7 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 			ChannelSelfIDs: map[event.Channel]string{
 				event.ChannelLive: cfg.Channels.Live.SelfID, event.ChannelComment: cfg.Channels.Comment.SelfID,
 				event.ChannelDM: cfg.Channels.DM.SelfID, event.ChannelQQ: cfg.Channels.QQ.SelfID},
-			SelfID: cfg.Identity.SelfID, SelfName: cfg.Identity.SelfName, OwnerIDs: cfg.Identity.OwnerIDs,
+			SelfID: cfg.Identity.SelfID, SelfName: cfg.Identity.SelfName, OwnerIDsFor: cfg.OwnerIDsFor,
 			AttentionMax: cfg.Attention.MaxPerTick, OverloadQueue: cfg.Attention.OverloadQueue,
 			LiveDirectOnly:    cfg.Attention.LiveDirectOnly,
 			LiveRoomProactive: cfg.Attention.LiveRoomProactive,
@@ -470,8 +478,7 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 	}
 	roomRef.Store(manager)
 	ingestor := &lateIngestor{manager: manager}
-	workerLogger := zap.New(zapcore.NewCore(zapcore.NewJSONEncoder(zap.NewProductionEncoderConfig()),
-		zapcore.Lock(os.Stderr), zap.ErrorLevel))
+
 	var messageImages worker.MessageImageReader
 	if cfg.LLM.Enabled && cfg.Watch.VisionEnabled && (cfg.Channels.Comment.Enabled || cfg.Channels.DM.Enabled) {
 		if imageModel, imageErr := buildVisionDescriber(cfg, usageRecorder); imageErr == nil {
@@ -479,7 +486,7 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 		}
 	}
 	messageImages = messageVision(nativeVision, messageImages)
-	pool, err := worker.New(ctx, worker.Deps{SkillsCatalog: catalog, StrongCalibrator: strongCalibrator,
+	pool, err := worker.New(ctx, worker.Deps{SelfState: stores.Self, SkillsCatalog: catalog, StrongCalibrator: strongCalibrator,
 		Audit: stores.Audit, Compactions: stores.Compactions, Calibrator: calibrator, SummaryModel: model,
 		MaxPromptTokens: cfg.Context.MaxPromptTokens, Zone2MaxTokens: cfg.Context.Zone2MaxTokens, Zone3MaxTokens: cfg.Context.Zone3MaxTokens,
 		CompactionSoftWatermark: cfg.Context.CompactionSoftWatermark, CompactionTailTurns: cfg.Context.CompactionTailTurns,
@@ -487,7 +494,7 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 		Temporal: temporal, Persona: pack, Compiler: compiler, Contexts: stores.Contexts, Events: stores.Events,
 		Perception: stores.Perception, MessageImages: messageImages,
 		Attention: stores.Attention, Dispatcher: dispatcher, Ingest: ingestor, Reasoner: model, StrongReasoner: strongModel,
-		SelfID: cfg.Identity.SelfID, SelfName: cfg.Identity.SelfName, OwnerIDs: cfg.Identity.OwnerIDs,
+		SelfID: cfg.Identity.SelfID, SelfName: cfg.Identity.SelfName, OwnerIDsFor: cfg.OwnerIDsFor,
 		ChannelSelfIDs: map[event.Channel]string{
 			event.ChannelLive: cfg.Channels.Live.SelfID, event.ChannelComment: cfg.Channels.Comment.SelfID,
 			event.ChannelDM: cfg.Channels.DM.SelfID, event.ChannelQQ: cfg.Channels.QQ.SelfID,

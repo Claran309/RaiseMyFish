@@ -61,6 +61,7 @@ func (r *channelRouter) Send(ctx context.Context, act action.Action) (action.Rec
 
 type dmSendGuard struct {
 	ownerIDs            []string
+	ownerIDsFor         func(event.Channel) []string
 	qqSelfID            string
 	experiences         cognition.ExperienceRetriever
 	base                action.Sender
@@ -300,7 +301,11 @@ func (g *dmSendGuard) ownerNotification(act action.Action) bool {
 	if !strings.HasPrefix(act.IdempotencyKey, "silence:dm_owner:") || act.ReplyToEventID != "" || act.AddresseeID == "" {
 		return false
 	}
-	for _, id := range g.ownerIDs {
+	owners := g.ownerIDs
+	if g.ownerIDsFor != nil {
+		owners = g.ownerIDsFor(act.Channel)
+	}
+	for _, id := range owners {
 		if strings.TrimSpace(id) != act.AddresseeID {
 			continue
 		}
@@ -485,7 +490,7 @@ func (a *App) sweepStaleDMApprovals(ctx context.Context) {
 		expectedSelfID = strings.TrimSpace(a.Config.Identity.SelfID)
 	}
 	guard := newDMSendGuard(nil, a.Stores.Events, a.Stores.Actions, expectedSelfID, a.Now)
-	guard.ownerIDs = a.Config.Identity.OwnerIDs
+	guard.ownerIDsFor = a.Config.OwnerIDsFor
 	for _, act := range waiting {
 		if act.Channel != event.ChannelDM {
 			continue

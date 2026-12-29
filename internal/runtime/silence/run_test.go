@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"RaiseMyFish/internal/core/action"
@@ -50,4 +51,29 @@ func TestA2TerminalFailure(t *testing.T) {
 			t.Fatal(tc, err, q.done)
 		}
 	}
+}
+
+type busyQueue struct {
+	event.Queue
+	calls int
+}
+
+func (q *busyQueue) Claim(context.Context) (event.Delivery, error) {
+	q.calls++
+	return event.Delivery{}, event.ErrNotFound
+}
+func (*busyQueue) NextDue(context.Context) (time.Time, error) { return time.Now(), nil }
+func (*busyQueue) Listen(ctx context.Context, _ chan<- struct{}) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+func TestBusyQueueBackoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		q := &busyQueue{}
+		if err := (&Gate{}).Run(ctx, q, nil); !errors.Is(err, context.DeadlineExceeded) || q.calls > 5 {
+			t.Fatal(err, q.calls)
+		}
+	})
 }

@@ -146,13 +146,15 @@ func (s *MemoryStore) Search(ctx context.Context, q memory.Query) ([]memory.Scor
 		args = append(args, q.Audience.ActorID)
 	}
 	if q.Audience.VerifiedDM() {
-		where = append(where, "(scope <> 'room' OR (thread_id <> '' AND owner_id = ?))")
-		args = append(args, q.Audience.ActorID)
+		// 旧表仅有平台账号，不能把 QQ 号与同值的 B 站 UID 当作同一人。
+		where = append(where, "(scope <> 'room' OR (thread_id <> '' AND owner_id = ? AND (thread_id LIKE 'qq:%') = ?))")
+		args = append(args, q.Audience.ActorID, q.Audience.Channel == event.ChannelQQ)
 	} else {
 		where = append(where, "(scope <> 'room' OR (thread_id <> '' AND thread_id = ?))")
 		args = append(args, q.Audience.ThreadID)
 	}
-	if q.ThreadID != "" {
+	// 私聊当前线程不应盖过已复核的本人房间范围，显式指定其他线程仍缩窄结果。
+	if q.ThreadID != "" && (!q.Audience.VerifiedDM() || q.ThreadID != q.Audience.ThreadID) {
 		where = append(where, "(scope = 'public' OR thread_id = '' OR thread_id = ?)")
 		args = append(args, q.ThreadID)
 	}

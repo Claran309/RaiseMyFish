@@ -76,7 +76,7 @@ func (a *App) handleBinding(ctx context.Context, e event.Event) (event.AppendRes
 			return res, true, err
 		}
 	}
-	if private && cc.IsOwnerActor(e.ActorID, a.Config.Identity.OwnerIDs) {
+	if private && cc.IsOwnerActor(e.ActorID, a.Config.OwnerIDsFor(e.Channel)) {
 		if trust, ok := a.Stores.Experiences.(p.OwnerPrivateTrust); ok {
 			if err := trust.EnsureOwnerPrivateTrust(ctx, e.Channel, []string{e.ActorID}); err != nil {
 				return res, true, err

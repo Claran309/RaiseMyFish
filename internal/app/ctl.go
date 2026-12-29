@@ -13,7 +13,9 @@ import (
 	"time"
 
 	configv2 "RaiseMyFish/internal/config"
+	"RaiseMyFish/internal/core/channel"
 	"RaiseMyFish/internal/core/cognition"
+	"RaiseMyFish/internal/core/event"
 	"RaiseMyFish/internal/runtime/shadowcog"
 )
 
@@ -51,7 +53,7 @@ func CtlMain(args []string, version string) int {
 		}
 	}
 	if len(clean) == 0 || clean[0] == "help" || clean[0] == "--help" {
-		fmt.Println("用法: fishctl [--url url] [--token token] status|shadow status|shadow consolidation|ask|pause|resume|approve|reject|explain|accounts|growth|growth-approve|growth-reject")
+		fmt.Println("用法: fishctl [--url url] [--token token] status|shadow status|shadow consolidation|ask|pause|resume|approve|reject|explain|accounts|channel-mode <live|dm|comment|qq> [off|collect_only|auto_reply]|growth|growth-approve|growth-reject")
 		return 0
 	}
 	if clean[0] == "version" || clean[0] == "--version" {
@@ -91,6 +93,26 @@ func CtlMain(args []string, version string) int {
 		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	case "status":
 		method, path = http.MethodGet, "/api/overview"
+	case "channel-mode":
+		if len(clean) < 2 || len(clean) > 3 || strings.TrimSpace(token) == "" {
+			fmt.Fprintln(os.Stderr, "fishctl: channel-mode 需要主人鉴权和通道名，可指定运行模式")
+			return 2
+		}
+		ch := event.Channel(strings.ToLower(strings.TrimSpace(clean[1])))
+		if !channel.IsManagedChannel(ch) {
+			fmt.Fprintln(os.Stderr, channel.ErrInvalidChannel)
+			return 2
+		}
+		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		method, path = http.MethodGet, "/api/accounts"
+		if len(clean) == 3 {
+			mode, err := channel.ParseRunMode(clean[2])
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				return 2
+			}
+			method, path, body = http.MethodPost, "/api/accounts/"+string(ch)+"/mode", map[string]channel.RunMode{"mode": mode}
+		}
 	case "accounts":
 		method, path = http.MethodGet, "/api/accounts"
 	case "growth":
@@ -161,6 +183,25 @@ func CtlMain(args []string, version string) int {
 			return 1
 		}
 		return 0
+	}
+	if clean[0] == "channel-mode" && method == http.MethodGet {
+		var list struct {
+			Accounts []struct {
+				ID      string `json:"id"`
+				RunMode string `json:"run_mode"`
+			}
+		}
+		if json.Unmarshal(data, &list) != nil {
+			return 1
+		}
+		for _, account := range list.Accounts {
+			if account.ID == strings.ToLower(strings.TrimSpace(clean[1])) && channel.ValidRunMode(channel.RunMode(account.RunMode)) {
+				fmt.Println(account.RunMode)
+				return 0
+			}
+		}
+		fmt.Fprintln(os.Stderr, "fishctl: 未找到通道状态")
+		return 1
 	}
 	var pretty bytes.Buffer
 	if json.Indent(&pretty, data, "", "  ") != nil {
