@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strings"
 	"time"
@@ -205,6 +206,10 @@ func (r *Registry) Descriptions() string {
 }
 
 func (r *Registry) execute(ctx context.Context, name, args string, scope Scope, tracker *toolBudgetTracker) (Evidence, error) {
+	if err := validateArgumentSize(args); err != nil {
+		slog.WarnContext(ctx, "tool_arguments_rejected", "reason", "too_large", "bytes", len(args), "limit", maxArgumentBytes)
+		return Evidence{}, err
+	}
 	tool, ok := r.tools[strings.TrimSpace(name)]
 	if !ok {
 		return Evidence{}, fmt.Errorf("未知工具：%s", name)
@@ -488,11 +493,17 @@ func newNoProgressGuard() *noProgressGuard {
 }
 
 func toolKey(name, args string) string {
+	if len(args) > maxArgumentBytes {
+		return strings.TrimSpace(name) + "\x00oversize"
+	}
 	return strings.TrimSpace(name) + "\x00" + normalizeToolArgs(args)
 }
 
 // checkDuplicate 检查规范化后的 (tool_name, normalized_args) 是否重复；未重复则登记。
 func (g *noProgressGuard) checkDuplicate(toolName, args string) bool {
+	if len(args) > maxArgumentBytes {
+		return false
+	}
 	key := toolKey(toolName, args)
 	if _, exists := g.seen[key]; exists {
 		return true
@@ -711,6 +722,10 @@ func (l *Loop) runNative(ctx context.Context, req Request, native reasoner.ToolR
 				}
 				result.Evidence = append(result.Evidence, output)
 				content = fmt.Sprintf("工具 %s 结果：\n%s", call.Name, output.Summary)
+			}
+			// 错误去重使用原始大小分类，后续模型历史仅保留占位对象。
+			if len(call.Arguments) > maxArgumentBytes {
+				batch[i].Arguments = "{}"
 			}
 			if guard.repeatedFailure(call.Name, call.Arguments, toolErr != nil) {
 				spin = true
@@ -965,7 +980,7 @@ func parseDecision(raw string) (decision, error) {
 		return decision{}, errors.New("缺少 action")
 	}
 	args := string(parsed.Args)
-	if strings.HasPrefix(args, "\"") {
+	if len(args) <= maxArgumentBytes && strings.HasPrefix(args, "\"") {
 		if err := json.Unmarshal(parsed.Args, &args); err != nil {
 			return decision{}, err
 		}

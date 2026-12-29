@@ -10,7 +10,8 @@ import (
 	"RaiseMyFish/internal/core/event"
 )
 
-// State 是有界、可衰减、事件驱动的自我状态。
+// State 是事件驱动的自我状态。能量、心情、社交电量、投入和压力参与衰减与决策。
+// Arousal、Boredom 仅为旧 JSON 和数据库保留，沿用初始化与范围校验，事件不再更新。
 type State struct {
 	ID            string    `json:"id"`
 	Energy        float64   `json:"energy"`
@@ -45,7 +46,7 @@ func NormalizeState(s State) State {
 	return s
 }
 
-// Decay 按各维度的半衰期向中性值恢复。安静一段时间后，注意力先回落，社交电量再恢复。
+// Decay 按活跃维度的半衰期向中性值恢复。安静一段时间后，注意力先回落，社交电量再恢复。
 func (s State) Decay(now time.Time, neutral State) State {
 	if s.UpdatedAt.IsZero() || !now.After(s.UpdatedAt) {
 		return NormalizeState(s)
@@ -56,11 +57,9 @@ func (s State) Decay(now time.Time, neutral State) State {
 	}
 	s.Energy = mix(s.Energy, neutral.Energy, 45*time.Minute)
 	s.Mood = mix(s.Mood, neutral.Mood, 60*time.Minute)
-	s.Arousal = mix(s.Arousal, neutral.Arousal, 7*time.Minute)
 	s.SocialBattery = mix(s.SocialBattery, neutral.SocialBattery, 22*time.Minute)
 	s.Engagement = mix(s.Engagement, neutral.Engagement, 10*time.Minute)
 	s.Stress = mix(s.Stress, neutral.Stress, 15*time.Minute)
-	s.Boredom = mix(s.Boredom, neutral.Boredom, 12*time.Minute)
 	s.UpdatedAt = now
 	return NormalizeState(s)
 }
@@ -94,23 +93,16 @@ func (s State) ApplyEvent(e event.Event, now time.Time, selfID string) State {
 		next.Mood = raise(next.Mood, 0.72, 0.05)
 		next.SocialBattery = lower(next.SocialBattery, 0.22, 0.085)
 		next.Engagement = raise(next.Engagement, 0.87, 0.15)
-		next.Boredom = lower(next.Boredom, 0.13, 0.16)
 	case e.Kind == event.KindMessage && e.ActorID != "" && e.ActorID != selfID:
 		if addressesSelf(e, selfID) {
-			next.Arousal = raise(next.Arousal, 0.78, 0.12)
 			next.Engagement = raise(next.Engagement, 0.85, 0.13)
 			next.SocialBattery = lower(next.SocialBattery, 0.32, 0.035)
 			next.Stress = raise(next.Stress, 0.70, 0.035)
-			next.Boredom = lower(next.Boredom, 0.15, 0.12)
 		} else if e.Channel == event.ChannelLive {
-			next.Arousal = raise(next.Arousal, 0.50, 0.025)
 			next.Engagement = raise(next.Engagement, 0.63, 0.035)
-			next.Boredom = lower(next.Boredom, 0.24, 0.045)
 		} else {
 			return s
 		}
-	case e.Kind == event.KindMemberJoin && e.Channel == event.ChannelLive && e.ActorID != selfID:
-		next.Arousal = raise(next.Arousal, 0.46, 0.015)
 	default:
 		return s
 	}

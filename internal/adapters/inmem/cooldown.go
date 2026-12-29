@@ -29,7 +29,7 @@ func (s *Cooldowns) Reserve(ctx context.Context, k silence.Room, now time.Time, 
 		return silence.Budget{}, false, ctx.Err()
 	}
 	b = b.Spend(now, seq, peer)
-	s.rooms[k] = b
+	s.save(k, b, now)
 	return b, true, nil
 }
 
@@ -42,7 +42,7 @@ func (s *Cooldowns) RecordDirect(ctx context.Context, k silence.Room, now time.T
 	}
 	b := s.rooms[k]
 	b = b.SpendDirect(now, seq, peer)
-	s.rooms[k] = b
+	s.save(k, b, now)
 	return b, nil
 }
 
@@ -67,6 +67,25 @@ func (s *Cooldowns) Feedback(ctx context.Context, k silence.Room, now time.Time,
 		b.ConsecutiveSelf, b.ConsecutiveMisses = 0, 0
 		b.CooldownUntil = time.Time{}
 	}
-	s.rooms[k] = b
+	s.save(k, b, now)
 	return b, nil
+}
+
+// 内存后端没有数据库定期回收，写入时同步限制房间预算。调用方持有互斥锁。
+func (s *Cooldowns) save(key silence.Room, b silence.Budget, now time.Time) {
+	var oldest silence.Room
+	var first time.Time
+	for k, v := range s.rooms {
+		if now.Sub(v.UpdatedAt) >= time.Hour && !now.Before(v.CooldownUntil) {
+			delete(s.rooms, k)
+			continue
+		}
+		if first.IsZero() || v.UpdatedAt.Before(first) || v.UpdatedAt.Equal(first) && (k.Channel < oldest.Channel || k.Channel == oldest.Channel && k.Thread < oldest.Thread) {
+			first, oldest = v.UpdatedAt, k
+		}
+	}
+	if _, ok := s.rooms[key]; !ok && len(s.rooms) >= 1024 {
+		delete(s.rooms, oldest)
+	}
+	s.rooms[key] = b
 }

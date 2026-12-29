@@ -48,6 +48,15 @@ type Arguments struct {
 	Numbers map[string]int
 }
 
+const maxArgumentBytes = 4096
+
+func validateArgumentSize(raw string) error {
+	if len(raw) > maxArgumentBytes {
+		return parameterError{fmt.Sprintf("工具参数超过 %d 字节上限", maxArgumentBytes)}
+	}
+	return nil
+}
+
 type parameterError struct{ message string }
 
 func (e parameterError) Error() string {
@@ -57,6 +66,9 @@ func (e parameterError) Error() string {
 // Parse 拒绝未知字段、null、越界整数和损坏的 JSON，不把原始输入回显给模型。
 func (s ArgumentSchema) Parse(raw string) (Arguments, error) {
 	a := Arguments{Text: map[string]string{}, Numbers: map[string]int{}}
+	if err := validateArgumentSize(raw); err != nil {
+		return a, err
+	}
 	raw = strings.TrimSpace(raw)
 	fields := map[string]json.RawMessage{}
 	switch {

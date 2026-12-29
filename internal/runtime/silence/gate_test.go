@@ -565,3 +565,24 @@ func TestActiveTemperature(t *testing.T) {
 		}
 	}
 }
+
+func TestGateRoomBounds(t *testing.T) {
+	g, _, _, _, _ := fixture(t)
+	now := g.now()
+	g.now = func() time.Time { return now }
+	var wg sync.WaitGroup
+	for i := range 1025 {
+		wg.Go(func() { g.checkDirect(s.Room{Thread: fmt.Sprint(i)}, "u") })
+	}
+	wg.Wait()
+	check := func(want int) {
+		n := len(g.rooms)
+		if n != want {
+			t.Errorf("房间数 %d, 期望 %d", n, want)
+		}
+	}
+	check(1024)
+	now = now.Add(time.Hour)
+	g.checkDirect(s.Room{Thread: "new"}, "u")
+	check(1)
+}

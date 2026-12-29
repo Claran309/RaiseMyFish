@@ -372,7 +372,7 @@ func NewDemo(ctx context.Context, opts DemoOptions) (*App, error) {
 	}
 	opRef.Store(operatorService)
 	a := &App{
-		Stores: Stores{Artifacts: runtimeStore, Compactions: runtimeStore, Experiences: backend.Shadow(),
+		Stores: Stores{Retention: backend, Artifacts: runtimeStore, Compactions: runtimeStore, Experiences: backend.Shadow(),
 			Events: backend.EventLog, Scenes: backend.Scenes, Self: backend.Self, Memory: memoryRepo,
 			Actions: backend.Actions, Attention: backend.Attention, Contexts: contextStore,
 			Injections: backend.Injections,
