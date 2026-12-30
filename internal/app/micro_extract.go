@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"strings"
 	"sync"
@@ -14,6 +15,7 @@ import (
 	"RaiseMyFish/internal/core/event"
 	"RaiseMyFish/internal/core/memory"
 	"RaiseMyFish/internal/core/reasoner"
+	"RaiseMyFish/internal/runtime/toolruntime"
 
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
@@ -40,7 +42,7 @@ func (a *App) microEnabled() bool {
 // 仅接收入站成功的新事件。按线程合并，限制积压与单个线程的输入量。
 func (a *App) queueMicro(r event.AppendResult) {
 	e := r.Event
-	if !r.Inserted || !a.microEnabled() || !privateInbound(e) || len(e.Text) > 2048 || a.isSelfAccount(e.ActorID) {
+	if !r.Inserted || !a.microEnabled() || !privateInbound(e) || len(e.Text) > 2048 || a.skipSpeaker(e.Channel, e.ActorID) {
 		return
 	}
 	now := a.Now()
@@ -121,18 +123,28 @@ func (a *App) extractMicro(ctx context.Context, events []event.Event) error {
 	return err
 }
 func (a *App) extractMicroStage(ctx context.Context, events []event.Event) (string, error) {
+	if len(events) == 0 {
+		return "empty", nil
+	}
 	store := a.Stores.Experiences.(microSource)
 	last := events[len(events)-1]
-	u, _, err := memoryWriter(ctx, store, last)
-	if err != nil {
-		return "source", err
+	if a.skipSpeaker(last.Channel, last.ActorID) {
+		return "source_skipped", nil
 	}
 	texts := make([]string, 0, len(events))
 	for _, e := range events {
 		if !privateInbound(e) || e.ActorID != last.ActorID || e.Channel != last.Channel || e.ThreadID != last.ThreadID {
-			return "source", cognition.ErrConflict
+			return "source_skipped", nil
 		}
 		texts = append(texts, e.Text)
+	}
+	u, _, err := memoryWriter(ctx, store, last)
+	if err != nil {
+		var rejection toolruntime.WriteRejection
+		if errors.As(err, &rejection) && rejection.ToolFailureCode() == "write_not_authorized" {
+			return "source_skipped", nil
+		}
+		return "source", err
 	}
 	input, err := json.Marshal(texts)
 	if err != nil {
@@ -183,6 +195,15 @@ func (a *App) extractMicroStage(ctx context.Context, events []event.Event) (stri
 			if source == "" {
 				continue
 			}
+			rows, err := store.ListCoreMemory(ctx, u, 32)
+			if err != nil {
+				return "store", err
+			}
+			for _, row := range rows {
+				if row.PersonID == u.PersonID && (row.Origin == "user_told" || row.Origin == "micro_extract") && sameMicroFact(row.Summary, source) {
+					return "duplicate", nil
+				}
+			}
 			vec := indexVector(ctx, a.Embedder, source)
 			receipt, err := store.UpsertCoreMemory(ctx, u, memory.CoreMemoryInput{SourceEventID: e.ID, WriteKey: writeKey("micro", u.PersonID, e.ID, key, source), CanonicalKey: "micro:" + key, Summary: source, Origin: "micro_extract", Embedding: vec})
 			if err != nil {
@@ -197,7 +218,22 @@ func (a *App) extractMicroStage(ctx context.Context, events []event.Event) (stri
 			return "store", nil
 		}
 	}
-	return "quote", cognition.ErrConflict
+	// 模型合并或改写了消息，无法定位连续原文时不写入。
+	return "quote_skipped", nil
+}
+
+// 仅折叠排版差异与常见主语、记事前缀，保留否定、数值和限定词。
+func sameMicroFact(a, b string) bool {
+	normalize := func(s string) string {
+		s = strings.Trim(strings.Join(strings.Fields(s), ""), "。！!，,；;")
+		for _, prefix := range []string{"请记住", "记住", "用户", "本人", "我"} {
+			if rest, ok := strings.CutPrefix(s, prefix); ok && utf8.RuneCountInString(rest) >= 3 {
+				s = strings.TrimLeft(rest, "：:，,")
+			}
+		}
+		return s
+	}
+	return normalize(a) == normalize(b)
 }
 
 type microFact struct{ Key, Topic, Quote, Content string }
@@ -243,6 +279,13 @@ func microQuote(text, quote string) string {
 	start := strings.Index(compact.String(), quote)
 	if start < 0 {
 		return ""
+	}
+	// 即使逐字命中，也不能把否定句裁成相反的肯定事实。
+	prefix := compact.String()[:start]
+	for _, neg := range []string{"不", "没", "没有", "并非", "不是", "不再", "从未", "不太", "不怎么"} {
+		if strings.HasSuffix(prefix, neg) {
+			return ""
+		}
 	}
 	source := text[offsets[start] : offsets[start+len(quote)-1]+1]
 	if len(source) > 384 || strings.ContainsAny(source, "\r\n\x00") {

@@ -187,6 +187,10 @@ func (a *App) isSelfAccount(id string) bool {
 	return false
 }
 
+func (a *App) skipSpeaker(ch event.Channel, id string) bool {
+	return !ch.Valid() || ch == event.ChannelSystem || strings.HasPrefix(strings.TrimSpace(id), "system:") || a.isSelfAccount(id)
+}
+
 // 影子消费者在解析账号前调用 Covered，补偿与历史回放同样跳过自身。
 type speakerShadow struct {
 	shadowcog.Store
@@ -198,7 +202,7 @@ func (s speakerShadow) Covered(ctx context.Context, e event.Event) (bool, error)
 	if e.Private() && (e.Kind == event.KindActionSent || e.Kind == event.KindReceipt) {
 		id = e.AddresseeID
 	}
-	if s.app.isSelfAccount(id) {
+	if s.app.skipSpeaker(e.Channel, id) {
 		return true, nil
 	}
 	return s.Store.Covered(ctx, e)
@@ -206,7 +210,7 @@ func (s speakerShadow) Covered(ctx context.Context, e event.Event) (bool, error)
 
 // ensureSpeaker 对已建档的高频入站只读查询，避免逐条占用影子写事务锁。
 func (a *App) ensureSpeaker(ctx context.Context, account person.Account) error {
-	if a.isSelfAccount(account.ExternalUserID) {
+	if a.skipSpeaker(account.Channel, account.ExternalUserID) {
 		return nil
 	}
 	ids, ok := a.Stores.Experiences.(person.Store)
@@ -224,12 +228,28 @@ func (a *App) ensureSpeaker(ctx context.Context, account person.Account) error {
 	return err
 }
 
+// LookupQQReply 只向当前会话返回同一可见范围内的原消息。
+func (a *App) LookupQQReply(ctx context.Context, e event.Event) (event.Event, error) {
+	if a.Stores.Events == nil || e.Channel != event.ChannelQQ || e.ReplyTo == "" {
+		return event.Event{}, event.ErrNotFound
+	}
+	orig, err := a.Stores.Events.Get(ctx, e.ReplyTo)
+	if err != nil {
+		return event.Event{}, err
+	}
+	if orig.ID != e.ReplyTo || orig.Channel != e.Channel || orig.ThreadID != e.ThreadID || orig.Scope != e.Scope || orig.Kind != event.KindMessage ||
+		(orig.Scope != event.ScopeRoom && (orig.Scope != event.ScopeUserPrivate || orig.ActorID != e.ActorID)) {
+		return event.Event{}, event.ErrNotFound
+	}
+	return orig, nil
+}
+
 // Ingest 把事件写入事件日志并交给线程场景 actor。
 // 对私信/评论入站，严格按「事件落库 → 登记回复处理账本 → 投递场景与注意力」顺序执行，
 // 确保账本写入阻塞或失败时，事件不会提前暴露给注意力/生成/发送，进程恢复重采后可无缝接续。
 func (a *App) Ingest(ctx context.Context, e event.Event) (event.AppendResult, error) {
 	if e.Kind == event.KindMessage {
-		if a.isSelfAccount(e.ActorID) {
+		if a.isSelfAccount(e.ActorID) || e.Channel == event.ChannelQQ && strings.HasPrefix(strings.TrimSpace(e.ActorID), "system:") {
 			return event.AppendResult{}, nil
 		}
 		if result, handled, err := a.handleBinding(ctx, e); handled || err != nil {

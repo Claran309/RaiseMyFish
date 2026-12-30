@@ -40,7 +40,7 @@ func (a *App) repairUntrackedInbound(ctx context.Context) error {
 }
 
 func (a *App) repairUntrackedEvent(ctx context.Context, incoming event.Event) error {
-	if a.isSelfAccount(incoming.ActorID) || !requiresInboundLedger(incoming) || (incoming.Source != "bilibili-dm" &&
+	if a.skipSpeaker(incoming.Channel, incoming.ActorID) || !requiresInboundLedger(incoming) || (incoming.Source != "bilibili-dm" &&
 		incoming.Source != "bilibili-comment" && !event.HasTag(incoming.Tags, inboundLedgerRequiredTag)) {
 		return nil
 	}

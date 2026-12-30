@@ -23,11 +23,23 @@ func detectAliasRequest(text string) (alias string, revoke bool, ok bool) {
 			}
 		}
 	}
+	for _, cue := range []string{"凭什么", "为什么", "怎么能", "难道", "是不是", "如果", "要是", "就给", "我给你", "给你充", "作为交换"} {
+		if strings.Contains(text, cue) {
+			return "", false, false
+		}
+	}
 	positive := []string{"以后就叫我", "以后叫我", "你可以叫我", "可以叫我", "请叫我", "叫我", "喊我"}
 	for _, key := range positive {
 		if idx := strings.Index(text, key); idx >= 0 {
 			candidate := cleanAlias(text[idx+len(key):])
 			if candidate != "" {
+				if strings.HasPrefix(candidate, "一声") || strings.ContainsAny(candidate, "/／") {
+					return "", false, false
+				}
+				switch strings.TrimSuffix(candidate, "吗") {
+				case "爸爸", "爸", "爹", "爷爷", "老公", "老婆", "宝贝", "妈妈", "妈", "爹爹":
+					return "", false, false
+				}
 				return candidate, false, true
 			}
 		}

@@ -20,7 +20,6 @@ import (
 	"RaiseMyFish/internal/core/action"
 	"RaiseMyFish/internal/core/channel"
 	"RaiseMyFish/internal/core/event"
-	"RaiseMyFish/internal/core/reasoner"
 )
 
 // Options 是 OneBot 通道配置。
@@ -105,6 +104,7 @@ func (c *Channel) Start(ctx context.Context, sink event.Ingestor) error {
 			return
 		}
 		if keep {
+			c.resolveReply(r.Context(), sink, &next)
 			if _, err := sink.Ingest(r.Context(), next); err != nil {
 				http.Error(w, "ingest failed", http.StatusServiceUnavailable)
 				return
@@ -175,14 +175,15 @@ func (c *Channel) authorized(r *http.Request) bool {
 }
 
 type oneBotEvent struct {
-	PostType    string `json:"post_type"`
-	MessageType string `json:"message_type"`
-	SelfID      any    `json:"self_id"`
-	UserID      any    `json:"user_id"`
-	GroupID     any    `json:"group_id"`
-	MessageID   any    `json:"message_id"`
-	RawMessage  string `json:"raw_message"`
-	Time        int64  `json:"time"`
+	PostType    string          `json:"post_type"`
+	MessageType string          `json:"message_type"`
+	SelfID      any             `json:"self_id"`
+	UserID      any             `json:"user_id"`
+	GroupID     any             `json:"group_id"`
+	MessageID   any             `json:"message_id"`
+	Message     json.RawMessage `json:"message"`
+	RawMessage  string          `json:"raw_message"`
+	Time        int64           `json:"time"`
 	Sender      struct {
 		Nickname string `json:"nickname"`
 		Card     string `json:"card"`
@@ -208,7 +209,7 @@ func (c *Channel) mapEvent(p oneBotEvent) (event.Event, bool, error) {
 	if userID == "" || messageID == "" {
 		return event.Event{}, false, errors.New("QQ 事件缺少 user_id/message_id")
 	}
-	text := strings.TrimSpace(p.RawMessage)
+	text := strings.TrimSpace(p.messageText())
 	if text == "" || !utf8.ValidString(text) || strings.ContainsRune(text, 0) || len([]rune(text)) > 4000 {
 		return event.Event{}, false, errors.New("QQ 消息正文无效")
 	}
@@ -244,22 +245,14 @@ func (c *Channel) mapEvent(p oneBotEvent) (event.Event, bool, error) {
 	if atOtherOnly && !atSelf {
 		classifyName = ""
 	}
-	var images []string
-	for _, code := range cqCode.FindAllString(text, -1) {
-		if !strings.HasPrefix(code, "[CQ:image,") {
-			continue
-		}
-		for _, part := range strings.Split(code[10:len(code)-1], ",") {
-			if raw, ok := strings.CutPrefix(part, "url="); ok {
-				images = append(images, strings.NewReplacer("&#44;", ",", "&#91;", "[", "&#93;", "]", "&amp;", "&").Replace(raw))
-				break
-			}
-		}
-	}
-	if urls := reasoner.FilterImageURLs(images); len(urls) > 0 {
+	reply, urls := cqReferences(text, self)
+	if len(urls) > 0 {
 		metadata["images"] = urls
 	}
 	text = cleanCQ(text, self)
+	if len(p.Message) > 0 && p.Message[0] == '[' {
+		text = strings.ReplaceAll(text, "&#91;", "[")
+	}
 	hints := event.ClassifyMessage(text, self, classifyName, direct)
 	if direct {
 		hints.AddresseeID = self
@@ -276,7 +269,7 @@ func (c *Channel) mapEvent(p oneBotEvent) (event.Event, bool, error) {
 	return event.Event{
 		ID: "qq:" + self + ":" + messageID, DedupeKey: "qq:" + self + ":" + messageID,
 		Source: "onebot", Channel: event.ChannelQQ, ThreadID: threadID,
-		ActorID: userID, ActorName: name, Kind: event.KindMessage, Text: text,
+		ReplyTo: reply, ActorID: userID, ActorName: name, Kind: event.KindMessage, Text: text,
 		AddresseeID: hints.AddresseeID, Scope: scope, Salience: hints.Salience, Tags: hints.Tags,
 		Payload: payload, OccurredAt: at, ReceivedAt: time.Now().UTC(),
 	}, true, nil
@@ -336,7 +329,8 @@ func (c *Channel) Send(ctx context.Context, act action.Action) (action.Receipt, 
 	if target == "" {
 		return action.Receipt{}, &deliveryError{Code: "input"}
 	}
-	body := map[string]any{"message": act.Text, "auto_escape": true}
+	text := stripFences(act.Text)
+	body := map[string]any{"message": text, "auto_escape": true}
 	if ref := act.ReplyToEventID; ref != "" {
 		// 入站事件使用 qq:<自身账号>:<消息号>。兼容直接传平台消息号，拒绝跨账号引用。
 		id := strings.TrimPrefix(ref, "qq:"+c.selfID+":")
@@ -346,7 +340,7 @@ func (c *Channel) Send(ctx context.Context, act action.Action) (action.Receipt, 
 		}
 		body["message"] = []map[string]any{
 			{"type": "reply", "data": map[string]string{"id": id}},
-			{"type": "text", "data": map[string]string{"text": act.Text}},
+			{"type": "text", "data": map[string]string{"text": text}},
 		}
 		delete(body, "auto_escape")
 	}

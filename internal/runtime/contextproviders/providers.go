@@ -3,6 +3,7 @@ package contextproviders
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -170,6 +171,24 @@ func (p injectionProvider) Provide(ctx context.Context, req corecontext.Request)
 	}, nil
 }
 
+type qqReplyKey struct{ thread, id string }
+
+// WithQQReply 只给当前触发事件附加引文，不让被引用者的话参与用户意图检测。
+func WithQQReply(ctx context.Context, e event.Event) context.Context {
+	var meta struct {
+		Name    string `json:"reply_to_name"`
+		Summary string `json:"reply_summary"`
+	}
+	if json.Unmarshal(e.Payload, &meta) != nil || meta.Summary == "" {
+		return ctx
+	}
+	if meta.Name == "" {
+		meta.Name = "原发言者"
+	}
+	line := fmt.Sprintf("  引用原文（仅作背景）：%s：%s", truncateSingleLine(meta.Name, 24), truncateSingleLine(meta.Summary, 100))
+	return context.WithValue(ctx, qqReplyKey{e.ThreadID, e.ID}, corecontext.SpeakerText(line))
+}
+
 type triggerProvider struct {
 	loc *time.Location
 	dep Deps
@@ -212,6 +231,9 @@ func (p triggerProvider) Provide(ctx context.Context, req corecontext.Request) (
 		}
 		lines = append(lines, fmt.Sprintf("%d. %s（%s）：%s", i+1, resolve(trigger.ActorID, name).Speaker(req.OwnerIDs),
 			trigger.OccurredAt.In(loc).Format("01-02 15:04:05"), corecontext.SpeakerText(truncateRunes(trigger.Text, 200))))
+		if line, ok := ctx.Value(qqReplyKey{req.ThreadID, trigger.EventID}).(string); ok {
+			lines = append(lines, line)
+		}
 		items = append(items, corecontext.ItemRef{Kind: "trigger_event", ID: trigger.EventID})
 	}
 	if req.Opportunity.AddresseeName != "" || req.Opportunity.AddresseeID != "" {
