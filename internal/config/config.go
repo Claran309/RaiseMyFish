@@ -324,7 +324,7 @@ func Default() Config {
 		LLM: LLM{BaseURL: "https://api.openai.com/v1", Model: "gpt-4o-mini", APIKeyEnv: "FISH_LLM_KEY",
 			TimeoutSeconds: 60, MaxTokens: 300, PrivateMaxTokens: 1024, StructuredThinking: "auto", Temperature: 0.8},
 		Billing: Billing{Currency: "CNY"},
-		Memory: Memory{CrossChannelMode: "scheme_c", MicroExtractDebounceSeconds: 45, CQREnabled: &cqr,
+		Memory: Memory{CrossChannelMode: "shared_all", MicroExtractDebounceSeconds: 45, CQREnabled: &cqr,
 			EmbeddingDimension: 1024, TopK: 8,
 			EmbeddingBaseURL: "https://api.openai.com/v1", EmbeddingModel: "text-embedding-3-small",
 			EmbeddingAPIKeyEnv: "FISH_EMBED_KEY", EmbeddingTimeoutSeconds: 30,

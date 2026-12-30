@@ -566,6 +566,11 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 				cur.markInboundUnknownForWorker(ctx, eventID, actionID, reasonDetail, now)
 			}
 		},
+		OnBillingError: func(code int, _ error) {
+			if selfPerceptionSvc != nil {
+				selfPerceptionSvc.RecordBillingError(code, now())
+			}
+		},
 	})
 	if err != nil {
 		_ = closer()
@@ -593,6 +598,10 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 	runtimeCtrl := &lateRuntimeControls{}
 	var webServer *webv2.Server
 	if cfg.Web.Enabled {
+		var billingStatus func() self.Billing
+		if selfPerceptionSvc != nil {
+			billingStatus = selfPerceptionSvc.Billing
+		}
 		webServer, err = webv2.New(webv2.Deps{
 			Addr: cfg.Web.Addr, Token: cfg.OperatorToken(), Operator: operatorService,
 			DryRun: cfg.Action.DryRun,
@@ -601,8 +610,9 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 			Self: stores.Self, Memory: stores.Memory, Viewer: stores.Viewer,
 			Knowledge: knowledgeManager, KnowledgeLive: knowledgeLive,
 			Approvals: stores.Operator, Audit: stores.Audit, Usage: stores.Usage,
-			Billing: pricingCatalogFromConfig(cfg.Billing),
-			Metrics: metrics, Accounts: channelAccounts{channels: channels, runtime: channelRT, modes: channelModes, operator: operatorService, cfg: cfg},
+			Billing:       pricingCatalogFromConfig(cfg.Billing),
+			BillingStatus: billingStatus,
+			Metrics:       metrics, Accounts: channelAccounts{channels: channels, runtime: channelRT, modes: channelModes, operator: operatorService, cfg: cfg},
 			ChannelControl:    runtimeCtrl,
 			Continuity:        stores.Continuity,
 			ContinuityControl: runtimeCtrl,

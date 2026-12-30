@@ -21,6 +21,13 @@ func (s *ShadowStore) SetCrossChannelMode(mode string) {
 	s.db = s.db.Session(&gorm.Session{NewDB: true, Context: context.WithValue(s.db.Statement.Context, modeKey{}, mode == "shared_all")})
 }
 
+func (s *ShadowStore) SharedAll() bool {
+	if s == nil || s.db == nil || s.db.Statement == nil || s.db.Statement.Context == nil {
+		return false
+	}
+	return s.db.Statement.Context.Value(modeKey{}) == true
+}
+
 type txContextKey int
 
 const (
@@ -154,10 +161,24 @@ func withScopedTxCore(ctx context.Context, db *gorm.DB, audience p.Audience, cfg
 			return err
 		}
 		mode := "scheme_c"
-		if db.Statement.Context.Value(modeKey{}) == true && (!audience.IsPrivate || sc.PrivateVerified) {
+		privateQQ := audience.PrivateSession() && audience.Channel == event.ChannelQQ && sc.ThreadID != "" && strings.TrimSpace(audience.ExternalUserID) != ""
+		if allowSharedAllRole && db.Statement.Context.Value(modeKey{}) == true && (!audience.IsPrivate || sc.PrivateVerified || privateQQ) {
 			mode = "shared_all"
 		}
-		if err := tx.Exec("SELECT set_config('app.cross_channel_mode',?,true)", mode).Error; err != nil {
+		var sharedDMPersonID string
+		if mode == "shared_all" && privateQQ && !sc.PrivateVerified {
+			var pid string
+			err := tx.Raw(`SELECT person_id FROM person_channel_identity WHERE channel=? AND external_user_id=?`,
+				event.ChannelQQ, strings.TrimSpace(audience.ExternalUserID)).Row().Scan(&pid)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return fmt.Errorf("复核普通 QQ 私聊身份失败: %w", err)
+			}
+			pid = strings.TrimSpace(pid)
+			if pid != "" && pid != p.OwnerID {
+				sharedDMPersonID = pid
+			}
+		}
+		if err := tx.Exec("SELECT set_config('app.cross_channel_mode',?,true),set_config('app.is_private',?::boolean::text,true),set_config('app.shared_dm_person_id',?,true)", mode, privateQQ, sharedDMPersonID).Error; err != nil {
 			return fmt.Errorf("设置跨渠道模式: %w", err)
 		}
 		if err := tx.Exec(`SELECT set_config('app.trusted_owner_room', EXISTS(SELECT 1 FROM trusted_owner_rooms WHERE enabled AND channel=? AND thread_id=?)::text,true)`, sc.Channel, sc.ThreadID).Error; err != nil {

@@ -325,7 +325,8 @@ func (s *ShadowStore) RecentTimeline(ctx context.Context, audience p.Audience, q
 	args := make([]any, 0, 10)
 	args = append(args, since)
 	args = append(args, audienceArgs(audience)...)
-	if threadID != "" {
+	sharedDM := s.SharedAll() && audience.PrivateSession() && threadID == audience.ThreadID
+	if threadID != "" && !sharedDM {
 		sb.WriteString(" AND (d.scope IN ('public','user_private') OR (d.scope='room' AND d.thread_id=?))")
 		args = append(args, threadID)
 	}

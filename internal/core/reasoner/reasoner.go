@@ -179,3 +179,19 @@ func (e *Error) ErrorCode() string {
 
 // ErrNoOutput 表示模型返回空输出。
 var ErrNoOutput = errors.New("模型输出为空")
+
+// BillingOrAuthStatus 仅接受模型端口的结构化错误，零表示无需短路。
+func BillingOrAuthStatus(err error) int {
+	var e *Error
+	if errors.As(err, &e) && e != nil {
+		switch e.Code {
+		case "http_401":
+			return 401
+		case "http_402":
+			return 402
+		case "http_403":
+			return 403
+		}
+	}
+	return 0
+}

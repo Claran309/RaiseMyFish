@@ -248,7 +248,10 @@ func (s *ShadowStore) QueryExperiences(ctx context.Context, q c.ExperienceQuery)
 
 	args := audienceArgs(q.Audience)
 	if q.PublicInteractionsOnly {
-		sb.WriteString(" AND d.scope IN ('public','room') AND d.original_channel IN ('qq','live','comment') AND d.authenticity='recorded_inbound' AND d.person_id=current_setting('app.person_id',true) AND current_setting('app.private_verified',true)='true'")
+		sb.WriteString(" AND d.scope IN ('public','room') AND d.original_channel IN ('qq','live','comment') AND d.authenticity='recorded_inbound'")
+		if !s.SharedAll() || !q.Audience.PrivateSession() || q.Audience.Channel != event.ChannelQQ {
+			sb.WriteString(" AND d.person_id=current_setting('app.person_id',true) AND current_setting('app.private_verified',true)='true'")
+		}
 	}
 	if personID := strings.TrimSpace(q.PersonID); personID != "" {
 		sb.WriteString(" AND d.person_id=?")

@@ -17,3 +17,12 @@ func TestTurnImageIsolation(t *testing.T) {
 		t.Fatal(out)
 	}
 }
+
+func TestTurnImagesSplit(t *testing.T) {
+	v := TurnImages{URLs: []string{"a", "b", "c", "d", "e", "f"}}
+	in := []Message{{Role: "user", Content: "看图"}, {Role: "assistant"}, {Role: "tool"}}
+	out := v.Attach(in)
+	if len(out) != 4 || len(out[0].ImageURLs) != 4 || out[1].Role != "user" || strings.Join(out[1].ImageURLs, "") != "ef" || out[2].Role != "assistant" || out[3].Role != "tool" || len(in[0].ImageURLs) != 0 {
+		t.Fatal(out)
+	}
+}

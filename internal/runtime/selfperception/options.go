@@ -162,6 +162,7 @@ type Deps struct {
 // Service 统一编排 system / environment 生产者与 SelfExperienceIngestor 闭环，
 // 同时作为 self.RuntimePerceptionReader 供 contextproviders 注入 Tier 2 动态上下文。
 type Service struct {
+	billing          billingState
 	accountStore     self.StateSnapshotStore
 	accountPublisher Publisher
 	opts             Options
@@ -255,7 +256,9 @@ func (s *Service) TickPeriodic(ctx context.Context) error {
 
 // RuntimeView 返回面向 PromptTier2Dynamic 的精简 24h 自身感知与时间节律只读视图。
 func (s *Service) RuntimeView(ctx context.Context, q self.RuntimePerceptionQuery) self.RuntimePerceptionView {
-	return s.Ingestor.RuntimeView(ctx, q)
+	v := s.Ingestor.RuntimeView(ctx, q)
+	v.Billing = s.Billing()
+	return v
 }
 
 // RecordInteraction 记录房间或私聊新互动，立即重置静默阶梯并在该线程已有历史记录时持久化清除静默提示。

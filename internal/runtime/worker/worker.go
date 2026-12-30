@@ -25,6 +25,8 @@ import (
 
 // Deps 是 worker pool 依赖。
 type Deps struct {
+	// OnBillingError 在装配时注入，同一池内串行通知，回调应快速返回。
+	OnBillingError          func(statusCode int, err error)
 	OwnerIDsFor             func(event.Channel) []string
 	SelfState               self.StateStore
 	SkillsCatalog           string
@@ -93,6 +95,7 @@ var ErrBusy = errors.New("生成队列已满")
 
 // Pool 是生成 worker 池。
 type Pool struct {
+	billingMu sync.Mutex
 	compactor *compactor
 	deps      Deps
 	jobs      chan job
@@ -347,7 +350,23 @@ func retryDelay(base time.Duration, attempt int) time.Duration {
 	return delay
 }
 
+func (p *Pool) notifyBillingError(err error) bool {
+	status := reasoner.BillingOrAuthStatus(err)
+	if status == 0 {
+		return false
+	}
+	if cb := p.deps.OnBillingError; cb != nil {
+		p.billingMu.Lock()
+		defer p.billingMu.Unlock()
+		cb(status, err)
+	}
+	return true
+}
+
 func classifyReasonerFailure(err error) (string, bool) {
+	if reasoner.BillingOrAuthStatus(err) != 0 {
+		return "llm_permanent", false
+	}
 	if errors.Is(err, reasoner.ErrNoOutput) {
 		return "empty_reply", true
 	}

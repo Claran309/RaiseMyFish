@@ -73,7 +73,19 @@ func (p selfProvider) Provide(ctx context.Context, req corecontext.Request) (cor
 	lines = append(lines, formatSelfStatusSlot(presence, state, gap, len(commitments), loc))
 
 	// 槽位 2：固定超短近期自身动态栏（优先展示 24h 自身感知压缩摘要，无感知事件时回退到单行自述/近动）。
-	var recentLine string
+	var recentLine, billing, timing string
+	if presence.Online && !presence.StartedAt.IsZero() {
+		elapsed := max(time.Duration(0), now.Sub(presence.StartedAt))
+		uptime := fmt.Sprintf("本次上线%s，已持续在线%d分钟", presence.StartedAt.In(loc).Format("01-02 15:04"), int(elapsed.Minutes()))
+		if elapsed < 30*time.Minute {
+			uptime += "，刚上线不久，切勿说一直在线"
+		}
+		if gap != nil {
+			timing = uptime
+		} else {
+			lines[0] = truncateSingleLine(uptime+"｜"+lines[0], maxSelfStatusRunes)
+		}
+	}
 	if p.dep.SelfPerception != nil {
 		view := p.dep.SelfPerception.RuntimeView(ctx, self.RuntimePerceptionQuery{
 			Now:              now,
@@ -83,6 +95,21 @@ func (p selfProvider) Provide(ctx context.Context, req corecontext.Request) (cor
 			Private:          req.Audience.Private,
 			AllowOwnerSystem: allowInternal,
 		})
+		switch b := view.Billing; {
+		case b.HTTP402:
+			billing = "API 余额不足（HTTP 402）"
+		case b.Status == "insufficient":
+			billing = "API 余额不足"
+		case b.Status == "available":
+			billing = "API 计费可用"
+		case b.Status == "unsupported":
+			billing = "API 余额不支持查询"
+		case b.Status == "unknown" && !b.CheckedAt.IsZero():
+			billing = "API 余额未知"
+		}
+		if view.Billing.Balance != "" {
+			billing += " " + view.Billing.Balance + " " + view.Billing.Currency
+		}
 		selected := selectCompactSelfNotes(view.RecentSelf, allowInternal, maxSelfRecentNotes)
 		if len(selected) > 0 {
 			notes := make([]string, 0, len(selected))
@@ -108,6 +135,12 @@ func (p selfProvider) Provide(ctx context.Context, req corecontext.Request) (cor
 		case act != "":
 			recentLine = truncateSingleLine("近动："+act, maxSelfRecentRunes)
 		}
+	}
+	if billing != "" {
+		recentLine = truncateSingleLine(strings.TrimSuffix(billing+"｜"+recentLine, "｜"), maxSelfRecentRunes)
+	}
+	if timing != "" {
+		recentLine = truncateSingleLine(strings.TrimSuffix(timing+"｜"+recentLine, "｜"), maxSelfStatusRunes)
 	}
 	if recentLine != "" {
 		lines = append(lines, recentLine)

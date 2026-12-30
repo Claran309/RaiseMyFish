@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"RaiseMyFish/internal/adapters/bilibili"
+	perceptionadapter "RaiseMyFish/internal/adapters/perception"
 	configv2 "RaiseMyFish/internal/config"
 	"RaiseMyFish/internal/core/account"
 	"RaiseMyFish/internal/core/cognition"
@@ -174,6 +175,11 @@ func (a *App) startSelfPerception(ctx context.Context) error {
 		return err
 	}
 
+	if a.LLMEnabled && a.Config.LLM.BaseURL != "" {
+		probe := perceptionadapter.NewBalanceProbe(a.Config.LLM.BaseURL, a.Config.LLMKey)
+		a.background.Add(1)
+		go func() { defer a.background.Done(); a.SelfPerception.RunBalanceProbe(ctx, probe) }()
+	}
 	if a.selfPoller != nil {
 		a.background.Add(1)
 		go func() {

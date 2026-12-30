@@ -63,11 +63,11 @@ func (s *ShadowStore) UpsertCoreMemory(ctx context.Context, u p.Audience, in m.C
 		if err := tx.Raw("SELECT COALESCE(NULLIF(?,'')::timestamptz,clock_timestamp())", formatSimNow(SimNowFromContext(ctx))).Row().Scan(&now); err != nil {
 			return err
 		}
-		v, err := m.PrepareCoreMemory(u, in, now)
+		account, err := identity(tx, u.Account)
 		if err != nil {
 			return err
 		}
-		account, err := identity(tx, u.Account)
+		v, err := m.PrepareAccountMemory(u, in, now, s.SharedAll(), account)
 		if err != nil {
 			return err
 		}

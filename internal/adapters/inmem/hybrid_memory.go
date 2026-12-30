@@ -30,6 +30,14 @@ func (s *ShadowStore) SetCrossChannelMode(mode string) {
 	defer s.mu.Unlock()
 	s.sharedAll = mode == "shared_all"
 }
+func (s *ShadowStore) SharedAll() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.sharedAll
+}
+func (s *ShadowStore) sharedPrivateLocked(u p.Audience) bool {
+	return s.sharedAll && (s.isVerifiedPrivateAudienceLocked(u) || u.PrivateSession() && u.Channel == event.ChannelQQ && strings.TrimSpace(u.ThreadID) != "" && strings.TrimSpace(u.ExternalUserID) != "")
+}
 func (s *ShadowStore) visibleMemory(a p.Access, u p.Audience, participant string) bool {
 	if s.sharedAll {
 		switch a.Scope {
@@ -37,8 +45,13 @@ func (s *ShadowStore) visibleMemory(a p.Access, u p.Audience, participant string
 			if !u.IsPrivate && u.Channel == event.ChannelQQ && strings.Contains(strings.ToLower(u.ThreadID), ":group:") {
 				return true
 			}
+			if u.PrivateSession() && u.Channel == event.ChannelQQ && strings.TrimSpace(u.ThreadID) != "" && strings.TrimSpace(u.ExternalUserID) != "" && !s.isVerifiedPrivateAudienceLocked(u) {
+				if ident, ok := s.accounts[u.Account]; ok && ident.PersonID != "" && ident.PersonID != p.OwnerID && a.OwnerPersonID == ident.PersonID {
+					return true
+				}
+			}
 		case event.ScopeRoom:
-			if (a.Channel == event.ChannelQQ || a.Channel == event.ChannelLive || a.Channel == event.ChannelComment) && s.isVerifiedPrivateAudienceLocked(u) {
+			if (a.Channel == event.ChannelQQ || a.Channel == event.ChannelLive || a.Channel == event.ChannelComment) && s.sharedPrivateLocked(u) {
 				return true
 			}
 		}
@@ -81,7 +94,7 @@ func (s *ShadowStore) UpsertCoreMemory(ctx context.Context, u p.Audience, in m.C
 	}
 	u.AllowPrivateChannel = s.isVerifiedPrivateAudienceLocked(u)
 	now := s.cognitionNow().UTC().Truncate(time.Microsecond)
-	in, err := m.PrepareCoreMemory(u, in, now)
+	in, err := m.PrepareAccountMemory(u, in, now, s.sharedAll, s.accounts[u.Account])
 	if err != nil {
 		return m.CoreMemoryReceipt{}, err
 	}
@@ -164,7 +177,7 @@ func (s *ShadowStore) visitCoreLocked(u p.Audience, visit func(m.CoreMemoryIndex
 		case v.Scope == event.ScopePublic && v.SharedCrossChannel && v.PersonID == p.OwnerID && v.OwnerPersonID == p.OwnerID:
 			// 0026 的显式共享行保留主人归属。
 		case v.Scope == event.ScopeRoom && v.PersonID == p.OwnerID && v.OwnerPersonID == p.OwnerID && v.Origin == "owner_shared":
-			if !v.SharedCrossChannel && (!s.sharedAll || !verified) && !trusted && (!verified || u.PersonID != p.OwnerID) {
+			if !v.SharedCrossChannel && !s.sharedPrivateLocked(u) && !trusted && (!verified || u.PersonID != p.OwnerID) {
 				continue
 			}
 		case !s.visibleMemory(p.Access{Scope: v.Scope, OwnerPersonID: v.OwnerPersonID, Channel: v.Channel, ThreadID: v.ThreadID}, u, v.PersonID):

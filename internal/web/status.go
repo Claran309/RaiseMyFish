@@ -10,6 +10,7 @@ import (
 	"RaiseMyFish/internal/core/action"
 	"RaiseMyFish/internal/core/attention"
 	"RaiseMyFish/internal/core/event"
+	"RaiseMyFish/internal/core/self"
 	"RaiseMyFish/internal/obs"
 )
 
@@ -21,12 +22,16 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	report, _ := s.usageReport(r.Context(), obs.UsageQuery{})
 	routingTiers := s.routingTiers(r.Context(), obs.UsageQuery{Limit: 2000}, report.Recorded)
+	billing := self.Billing{Status: "unknown"}
+	if s.deps.BillingStatus != nil {
+		billing = s.deps.BillingStatus()
+	}
 	proactive := false
 	if s.deps.LiveRoomProactive != nil {
 		proactive = s.deps.LiveRoomProactive.LiveRoomProactive()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"mode": status.Mode, "paused": status.Paused, "presence": status.Presence,
+		"billing": billing, "mode": status.Mode, "paused": status.Paused, "presence": status.Presence,
 		"metrics": status.Metrics, "usage": report, "routing_tiers": routingTiers, "retry_dead": s.retryDead(r),
 		"watch": s.watchStatus(), "watch_control_available": s.deps.WatchControl != nil,
 		"watch_modality_control_available": s.watchModalityControl() != nil,

@@ -216,3 +216,10 @@ func TestLessonProviderTierSeparationCrossChannelAndEmbedder(t *testing.T) {
 		t.Fatalf("Embedder 失败应优雅降级为纯文本检索: dim=%d query=%q", len(capRet.lastQuery.Embedding), capRet.lastQuery.QueryText)
 	}
 }
+
+func TestS4AQQFence(t *testing.T) {
+	d, err := (channelRulesProvider{}).Provide(t.Context(), corecontext.Request{Audience: event.Audience{Channel: event.ChannelQQ}})
+	if err != nil || !strings.Contains(d.Text, "禁止使用 ```") || !strings.Contains(d.Text, "纯文本缩进") {
+		t.Fatal(d.Text, err)
+	}
+}

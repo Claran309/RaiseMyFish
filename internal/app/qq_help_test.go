@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -98,6 +99,7 @@ func TestQQHelpCooldown(t *testing.T) {
 			defer func() { shadowCheck(t, a.Close(ctx)) }()
 			a.Config.Channels.QQ.Enabled = true
 			e := event.Event{ActorID: "peer", Channel: event.ChannelQQ, ThreadID: "qq:bot:private:peer", Source: "onebot", Scope: event.ScopeUserPrivate, Kind: event.KindMessage, Text: "/help", AddresseeID: a.channelSelfID(event.ChannelQQ)}
+			e.Salience, e.Tags = 1, []string{"direct", "other"}
 			delay := 8 * time.Second
 			if group {
 				e.ThreadID, e.Scope, e.Text = "qq:group:g", event.ScopeRoom, "【@我】 /help"
@@ -108,10 +110,14 @@ func TestQQHelpCooldown(t *testing.T) {
 				e.ID, e.OccurredAt, e.ReceivedAt = fmt.Sprintf("help-%d", i), now(), now()
 				res, err := a.Ingest(ctx, e)
 				shadowCheck(t, err)
+				shadowCheck(t, a.Room.DispatchPersisted(ctx, res.Event))
 				shadowCheck(t, a.Room.Wait(ctx, e.ThreadID))
-				_, err = a.Tick(ctx)
+				tick, err := a.Tick(ctx)
 				shadowCheck(t, err)
-				if !res.Inserted || res.Event.AddresseeID != "" || sender.Stats().Attempts != int64(1+i/2) || calls.Load() != 0 {
+				if tick.Opportunities != 0 {
+					t.Fatal(tick)
+				}
+				if !res.Inserted || res.Event.AddresseeID != "" || res.Event.Salience != 0 || !slices.Equal(res.Event.Tags, []string{"other"}) || sender.Stats().Sent != 1+i/2 || sender.Stats().Attempts != int64(1+i/2) || calls.Load() != 0 {
 					t.Fatal(i, res, sender.Stats(), calls.Load())
 				}
 			}

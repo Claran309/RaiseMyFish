@@ -120,6 +120,7 @@ type Deps struct {
 	Audit             obs.AuditStore
 	Usage             obs.UsageStore
 	Billing           obs.PricingCatalog
+	BillingStatus     func() self.Billing
 	Metrics           *obs.Metrics
 	Accounts          AccountLister
 	ChannelControl    ChannelModeController

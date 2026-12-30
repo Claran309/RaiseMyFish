@@ -644,6 +644,10 @@ func (l *Loop) runNative(ctx context.Context, req Request, native reasoner.ToolR
 		})
 		if err != nil {
 			result.LastErr = err
+			if reasoner.BillingOrAuthStatus(err) != 0 {
+				result.Reason = "upstream_failure"
+				return result, true
+			}
 			// 上游故障由 Worker 决定降档或重试，避免换协议重复请求故障模型。
 			var upstream *reasoner.Error
 			if (req.Tier == TierFast || req.Tier == TierStrong) &&
@@ -760,6 +764,10 @@ func (l *Loop) runJSON(ctx context.Context, req Request, result Result) Result {
 		l.emitStep(ctx, &result, stepUsage)
 		if err != nil {
 			result.LastErr = err
+			if reasoner.BillingOrAuthStatus(err) != 0 {
+				result.Reason = "upstream_failure"
+				return result
+			}
 			return l.fallback(ctx, req, result, "model_error")
 		}
 		if decision.action == "final" {

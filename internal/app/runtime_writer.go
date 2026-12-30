@@ -52,13 +52,22 @@ func privateInbound(e event.Event) bool {
 }
 
 func verifiedWriter(ctx context.Context, s c.IdentityReader, e event.Event) (person.Audience, person.ChannelIdentity, error) {
+	return writerAudience(ctx, s, e, false)
+}
+
+func memoryWriter(ctx context.Context, s c.IdentityReader, e event.Event) (person.Audience, person.ChannelIdentity, error) {
+	m, ok := s.(interface{ SharedAll() bool })
+	return writerAudience(ctx, s, e, ok && m.SharedAll() && e.Channel == event.ChannelQQ)
+}
+
+func writerAudience(ctx context.Context, s c.IdentityReader, e event.Event, shared bool) (person.Audience, person.ChannelIdentity, error) {
 	a := person.Account{Channel: e.Channel, ExternalUserID: e.ActorID}
 	v, ok, err := s.LookupIdentity(ctx, a)
 	if err != nil {
 		return person.Audience{}, v, err
 	}
 	u := person.Audience{Account: a, ThreadID: e.ThreadID, IsPrivate: true, AllowPrivateChannel: v.AllowPrivateChannel, PersonID: v.PersonID}
-	if !ok || !privateInbound(e) || !u.PrivateSession() || !v.AllowPrivateChannel || v.PersonID == "" {
+	if !ok || !privateInbound(e) || !u.PrivateSession() || !v.AllowPrivateChannel && (!shared || v.PersonID == person.OwnerID) || v.PersonID == "" {
 		return person.Audience{}, v, tr.RejectWrite("write_not_authorized")
 	}
 	return u, v, nil
@@ -104,7 +113,7 @@ func (w *runtimeWriter) UpsertMemory(ctx context.Context, s tr.WriteSubject, in 
 	if err != nil {
 		return "", err
 	}
-	u, _, err := verifiedWriter(ctx, w.store, e)
+	u, _, err := memoryWriter(ctx, w.store, e)
 	if err != nil {
 		return "", err
 	}

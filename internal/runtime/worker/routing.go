@@ -101,7 +101,7 @@ func hasStrongIntentMarker(text string) bool {
 // ShouldDegradeStrongToFast 判定 Strong 档错误是否应显式降级到 Fast 档兜底。
 // 仅对超时与上游 5xx / 可重试网络传输瞬时故障降级；主动取消与 4xx/业务配置类错误不降级。
 func ShouldDegradeStrongToFast(err error) bool {
-	if err == nil {
+	if err == nil || reasoner.BillingOrAuthStatus(err) != 0 {
 		return false
 	}
 	if errors.Is(err, context.Canceled) {

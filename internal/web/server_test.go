@@ -643,6 +643,9 @@ func TestStatusUsageAndOverviewExposeRoutingTiers(t *testing.T) {
 	}
 	cachedRate := 0.5
 	server, err := webv2.New(webv2.Deps{
+		BillingStatus: func() self.Billing {
+			return self.Billing{Status: "insufficient", Balance: "0", Currency: "CNY", HTTP402: true, CheckedAt: now}
+		},
 		Token: "fixture-token", Operator: svc, Events: backend.EventLog,
 		Scenes: backend.Scenes, Contexts: backend.Contexts, Actions: backend.Actions,
 		Approvals: backend.Operator, Usage: backend.Usage, Metrics: metrics, Now: func() time.Time { return now },
@@ -669,6 +672,9 @@ func TestStatusUsageAndOverviewExposeRoutingTiers(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 			t.Fatalf("解析 %s 响应失败：%v", endpoint, err)
 		}
+		if endpoint == "/api/status" && (!strings.Contains(rec.Body.String(), `"billing":`) || !strings.Contains(rec.Body.String(), `"http_402":true`) || !strings.Contains(rec.Body.String(), `"balance":"0"`)) {
+			t.Error("缺少计费状态")
+		}
 		fast := body.RoutingTiers[obs.TierFast]
 		strong := body.RoutingTiers[obs.TierStrong]
 		if fast.Turns != 1 || fast.PromptCacheHitRate == nil || *fast.PromptCacheHitRate != 0.75 || fast.AvgTurnTokenCost == nil {
@@ -688,7 +694,7 @@ func TestStatusUsageAndOverviewExposeRoutingTiers(t *testing.T) {
 	if pageRec.Code != http.StatusOK {
 		t.Fatalf("概览页返回状态码 %d", pageRec.Code)
 	}
-	for _, needle := range []string{"routing-tiers-summary", "双档路由与缓存命中率", "routing-tier-fast", "routing-tier-strong", "routing_tiers"} {
+	for _, needle := range []string{"routing-tiers-summary", "双档路由与缓存命中率", "routing-tier-fast", "routing-tier-strong", "routing_tiers", "API 余额", "billing-status", "s.billing"} {
 		if !strings.Contains(htmlBody, needle) {
 			t.Fatalf("概览页缺少双档路由观测标记 %q", needle)
 		}

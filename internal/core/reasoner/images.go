@@ -8,7 +8,12 @@ import (
 	"strings"
 )
 
-// FilterImageURLs 限制本轮图片数与单链接长度，不接受凭据和非 HTTP(S) 链接。
+// MaxTurnImages 是本轮聚合和模型请求共用的图片上限。
+const MaxTurnImages = 6
+
+const maxMessageImages = 4
+
+// FilterImageURLs 限制单条消息的图片数与单链接长度，不接受凭据和非 HTTP(S) 链接。
 func FilterImageURLs(raw []string) []string {
 	var out []string
 	for _, s := range raw {
@@ -21,7 +26,7 @@ func FilterImageURLs(raw []string) []string {
 			continue
 		}
 		out = append(out, s)
-		if len(out) == 4 {
+		if len(out) == maxMessageImages {
 			break
 		}
 	}
@@ -38,7 +43,11 @@ func (v *TurnImages) Attach(messages []Message) []Message {
 	for i := len(messages) - 1; i >= 0; i-- {
 		if messages[i].Role == "user" {
 			messages = slices.Clone(messages)
-			messages[i].ImageURLs = v.URLs
+			// 协议每条消息至多四张。额外附图仍属于同一请求，紧跟原用户消息。
+			messages[i].ImageURLs = v.URLs[:min(len(v.URLs), maxMessageImages)]
+			if len(v.URLs) > maxMessageImages {
+				messages = slices.Insert(messages, i+1, Message{Role: "user", Content: "同一轮的其余附图", ImageURLs: v.URLs[maxMessageImages:min(len(v.URLs), MaxTurnImages)]})
+			}
 			break
 		}
 	}
@@ -65,7 +74,14 @@ func (v *TurnImages) Generate(ctx context.Context, model Reasoner, r Request) (R
 	}
 	with := r
 	with.ImageURLs = v.URLs
-	with.Messages = v.Attach(r.Messages)
+	if len(v.URLs) > maxMessageImages {
+		// 平铺字段会覆盖最后一条用户消息的附图，分组时只用消息列表。
+		with.ImageURLs = nil
+		if len(with.Messages) == 0 {
+			with.Messages = []Message{{Role: "system", Content: r.System}, {Role: "user", Content: r.User}}
+		}
+	}
+	with.Messages = v.Attach(with.Messages)
 	resp, err := model.Generate(ctx, with)
 	if ctx.Err() == nil && v.Reject(err) {
 		return model.Generate(ctx, r)

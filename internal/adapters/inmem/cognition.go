@@ -185,7 +185,10 @@ func (s *ShadowStore) QueryExperiences(ctx context.Context, q c.ExperienceQuery)
 		if ev.Status != c.Active || !s.visibleMemory(ev.Access, q.Audience, ev.PersonID) {
 			continue
 		}
-		if q.PublicInteractionsOnly && (!s.isVerifiedPrivateAudienceLocked(q.Audience) || ev.PersonID != q.Audience.PersonID || ev.Scope != event.ScopePublic && ev.Scope != event.ScopeRoom || ev.EventAuthenticity != c.RecordedInbound || ev.Original.Channel != event.ChannelQQ && ev.Original.Channel != event.ChannelLive && ev.Original.Channel != event.ChannelComment) {
+		if q.PublicInteractionsOnly && (!s.sharedAll || !q.Audience.PrivateSession() || q.Audience.Channel != event.ChannelQQ) && (!s.isVerifiedPrivateAudienceLocked(q.Audience) || ev.PersonID != q.Audience.PersonID) {
+			continue
+		}
+		if q.PublicInteractionsOnly && (ev.Scope != event.ScopePublic && ev.Scope != event.ScopeRoom || ev.EventAuthenticity != c.RecordedInbound || ev.Original.Channel != event.ChannelQQ && ev.Original.Channel != event.ChannelLive && ev.Original.Channel != event.ChannelComment) {
 			continue
 		}
 		if personID != "" && ev.PersonID != personID {
@@ -355,6 +358,7 @@ func (s *ShadowStore) RecentTimeline(ctx context.Context, audience person.Audien
 	}
 	since := now.Add(-time.Duration(q.NormalizedHours()) * time.Hour)
 	threadID := strings.TrimSpace(q.ThreadID)
+	sharedDM := threadID == audience.ThreadID && s.sharedPrivateLocked(audience)
 
 	out := make([]c.ExperienceEvent, 0)
 	for _, ev := range s.experiences {
@@ -364,7 +368,7 @@ func (s *ShadowStore) RecentTimeline(ctx context.Context, audience person.Audien
 		if ev.OccurredAt.Before(since) {
 			continue
 		}
-		if threadID != "" && ev.Scope == event.ScopeRoom && ev.ThreadID != threadID {
+		if threadID != "" && ev.Scope == event.ScopeRoom && ev.ThreadID != threadID && !sharedDM {
 			continue
 		}
 		out = append(out, ev)

@@ -116,6 +116,8 @@ func (a *App) handleQQHelp(ctx context.Context, e event.Event) (event.AppendResu
 	defer cancel()
 	// 即使暂停、待审批或投递失败，场景日后补投影时也不能再把命令当作点名。
 	e.AddresseeID = ""
+	e.Salience = 0
+	e.Tags = slices.DeleteFunc(slices.Clone(e.Tags), func(tag string) bool { return strings.TrimSpace(tag) == "direct" })
 	res, err := a.Stores.Events.Append(ctx, e)
 	if err != nil || !res.Inserted || e.ActorID == "" || a.isSelfActor(e.Channel, e.ActorID) || a.Dispatcher == nil || a.Operator != nil && !a.Operator.AllowReply() {
 		return res, err

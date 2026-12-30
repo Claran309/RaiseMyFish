@@ -1,6 +1,13 @@
 package toolruntime
 
-import "testing"
+import (
+	"RaiseMyFish/internal/adapters/inmem"
+	c "RaiseMyFish/internal/core/context"
+	"RaiseMyFish/internal/core/event"
+	"RaiseMyFish/internal/core/policy"
+	"RaiseMyFish/internal/operator"
+	"testing"
+)
 
 func TestVerifyCommitmentReplyPrecision(t *testing.T) {
 	const (
@@ -119,5 +126,69 @@ func TestCommitmentAudit(t *testing.T) {
 	}
 	if len(AuditCommitmentReply(text, "current", trace).UnverifiedMemory) != 0 {
 		t.Fatal("本轮已确认")
+	}
+}
+
+func TestS4AClaims(t *testing.T) {
+	for _, s := range []string{"已经决定好了", "我们约定好了", "暗号设好了", "还没设上了", "定好了吗？"} {
+		if VerifyCommitmentReply(s, "turn", nil) != s {
+			t.Error(s)
+		}
+	}
+	db := inmem.New()
+	r, err := NewCapabilityRegistry(CapabilityOptions{Writer: &testWriter{receipt: "fixture"}, Gateway: operator.NewToolGateway(policy.DefaultToolPolicy(), nil, db.Audit, nil)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := Scope{ActorID: "a", ThreadID: "qq:self:private:a"}
+	s.ContextRequest = c.Request{ThreadID: s.ThreadID, SnapshotID: "turn", Audience: event.Audience{ActorID: "a", ThreadID: s.ThreadID, Channel: event.ChannelQQ, Private: true}, PrivateMemoryAuthorized: true, Opportunity: &c.Opportunity{ID: "opp", EventIDs: []string{"event"}, AddresseeID: "a"}}
+	reminder, err := r.execute(t.Context(), "commitment_upsert", `{"kind":"reminder","due_at":"2030-01-01T12:00:00Z","action_summary":"买水果"}`, s, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	memory, err := r.execute(t.Context(), "memory_upsert", `{"canonical_key":"tea","content":"茶","origin":"user"}`, s, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		question string
+		receipt  Evidence
+	}{{"一分钟后提醒我", reminder}, {"请记住偏好", memory}} {
+		for _, reply := range []string{"记下了", "我记着了"} {
+			if AuditTurnReply(reply, "turn", nil, tc.question).Guard(reply) == reply || AuditTurnReply(reply, "turn", []Evidence{tc.receipt}, tc.question).Guard(reply) != reply {
+				t.Fatal(tc.question, reply)
+			}
+		}
+	}
+	for _, s := range []string{"设上了", "设好了", "定好了", "这回真设上了", "到时候叫你", "到时候提醒你", "一分钟后本鱼叫你买水果", "提醒记着了", "一分钟后本鱼叫你买水果，这回真设上了"} {
+		receipt := reminder
+		if VerifyCommitmentReply(s, "turn", nil) == s || VerifyCommitmentReply(s, "turn", []Evidence{receipt}) != s {
+			t.Error(s)
+		}
+	}
+	for _, s := range []string{"记着了", "记下了", "已保存到长期记忆"} {
+		receipt := memory
+		if VerifyCommitmentReply(s, "turn", nil) == s || VerifyCommitmentReply(s, "turn", []Evidence{receipt}) != s {
+			t.Error(s)
+		}
+	}
+	// R3 F-02 反例：称呼偏好 + 已获记忆写回执、带时间词的记忆确认与日常闲聊不得被误杀为未创建提醒。
+	for _, tc := range []struct {
+		name, trigger, reply string
+		trace                []Evidence
+	}{
+		{"alias_with_memory_receipt", "以后叫我小鱼吧", "好呀，记下了！", []Evidence{memory}},
+		{"alias_note_with_memory_receipt", "叫我阿明，记一下", "记下了，以后叫你阿明", []Evidence{memory}},
+		{"tomorrow_memory_receipt", "我明天去考试，记住我喜欢喝拿铁", "明天考试加油！你喜欢喝拿铁我已经记下了！", []Evidence{memory}},
+		{"tomorrow_casual_chat", "明天见", "明天见，我记着了！", nil},
+		{"tomorrow_ticket_casual", "机票订了吗", "明天机票已经定好了", nil},
+	} {
+		if got := AuditTurnReply(tc.reply, "turn", tc.trace, tc.trigger).Guard(tc.reply); got != tc.reply {
+			t.Errorf("%s 不应误杀: got=%q want=%q", tc.name, got, tc.reply)
+		}
+	}
+	if got := AuditTurnReply("记下了", "turn", nil, "一分钟后叫我起床").Guard("记下了"); got == "记下了" {
+		t.Fatal("带时间的叫我提醒无回执时必须继续拦截")
 	}
 }

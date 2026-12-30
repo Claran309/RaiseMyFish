@@ -183,12 +183,18 @@ func ExecuteExplicit(ctx context.Context, s TemporalRuntime, events event.Log, r
 // CommitmentAudit 仅记录命中的固定短语，不携带原文。
 type CommitmentAudit struct {
 	UnverifiedMemory   []string
+	MemoryClaim        bool
 	ProxyPhrase        string
 	UnverifiedReminder bool
 }
 
 // AuditCommitmentReply 只采信本轮执行器写入的内部回执。
 func AuditCommitmentReply(text, turn string, trace []Evidence) CommitmentAudit {
+	return AuditTurnReply(text, turn, trace, "")
+}
+
+// AuditTurnReply 结合本轮触发语义区分口语应答、定时提醒和记忆写入。
+func AuditTurnReply(text, turn string, trace []Evidence, trigger string) CommitmentAudit {
 	var audit CommitmentAudit
 	flat := strings.Join(strings.Fields(text), "")
 	for _, w := range []string{"替主人", "代主人", "帮主人答应", "代表主人", "主人保证", "主人承诺", "主人答应", "主人一定会", "我替你答应", "我帮你答应"} {
@@ -209,32 +215,74 @@ func AuditCommitmentReply(text, turn string, trace []Evidence) CommitmentAudit {
 			hasStateReceipt = true
 		}
 	}
-	audit.UnverifiedReminder = !hasReminder && claimsUnverifiedToolCommitment(flat)
+	reminderRequest := containsIntent(trigger, "提醒", "闹钟", "定时", "日程", "待办") || isReminderCallRequest(trigger)
+	memoryRequest := containsIntent(trigger, "记住", "记着", "记下", "记一下", "记好", "记忆", "保存", "长期偏好", "硬约束")
+	ack := containsAffirmativeAction(flat, "记下了") || containsAffirmativeAction(flat, "记着了") || containsAffirmativeAction(flat, "记好了")
+	audit.UnverifiedReminder = !hasReminder && (claimsUnverifiedToolCommitment(flat) || reminderRequest && ack)
 	if !hasStateReceipt {
-		for _, phrase := range []string{"已经记下了", "已经记下", "已记下了", "已记下", "记下了", "帮你记好了", "记好了", "已经保存", "已保存", "存好了", "写入记忆", "记到小本本"} {
+		for _, phrase := range []string{"记着了", "已经记下了", "已经记下", "已记下了", "已记下", "记下了", "帮你记好了", "记好了", "已经保存", "已保存", "存好了", "写入记忆", "记到小本本"} {
 			if containsAffirmativeAction(flat, phrase) {
 				audit.UnverifiedMemory = append(audit.UnverifiedMemory, phrase)
+			}
+		}
+	}
+	if len(audit.UnverifiedMemory) > 0 {
+		// 日常玩梗等口头回应只审计，明确存储声明与独立确认须有写回执。
+		short := strings.Trim(flat, "。！!，,~～")
+		standalone := trigger == "" && (short == "记着了" || short == "记下了")
+		audit.MemoryClaim = standalone && !hasReminder || !reminderRequest && memoryRequest || strings.Contains(flat, "长期记忆")
+		for _, phrase := range audit.UnverifiedMemory {
+			switch phrase {
+			case "已保存", "已经保存", "写入记忆", "存好了", "记到小本本":
+				audit.MemoryClaim = true
 			}
 		}
 	}
 	return audit
 }
 
-// VerifyCommitmentReply 保留日常口语，只拦截代他人承诺和未经确认的定时动作。
+func containsIntent(text string, words ...string) bool {
+	for _, word := range words {
+		if strings.Contains(text, word) {
+			return true
+		}
+	}
+	return false
+}
+
+// isReminderCallRequest 区分带时间/唤醒语义的“叫我”（提醒）与称呼偏好（如“以后叫我小鱼”）。
+func isReminderCallRequest(trigger string) bool {
+	if !strings.Contains(trigger, "叫我") {
+		return false
+	}
+	if containsIntent(trigger, "以后叫我", "以后就叫我", "可以叫我", "请叫我", "别叫我", "不要叫我", "改叫我", "你就叫我", "管我叫") {
+		return false
+	}
+	return containsIntent(trigger, "秒后", "分钟后", "小时后", "天后", "明早", "明天", "点", "起床", "到时候", "到时", "准时", "按时")
+}
+
+// VerifyCommitmentReply 核验代理承诺、定时动作和记忆写入。
 func VerifyCommitmentReply(text, turn string, trace []Evidence) string {
-	audit := AuditCommitmentReply(text, turn, trace)
+	return AuditCommitmentReply(text, turn, trace).Guard(text)
+}
+
+// Guard 统一处理反思后终态正文，审计与改写使用同一份核验结果。
+func (audit CommitmentAudit) Guard(text string) string {
 	if audit.ProxyPhrase != "" {
 		return "我不能替别人作出承诺。"
 	}
 	if audit.UnverifiedReminder {
 		return "这次没有确认创建提醒，请先明确时间和具体动作。"
 	}
+	if audit.MemoryClaim {
+		return "这次没有确认保存到记忆。"
+	}
 	return text
 }
 
 func claimsUnverifiedToolCommitment(flat string) bool {
 	for _, phrase := range []string{
-		"提醒已", "已创建提醒", "创建了提醒", "提醒设好", "提醒设置好",
+		"设上了", "提醒已", "已创建提醒", "创建了提醒", "提醒设好", "提醒设置好",
 		"日程已", "已创建日程", "创建了日程", "日程设好", "日程安排好",
 		"闹钟已", "已设闹钟", "设好闹钟", "已定闹钟", "定好闹钟", "闹钟设好", "闹钟设置好", "闹钟定好",
 		"定时已", "定时提醒已",
@@ -253,7 +301,26 @@ func claimsUnverifiedToolCommitment(flat string) bool {
 			break
 		}
 	}
+	for _, when := range []string{"秒后", "分钟后", "小时后", "天后", "明早", "明天", "点钟", "到时候"} {
+		if strings.Contains(flat, when) {
+			for _, act := range []string{"叫你", "提醒你", "喊你", "设好了", "设上了", "已设好", "已经设好", "设好提醒", "定好闹钟"} {
+				if containsAffirmativeAction(flat, act) {
+					return true
+				}
+			}
+			break
+		}
+	}
 	if !hasTarget {
+		// 独立的设置确认也须核验，避免把“决定好了”“明天机票已经定好了”当成定时操作。
+		for _, phrase := range []string{"设好了", "定好了"} {
+			if containsAffirmativeAction(flat, phrase) {
+				prefix, _, _ := strings.Cut(flat, phrase)
+				if isStandaloneConfirmPrefix(prefix) {
+					return true
+				}
+			}
+		}
 		return false
 	}
 	for _, action := range []string{
@@ -262,12 +329,24 @@ func claimsUnverifiedToolCommitment(flat string) bool {
 		"已设定", "设定好了", "已定好", "定好了",
 		"已创建", "创建好了", "已添加", "添加好了",
 		"已安排", "安排好了",
-		"已记下", "已经记下", "记下了", "帮你记好了",
+		"已记下", "已经记下", "记下了", "记着了", "帮你记好了",
 		"记进", "加进", "加到", "写入", "加入", "记入",
 	} {
 		if containsAffirmativeAction(flat, action) {
 			return true
 		}
+	}
+	return false
+}
+
+func isStandaloneConfirmPrefix(prefix string) bool {
+	if idx := strings.LastIndexAny(prefix, "，,。！!？?；;：:\n"); idx >= 0 {
+		prefix = prefix[idx+1:]
+	}
+	prefix = strings.TrimSpace(prefix)
+	switch prefix {
+	case "", "我", "本鱼", "帮你", "已经", "已", "已经帮你", "已帮你", "给你", "已经给你", "真", "真的", "这回真", "确实":
+		return true
 	}
 	return false
 }
