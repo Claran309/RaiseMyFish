@@ -24,10 +24,12 @@ type CoreMemoryIndexProvider struct{ Source CoreMemorySource }
 
 func (CoreMemoryIndexProvider) Section() cc.Section { return cc.SectionMemory }
 
-// Provide 不调用模型或向量服务。只读当前有效版本和本人最近半小时公开互动。
+// Provide 不调用模型或向量服务。只读当前有效版本和最近半小时的可见公开互动。
 func (p CoreMemoryIndexProvider) Provide(ctx context.Context, r cc.Request) (cc.SectionData, error) {
 	d := cc.SectionData{Section: cc.SectionMemory}
-	if p.Source == nil || r.Audience.Private && !r.PrivateMemoryAuthorized {
+	mode, ok := p.Source.(interface{ SharedAll() bool })
+	shared := ok && mode.SharedAll() && r.Audience.Private && r.Audience.Channel == event.ChannelQQ
+	if p.Source == nil || r.Audience.Private && !r.PrivateMemoryAuthorized && !shared {
 		return d, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
@@ -40,7 +42,12 @@ func (p CoreMemoryIndexProvider) Provide(ctx context.Context, r cc.Request) (cc.
 		return d, nil
 	}
 	private := u.PrivateSession() && u.AllowPrivateChannel && u.PersonID != ""
-	if r.Audience.Private && !private {
+	shared = shared && u.PrivateSession() && u.PersonID != ""
+	if !r.PrivateMemoryAuthorized {
+		u.AllowPrivateChannel = false
+		private = false
+	}
+	if r.Audience.Private && !private && !shared {
 		return d, nil
 	}
 	rows, err := p.Source.ListCoreMemory(ctx, u, 8)
@@ -66,7 +73,7 @@ func (p CoreMemoryIndexProvider) Provide(ctx context.Context, r cc.Request) (cc.
 		}
 		push("core_memory", v.ID, "[核心记忆，仅供参考] ", v.Summary, 50)
 	}
-	if !private {
+	if !private && !shared {
 		return d, nil
 	}
 	now := r.Now
@@ -74,12 +81,16 @@ func (p CoreMemoryIndexProvider) Provide(ctx context.Context, r cc.Request) (cc.
 		now = time.Now()
 	}
 	since := now.Add(-30 * time.Minute)
-	events, err := p.Source.QueryExperiences(ctx, c.ExperienceQuery{Audience: u, PersonID: u.PersonID, Since: since, Until: now, PublicInteractionsOnly: true, Limit: 3})
+	q := c.ExperienceQuery{Audience: u, PersonID: u.PersonID, Since: since, Until: now, PublicInteractionsOnly: true, Limit: 3}
+	if shared {
+		q.PersonID = ""
+	}
+	events, err := p.Source.QueryExperiences(ctx, q)
 	if err != nil {
 		return cc.SectionData{}, err
 	}
 	for _, e := range events {
-		if e.PersonID != u.PersonID || e.Scope != event.ScopeRoom && e.Scope != event.ScopePublic || e.OccurredAt.Before(since) || e.OccurredAt.After(now) {
+		if !shared && e.PersonID != u.PersonID || e.Scope != event.ScopeRoom && e.Scope != event.ScopePublic || e.OccurredAt.Before(since) || e.OccurredAt.After(now) {
 			continue
 		}
 		label := fmt.Sprintf("[跨场景互动 · %s · %d 分钟前，仅作背景] ", e.Original.Channel, int(now.Sub(e.OccurredAt).Minutes()))

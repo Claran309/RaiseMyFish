@@ -107,6 +107,7 @@ func TestH1PGVectors(t *testing.T) {
 	defer func() { must(db.Close()) }()
 	must(pg.Migrate(ctx, db.DB))
 	s := pg.NewShadowStore(db.DB)
+	s.SetCrossChannelMode("shared_all")
 	must(s.EnsureOwnerPrivateTrust(ctx, event.ChannelQQ, []string{"h1-peer"}))
 	emb := &fakeEmbedder{err: errors.New("暂不可用")}
 	b := inmem.New()
@@ -155,13 +156,17 @@ func TestH1PGVectors(t *testing.T) {
 		t.Fatal(rows)
 	}
 	e.ID = "h1-direct"
+	e.ActorID = "h1-ordinary"
+	e.ThreadID = "qq:fish:private:" + e.ActorID
+	_, err = s.ResolveOrCreate(ctx, person.Account{Channel: event.ChannelQQ, ExternalUserID: e.ActorID})
+	must(err)
 	saved, err = db.Events.Append(ctx, e)
 	must(err)
 	e = saved.Event
 	must(a.extractMicro(ctx, []event.Event{e}))
 	must(pg.WithSystemTxOptions(ctx, db.DB, pg.ScopedTxOptions{}, func(tx *gorm.DB) error {
 		var ok bool
-		err := tx.Raw("SELECT embedding_half IS NOT NULL FROM core_memory_index WHERE source_event_id=?", e.ID).Row().Scan(&ok)
+		err := tx.Raw("SELECT vector_dims(embedding_half)=1024 FROM core_memory_index WHERE source_event_id=?", e.ID).Row().Scan(&ok)
 		if !ok {
 			t.Error("直写缺向量")
 		}
@@ -211,5 +216,77 @@ func TestH1SharedWrite(t *testing.T) {
 	v, err := shadow.ListCoreMemory(ctx, person.Audience{Account: person.Account{Channel: event.ChannelQQ}, ThreadID: "qq:group:test"}, 1)
 	if err != nil || len(v) != 1 || !v[0].SharedCrossChannel {
 		t.Fatal(err, v)
+	}
+}
+
+type s4Model struct {
+	reasoner.Reasoner
+	output string
+}
+
+func (m s4Model) Generate(context.Context, reasoner.Request) (reasoner.Response, error) {
+	return reasoner.Response{Text: m.output}, nil
+}
+func TestS4Micro(t *testing.T) {
+	ctx := t.Context()
+	s := inmem.NewShadowStore()
+	s.SetCrossChannelMode("shared_all")
+	a := &App{Stores: Stores{Experiences: s}, Embedder: &fakeEmbedder{}}
+	for i, tc := range []struct{ msg, output, want string }{
+		{"最近我在学 Go，别忘了", `{"facts":[{"key":"错","quote":"捏造的"},{"topic":"学习","quote":"最近我在学　Go。"}]}`, "最近我在学 Go"},
+		{"我喜欢吃苹果", `[{"key":"水果","content":"我喜欢吃苹果。"}]`, "我喜欢吃苹果"},
+	} {
+		actor := fmt.Sprintf("peer%d", i)
+		if i == 0 {
+			if err := s.EnsureOwnerPrivateTrust(ctx, event.ChannelQQ, []string{actor}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		_, err := s.ResolveOrCreate(ctx, person.Account{Channel: event.ChannelQQ, ExternalUserID: actor})
+		if err != nil {
+			t.Fatal(err)
+		}
+		e := event.Event{ID: actor, Channel: event.ChannelQQ, ActorID: actor, ThreadID: "qq:fish:private:" + actor, Scope: event.ScopeUserPrivate, Kind: event.KindMessage, Source: "onebot", Text: tc.msg}
+		batch := []event.Event{e}
+		if i == 1 {
+			e.Text = "你记一下就行"
+			e.ID += "more"
+			batch = append(batch, e)
+		}
+		a.Reasoner = s4Model{output: tc.output}
+		if err := a.extractMicro(ctx, batch); err != nil {
+			t.Error(err)
+			continue
+		}
+		rows, err := s.ListCoreMemory(ctx, person.Audience{Account: person.Account{Channel: event.ChannelQQ}, ThreadID: "qq:group:test"}, 10)
+		if err != nil || len(rows) != i+1 || rows[0].Summary != tc.want {
+			t.Error(err, rows)
+		}
+	}
+}
+func TestS4RejectFabrication(t *testing.T) {
+	for _, tc := range [][2]string{{"我喜欢吃苹果", "我喜欢吃梨"}, {"我喜欢吃啥？", "我喜欢吃啥"}, {"我在学 Go", "我在学 Rust"}} {
+		if got := microQuote(tc[0], tc[1]); got != "" {
+			t.Error(got)
+		}
+	}
+}
+func TestS4SelfSpeaker(t *testing.T) {
+	s := inmem.NewShadowStore()
+	a := &App{Stores: Stores{Experiences: s}}
+	a.Config.Channels.QQ.SelfID = "synthetic-bot"
+	acc := person.Account{Channel: event.ChannelLive, ExternalUserID: "synthetic-bot"}
+	e := event.Event{Channel: event.ChannelQQ, Kind: event.KindMessage, ActorID: acc.ExternalUserID}
+	if res, err := a.Ingest(t.Context(), e); err != nil || res.Inserted {
+		t.Fatal(res, err)
+	}
+	if covered, err := (speakerShadow{app: a}).Covered(t.Context(), e); err != nil || !covered {
+		t.Fatal(covered, err)
+	}
+	if err := a.ensureSpeaker(t.Context(), acc); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := s.LookupIdentity(t.Context(), acc); ok || err != nil {
+		t.Fatal("自身建档", err)
 	}
 }

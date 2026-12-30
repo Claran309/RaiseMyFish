@@ -113,3 +113,32 @@ func TestSelfProviderInternalPresenceReasonIsolation(t *testing.T) {
 		})
 	}
 }
+
+func TestS4ColdStart(t *testing.T) {
+	now := time.Now()
+	b := inmem.New()
+	_, err := b.Self.OpenPresence(t.Context(), self.PresenceInterval{Online: true, StartedAt: now.Add(-3 * time.Minute), LastSeenAt: now, Source: "test", CreatedAt: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := (selfProvider{dep: Deps{Self: b.Self}}).Provide(t.Context(), corecontext.Request{Now: now})
+	if err != nil || !strings.Contains(d.Text, "本次上线") || !strings.Contains(d.Text, "已持续在线3分钟") || !strings.Contains(d.Text, "切勿说一直在线") {
+		t.Fatal(d.Text, err)
+	}
+}
+
+type billingReader struct{}
+
+func (billingReader) RuntimeView(context.Context, self.RuntimePerceptionQuery) self.RuntimePerceptionView {
+	return self.RuntimePerceptionView{Billing: self.Billing{Status: "available", Balance: "12.34", Currency: "CNY"}}
+}
+func TestS4BillingPublic(t *testing.T) {
+	b := inmem.New()
+	p := selfProvider{dep: Deps{Self: b.Self, SelfPerception: billingReader{}}}
+	for _, a := range []event.Audience{{Channel: event.ChannelQQ}, {Channel: event.ChannelLive}, {Channel: event.ChannelQQ, Private: true}} {
+		d, err := p.Provide(t.Context(), corecontext.Request{Now: time.Now(), Audience: a})
+		if err != nil || !strings.Contains(d.Text, "12.34 CNY") {
+			t.Fatal(d.Text, err)
+		}
+	}
+}

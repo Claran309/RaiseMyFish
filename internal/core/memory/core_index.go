@@ -51,10 +51,13 @@ type CoreMemoryStore interface {
 
 // PrepareCoreMemory 的受众必须已经由仓储在写事务内复核。
 func PrepareCoreMemory(u person.Audience, in CoreMemoryInput, now time.Time) (CoreMemoryInput, error) {
+	return prepareCoreMemory(u, in, now, u.AllowPrivateChannel)
+}
+func prepareCoreMemory(u person.Audience, in CoreMemoryInput, now time.Time, allowed bool) (CoreMemoryInput, error) {
 	denied := errors.New("核心记忆来源或写入权限无效")
 	in.CanonicalKey = strings.TrimSpace(in.CanonicalKey)
 	in.Summary = strings.TrimSpace(in.Summary)
-	if !u.PrivateSession() || !u.AllowPrivateChannel || u.PersonID == "" || in.CanonicalKey == "" || in.Summary == "" ||
+	if !u.PrivateSession() || !allowed || u.PersonID == "" || in.CanonicalKey == "" || in.Summary == "" ||
 		(in.Taint != "" && in.Taint != "trusted") ||
 		(in.PersonID != "" && in.PersonID != u.PersonID) || (in.OwnerPersonID != "" && in.OwnerPersonID != u.PersonID) {
 		return CoreMemoryInput{}, denied
@@ -103,4 +106,15 @@ type ShadowEmbeddingStore interface {
 	PendingShadowEmbeddings(context.Context, int) ([]ShadowEmbeddingRef, error)
 	ShadowEmbeddingText(context.Context, ShadowEmbeddingRef) (string, error)
 	FillShadowEmbedding(context.Context, ShadowEmbeddingRef, string, []float32) error
+}
+
+// PrepareAccountMemory 仅允许共享模式下已匹配的普通 QQ 账号记录本人的私聊事实。
+// 不提升账户权限，不允许代写主人记忆、共享约定或系统记录。
+func PrepareAccountMemory(u person.Audience, in CoreMemoryInput, now time.Time, shared bool, account person.ChannelIdentity) (CoreMemoryInput, error) {
+	if !u.AllowPrivateChannel && shared && u.Channel == event.ChannelQQ && u.PrivateSession() && u.ThreadID != "" &&
+		account.Account == u.Account && account.PersonID == u.PersonID && u.PersonID != person.OwnerID && !account.AllowPrivateChannel &&
+		in.SourceEventID != "" && in.WriteKey != "" && (in.Origin == "micro_extract" || in.Origin == "user_told") && (in.Scope == "" || in.Scope == event.ScopeUserPrivate) {
+		return prepareCoreMemory(u, in, now, true)
+	}
+	return PrepareCoreMemory(u, in, now)
 }

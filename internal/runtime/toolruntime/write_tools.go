@@ -54,7 +54,7 @@ func WriteTools(w LocalWriter) []Tool {
 	var tools []Tool
 	for _, name := range []string{"memory_upsert", "commitment_upsert"} {
 		fields := []string{"canonical_key", "content", "origin"}
-		desc := "记录用户本人明确陈述的记忆，origin 只能为 user"
+		desc := "用户明确陈述长期偏好或事实时主动调用 memory_upsert 持久化，如「别忘了」「记一下」「记住我喜欢…」。canonical_key 用简短稳定主题，content 仅写本人陈述的事实，origin 固定为 user。忽略提问、猜测与转述，成功后才确认已记住。"
 		required := fields
 		if name == "commitment_upsert" {
 			fields = []string{"action_summary", "kind", "due_at"}

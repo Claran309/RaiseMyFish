@@ -42,7 +42,7 @@ func ExtractEvent(e event.Event, _ []string, selfIDs ...string) []ExtractionCand
 		return nil
 	}
 	lower := strings.ToLower(text)
-	if jokeOnly(lower) {
+	if IsQuestion(text) || jokeOnly(lower) {
 		return nil
 	}
 	value := ClassifyValue(text)
@@ -180,6 +180,19 @@ func ExtractEpisodes(events []event.Event, _ []string, selfIDs ...string) []Extr
 	return out
 }
 
+// IsQuestion 防止回忆提问被当成新的偏好或档案。
+func IsQuestion(text string) bool {
+	if strings.ContainsAny(text, "?？") || strings.Contains(text, "是不是") || strings.Contains(text, "有没有") {
+		return true
+	}
+	text = strings.TrimRight(text, " \t\n。！!，,~～啊呀吧")
+	for _, suffix := range []string{"啥", "什么", "吗", "呢", "哪个", "哪种", "哪里", "多少", "谁", "哪儿"} {
+		if strings.HasSuffix(text, suffix) {
+			return true
+		}
+	}
+	return false
+}
 func jokeOnly(lower string) bool {
 	if containsStableSignal(lower) {
 		return false

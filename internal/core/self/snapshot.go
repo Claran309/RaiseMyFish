@@ -228,6 +228,7 @@ type RuntimePerceptionQuery struct {
 
 // RuntimePerceptionView 承载最近 24h 的精简脱敏自身状态与时间节律，仅注入 PromptTier2Dynamic。
 type RuntimePerceptionView struct {
+	Billing                  Billing
 	TimeSegmentKey           string            `json:"time_segment_key,omitempty"`
 	TimeSegment              string            `json:"time_segment,omitempty"`
 	LocalDate                string            `json:"local_date,omitempty"`

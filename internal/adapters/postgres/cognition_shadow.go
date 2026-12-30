@@ -20,8 +20,10 @@ const sharedMemoryGate = `(current_setting('app.cross_channel_mode',true)='share
  (d.scope='user_private' AND current_setting('app.scope',true)='room'
   AND current_setting('app.channel',true)='qq' AND lower(current_setting('app.thread_id',true)) LIKE '%:group:%')
  OR (d.scope='room' AND d.channel IN ('qq','live','comment')
-  AND current_setting('app.private_verified',true)='true'
+  AND ((current_setting('app.private_verified',true)='true'
   AND current_setting('app.scope',true) IN ('user_private','system'))
+  OR (current_setting('app.scope',true)='room' AND current_setting('app.channel',true)='qq'
+  AND current_setting('app.is_private',true)='true')))
 ))`
 
 // 正文和向量查询共用数据库强制受众门。账号、主体、信任在同一语句快照复核。
