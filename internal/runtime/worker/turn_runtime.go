@@ -80,11 +80,12 @@ func (p *Pool) runTurn(ctx context.Context, j job, start time.Time, boundSource 
 	}
 	useTools := p.useToolsForRoute(j.opportunity, route, activeRT.toolLoop)
 
+	imageID, urls := p.turnImageURLs(ctx, j.opportunity.EventIDs, boundSource, audience)
 	var images *reasoner.TurnImages
 	if opt, ok := p.deps.MessageImages.(interface{ nativeVision() bool }); ok && opt.nativeVision() && audience.Channel == event.ChannelQQ {
-		images = &reasoner.TurnImages{URLs: boundImageURLs(boundSource, audience)}
+		images = &reasoner.TurnImages{URLs: urls}
 	} else {
-		req.MessageImages = p.describeBoundImages(ctx, boundSource, audience, j.opportunity.ID)
+		req.MessageImages = p.describeBoundImages(ctx, imageID, urls, j.opportunity.ID)
 	}
 	compileCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	// 路由取真实场景，历史读取另外核验账号。旧记忆与档案提供者也必须默认拒绝。
@@ -133,7 +134,12 @@ func (p *Pool) runTurn(ctx context.Context, j job, start time.Time, boundSource 
 		p.fail(ctx, j, "snapshot_save_failed", true, time.Time{})
 		return turnDraft{}, false
 	}
-	defer p.scheduleCompaction(req, snapshot)
+	billingFailure := false
+	defer func(s corecontext.Snapshot) {
+		if !billingFailure {
+			p.scheduleCompaction(req, s)
+		}
+	}(snapshot)
 	var evidence []corecontext.ToolEvidence
 	text := ""
 	degradedToFast := false
@@ -170,7 +176,8 @@ func (p *Pool) runTurn(ctx context.Context, j job, start time.Time, boundSource 
 		toolCalls = toolResult.ToolCalls
 		effectiveToolCalls = toolResult.EffectiveToolCalls
 		noProgressTripped = toolResult.NoProgressTripped
-		if route.Tier == toolruntime.TierFast && toolResult.Reason == "upstream_failure" {
+		billingFailure = p.notifyBillingError(toolResult.LastErr)
+		if billingFailure || route.Tier == toolruntime.TierFast && toolResult.Reason == "upstream_failure" {
 			code, retryable := classifyReasonerFailure(toolResult.LastErr)
 			recordTurn()
 			p.fail(ctx, j, code, retryable, time.Time{})
@@ -256,6 +263,7 @@ func (p *Pool) runTurn(ctx context.Context, j job, start time.Time, boundSource 
 		}
 		if err != nil {
 			recordTurn()
+			billingFailure = p.notifyBillingError(err)
 			code, retryable := classifyReasonerFailure(err)
 			p.fail(ctx, j, code, retryable, time.Time{})
 			p.deps.Logger.Error("模型生成失败", zap.String("action", "generate_failed"), zap.String("opportunity_id", j.opportunity.ID))
@@ -323,14 +331,14 @@ func (p *Pool) runTurn(ctx context.Context, j job, start time.Time, boundSource 
 	}
 	text = p.reflectReply(ctx, review, j.opportunity, isPrivateChat, text, len(evidence) > 0 || (j.opportunity.Channel != event.ChannelQQ && !roomReply && len(j.opportunity.EventIDs) > 1))
 	text = SanitizeAssistantDrift(text, j.opportunity.Channel == event.ChannelQQ)
-	audit := toolruntime.AuditCommitmentReply(text, req.SnapshotID, trace)
+	audit := toolruntime.AuditTurnReply(text, req.SnapshotID, trace, triggerText(j.opportunity))
 	if len(audit.UnverifiedMemory) > 0 || audit.ProxyPhrase != "" || audit.UnverifiedReminder {
 		p.deps.Logger.Info("commitment_audit", zap.String("snapshot_id", req.SnapshotID), zap.Any("flags", audit))
 	}
-	if audit.ProxyPhrase != "" || audit.UnverifiedReminder {
+	if audit.ProxyPhrase != "" || audit.UnverifiedReminder || audit.MemoryClaim {
 		p.attempt(ctx, j, "commitment_guard")
 	}
-	text = toolruntime.VerifyCommitmentReply(text, req.SnapshotID, trace)
+	text = audit.Guard(text)
 	return turnDraft{text, selfID, snapshot.ID, roomReply}, true
 }
 
