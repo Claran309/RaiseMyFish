@@ -612,7 +612,7 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 			Approvals: stores.Operator, Audit: stores.Audit, Usage: stores.Usage,
 			Billing:       pricingCatalogFromConfig(cfg.Billing),
 			BillingStatus: billingStatus,
-			Metrics: metrics, Accounts: channelAccounts{channels: channels, runtime: channelRT, modes: channelModes, operator: operatorService, cfg: cfg},
+			Metrics:       metrics, Accounts: channelAccounts{channels: channels, runtime: channelRT, modes: channelModes, operator: operatorService, cfg: cfg},
 			ChannelControl:    runtimeCtrl,
 			Continuity:        stores.Continuity,
 			ContinuityControl: runtimeCtrl,
