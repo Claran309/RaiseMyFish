@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -175,8 +176,39 @@ func (a *App) DryRunStats() (dryrun.Stats, bool) {
 	return simulated.Stats(), true
 }
 
+func (a *App) isSelfAccount(id string) bool {
+	id = strings.TrimSpace(id)
+	c := a.Config.Channels
+	for _, v := range []string{a.Config.Identity.SelfID, c.QQ.SelfID, c.DM.SelfID, c.Live.SelfID, c.Comment.SelfID} {
+		if id != "" && id == strings.TrimSpace(v) {
+			return true
+		}
+	}
+	return false
+}
+
+// 影子消费者在解析账号前调用 Covered，补偿与历史回放同样跳过自身。
+type speakerShadow struct {
+	shadowcog.Store
+	app *App
+}
+
+func (s speakerShadow) Covered(ctx context.Context, e event.Event) (bool, error) {
+	id := e.ActorID
+	if e.Private() && (e.Kind == event.KindActionSent || e.Kind == event.KindReceipt) {
+		id = e.AddresseeID
+	}
+	if s.app.isSelfAccount(id) {
+		return true, nil
+	}
+	return s.Store.Covered(ctx, e)
+}
+
 // ensureSpeaker 对已建档的高频入站只读查询，避免逐条占用影子写事务锁。
 func (a *App) ensureSpeaker(ctx context.Context, account person.Account) error {
+	if a.isSelfAccount(account.ExternalUserID) {
+		return nil
+	}
 	ids, ok := a.Stores.Experiences.(person.Store)
 	if !ok {
 		return nil
@@ -197,6 +229,9 @@ func (a *App) ensureSpeaker(ctx context.Context, account person.Account) error {
 // 确保账本写入阻塞或失败时，事件不会提前暴露给注意力/生成/发送，进程恢复重采后可无缝接续。
 func (a *App) Ingest(ctx context.Context, e event.Event) (event.AppendResult, error) {
 	if e.Kind == event.KindMessage {
+		if a.isSelfAccount(e.ActorID) {
+			return event.AppendResult{}, nil
+		}
 		if result, handled, err := a.handleBinding(ctx, e); handled || err != nil {
 			return result, err
 		}
@@ -584,7 +619,7 @@ func (a *App) startShadow(ctx context.Context) error {
 		if !ok {
 			return errors.New("影子消费需要 PostgreSQL 事件仓储")
 		}
-		consumer = shadowcog.New(events.Shadow(), a.Config.ShadowMemory, a.Metrics, nil).WithBudget(a.Config.Context.MaxPromptTokens)
+		consumer = shadowcog.New(speakerShadow{events.Shadow(), a}, a.Config.ShadowMemory, a.Metrics, nil).WithBudget(a.Config.Context.MaxPromptTokens)
 	}
 	// 即使关闭也要防止通用执行器误领上次遗留的影子任务。
 	if store, ok := a.Stores.Jobs.(*postgres.JobStore); ok && a.Jobs != nil {

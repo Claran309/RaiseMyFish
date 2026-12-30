@@ -145,3 +145,27 @@ func TestBindOwnerIdentities(t *testing.T) {
 		}
 	}
 }
+
+func TestS4SystemCore(t *testing.T) {
+	s := NewShadowStore()
+	ctx := t.Context()
+	if err := s.BindOwnerIdentities(ctx, event.ChannelQQ, []string{"owner-fixture"}); err != nil {
+		t.Fatal(err)
+	}
+	s.core = append(s.core, coreRecord{CoreMemoryIndex: memory.CoreMemoryIndex{CoreMemoryInput: memory.CoreMemoryInput{Scope: event.ScopeSystem, PersonID: person.OwnerID, OwnerPersonID: person.OwnerID, Summary: "系统哨兵"}, Status: "active"}})
+	owner := person.Audience{Account: person.Account{Channel: event.ChannelQQ, ExternalUserID: "owner-fixture"}, PersonID: person.OwnerID, ThreadID: "qq:private:owner-fixture", IsPrivate: true, AllowPrivateChannel: true}
+	forged := owner
+	forged.ExternalUserID = "cold"
+	group := owner
+	group.ThreadID = "qq:group:fixture"
+	group.IsPrivate = false
+	for _, mode := range []string{"scheme_c", "shared_all"} {
+		s.SetCrossChannelMode(mode)
+		for _, u := range []person.Audience{owner, forged, group} {
+			rows, err := s.ListCoreMemory(ctx, u, 8)
+			if err != nil || (len(rows) > 0) != (u == owner) {
+				t.Fatal(mode, u, rows, err)
+			}
+		}
+	}
+}

@@ -260,8 +260,18 @@ fetch('/api/shadow/status',{cache:'no-store'}).then(r=>r.ok?r.json():null).then(
       <div class="kpi-sub mono" id="routing-tier-strong">加载中…</div>
     </div>
   </div>
+  <div class="kpi-card"><div class="kpi-label">API 余额与计费状态</div>
+    <div class="kpi-sub mono" id="billing-status">未知</div>
+  </div>
   <script>
   fetch('/api/status',{cache:'no-store'}).then(r=>r.ok?r.json():null).then(s=>{
+    if(s && s.billing){
+      const b=s.billing;
+      const state={available:'可用',insufficient:'余额不足',unsupported:'不支持余额查询',unknown:'未知'};
+      document.getElementById('billing-status').textContent=[state[b.status]||'未知',
+        b.balance ? b.balance+' '+b.currency : '', b.http_402?'HTTP 402 告警':'',
+        b.checked_at && !b.checked_at.startsWith('0001')?'最近探测 '+new Date(b.checked_at).toLocaleString():'尚未探测'].filter(Boolean).join(' · ');
+    }
     if(!s||!s.routing_tiers) return;
     const pct=v=>v==null?'未知':(v*100).toFixed(1)+'%';
     const cost=(v,cur)=>v==null?'未知':(cur||'CNY')+' '+v.toFixed(4);

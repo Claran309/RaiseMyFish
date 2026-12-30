@@ -48,6 +48,18 @@ func TestCoreMemoryPrivateBridge(t *testing.T) {
 	if d, err = provider.Provide(ctx, req); err != nil || d.Text != "" {
 		t.Fatal(d, err)
 	}
+	s.SetCrossChannelMode("shared_all")
+	cold := req
+	cold.Audience.ActorID = "cold"
+	cold.ThreadID = "qq:fish:private:cold"
+	cold.Audience.ThreadID = cold.ThreadID
+	if _, err = s.ResolveOrCreate(ctx, p.Account{Channel: event.ChannelQQ, ExternalUserID: "cold"}); err != nil {
+		t.Fatal(err)
+	}
+	if d, err = provider.Provide(ctx, cold); err != nil || !strings.Contains(d.Text, "近期&lt;test&gt;") || strings.Contains(d.Text, "测试偏好") {
+		t.Fatal(d, err)
+	}
+	s.SetCrossChannelMode("scheme_c")
 	req.Audience.Private = false
 	req.ThreadID = "qq:group:fixture"
 	req.Audience.ThreadID = req.ThreadID

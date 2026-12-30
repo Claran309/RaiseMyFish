@@ -21,6 +21,8 @@ func (s *ShadowStore) SetCrossChannelMode(mode string) {
 	s.db = s.db.Session(&gorm.Session{NewDB: true, Context: context.WithValue(s.db.Statement.Context, modeKey{}, mode == "shared_all")})
 }
 
+func (s *ShadowStore) SharedAll() bool { return s.db.Statement.Context.Value(modeKey{}) == true }
+
 type txContextKey int
 
 const (
@@ -154,10 +156,11 @@ func withScopedTxCore(ctx context.Context, db *gorm.DB, audience p.Audience, cfg
 			return err
 		}
 		mode := "scheme_c"
-		if db.Statement.Context.Value(modeKey{}) == true && (!audience.IsPrivate || sc.PrivateVerified) {
+		privateQQ := audience.PrivateSession() && audience.Channel == event.ChannelQQ && sc.ThreadID != "" && strings.TrimSpace(audience.ExternalUserID) != ""
+		if allowSharedAllRole && db.Statement.Context.Value(modeKey{}) == true && (!audience.IsPrivate || sc.PrivateVerified || privateQQ) {
 			mode = "shared_all"
 		}
-		if err := tx.Exec("SELECT set_config('app.cross_channel_mode',?,true)", mode).Error; err != nil {
+		if err := tx.Exec("SELECT set_config('app.cross_channel_mode',?,true),set_config('app.is_private',?::boolean::text,true)", mode, privateQQ).Error; err != nil {
 			return fmt.Errorf("设置跨渠道模式: %w", err)
 		}
 		if err := tx.Exec(`SELECT set_config('app.trusted_owner_room', EXISTS(SELECT 1 FROM trusted_owner_rooms WHERE enabled AND channel=? AND thread_id=?)::text,true)`, sc.Channel, sc.ThreadID).Error; err != nil {
