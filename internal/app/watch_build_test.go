@@ -60,3 +60,25 @@ func TestDefaultWatchBuildAttemptsVisionAndAudio(t *testing.T) {
 		t.Fatalf("首次启动必须创建录制目录：%v", err)
 	}
 }
+
+func TestS4BWatchCookieFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "fixture")
+	if err := os.WriteFile(path, []byte(" synthetic\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	const key = "FISH_BILI_COOKIE_FILE"
+	t.Setenv(key, path)
+	for _, name := range []string{key, path} {
+		if got, err := loadWatchCookie("", name); err != nil || got != "synthetic" {
+			t.Errorf("读凭据失败 %v", err)
+		}
+	}
+	t.Setenv("TEST_WATCH_INLINE", "inline")
+	if got, err := loadWatchCookie("TEST_WATCH_INLINE", key); err != nil || got != "inline" {
+		t.Fatal("未优先使用直接凭据")
+	}
+	t.Setenv(key, "")
+	if _, err := loadWatchCookie("", key); err == nil {
+		t.Fatal("空路径应拒绝")
+	}
+}

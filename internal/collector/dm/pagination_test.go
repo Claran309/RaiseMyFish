@@ -694,3 +694,53 @@ func TestBiliFetcherGapSurvivesBackfillFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestS4BColdBackfillBounded(t *testing.T) {
+	fake := newFakeDM()
+	for i := range 60 {
+		peer := strconv.Itoa(2000 + i)
+		fake.sessions = append(fake.sessions, fakeSession{talker: peer, ts: int64(1700001000 - i)})
+		fake.messages[peer] = []fakeMessage{{key: peer + "-old", sender: peer, text: "历史", seq: 1}}
+	}
+	f := pagedFetcher(newFakeDMClient(t, fake), NewMemoryCursorStore(), 20, 20, 5, 5)
+	seen := map[string]bool{}
+	for round := range 5 {
+		// 历史尚未收敛时，已建立水位的对端增加一条新入站，必须在本轮带回。
+		if round == 1 {
+			fake.mu.Lock()
+			fake.sessions[0].ts = time.Now().Unix()
+			fake.messages["2000"] = append(fake.messages["2000"], fakeMessage{key: "fresh", sender: "2000", text: "新消息", seq: 2})
+			fake.mu.Unlock()
+		}
+		batch, err := f.Fetch(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		fresh := false
+		if len(batch.Messages) > 26 {
+			t.Fatalf("单轮回填过多 %d", len(batch.Messages))
+		}
+		for _, m := range batch.Messages {
+			if m.ID == "fresh" {
+				fresh = true
+				continue
+			}
+			if m.PostBaseline || seen[m.ID] {
+				t.Fatal("历史被误判或重复")
+			}
+			seen[m.ID] = true
+		}
+		if fresh != (round == 1) || len(batch.Messages) > 25 && !fresh {
+			t.Fatalf("历史挤占增量或重复回填，轮次 %d", round)
+		}
+		if batch.Commit != nil {
+			if err := batch.Commit(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		batch.Close()
+	}
+	if len(seen) != 60 {
+		t.Fatalf("历史未收敛 %d", len(seen))
+	}
+}

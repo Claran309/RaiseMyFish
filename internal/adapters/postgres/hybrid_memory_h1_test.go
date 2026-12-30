@@ -2,6 +2,7 @@ package postgres_test
 
 import (
 	"RaiseMyFish/internal/adapters/inmem"
+	pg "RaiseMyFish/internal/adapters/postgres"
 	c "RaiseMyFish/internal/core/cognition"
 	"RaiseMyFish/internal/core/event"
 	m "RaiseMyFish/internal/core/memory"
@@ -144,6 +145,32 @@ func checkModes(t *testing.T, s schemeStore) {
 				setter.SetCrossChannelMode(mode)
 			}
 		}
+
+		for _, ch := range []event.Channel{event.ChannelLive, event.ChannelComment} {
+			for _, thread := range []string{"fixture", ""} {
+				u := p.Audience{Account: p.Account{Channel: ch, ExternalUserID: "viewer"}, ThreadID: thread}
+				want := mode == "shared_all" && thread != ""
+				rows, err := s.ListCoreMemory(ctx, u, 10)
+				must(err)
+				found := false
+				for _, row := range rows {
+					if row.Scope != event.ScopeUserPrivate {
+						t.Fatalf("房间核心记忆越权 %v", row.Scope)
+					}
+					found = found || row.Summary == "冷启动私聊苹果"
+				}
+				if found != want {
+					t.Errorf("核心记忆 %s %s %q got=%v", mode, ch, thread, found)
+				}
+				for _, query := range []string{"私密记录", "系统内核哨兵"} {
+					hits, err := s.RecallExperiences(ctx, u, c.RecallQuery{Query: query})
+					must(err)
+					if (len(hits) > 0) != (want && query == "私密记录") {
+						t.Errorf("经历 %s %s %q %s got=%d", mode, ch, thread, query, len(hits))
+					}
+				}
+			}
+		}
 		unverified := other
 		unverified.AllowPrivateChannel = false
 		forgedCold := cold
@@ -268,11 +295,42 @@ VALUES('system-core','system','person:owner','person:owner','system-only','系�
 	group.IsPrivate = false
 	for _, mode := range []string{"scheme_c", "shared_all"} {
 		s.SetCrossChannelMode(mode)
-		for _, u := range []p.Audience{owner, forged, group} {
+		for _, u := range []p.Audience{owner, forged, group, {Account: p.Account{Channel: event.ChannelLive}, ThreadID: "fixture"}, {Account: p.Account{Channel: event.ChannelComment}, ThreadID: "fixture"}} {
 			rows, err := s.ListCoreMemory(ctx, u, 8)
 			if err != nil || (len(rows) > 0) != (u == owner) {
 				t.Fatal(mode, u, rows, err)
 			}
+		}
+	}
+}
+
+// 绕过应用查询过滤，直接验证共享角色在公开房间看不到自主经历。
+func TestS4BPG17SelfRLS(t *testing.T) {
+	db, _, ident, at := memoryFixture(t)
+	ctx := pg.WithSimNow(t.Context(), at)
+	if err := pg.NewGrowthStore(db).RecordGrowthExperience(ctx, memoryInput(ident, at, 1, p.Access{Scope: c.GrowthScopeSelf})); err != nil {
+		t.Fatal(err)
+	}
+	for _, ch := range []event.Channel{event.ChannelLive, event.ChannelComment} {
+		err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			if err := tx.Exec("SET LOCAL ROLE companion_shared_all").Error; err != nil {
+				return err
+			}
+			if err := tx.Exec(`SELECT set_config('app.cross_channel_mode','shared_all',true),set_config('app.scope','room',true),
+ set_config('app.channel',?,true),set_config('app.thread_id','fixture',true)`, ch).Error; err != nil {
+				return err
+			}
+			var n int
+			if err := tx.Raw("SELECT count(*) FROM cog_experience WHERE scope='self'").Row().Scan(&n); err != nil {
+				return err
+			}
+			if n != 0 {
+				return fmt.Errorf("%s 读取到自主经历", ch)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
 		}
 	}
 }

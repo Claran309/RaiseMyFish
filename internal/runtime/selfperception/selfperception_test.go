@@ -1294,3 +1294,52 @@ func TestChannelDisconnectSurvivesEightDaysAndMergesToOne(t *testing.T) {
 		t.Fatalf("8 天恢复后重复投递活跃经历仍须严格 == 1 条，实际 %d: %+v", len(expsReplay), expsReplay)
 	}
 }
+
+func TestS4BCommentOutage(t *testing.T) {
+	ctx := t.Context()
+	clk := &fakeClock{t: time.Now()}
+	b := inmem.New()
+	b.DB.SetNow(clk.Now)
+	s := b.Shadow()
+	svc, err := selfperception.NewService(selfperception.Deps{Events: b.EventLog, Queue: s, Snapshots: s, Experiences: s, Options: selfperception.Options{Now: clk.Now, ChannelDebounce: 30 * time.Second}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(down, up int) {
+		t.Helper()
+		for k, n := range map[event.Kind]int{event.KindSystemChannelDisconnected: down, event.KindSystemChannelReconnected: up} {
+			rows, err := b.EventLog.List(ctx, event.Query{Kinds: []event.Kind{k}})
+			if err != nil || len(rows) != n {
+				t.Fatalf("%s got=%d want=%d err=%v", k, len(rows), n, err)
+			}
+		}
+	}
+	observe := func(healthy bool, n int) {
+		t.Helper()
+		for range n {
+			if healthy {
+				err = svc.OnChannelReconnected(ctx, event.ChannelComment)
+			} else {
+				err = svc.OnChannelDisconnected(ctx, event.ChannelComment, "health_degraded")
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			clk.Advance(time.Second)
+			if err := svc.Channels.Tick(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	observe(false, 29)
+	check(0, 0)
+	observe(false, 31)
+	check(1, 0)
+	observe(true, 3)
+	observe(false, 10)
+	check(1, 0)
+	observe(true, 40)
+	check(1, 1)
+	observe(false, 60)
+	check(2, 1)
+}

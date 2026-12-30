@@ -3,6 +3,7 @@ package app
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -136,12 +137,20 @@ func loadWatchCookie(envName, fileName string) (string, error) {
 			return value, nil
 		}
 	}
-	if fileName != "" {
-		raw, err := os.ReadFile(fileName)
+	path := strings.TrimSpace(os.Getenv(fileName))
+	// 兼容直接传入显式路径，未配置的变量名不能回退到工作目录下的同名文件。
+	if dir, _ := filepath.Split(fileName); path == "" && dir != "" {
+		path = fileName
+	}
+	if path != "" {
+		raw, err := os.ReadFile(path) //nolint:gosec // 路径来自本机操作者配置或环境变量，允许工作目录以外的凭据文件。
 		if err != nil {
 			return "", errors.New("读取看播凭据文件失败")
 		}
 		value := strings.TrimSpace(string(raw))
+		if strings.ContainsAny(value, "\r\n\x00") {
+			return "", errors.New("看播凭据文件格式错误")
+		}
 		if value != "" {
 			return value, nil
 		}

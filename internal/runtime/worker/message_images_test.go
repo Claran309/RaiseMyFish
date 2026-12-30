@@ -161,3 +161,41 @@ func TestMessageImagesMerged(t *testing.T) {
 		}
 	}
 }
+
+func TestS4RGroupVision(t *testing.T) {
+	for _, tc := range []struct {
+		actor, thread string
+		age           time.Duration
+		quoted, want  bool
+	}{
+		{"a", "qq:group:g", 59, false, true}, {"other", "qq:group:g", 120, true, true}, {"a", "qq:group:g", 61, false, false}, {"other", "qq:group:g", 1, false, false}, {"a", "qq:group:x", 1, false, false},
+	} {
+		f := &visionFixture{}
+		compiler, err := c.NewCompiler([]c.Provider{f}, nil, 4000, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		db := inmem.New()
+		p := Pool{deps: Deps{Now: time.Now, SelfID: "self", Metrics: obs.NewMetrics(16), Logger: zap.NewNop(), Events: db.EventLog, Attention: db.Attention, Contexts: db.Contexts, Compiler: compiler, Reasoner: f, MaxDeepRunes: 500, MaxReplyTokens: 300, MessageImages: MessageImageOptions{NativeVisionEnabled: true}}}
+		now := time.Now()
+		at := now.Add(-tc.age * time.Second)
+		prev := event.Event{ID: "qq:self:1", Kind: event.KindMessage, Channel: event.ChannelQQ, ActorID: tc.actor, ThreadID: tc.thread, Scope: event.ScopeRoom, Text: "【图片】", OccurredAt: at, ReceivedAt: at, Payload: []byte(`{"images":["https://example.test/img"]}`)}
+		if _, err := db.EventLog.Append(t.Context(), prev); err != nil {
+			t.Fatal(err)
+		}
+		src := event.Event{ID: "qq:self:2", Kind: event.KindMessage, Channel: event.ChannelQQ, ActorID: "a", ThreadID: "qq:group:g", Scope: event.ScopeRoom, AddresseeID: "self", OccurredAt: now, ReceivedAt: now, Text: "【@我】看看"}
+		if tc.quoted {
+			src.ReplyTo = prev.ID
+			src.Payload = []byte(`{"reply_images":["https://example.test/img","file:///bad"]}`)
+		}
+		res, err := db.EventLog.Append(t.Context(), src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		j := job{opportunity: attention.Opportunity{ID: "opp", Channel: src.Channel, ThreadID: src.ThreadID, AddresseeID: src.ActorID, EventIDs: []string{src.ID}}}
+		j.scene.ThreadID, j.scene.Channel = src.ThreadID, src.Channel
+		if _, ok := p.runTurn(t.Context(), j, now, &res.Event); !ok || len(f.calls) == 0 || len(f.calls[0].ImageURLs) != map[bool]int{true: 1}[tc.want] {
+			t.Error(tc, len(f.calls))
+		}
+	}
+}
