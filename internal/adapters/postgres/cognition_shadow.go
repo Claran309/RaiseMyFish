@@ -18,6 +18,9 @@ import (
 
 const sharedMemoryGate = `(current_setting('app.cross_channel_mode',true)='shared_all' AND (
  (d.scope='user_private' AND current_setting('app.scope',true)='room'
+  AND current_setting('app.channel',true) IN ('live','comment')
+  AND NULLIF(current_setting('app.thread_id',true),'') IS NOT NULL)
+ OR (d.scope='user_private' AND current_setting('app.scope',true)='room'
   AND current_setting('app.channel',true)='qq' AND lower(current_setting('app.thread_id',true)) LIKE '%:group:%')
  OR (d.scope='user_private' AND current_setting('app.scope',true)='room'
   AND current_setting('app.channel',true)='qq' AND current_setting('app.is_private',true)='true'

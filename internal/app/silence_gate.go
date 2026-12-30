@@ -14,8 +14,10 @@ import (
 	"RaiseMyFish/internal/core/attention"
 	corecontext "RaiseMyFish/internal/core/context"
 	"RaiseMyFish/internal/core/event"
+	"RaiseMyFish/internal/core/reasoner"
 	"RaiseMyFish/internal/core/scene"
 	coresilence "RaiseMyFish/internal/core/silence"
+	"RaiseMyFish/internal/obs"
 	gatesilence "RaiseMyFish/internal/runtime/silence"
 	"RaiseMyFish/internal/runtime/toolruntime"
 )
@@ -162,6 +164,35 @@ func (a *App) silenceGateOwnsEvent(e event.Event) bool {
 	return a.silenceGateOwnsPublicConversation(e.Channel, e.Private())
 }
 
+// 两档模型可能属于不同供应商，按实际端点隔离请求去重键。只记录不透明快照号。
+func (a *App) recordGateUsage(ctx context.Context, purpose, snapshotID string, resp reasoner.Response, err error, elapsed time.Duration) {
+	if purpose != "gate_strong" || a.StrongReasoner == nil || a.Usage == nil {
+		a.recordReasonerUsage(ctx, purpose, snapshotID, snapshotID, resp, err, elapsed)
+		return
+	}
+	base := strings.TrimSpace(a.Config.LLM.StrongBaseURL)
+	if base == "" {
+		base = a.Config.LLM.BaseURL
+	}
+	model := strings.TrimSpace(resp.Model)
+	if model == "" && a.LLMEnabled {
+		model = strings.TrimSpace(a.Config.LLM.StrongModel)
+	}
+	if model == "" {
+		model = a.defaultLLMModel()
+	}
+	if resp.Latency > 0 {
+		elapsed = resp.Latency
+	}
+	usage := resp.EffectiveUsage()
+	_, _ = a.Usage.Record(ctx, obs.LLMUsageRecord{
+		TraceID: snapshotID, ContextID: snapshotID, Purpose: purpose, Model: model,
+		ProviderScope: reasonerProviderScope(a.StrongReasoner, base), RequestID: resp.RequestID,
+		PromptTokens: usage.PromptTokens, CompletionTokens: usage.CompletionTokens, CachedPromptTokens: usage.CachedPromptTokens,
+		OK: err == nil, ErrorCode: reasonerUsageErrorCode(err), LatencyMS: int(elapsed.Milliseconds()),
+	})
+}
+
 // startSilenceGate 按配置启动 V4 主动沉默门控后台循环。
 // 1. 影子入队通过有界非阻塞 channel 交由单一后台 goroutine 带超时异步消费，绝不阻塞 App.Ingest V2 热路径；
 // 2. gate.Run 遇可恢复错误时按指数退避重启，仅在 ctx.Done() 时优雅退出并关闭审计器刷盘。
@@ -204,6 +235,7 @@ func (a *App) startSilenceGate(ctx context.Context) error {
 	}
 	gate, err := gatesilence.New(gatesilence.Options{
 		Fast:             a.Reasoner,
+		RecordUsage:      a.recordGateUsage,
 		Strong:           strong,
 		Store:            deps.store,
 		Audit:            deps.audit,

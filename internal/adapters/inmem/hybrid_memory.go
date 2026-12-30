@@ -42,6 +42,9 @@ func (s *ShadowStore) visibleMemory(a p.Access, u p.Audience, participant string
 	if s.sharedAll {
 		switch a.Scope {
 		case event.ScopeUserPrivate:
+			if !u.IsPrivate && (u.Channel == event.ChannelLive || u.Channel == event.ChannelComment) && strings.TrimSpace(u.ThreadID) != "" {
+				return true
+			}
 			if !u.IsPrivate && u.Channel == event.ChannelQQ && strings.Contains(strings.ToLower(u.ThreadID), ":group:") {
 				return true
 			}

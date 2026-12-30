@@ -57,6 +57,7 @@ type Comment struct {
 	log         *zap.Logger
 	mu          sync.RWMutex
 	running     bool
+	ownedReady  bool
 	lastError   string
 	lastOwnedAt time.Time
 	closed      atomic.Bool
@@ -209,6 +210,7 @@ func (c *Comment) startOwned(ctx context.Context, sink event.Ingestor) error {
 		}
 		err := c.pollComments(ctx, sink, seen)
 		c.mu.Lock()
+		c.ownedReady = err == nil
 		c.lastError = ownedCommentHealthError(err)
 		c.mu.Unlock()
 		timer := time.NewTimer(c.interval)
@@ -395,13 +397,13 @@ func (c *Comment) Health() channel.Health {
 	defer c.mu.RUnlock()
 	if c.owned != nil {
 		return channel.Health{
-			OK: c.running && c.lastError == "", Running: c.running,
+			OK: c.running && c.ownedReady && c.lastError == "", Running: c.running,
 			LastEventAt: c.lastOwnedAt, LastError: c.lastError,
 		}
 	}
 	return channel.Health{
-		OK: h.OK || c.running, Running: c.running, Offline: h.Offline,
-		LastEventAt: h.LastEventAt, LastError: c.lastError, Reconnects: h.Reconnects,
+		OK: h.OK && c.running, Running: c.running, Offline: h.Offline,
+		LastEventAt: h.LastEventAt, LastError: h.LastError, Reconnects: h.Reconnects,
 	}
 }
 
@@ -409,6 +411,7 @@ func (c *Comment) setRunning(value bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.running = value
+	c.ownedReady = false
 }
 
 func (c *Comment) setError(err error) {

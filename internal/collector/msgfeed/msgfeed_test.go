@@ -218,3 +218,17 @@ func TestNewRejectsBadInterval(t *testing.T) {
 		t.Fatal("过大间隔应拒绝")
 	}
 }
+
+func TestS4BEmptyPollRecovery(t *testing.T) {
+	c, err := New(&batchFetcher{}, Options{Log: zap.NewNop()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.record(errors.New("模拟轮询失败"))
+	if err := c.Poll(t.Context(), func(context.Context, event.Event) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if h := c.Health(); !h.OK || h.LastError != "" || !h.LastEventAt.IsZero() {
+		t.Fatal(h)
+	}
+}

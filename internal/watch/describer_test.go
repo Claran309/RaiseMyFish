@@ -367,3 +367,28 @@ func TestDescribeHTTPErrorPreservesUsageWithoutLeakingBody(t *testing.T) {
 		t.Fatalf("视觉 HTTP 500 错误体中的已知用量丢失：ok=%v got=%+v", gotOK, got)
 	}
 }
+
+func TestS4BVisionSummary(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req visionRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		if req.MaxTokens < 384 || req.MaxTokens > 512 || !strings.Contains(req.Messages[0].Content[0].Text, "1–3") {
+			t.Errorf("摘要预算或提示异常 %d", req.MaxTokens)
+		}
+		fmt.Fprint(w, `{"choices":[{"finish_reason":"length","message":{"content":"人物转身。随后走向"}}]}`)
+	}))
+	defer server.Close()
+	d, err := NewOpenAIDescriber(server.URL, "", "mock", nil, time.Second, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame := tempPath(t, "frame.jpg")
+	writeTestFile(t, frame, []byte("frame"))
+	got, err := d.Describe(t.Context(), []string{frame}, DefaultPrompt)
+	if err != nil || got != "人物转身。" {
+		t.Fatal(got, err)
+	}
+}

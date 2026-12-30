@@ -121,6 +121,7 @@ type channelDownState struct {
 	since            time.Time
 	sustainedEmitted bool
 	lastRawReason    string
+	healthySince     time.Time
 }
 
 func NewChannelMonitor(snapshots self.StateSnapshotStore, pub Publisher, opts Options) *ChannelMonitor {
@@ -137,7 +138,7 @@ func channelIncidentKey(ch event.Channel, since time.Time) string {
 }
 
 // OnDisconnected 记录通道断连并经 M3 Debounce 发出 system.channel_disconnected。
-// 持续时长未达 ChannelSustainedMin(60s) 时为 Severity=1（不膨胀 cog_experience），达到或超过后提升为 Severity=2。
+// 评论仅在防抖确认后发布一次有效跃迁。其余通道持续时长未达 ChannelSustainedMin(60s) 时为 Severity=1（不膨胀 cog_experience），达到或超过后提升为 Severity=2。
 func (m *ChannelMonitor) OnDisconnected(ctx context.Context, ch event.Channel, rawDetail string) error {
 	if !ch.Valid() {
 		return fmt.Errorf("无效通道: %q", ch)
@@ -150,6 +151,11 @@ func (m *ChannelMonitor) OnDisconnected(ctx context.Context, ch event.Channel, r
 		m.down[ch] = st
 	} else if rawDetail != "" {
 		st.lastRawReason = rawDetail
+	}
+	if ch == event.ChannelComment {
+		defer m.mu.Unlock()
+		st.healthySince = time.Time{}
+		return m.commentDownLocked(ctx, st, now)
 	}
 	elapsedSec := int64(now.Sub(st.since).Seconds())
 	severity := 1
@@ -204,8 +210,24 @@ func (m *ChannelMonitor) OnReconnected(ctx context.Context, ch event.Channel) er
 		m.mu.Unlock()
 		return nil
 	}
-	delete(m.down, ch)
-	m.mu.Unlock()
+	if ch == event.ChannelComment {
+		defer m.mu.Unlock()
+		if !st.sustainedEmitted {
+			delete(m.down, ch)
+			return nil
+		}
+		// 需要连续健康观测，单次成功不能结束当前断线周期。
+		if st.healthySince.IsZero() {
+			st.healthySince = now
+			return nil
+		}
+		if now.Sub(st.healthySince) < m.opts.ChannelDebounce {
+			return nil
+		}
+	} else {
+		delete(m.down, ch)
+		m.mu.Unlock()
+	}
 
 	elapsedSec := max(int64(0), int64(now.Sub(st.since).Seconds()))
 	severity := 1
@@ -239,10 +261,13 @@ func (m *ChannelMonitor) OnReconnected(ctx context.Context, ch event.Channel) er
 		ReceivedAt:   now,
 	}
 	_, _, err := m.pub.Publish(ctx, ev)
+	if err == nil && ch == event.ChannelComment {
+		delete(m.down, ch)
+	}
 	return err
 }
 
-// Tick 检查持续断连且尚未晋升的通道；一旦断连持续 >= 60s 立即发出 Severity=2 沉淀事件。
+// Tick 检查评论防抖窗口及其他通道的持续断连晋升。
 func (m *ChannelMonitor) Tick(ctx context.Context) error {
 	now := m.opts.Now().UTC()
 	type pending struct {
@@ -252,8 +277,15 @@ func (m *ChannelMonitor) Tick(ctx context.Context) error {
 		reason     string
 	}
 	var toEmit []pending
+	var errs []error
 	m.mu.Lock()
 	for ch, st := range m.down {
+		if ch == event.ChannelComment {
+			if err := m.commentDownLocked(ctx, st, now); err != nil {
+				errs = append(errs, err)
+			}
+			continue
+		}
 		if st.sustainedEmitted {
 			continue
 		}
@@ -267,7 +299,6 @@ func (m *ChannelMonitor) Tick(ctx context.Context) error {
 	}
 	m.mu.Unlock()
 
-	var errs []error
 	afterSec := min(60, max(1, int(m.opts.ChannelDebounce.Seconds())))
 	for _, item := range toEmit {
 		raw, _ := json.Marshal(map[string]any{
@@ -296,6 +327,30 @@ func (m *ChannelMonitor) Tick(ctx context.Context) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// 评论轮询的每秒健康采样和周期检查共用同一跃迁，队列防抖无法撤销已写入的事件。
+func (m *ChannelMonitor) commentDownLocked(ctx context.Context, st *channelDownState, now time.Time) error {
+	elapsed := now.Sub(st.since)
+	if st.sustainedEmitted || elapsed < m.opts.ChannelDebounce {
+		return nil
+	}
+	const ch = event.ChannelComment
+	if err := m.saveChannelSnapshot(ctx, ch, "disconnected", st.since, now); err != nil {
+		return err
+	}
+	seconds := int64(elapsed.Seconds())
+	raw, _ := json.Marshal(map[string]any{"channel": ch, "down_since": st.since.Format(time.RFC3339), "elapsed_seconds": seconds, "detail": st.lastRawReason})
+	_, _, err := m.pub.Publish(ctx, event.Event{
+		Domain: event.System, Kind: event.KindSystemChannelDisconnected, Scope: event.ScopeSystem,
+		Channel: ch, ThreadID: "system:channel:" + string(ch), Severity: 2, Delta: seconds,
+		DedupeKey:   fmt.Sprintf("sys:ch:%s:down:%d:sustained", ch, st.since.Unix()),
+		CoalesceKey: channelIncidentKey(ch, st.since), RawPayload: raw, OccurredAt: now, ReceivedAt: now,
+	})
+	if err == nil {
+		st.sustainedEmitted = true
+	}
+	return err
 }
 
 func (m *ChannelMonitor) saveChannelSnapshot(ctx context.Context, ch event.Channel, status string, since, now time.Time) error {

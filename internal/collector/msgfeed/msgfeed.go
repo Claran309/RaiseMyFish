@@ -300,6 +300,11 @@ func (c *Collector) Poll(ctx context.Context, ingest func(context.Context, event
 			return fmt.Errorf("保存消息监听水位：%w", err)
 		}
 	}
+	// 空批次也能证明轮询已恢复，只有整批成功才更新健康状态。
+	c.mu.Lock()
+	c.health.OK = true
+	c.health.LastError = ""
+	c.mu.Unlock()
 	return nil
 }
 
@@ -447,6 +452,5 @@ func (c *Collector) record(err error) {
 func (c *Collector) recordEvent(now time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.health.OK = true
 	c.health.LastEventAt = now
 }
