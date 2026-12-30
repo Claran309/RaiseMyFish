@@ -15,13 +15,16 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
+
+	"RaiseMyFish/internal/core/reasoner"
 )
 
 const (
 	maxFrameBytes       = 4 << 20
 	maxVisionBytes      = 2 << 20
 	maxVisionErrorBytes = 64 << 10
-	visionMaxTokens     = 256
+	visionMaxTokens     = 512
 	visionTemp          = 0.3
 	visionHTTPTimeout   = 30 * time.Second
 )
@@ -131,7 +134,8 @@ type visionResponse struct {
 	ID      string `json:"id"`
 	Model   string `json:"model"`
 	Choices []struct {
-		Message struct {
+		FinishReason string `json:"finish_reason"`
+		Message      struct {
 			Content *string `json:"content"`
 		} `json:"message"`
 	} `json:"choices"`
@@ -261,6 +265,16 @@ func (d *OpenAIDescriber) describe(ctx context.Context, count int, prompt string
 		return "", errors.New("视觉模型响应缺少描述")
 	}
 	text = strings.TrimSpace(*decoded.Choices[0].Message.Content)
+	// 检测到长度截断时只保留完整句，避免将半句话当成观察事实。
+	if reasoner.OutputTruncated(decoded.Choices[0].FinishReason, reasoner.Usage{CompletionTokens: usage.OutputTokens}, visionMaxTokens) {
+		i := strings.LastIndexAny(text, "。！？!?")
+		if i < 0 {
+			usage.ErrorCode = "truncated"
+			return "", errors.New("视觉描述被截断")
+		}
+		_, size := utf8.DecodeRuneInString(text[i:])
+		text = text[:i+size]
+	}
 	if text == "" {
 		usage.ErrorCode = "empty_output"
 		return "", errors.New("视觉模型返回空描述")

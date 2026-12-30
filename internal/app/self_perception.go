@@ -258,6 +258,10 @@ func (a *App) recordSelfPerceptionInteraction(ctx context.Context, res event.App
 	if a == nil || a.SelfPerception == nil || !res.Inserted || res.Event.Kind != event.KindMessage {
 		return
 	}
+	// 回填与已人工回复的历史仍留在入站账本，但不创建或重置互动计时。
+	if res.Event.Channel == event.ChannelDM && event.HasTag(res.Event.Tags, event.TagDMHistoryOnly) {
+		return
+	}
 	opCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	_ = a.SelfPerception.RecordInteractionWithActor(opCtx, res.Event.Channel, res.Event.ThreadID, res.Event.ActorID, res.Event.OccurredAt)

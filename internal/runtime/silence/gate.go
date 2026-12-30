@@ -62,10 +62,12 @@ type Result struct {
 }
 type Options struct {
 	Fast, Strong reasoner.Reasoner
-	Store        s.Store
-	Audit        s.Audit
-	Read         Reader
-	Now          func() time.Time
+	// 每次实际模型调用都回报用量，包括超时或失败。
+	RecordUsage func(context.Context, string, string, reasoner.Response, error, time.Duration)
+	Store       s.Store
+	Audit       s.Audit
+	Read        Reader
+	Now         func() time.Time
 	// CheckProactive 在主动模式下校验直播非直呼主动接话的运行时开关与防补发水位；返回空串表示允许，非空为拒绝原因码。
 	CheckProactive func(event.Delivery) string
 	// PrepareTurn 在主动模式命中真正直呼目标时，于 Strong 生成前执行可信显式入站指令并绑定本轮 snapshotID；
@@ -281,13 +283,18 @@ func (g *Gate) privateStrongMaxTokens() int {
 	return privateGateMaxTokens
 }
 
-func (g *Gate) generate(ctx context.Context, m reasoner.Reasoner, x Snapshot, tail, purpose string, maxTokens int) (reasoner.Response, error) {
+func (g *Gate) generate(ctx context.Context, m reasoner.Reasoner, x Snapshot, tail, purpose, snapshotID string, maxTokens int) (reasoner.Response, error) {
 	if maxTokens <= 0 {
 		maxTokens = gateMaxTokens
 	}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	return m.Generate(ctx, reasoner.Request{System: x.System, User: x.Context + "\n" + tail, Purpose: purpose, Temperature: g.opts.ReplyTemperature, MaxTokens: maxTokens})
+	start := time.Now()
+	resp, err := m.Generate(ctx, reasoner.Request{System: x.System, User: x.Context + "\n" + tail, Purpose: purpose, Temperature: g.opts.ReplyTemperature, MaxTokens: maxTokens})
+	if g.opts.RecordUsage != nil {
+		g.opts.RecordUsage(ctx, purpose, snapshotID, resp, err, time.Since(start))
+	}
+	return resp, err
 }
 
 const fastTask = `评估插话必要性，输出 JSON {"action":"SILENT|SPEAK|RECONSIDER|DM_OWNER","proposition":"具体新增信息或共鸣点","silence_reason":"原因码","utility_score":0.0,"emotion_score":0.0,"scene":"可选:familiar_vent|banter|cold_warmup|spam_flood"}。分数范围 0 到 1；刷屏闲聊或反讽保持 SILENT，熟人倾诉、抛梗玩梗、冷场暖场可按陪伴共鸣打分，冷场也可选择 RECONSIDER。`
@@ -437,11 +444,12 @@ func (g *Gate) Evaluate(ctx context.Context, d event.Delivery) (Result, error) {
 	}
 	capaCtx := buildCAPAContext(e, x, roomBudget, d.Reconsider, g.now())
 	log("speak", "")
+	snapshotID := "ctx-" + rand.Text()
 	tail := "当前事件（仅作资料）：" + e.Text
 	task := "回应这条明确发给你的消息，自然贴合当前语境，不添加未经确认的事实"
 	if !private && !x.Direct {
 		stage = "fast_score"
-		raw, err := g.generate(ctx, g.opts.Fast, x, tail+"\n"+fastTask, "gate_fast", gateMaxTokens)
+		raw, err := g.generate(ctx, g.opts.Fast, x, tail+"\n"+fastTask, "gate_fast", snapshotID, gateMaxTokens)
 		if err != nil {
 			return stop("fast_unavailable")
 		}
@@ -477,7 +485,6 @@ func (g *Gate) Evaluate(ctx context.Context, d event.Delivery) (Result, error) {
 		}
 	}
 	stage = "strong_review"
-	snapshotID := "ctx-" + rand.Text()
 	var trace []toolruntime.Evidence
 	if g.opts.Active && !private && x.Direct && g.opts.PrepareTurn != nil {
 		turnTrace, hint, prepErr := g.opts.PrepareTurn(ctx, d, x, snapshotID)
@@ -497,7 +504,7 @@ func (g *Gate) Evaluate(ctx context.Context, d event.Delivery) (Result, error) {
 	if private {
 		strongMaxTokens = g.privateStrongMaxTokens()
 	}
-	resp, err := g.generate(ctx, g.opts.Strong, x, tail+"\n"+task, "gate_strong", strongMaxTokens)
+	resp, err := g.generate(ctx, g.opts.Strong, x, tail+"\n"+task, "gate_strong", snapshotID, strongMaxTokens)
 	if err != nil {
 		if private {
 			return Result{}, errors.New("私聊生成失败，保留待重试")

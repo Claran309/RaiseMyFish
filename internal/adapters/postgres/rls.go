@@ -162,7 +162,9 @@ func withScopedTxCore(ctx context.Context, db *gorm.DB, audience p.Audience, cfg
 		}
 		mode := "scheme_c"
 		privateQQ := audience.PrivateSession() && audience.Channel == event.ChannelQQ && sc.ThreadID != "" && strings.TrimSpace(audience.ExternalUserID) != ""
-		if allowSharedAllRole && db.Statement.Context.Value(modeKey{}) == true && (!audience.IsPrivate || sc.PrivateVerified || privateQQ) {
+		// 直播和评论仅在有真实线程的公开房间中启用共享角色。
+		publicAudience := !audience.IsPrivate && (sc.Channel != event.ChannelLive && sc.Channel != event.ChannelComment || sc.Scope == event.ScopeRoom)
+		if allowSharedAllRole && db.Statement.Context.Value(modeKey{}) == true && (publicAudience || sc.PrivateVerified || privateQQ) {
 			mode = "shared_all"
 		}
 		var sharedDMPersonID string

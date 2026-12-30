@@ -30,6 +30,7 @@ const (
 	defaultMessagePageSize = 100
 	defaultMaxSessionPages = 5
 	defaultMaxMessagePages = 5
+	coldHistoryBudget      = 25
 )
 
 // atFromUnix 把秒级时间戳转成时间；0 表示未知。
@@ -93,6 +94,8 @@ type BiliFetcher struct {
 	baselineReady bool
 	// baselineAt 记录当前账号建立基线的时刻（UTC），用于校验基线后新陌生会话入站。
 	baselineAt time.Time
+	// coldResume 仅供历史轮转调度，不作为已读或已回复证明。
+	coldResume string
 	// cursorsAccount/lastAccount 标记内存态属于哪个账号；切号后重新加载。
 	cursorsAccount string
 	lastAccount    string
@@ -150,7 +153,24 @@ func (f *BiliFetcher) Fetch(ctx context.Context) (Batch, error) {
 	readStates := make([]SessionReadState, 0, len(sessions))
 	var selfOutbounds []OutboundObservation
 	var maxObservedAt time.Time
-	for _, s := range sessions {
+	// 首次接管旧会话时按整会话分批，未处理者不写水位，下一轮继续按账号基线核验。
+	// 已有水位的增量、基线后新会话与时间未知的会话不受历史预算阻塞。
+	remaining := coldHistoryBudget
+	coldBefore := f.nowUTC().Add(-72 * time.Hour)
+	f.mu.Lock()
+	resume := f.coldResume
+	f.mu.Unlock()
+	start := 0
+	for i, s := range sessions {
+		if s.TalkerID == resume {
+			start = i
+			break
+		}
+	}
+	var deferred string
+	// 详情失败或没有序号的会话不会写水位，轮转起点避免它们持续占满预算。
+	for i := range sessions {
+		s := sessions[(start+i)%len(sessions)]
 		if ts := atFromUnix(s.Timestamp); ts.After(maxObservedAt) {
 			maxObservedAt = ts
 		}
@@ -166,10 +186,23 @@ func (f *BiliFetcher) Fetch(ctx context.Context) (Batch, error) {
 				UnreadCount: uc,
 			})
 		}
+		_, known := current[s.TalkerID]
+		at := atFromUnix(s.Timestamp)
+		beforeBaseline := !baselineReady || baselineAt.IsZero() || !at.After(baselineAt)
+		cold := !known && beforeBaseline && !at.IsZero() && (!at.After(coldBefore) || s.SenderUID == selfID)
+		if cold && remaining <= 0 {
+			if deferred == "" {
+				deferred = s.TalkerID
+			}
+			continue
+		}
 		msgs, outbounds, changed, fetchErr := f.fetchSession(ctx, client, selfID, s, current, next, baselineReady, baselineAt)
 		if fetchErr != nil {
 			release()
 			return Batch{}, fetchErr
+		}
+		if cold {
+			remaining -= max(1, len(msgs))
 		}
 		for i, m := range msgs {
 			if extra, ok := media[[2]string{m.PeerID, m.ID}]; ok {
@@ -198,7 +231,7 @@ func (f *BiliFetcher) Fetch(ctx context.Context) (Batch, error) {
 		AccountID:     actor.AccountID,
 		SelfID:        selfID,
 	}
-	if dirty {
+	if dirty || deferred != resume {
 		account := selfID
 		commitBaseline := baselineAt
 		if !baselineReady || commitBaseline.IsZero() {
@@ -207,7 +240,7 @@ func (f *BiliFetcher) Fetch(ctx context.Context) (Batch, error) {
 				commitBaseline = maxObservedAt.UTC()
 			}
 		}
-		batch.Commit = func() error { return f.commit(account, next, commitBaseline) }
+		batch.Commit = func() error { return f.commit(account, next, commitBaseline, deferred) }
 	}
 	return batch, nil
 }
@@ -295,6 +328,7 @@ func (f *BiliFetcher) snapshotCursors(account string) (map[string]Cursor, bool, 
 	// 切号后必须换用该账号自己的水位、基线与 last_msg 去重表；
 	// 否则旧账号的水位会把新账号的历史误判成「已读」或基线后新入站。
 	if f.cursorsAccount != account {
+		f.coldResume = ""
 		f.baselineReady = false
 		f.baselineAt = time.Time{}
 		f.msgBlocked = nil
@@ -334,7 +368,7 @@ func (f *BiliFetcher) snapshotCursors(account string) (map[string]Cursor, bool, 
 	return cloneCursors(f.cursors), f.baselineReady, f.baselineAt, nil
 }
 
-func (f *BiliFetcher) commit(account string, next map[string]Cursor, baselineAt time.Time) error {
+func (f *BiliFetcher) commit(account string, next map[string]Cursor, baselineAt time.Time, coldResume string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.Cursors != nil {
@@ -346,6 +380,7 @@ func (f *BiliFetcher) commit(account string, next map[string]Cursor, baselineAt 
 			return err
 		}
 	}
+	f.coldResume = coldResume
 	f.cursors = cloneCursors(next)
 	f.baselineReady = true
 	if !baselineAt.IsZero() {
