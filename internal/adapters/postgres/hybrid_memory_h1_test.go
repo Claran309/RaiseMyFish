@@ -23,6 +23,19 @@ func TestH1Modes(t *testing.T) {
 			t.Fatal(err)
 		}
 		pool.SetMaxOpenConns(1)
+		if _, err := db.Events.Append(t.Context(), event.Event{
+			ID:         "src-cold-apple",
+			Channel:    event.ChannelQQ,
+			ThreadID:   "qq:fish:private:cold",
+			ActorID:    "cold",
+			Scope:      event.ScopeUserPrivate,
+			Kind:       event.KindMessage,
+			Source:     "onebot",
+			Text:       "冷启动私聊苹果",
+			OccurredAt: time.Now().UTC(),
+		}); err != nil {
+			t.Fatal(err)
+		}
 		checkModes(t, s)
 		var mode, sharedDM string
 		if err := pool.QueryRowContext(t.Context(), "SELECT coalesce(current_setting('app.cross_channel_mode',true),''),coalesce(current_setting('app.shared_dm_person_id',true),'')").Scan(&mode, &sharedDM); err != nil || mode != "" || sharedDM != "" {
