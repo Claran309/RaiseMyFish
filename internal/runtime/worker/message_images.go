@@ -11,6 +11,7 @@ import (
 	"RaiseMyFish/internal/core/event"
 	"RaiseMyFish/internal/core/reasoner"
 	"RaiseMyFish/internal/llmmeta"
+	"RaiseMyFish/internal/runtime/contextproviders"
 )
 
 // MessageImageReader 读取本轮已绑定的消息附图并返回视觉证据。
@@ -33,34 +34,42 @@ func (o MessageImageOptions) DescribeMessageImages(ctx context.Context, urls []s
 func (o MessageImageOptions) nativeVision() bool { return o.NativeVisionEnabled }
 
 func boundImageURLs(source *event.Event, audience event.Audience) []string {
-	if source == nil || source.ThreadID == "" || source.ActorID == "" || source.ThreadID != audience.ThreadID || source.Channel != audience.Channel || source.ActorID != audience.ActorID || source.Kind != event.KindMessage {
-		return nil
-	}
-	switch source.Channel {
-	case event.ChannelQQ:
-		if audience.Private && source.Scope != event.ScopeUserPrivate || !audience.Private && source.Scope != event.ScopeRoom {
-			return nil
-		}
-	case event.ChannelDM:
-		if source.Scope != event.ScopeUserPrivate || !audience.Private {
-			return nil
-		}
-	case event.ChannelComment:
-		if source.Scope != event.ScopePublic || audience.Private {
-			return nil
-		}
-	default:
+	if !matchesImageAudience(source, audience) {
 		return nil
 	}
 	return messageImageURLs(*source)
 }
 
+func matchesImageAudience(source *event.Event, audience event.Audience) bool {
+	if source == nil || source.ThreadID == "" || source.ActorID == "" || source.ThreadID != audience.ThreadID || source.Channel != audience.Channel || source.ActorID != audience.ActorID || source.Kind != event.KindMessage {
+		return false
+	}
+	switch source.Channel {
+	case event.ChannelQQ:
+		return audience.Private && source.Scope == event.ScopeUserPrivate || !audience.Private && source.Scope == event.ScopeRoom
+	case event.ChannelDM:
+		return source.Scope == event.ScopeUserPrivate && audience.Private
+	case event.ChannelComment:
+		return source.Scope == event.ScopePublic && !audience.Private
+	}
+	return false
+}
+
 // 场景只保留事件引用。按机会顺序回读原始载荷，每条都重新核验受众。
-func (p *Pool) turnImageURLs(ctx context.Context, ids []string, bound *event.Event, a event.Audience) (string, []string) {
+func (p *Pool) turnImageURLs(ctx context.Context, ids []string, bound *event.Event, a event.Audience) (context.Context, string, []string) {
 	var urls []string
 	var sourceID string
 	add := func(e *event.Event) {
-		for _, url := range boundImageURLs(e, a) {
+		if !matchesImageAudience(e, a) {
+			return
+		}
+		if e.Channel == event.ChannelQQ && e.ReplyTo != "" {
+			ctx = contextproviders.WithQQReply(ctx, *e)
+		}
+		if len(urls) >= reasoner.MaxTurnImages {
+			return
+		}
+		for _, url := range messageImageURLs(*e) {
 			if !slices.Contains(urls, url) {
 				if sourceID == "" {
 					sourceID = e.ID
@@ -82,14 +91,34 @@ func (p *Pool) turnImageURLs(ctx context.Context, ids []string, bound *event.Eve
 				add(&e)
 			}
 		}
-		if len(urls) == reasoner.MaxTurnImages {
-			return sourceID, urls
-		}
 	}
 	if bound != nil && !slices.Contains(ids, bound.ID) {
 		add(bound)
 	}
-	return sourceID, urls
+	// 仅直接点名且本轮无图时，尝试同一群内该用户紧邻的单图消息。
+	if len(urls) == 0 && a.Channel == event.ChannelQQ && !a.Private && matchesImageAudience(bound, a) {
+		if prev := p.previousQQImage(read, *bound, a); prev != nil {
+			add(prev)
+		}
+	}
+	return ctx, sourceID, urls
+}
+
+func (p *Pool) previousQQImage(ctx context.Context, bound event.Event, a event.Audience) *event.Event {
+	if bound.AddresseeID == "" || bound.AddresseeID != p.selfIDFor(a.Channel) || bound.ReplyTo != "" || bound.Seq <= 1 || p.deps.Events == nil {
+		return nil
+	}
+	since := bound.ReceivedAt.Add(-time.Minute)
+	rows, err := p.deps.Events.List(ctx, event.Query{HistoryAudience: &a, ActorIDs: []string{a.ActorID}, Kinds: []event.Kind{event.KindMessage}, ThroughSeq: bound.Seq - 1, Since: &since, Until: &bound.ReceivedAt, Limit: 64})
+	if err != nil || len(rows) == 0 || len(rows) >= 64 {
+		return nil
+	}
+	prev := rows[len(rows)-1]
+	age := bound.OccurredAt.Sub(prev.OccurredAt)
+	if age < 0 || age > time.Minute || prev.ReplyTo != "" || strings.TrimSpace(strings.ReplaceAll(prev.Text, "【图片】", "")) != "" {
+		return nil
+	}
+	return &prev
 }
 
 func (p *Pool) describeBoundImages(ctx context.Context, sourceID string, urls []string, opportunityID string) *corecontext.MessageImageEvidence {
@@ -111,12 +140,17 @@ func messageImageURLs(source event.Event) []string {
 	switch source.Channel {
 	case event.ChannelQQ:
 		var m struct {
-			Images []string `json:"images"`
+			Images      []string `json:"images"`
+			ReplyImages []string `json:"reply_images"`
 		}
 		if json.Unmarshal(source.Payload, &m) != nil {
 			return nil
 		}
-		return reasoner.FilterImageURLs(m.Images)
+		urls = reasoner.FilterImageURLs(m.Images)
+		if source.ReplyTo != "" {
+			urls = append(urls, reasoner.FilterImageURLs(m.ReplyImages)...)
+		}
+		return urls
 	case event.ChannelDM:
 		var meta struct {
 			Images string `json:"images"`

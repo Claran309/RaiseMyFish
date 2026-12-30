@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -215,9 +216,11 @@ func AuditTurnReply(text, turn string, trace []Evidence, trigger string) Commitm
 			hasStateReceipt = true
 		}
 	}
+	trigger = strings.Join(strings.Fields(trigger), "")
 	reminderRequest := containsIntent(trigger, "提醒", "闹钟", "定时", "日程", "待办") || isReminderCallRequest(trigger)
-	memoryRequest := containsIntent(trigger, "记住", "记着", "记下", "记一下", "记好", "记忆", "保存", "长期偏好", "硬约束")
-	ack := containsAffirmativeAction(flat, "记下了") || containsAffirmativeAction(flat, "记着了") || containsAffirmativeAction(flat, "记好了")
+	memoryRequest := containsIntent(trigger, "记住", "记着", "记下", "记一下", "记好", "放进记忆", "加入记忆", "存入记忆", "写入记忆", "更新记忆", "请记忆", "保存", "长期偏好", "硬约束")
+	later := containsAffirmativeAction(flat, "以后喊你") || containsAffirmativeAction(flat, "以后叫你") || containsAffirmativeAction(flat, "以后提醒你")
+	ack := later || containsAffirmativeAction(flat, "记下了") || containsAffirmativeAction(flat, "记着了") || containsAffirmativeAction(flat, "记好了")
 	audit.UnverifiedReminder = !hasReminder && (claimsUnverifiedToolCommitment(flat) || reminderRequest && ack)
 	if !hasStateReceipt {
 		for _, phrase := range []string{"记着了", "已经记下了", "已经记下", "已记下了", "已记下", "记下了", "帮你记好了", "记好了", "已经保存", "已保存", "存好了", "写入记忆", "记到小本本"} {
@@ -252,14 +255,23 @@ func containsIntent(text string, words ...string) bool {
 
 // isReminderCallRequest 区分带时间/唤醒语义的“叫我”（提醒）与称呼偏好（如“以后叫我小鱼”）。
 func isReminderCallRequest(trigger string) bool {
-	if !strings.Contains(trigger, "叫我") {
+	if strings.Contains(trigger, "别忘了") && reminderTime(trigger) {
+		return true
+	}
+	if !containsIntent(trigger, "叫我", "喊我") {
 		return false
 	}
 	if containsIntent(trigger, "以后叫我", "以后就叫我", "可以叫我", "请叫我", "别叫我", "不要叫我", "改叫我", "你就叫我", "管我叫") {
 		return false
 	}
-	return containsIntent(trigger, "秒后", "分钟后", "小时后", "天后", "明早", "明天", "点", "起床", "到时候", "到时", "准时", "按时")
+	return reminderTime(trigger) || containsIntent(trigger, "起床", "到时", "准时", "按时")
 }
+
+func reminderTime(text string) bool {
+	return containsIntent(strings.ReplaceAll(text, "以后", "后"), "秒后", "分钟后", "小时后", "天后", "明早", "明天", "过会儿", "一会儿", "点钟", "到时候") || clockPoint.MatchString(text)
+}
+
+var clockPoint = regexp.MustCompile(`[0-9零一二两三四五六七八九十]点`)
 
 // VerifyCommitmentReply 核验代理承诺、定时动作和记忆写入。
 func VerifyCommitmentReply(text, turn string, trace []Evidence) string {
@@ -301,14 +313,11 @@ func claimsUnverifiedToolCommitment(flat string) bool {
 			break
 		}
 	}
-	for _, when := range []string{"秒后", "分钟后", "小时后", "天后", "明早", "明天", "点钟", "到时候"} {
-		if strings.Contains(flat, when) {
-			for _, act := range []string{"叫你", "提醒你", "喊你", "设好了", "设上了", "已设好", "已经设好", "设好提醒", "定好闹钟"} {
-				if containsAffirmativeAction(flat, act) {
-					return true
-				}
+	if reminderTime(flat) {
+		for _, act := range []string{"叫你", "提醒你", "喊你", "设好了", "设上了", "已设好", "已经设好", "设好提醒", "定好闹钟"} {
+			if containsAffirmativeAction(flat, act) {
+				return true
 			}
-			break
 		}
 	}
 	if !hasTarget {

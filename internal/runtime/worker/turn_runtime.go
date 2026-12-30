@@ -80,7 +80,7 @@ func (p *Pool) runTurn(ctx context.Context, j job, start time.Time, boundSource 
 	}
 	useTools := p.useToolsForRoute(j.opportunity, route, activeRT.toolLoop)
 
-	imageID, urls := p.turnImageURLs(ctx, j.opportunity.EventIDs, boundSource, audience)
+	ctx, imageID, urls := p.turnImageURLs(ctx, j.opportunity.EventIDs, boundSource, audience)
 	var images *reasoner.TurnImages
 	if opt, ok := p.deps.MessageImages.(interface{ nativeVision() bool }); ok && opt.nativeVision() && audience.Channel == event.ChannelQQ {
 		images = &reasoner.TurnImages{URLs: urls}

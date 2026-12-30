@@ -52,7 +52,8 @@ func (p selfProvider) Provide(ctx context.Context, req corecontext.Request) (cor
 	if err != nil {
 		return corecontext.SectionData{}, err
 	}
-	gap := p.latestGap(ctx, now, allowInternal)
+	fresh := presence.Online && presence.EndedAt == nil && !presence.StartedAt.IsZero() && !now.Before(presence.StartedAt) && now.Sub(presence.StartedAt) < 5*time.Minute && len(req.Scene.RecentActions) == 0
+	gap := p.latestGap(ctx, now, allowInternal, fresh)
 	card := corecontext.SelfCard{
 		Name: p.dep.SelfID, State: state, Presence: presence,
 		Gap: gap, Narrative: narrative.Text, RecentActions: append([]scene.SelfAction(nil), req.Scene.RecentActions...),
@@ -70,17 +71,22 @@ func (p selfProvider) Provide(ctx context.Context, req corecontext.Request) (cor
 	// 槽位 1：固定超短核心状态栏（在线态 + 四维状态 + 离线/承诺/表达提示，严格单行封顶）。
 	loc := resolveDisplayLocation(p.dep.TimeZone)
 	lines := make([]string, 0, MaxSelfSummaryLines)
-	lines = append(lines, formatSelfStatusSlot(presence, state, gap, len(commitments), loc))
+	// 结构化历史仍供授权查询，过窗后不再将旧离线事件渲染成当前状态。
+	statusGap := gap
+	if !fresh || gap != nil && now.Sub(gap.To) >= 5*time.Minute {
+		statusGap = nil
+	}
+	lines = append(lines, formatSelfStatusSlot(presence, state, statusGap, len(commitments), loc))
 
 	// 槽位 2：固定超短近期自身动态栏（优先展示 24h 自身感知压缩摘要，无感知事件时回退到单行自述/近动）。
 	var recentLine, billing, timing string
 	if presence.Online && !presence.StartedAt.IsZero() {
 		elapsed := max(time.Duration(0), now.Sub(presence.StartedAt))
 		uptime := fmt.Sprintf("本次上线%s，已持续在线%d分钟", presence.StartedAt.In(loc).Format("01-02 15:04"), int(elapsed.Minutes()))
-		if elapsed < 30*time.Minute {
+		if fresh {
 			uptime += "，刚上线不久，切勿说一直在线"
 		}
-		if gap != nil {
+		if statusGap != nil {
 			timing = uptime
 		} else {
 			lines[0] = truncateSingleLine(uptime+"｜"+lines[0], maxSelfStatusRunes)
@@ -110,7 +116,14 @@ func (p selfProvider) Provide(ctx context.Context, req corecontext.Request) (cor
 		if view.Billing.Balance != "" {
 			billing += " " + view.Billing.Balance + " " + view.Billing.Currency
 		}
-		selected := selectCompactSelfNotes(view.RecentSelf, allowInternal, maxSelfRecentNotes)
+		notes := make([]self.RuntimeSelfNote, 0, len(view.RecentSelf))
+		for _, n := range view.RecentSelf {
+			if n.Kind == event.KindSystemRestartRecovered && (!fresh || now.Sub(n.ObservedAt) >= 5*time.Minute) {
+				continue
+			}
+			notes = append(notes, n)
+		}
+		selected := selectCompactSelfNotes(notes, allowInternal, maxSelfRecentNotes)
 		if len(selected) > 0 {
 			notes := make([]string, 0, len(selected))
 			for _, note := range selected {
@@ -124,6 +137,9 @@ func (p selfProvider) Provide(ctx context.Context, req corecontext.Request) (cor
 			}
 		}
 	}
+	if statusGap == nil && gap != nil && gap.InternalText != "" && allowInternal && recentLine == "" && len(req.Scene.RecentActions) == 0 {
+		recentLine = "历史离线原因：" + truncateSingleLine(gap.InternalText, 40)
+	}
 	if recentLine == "" {
 		nar := compactNarrativeSlot(narrative.Text, 72)
 		act := recentActionsSlot(card.RecentActions, 2, 24)
@@ -136,6 +152,7 @@ func (p selfProvider) Provide(ctx context.Context, req corecontext.Request) (cor
 			recentLine = truncateSingleLine("近动："+act, maxSelfRecentRunes)
 		}
 	}
+
 	if billing != "" {
 		recentLine = truncateSingleLine(strings.TrimSuffix(billing+"｜"+recentLine, "｜"), maxSelfRecentRunes)
 	}
@@ -271,7 +288,7 @@ func truncateSingleLine(s string, maxRunes int) string {
 	return truncateRunes(s, maxRunes)
 }
 
-func (p selfProvider) latestGap(ctx context.Context, now time.Time, allowInternal bool) *self.Gap {
+func (p selfProvider) latestGap(ctx context.Context, now time.Time, allowInternal, fresh bool) *self.Gap {
 	from := now.Add(-14 * 24 * time.Hour)
 	intervals, err := self.ListPresenceFor(ctx, p.dep.Self, from, now, 200, allowInternal)
 	if err != nil {
@@ -281,6 +298,10 @@ func (p selfProvider) latestGap(ctx context.Context, now time.Time, allowInterna
 		interval := intervals[i]
 		if interval.Online || interval.EndedAt == nil {
 			continue
+		}
+		// 保留主人显式注入的历史事实，自动重连仅展示于本次上线首轮。
+		if interval.ReasonCode != "owner_injected" && (!fresh || now.Sub(*interval.EndedAt) >= 5*time.Minute) {
+			return nil
 		}
 		if now.Sub(*interval.EndedAt) > 7*24*time.Hour {
 			return nil

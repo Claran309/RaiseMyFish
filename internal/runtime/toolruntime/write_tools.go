@@ -59,7 +59,7 @@ func WriteTools(w LocalWriter) []Tool {
 		if name == "commitment_upsert" {
 			fields = []string{"action_summary", "kind", "due_at"}
 			required = fields[:2:2]
-			desc = "记录明确约定，due_at 用 RFC3339，定时提醒 kind 为 reminder"
+			desc = "遇到有明确时间的提醒请求，如「别忘了 2 分钟后喊我」「提醒我明早八点出门」「过会儿喊我/叫我（十分钟后）」，必须主动调用 commitment_upsert，禁止空口答应或否认能写入。定时提醒 kind 为 reminder，due_at 用 RFC3339，action_summary 写具体动作。时间不明先询问，成功后才确认。"
 		}
 		tools = append(tools, Tool{Name: name, Description: desc, Parameters: objectSchema(fields, required, true), Risk: operator.RiskWriteLocal, Timeout: DefaultDBToolTimeout, Run: func(ctx context.Context, raw string, s Scope) (Output, error) {
 			q := s.ContextRequest
