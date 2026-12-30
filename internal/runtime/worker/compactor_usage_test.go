@@ -35,7 +35,7 @@ func TestFoldLedger(t *testing.T) {
 func TestFoldWrapped(t *testing.T) {
 	for _, prefix := range []string{"```json\n", "```\n", "<think>思考</think>\n```json\n"} {
 		p := Pool{deps: Deps{Now: time.Now, MaxPromptTokens: 8000, SummaryModel: foldModel{text: prefix + "{\"Summary\":\"ok\"}\n```"}}}
-		if got, _ := p.fold(t.Context(), "", nil, nil); got != "ok" {
+		if got, _, err := p.fold(t.Context(), "", nil, nil); err != nil || got != "ok" {
 			t.Errorf("%q => %q", prefix, got)
 		}
 	}

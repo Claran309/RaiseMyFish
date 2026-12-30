@@ -55,12 +55,48 @@ func boundImageURLs(source *event.Event, audience event.Audience) []string {
 	return messageImageURLs(*source)
 }
 
-func (p *Pool) describeBoundImages(ctx context.Context, source *event.Event, audience event.Audience, opportunityID string) *corecontext.MessageImageEvidence {
-	urls := boundImageURLs(source, audience)
+// 场景只保留事件引用。按机会顺序回读原始载荷，每条都重新核验受众。
+func (p *Pool) turnImageURLs(ctx context.Context, ids []string, bound *event.Event, a event.Audience) (string, []string) {
+	var urls []string
+	var sourceID string
+	add := func(e *event.Event) {
+		for _, url := range boundImageURLs(e, a) {
+			if !slices.Contains(urls, url) {
+				if sourceID == "" {
+					sourceID = e.ID
+				}
+				urls = append(urls, url)
+				if len(urls) == reasoner.MaxTurnImages {
+					return
+				}
+			}
+		}
+	}
+	read, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	for _, id := range ids {
+		if bound != nil && id == bound.ID {
+			add(bound)
+		} else if p.deps.Events != nil && read.Err() == nil {
+			if e, err := p.deps.Events.Get(read, id); err == nil && e.ID == id {
+				add(&e)
+			}
+		}
+		if len(urls) == reasoner.MaxTurnImages {
+			return sourceID, urls
+		}
+	}
+	if bound != nil && !slices.Contains(ids, bound.ID) {
+		add(bound)
+	}
+	return sourceID, urls
+}
+
+func (p *Pool) describeBoundImages(ctx context.Context, sourceID string, urls []string, opportunityID string) *corecontext.MessageImageEvidence {
 	if len(urls) == 0 {
 		return nil
 	}
-	evidence := &corecontext.MessageImageEvidence{EventID: source.ID, Total: len(urls)}
+	evidence := &corecontext.MessageImageEvidence{EventID: sourceID, Total: len(urls)}
 	if p.deps.MessageImages != nil {
 		view, cancel := context.WithTimeout(ctx, 18*time.Second)
 		defer cancel()

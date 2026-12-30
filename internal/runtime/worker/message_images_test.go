@@ -7,6 +7,7 @@ import (
 	"RaiseMyFish/internal/core/reasoner"
 	"RaiseMyFish/internal/obs"
 	"context"
+	"encoding/json"
 	"go.uber.org/zap"
 	"slices"
 	"testing"
@@ -46,23 +47,23 @@ func TestReplyImageEvidenceUsesOnlyBoundMessageAndAudience(t *testing.T) {
 			e := event.Event{ID: "incoming", ActorID: "2", ThreadID: tc.thread, Channel: tc.channel,
 				Scope: tc.scope, Kind: event.KindMessage, Payload: []byte(tc.payload)}
 			audience := event.Audience{ActorID: "2", Channel: tc.channel, ThreadID: tc.thread, Private: tc.scope == event.ScopeUserPrivate}
-			got := pool.describeBoundImages(context.Background(), &e, audience, "opp")
+			got := pool.describeBoundImages(context.Background(), e.ID, boundImageURLs(&e, audience), "opp")
 			if got == nil || got.EventID != e.ID || got.Description != "一尾蓝鱼" || got.Read != 1 || got.Total != 1 {
 				t.Fatalf("缺图片证据：%+v", got)
 			}
 			wrong := audience
 			wrong.Private = !wrong.Private
-			if pool.describeBoundImages(t.Context(), &e, wrong, "opp") != nil {
+			if pool.describeBoundImages(t.Context(), e.ID, boundImageURLs(&e, wrong), "opp") != nil {
 				t.Fatal("受众范围错配")
 			}
 			wrong = audience
 			wrong.ActorID = "3"
-			if got := pool.describeBoundImages(context.Background(), &e, wrong, "opp"); got != nil {
+			if got := pool.describeBoundImages(context.Background(), e.ID, boundImageURLs(&e, wrong), "opp"); got != nil {
 				t.Fatalf("同场景其他人的附图进入回复：%+v", got)
 			}
 			wrong = audience
 			wrong.ThreadID = "other"
-			if got := pool.describeBoundImages(context.Background(), &e, wrong, "opp"); got != nil || calls != 1 {
+			if got := pool.describeBoundImages(context.Background(), e.ID, boundImageURLs(&e, wrong), "opp"); got != nil || calls != 1 {
 				t.Fatalf("跨场景读取了图片：%+v，调用 %d 次", got, calls)
 			}
 		})
@@ -98,5 +99,65 @@ func TestQQNativeTurnRetry(t *testing.T) {
 	draft, ok := p.runTurn(t.Context(), j, time.Now(), &src)
 	if !ok || draft.text != "看不到图" || len(f.calls) != 2 || len(f.calls[0].ImageURLs) != 1 || len(f.calls[1].ImageURLs) != 0 {
 		t.Fatal(ok, draft, len(f.calls))
+	}
+}
+
+func TestMessageImagesMerged(t *testing.T) {
+	for _, n := range []int{2, 8} {
+		f := &visionFixture{}
+		compiler, err := c.NewCompiler([]c.Provider{f}, nil, 4000, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		db := inmem.New()
+		p := Pool{deps: Deps{Now: time.Now, SelfID: "self", Metrics: obs.NewMetrics(16), Logger: zap.NewNop(), Events: db.EventLog, Attention: db.Attention, Contexts: db.Contexts, Compiler: compiler, Reasoner: f, MaxDeepRunes: 500, MaxReplyTokens: 300, MessageImages: MessageImageOptions{NativeVisionEnabled: true}}}
+		j := job{opportunity: attention.Opportunity{ID: "opp", Channel: event.ChannelQQ, ThreadID: "qq:group:g", AddresseeID: "a"}}
+		j.scene.ThreadID, j.scene.Channel = j.opportunity.ThreadID, event.ChannelQQ
+		now := time.Now()
+		var src event.Event
+		var want []string
+		for i, id := range "xyabcdefgh"[:n+2] {
+			actor, thread := "a", j.scene.ThreadID
+			switch i {
+			case 0:
+				actor = "other"
+			case 1:
+				thread = "qq:group:other"
+			}
+			url := "https://example.test/" + string(id)
+			urls := []string{url}
+			if i >= 2 {
+				want = append(want, url)
+				if n > 2 {
+					urls = append(urls, want[0])
+				}
+			}
+			payload, err := json.Marshal(map[string][]string{"images": urls})
+			if err != nil {
+				t.Fatal(err)
+			}
+			a, err := db.EventLog.Append(t.Context(), event.Event{ID: string(id), Kind: event.KindMessage, Channel: event.ChannelQQ, ActorID: actor, ThreadID: thread, Scope: event.ScopeRoom, OccurredAt: now, Text: "图片", Payload: payload})
+			if err != nil {
+				t.Fatal(err)
+			}
+			src = a.Event
+			j.opportunity.EventIDs = append(j.opportunity.EventIDs, src.ID)
+		}
+		_, ok := p.runTurn(t.Context(), j, now, &src)
+		if !ok || len(f.calls) == 0 {
+			t.Fatal("未生成")
+		}
+		got := f.calls[0].ImageURLs
+		if n > 4 {
+			if len(got) > 0 {
+				t.Fatal("平铺附图会覆盖分组")
+			}
+			for _, msg := range f.calls[0].Messages {
+				got = append(got, reasoner.FilterImageURLs(msg.ImageURLs)...)
+			}
+		}
+		if !slices.Equal(got, want[:min(n, 6)]) {
+			t.Error(got)
+		}
 	}
 }

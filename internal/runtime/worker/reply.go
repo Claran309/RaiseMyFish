@@ -120,6 +120,7 @@ func (p *Pool) reflectReply(ctx context.Context, snapshot corecontext.Snapshot, 
 	elapsed := p.deps.Now().UTC().Sub(start)
 	p.deps.Metrics.Observe("reflection", elapsed)
 	p.recordReasonerUsage(ctx, "reply_reflection", snapshot.ID, snapshot.ID, resp, err, elapsed)
+	p.notifyBillingError(err)
 	if err != nil || reasoner.OutputTruncated(resp.FinishReason, resp.EffectiveUsage(), maxTokens) {
 		return draft
 	}
