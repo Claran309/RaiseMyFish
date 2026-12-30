@@ -262,6 +262,13 @@ func TestS4Micro(t *testing.T) {
 		if err != nil || len(rows) != i+1 || rows[0].Summary != tc.want {
 			t.Error(err, rows)
 		}
+		// R3 F-01: 普通未验证 QQ 用户私聊写下的核心记忆，本人在后续私聊中也必须可读回。
+		if i == 1 {
+			selfRows, err := s.ListCoreMemory(ctx, person.Audience{Account: person.Account{Channel: event.ChannelQQ, ExternalUserID: actor}, ThreadID: e.ThreadID, IsPrivate: true}, 10)
+			if err != nil || len(selfRows) != 1 || selfRows[0].Summary != tc.want {
+				t.Errorf("普通用户私聊应读回本人核心记忆: err=%v rows=%+v", err, selfRows)
+			}
+		}
 	}
 }
 func TestS4RejectFabrication(t *testing.T) {

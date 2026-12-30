@@ -215,7 +215,7 @@ func AuditTurnReply(text, turn string, trace []Evidence, trigger string) Commitm
 			hasStateReceipt = true
 		}
 	}
-	reminderRequest := containsIntent(trigger, "提醒", "闹钟", "定时", "叫我", "日程", "待办")
+	reminderRequest := containsIntent(trigger, "提醒", "闹钟", "定时", "日程", "待办") || isReminderCallRequest(trigger)
 	memoryRequest := containsIntent(trigger, "记住", "记着", "记下", "记一下", "记好", "记忆", "保存", "长期偏好", "硬约束")
 	ack := containsAffirmativeAction(flat, "记下了") || containsAffirmativeAction(flat, "记着了") || containsAffirmativeAction(flat, "记好了")
 	audit.UnverifiedReminder = !hasReminder && (claimsUnverifiedToolCommitment(flat) || reminderRequest && ack)
@@ -248,6 +248,17 @@ func containsIntent(text string, words ...string) bool {
 		}
 	}
 	return false
+}
+
+// isReminderCallRequest 区分带时间/唤醒语义的“叫我”（提醒）与称呼偏好（如“以后叫我小鱼”）。
+func isReminderCallRequest(trigger string) bool {
+	if !strings.Contains(trigger, "叫我") {
+		return false
+	}
+	if containsIntent(trigger, "以后叫我", "以后就叫我", "可以叫我", "请叫我", "别叫我", "不要叫我", "改叫我", "你就叫我", "管我叫") {
+		return false
+	}
+	return containsIntent(trigger, "秒后", "分钟后", "小时后", "天后", "明早", "明天", "点", "起床", "到时候", "到时", "准时", "按时")
 }
 
 // VerifyCommitmentReply 核验代理承诺、定时动作和记忆写入。
@@ -292,19 +303,20 @@ func claimsUnverifiedToolCommitment(flat string) bool {
 	}
 	for _, when := range []string{"秒后", "分钟后", "小时后", "天后", "明早", "明天", "点钟", "到时候"} {
 		if strings.Contains(flat, when) {
-			hasTarget = true
-			if containsAffirmativeAction(flat, "叫你") || containsAffirmativeAction(flat, "提醒你") {
-				return true
+			for _, act := range []string{"叫你", "提醒你", "喊你", "设好了", "设上了", "已设好", "已经设好", "设好提醒", "定好闹钟"} {
+				if containsAffirmativeAction(flat, act) {
+					return true
+				}
 			}
 			break
 		}
 	}
 	if !hasTarget {
-		// 独立的设置确认也须核验，避免把“决定好了”“暗号设好了”当成定时操作。
+		// 独立的设置确认也须核验，避免把“决定好了”“明天机票已经定好了”当成定时操作。
 		for _, phrase := range []string{"设好了", "定好了"} {
 			if containsAffirmativeAction(flat, phrase) {
 				prefix, _, _ := strings.Cut(flat, phrase)
-				if prefix == "" || strings.HasSuffix(prefix, "帮你") || strings.HasSuffix(prefix, "已经") || strings.HasSuffix(prefix, "真") || strings.HasSuffix(prefix, "，") {
+				if isStandaloneConfirmPrefix(prefix) {
 					return true
 				}
 			}
@@ -323,6 +335,18 @@ func claimsUnverifiedToolCommitment(flat string) bool {
 		if containsAffirmativeAction(flat, action) {
 			return true
 		}
+	}
+	return false
+}
+
+func isStandaloneConfirmPrefix(prefix string) bool {
+	if idx := strings.LastIndexAny(prefix, "，,。！!？?；;：:\n"); idx >= 0 {
+		prefix = prefix[idx+1:]
+	}
+	prefix = strings.TrimSpace(prefix)
+	switch prefix {
+	case "", "我", "本鱼", "帮你", "已经", "已", "已经帮你", "已帮你", "给你", "已经给你", "真", "真的", "这回真", "确实":
+		return true
 	}
 	return false
 }

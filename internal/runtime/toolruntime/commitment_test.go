@@ -173,4 +173,22 @@ func TestS4AClaims(t *testing.T) {
 			t.Error(s)
 		}
 	}
+	// R3 F-02 反例：称呼偏好 + 已获记忆写回执、带时间词的记忆确认与日常闲聊不得被误杀为未创建提醒。
+	for _, tc := range []struct {
+		name, trigger, reply string
+		trace                []Evidence
+	}{
+		{"alias_with_memory_receipt", "以后叫我小鱼吧", "好呀，记下了！", []Evidence{memory}},
+		{"alias_note_with_memory_receipt", "叫我阿明，记一下", "记下了，以后叫你阿明", []Evidence{memory}},
+		{"tomorrow_memory_receipt", "我明天去考试，记住我喜欢喝拿铁", "明天考试加油！你喜欢喝拿铁我已经记下了！", []Evidence{memory}},
+		{"tomorrow_casual_chat", "明天见", "明天见，我记着了！", nil},
+		{"tomorrow_ticket_casual", "机票订了吗", "明天机票已经定好了", nil},
+	} {
+		if got := AuditTurnReply(tc.reply, "turn", tc.trace, tc.trigger).Guard(tc.reply); got != tc.reply {
+			t.Errorf("%s 不应误杀: got=%q want=%q", tc.name, got, tc.reply)
+		}
+	}
+	if got := AuditTurnReply("记下了", "turn", nil, "一分钟后叫我起床").Guard("记下了"); got == "记下了" {
+		t.Fatal("带时间的叫我提醒无回执时必须继续拦截")
+	}
 }

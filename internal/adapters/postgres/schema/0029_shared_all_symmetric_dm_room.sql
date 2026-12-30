@@ -1,4 +1,5 @@
--- 仅补充普通 QQ 私聊读取房间的权限，不授予任何私有身份或写入能力。
+-- 仅补充普通 QQ 私聊在 shared_all 下读取房间与本人 user_private 记忆的权限，
+-- 不授予他人私密、system/self 或任何写入能力；companion_app 与 0001..0028 保持零修改。
 DO $$
 DECLARE
     gate text := $gate$(
@@ -8,7 +9,12 @@ DECLARE
         AND current_setting('app.is_private',true)='true'
         AND NULLIF(current_setting('app.thread_id',true),'') IS NOT NULL
         AND lower(current_setting('app.thread_id',true)) NOT LIKE '%:group:%'
-        AND scope='room' AND channel IN ('qq','live','comment')
+        AND (
+            (scope='room' AND channel IN ('qq','live','comment'))
+            OR (scope='user_private'
+                AND owner_person_id = NULLIF(current_setting('app.shared_dm_person_id',true),'')
+                AND owner_person_id <> 'person:owner')
+        )
     )$gate$;
 BEGIN
     EXECUTE 'DROP POLICY IF EXISTS experience_shared_qq_dm ON cog_experience';

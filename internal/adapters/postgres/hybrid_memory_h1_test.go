@@ -24,9 +24,9 @@ func TestH1Modes(t *testing.T) {
 		}
 		pool.SetMaxOpenConns(1)
 		checkModes(t, s)
-		var mode string
-		if err := pool.QueryRowContext(t.Context(), "SELECT coalesce(current_setting('app.cross_channel_mode',true),'')").Scan(&mode); err != nil || mode != "" {
-			t.Fatal(err, mode)
+		var mode, sharedDM string
+		if err := pool.QueryRowContext(t.Context(), "SELECT coalesce(current_setting('app.cross_channel_mode',true),''),coalesce(current_setting('app.shared_dm_person_id',true),'')").Scan(&mode, &sharedDM); err != nil || mode != "" || sharedDM != "" {
+			t.Fatal(err, mode, sharedDM)
 		}
 		// 核验 companion_shared_all 最小权限属性、无成员提权、无 GUC fail-closed 及受限表 42501 拒绝。
 		var badAttr bool
@@ -114,6 +114,15 @@ func checkModes(t *testing.T, s schemeStore) {
 	coldID, err := s.ResolveOrCreate(ctx, p.Account{Channel: event.ChannelQQ, ExternalUserID: "cold"})
 	must(err)
 	cold := p.Audience{Account: coldID.Account, PersonID: coldID.PersonID, IsPrivate: true, ThreadID: "qq:fish:private:cold"}
+	add(6, cold, p.Access{Scope: event.ScopeUserPrivate, OwnerPersonID: coldID.PersonID}, "冷启动私聊经历", nil)
+	if setter, ok := s.(interface{ SetCrossChannelMode(string) }); ok {
+		setter.SetCrossChannelMode("shared_all")
+	}
+	_, err = s.UpsertCoreMemory(ctx, cold, m.CoreMemoryInput{Summary: "冷启动私聊苹果", CanonicalKey: "cold_apple", SourceEventID: "src-cold-apple", WriteKey: "wk-cold-apple", Origin: "micro_extract"})
+	must(err)
+	if setter, ok := s.(interface{ SetCrossChannelMode(string) }); ok {
+		setter.SetCrossChannelMode("scheme_c")
+	}
 	_, err = s.UpsertCoreMemory(ctx, owner, m.CoreMemoryInput{Summary: "大群约定", CanonicalKey: "large", Scope: event.ScopeRoom, Channel: event.ChannelQQ, ThreadID: group.ThreadID, Origin: "owner_shared"})
 	must(err)
 	for _, mode := range []string{"", "shared_all", "scheme_c"} {
@@ -124,7 +133,9 @@ func checkModes(t *testing.T, s schemeStore) {
 		}
 		unverified := other
 		unverified.AllowPrivateChannel = false
-		for _, u := range []p.Audience{group, owner, other, unverified, cold} {
+		forgedCold := cold
+		forgedCold.PersonID = p.OwnerID
+		for _, u := range []p.Audience{group, owner, other, unverified, cold, forgedCold} {
 			hits, err := s.RecallExperiences(ctx, u, c.RecallQuery{Query: "系统内核哨兵"})
 			must(err)
 			if (len(hits) > 0) != (u == owner) {
@@ -139,8 +150,28 @@ func checkModes(t *testing.T, s schemeStore) {
 		for _, user := range []p.Audience{cold, other} {
 			rows, err := s.ListCoreMemory(ctx, user, 10)
 			must(err)
-			if (len(rows) == 1 && rows[0].Summary == "大群约定") != (mode == "shared_all") {
+			hasRoom, hasSelfCold, hasOwnerPriv := false, false, false
+			for _, r := range rows {
+				switch r.Summary {
+				case "大群约定":
+					hasRoom = true
+				case "冷启动私聊苹果":
+					hasSelfCold = true
+				case "私聊":
+					hasOwnerPriv = true
+				}
+			}
+			if hasRoom != (mode == "shared_all") {
 				t.Errorf("群记忆 %s %v", mode, rows)
+			}
+			if user == cold && hasSelfCold != (mode == "shared_all") {
+				t.Errorf("普通私聊读回本人核心记忆 %s %v", mode, rows)
+			}
+			if user == other && hasSelfCold {
+				t.Errorf("跨用户私聊越权读取他人核心记忆 %s %v", mode, rows)
+			}
+			if hasOwnerPriv {
+				t.Errorf("普通用户私聊越权读取主人核心记忆 %s %v", mode, rows)
 			}
 			hits, err := s.(interface {
 				RecallCoreMemory(context.Context, p.Audience, c.RecallQuery) ([]m.CoreMemoryIndex, error)
@@ -150,9 +181,36 @@ func checkModes(t *testing.T, s schemeStore) {
 				t.Errorf("群检索 %s %v", mode, hits)
 			}
 		}
+		// R3 F-01: 普通未验证 QQ 用户私聊可检索本人核心记忆与私聊经历，但严禁跨用户读取他人私密或伪造主人身份。
+		coldCoreHits, err := s.(interface {
+			RecallCoreMemory(context.Context, p.Audience, c.RecallQuery) ([]m.CoreMemoryIndex, error)
+		}).RecallCoreMemory(ctx, cold, c.RecallQuery{Query: "冷启动私聊苹果"})
+		must(err)
+		if (len(coldCoreHits) > 0) != (mode == "shared_all") {
+			t.Errorf("普通私聊核心记忆检索 %s %v", mode, coldCoreHits)
+		}
+		coldExpHits, err := s.RecallExperiences(ctx, cold, c.RecallQuery{Query: "冷启动私聊经历"})
+		must(err)
+		if (len(coldExpHits) > 0) != (mode == "shared_all") {
+			t.Errorf("普通私聊经历检索 %s %v", mode, coldExpHits)
+		}
+		for _, u := range []p.Audience{cold, forgedCold} {
+			leakOther, err := s.RecallExperiences(ctx, u, c.RecallQuery{Query: "私密记录"})
+			must(err)
+			if len(leakOther) > 0 {
+				t.Errorf("普通私聊越权读取他人私聊经历 %s %v %v", mode, u, leakOther)
+			}
+			leakOwner, err := s.ListCoreMemory(ctx, u, 10)
+			must(err)
+			for _, r := range leakOwner {
+				if r.Summary == "私聊" {
+					t.Errorf("伪造或普通私聊越权读取主人核心记忆 %s %v %v", mode, u, leakOwner)
+				}
+			}
+		}
 		v, err := s.ListCoreMemory(ctx, group, 10)
 		must(err)
-		if (len(v) == 1) != (mode == "shared_all") {
+		if (len(v) == 2) != (mode == "shared_all") {
 			t.Fatal(mode, v)
 		}
 		for _, pair := range []struct {

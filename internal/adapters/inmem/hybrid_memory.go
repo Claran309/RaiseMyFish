@@ -45,6 +45,11 @@ func (s *ShadowStore) visibleMemory(a p.Access, u p.Audience, participant string
 			if !u.IsPrivate && u.Channel == event.ChannelQQ && strings.Contains(strings.ToLower(u.ThreadID), ":group:") {
 				return true
 			}
+			if u.PrivateSession() && u.Channel == event.ChannelQQ && strings.TrimSpace(u.ThreadID) != "" && strings.TrimSpace(u.ExternalUserID) != "" && !s.isVerifiedPrivateAudienceLocked(u) {
+				if ident, ok := s.accounts[u.Account]; ok && ident.PersonID != "" && ident.PersonID != p.OwnerID && a.OwnerPersonID == ident.PersonID {
+					return true
+				}
+			}
 		case event.ScopeRoom:
 			if (a.Channel == event.ChannelQQ || a.Channel == event.ChannelLive || a.Channel == event.ChannelComment) && s.sharedPrivateLocked(u) {
 				return true
