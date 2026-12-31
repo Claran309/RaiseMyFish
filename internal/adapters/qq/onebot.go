@@ -98,13 +98,16 @@ func (c *Channel) Start(ctx context.Context, sink event.Ingestor) error {
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
-		next, keep, err := c.mapEvent(p)
+		next, keep, err := c.mapIncoming(r.Context(), p)
 		if err != nil {
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
 		if keep {
-			c.resolveReply(r.Context(), sink, &next)
+			if err := c.resolveReply(r.Context(), sink, &next); err != nil {
+				http.Error(w, "lookup failed", http.StatusServiceUnavailable)
+				return
+			}
 			if _, err := sink.Ingest(r.Context(), next); err != nil {
 				http.Error(w, "ingest failed", http.StatusServiceUnavailable)
 				return
@@ -191,6 +194,10 @@ type oneBotEvent struct {
 }
 
 func (c *Channel) mapEvent(p oneBotEvent) (event.Event, bool, error) {
+	return c.mapIncoming(context.Background(), p)
+}
+
+func (c *Channel) mapIncoming(ctx context.Context, p oneBotEvent) (event.Event, bool, error) {
 	if p.PostType != "message" {
 		return event.Event{}, false, nil
 	}
@@ -209,8 +216,11 @@ func (c *Channel) mapEvent(p oneBotEvent) (event.Event, bool, error) {
 	if userID == "" || messageID == "" {
 		return event.Event{}, false, errors.New("QQ 事件缺少 user_id/message_id")
 	}
+	if messageID == "0" {
+		return event.Event{}, false, nil
+	}
 	text := strings.TrimSpace(p.messageText())
-	if text == "" || !utf8.ValidString(text) || strings.ContainsRune(text, 0) || len([]rune(text)) > 4000 {
+	if text == "" || !utf8.ValidString(text) || strings.ContainsRune(text, 0) {
 		return event.Event{}, false, errors.New("QQ 消息正文无效")
 	}
 	scope := event.ScopeRoom
@@ -245,15 +255,22 @@ func (c *Channel) mapEvent(p oneBotEvent) (event.Event, bool, error) {
 	if atOtherOnly && !atSelf {
 		classifyName = ""
 	}
+	// 群聊和私聊都用独立键，旧无类型键仅在同会话查证后复用。
+	prefix := "qq:" + self + ":" + p.MessageType + ":"
 	reply, urls := cqReferences(text, self)
+	if reply != "" {
+		reply = prefix + strings.TrimPrefix(reply, "qq:"+self+":")
+	}
+	// 仅由外层正文与平台点名决定指向，分享摘要不参与分类。
+	hints := event.ClassifyMessage(decodeText(cleanCQ(text, self)), self, classifyName, direct)
+	text, urls = c.richText(ctx, text, urls)
+	if utf8.RuneCountInString(text) > 4000 {
+		return event.Event{}, false, errors.New("QQ 消息正文超限")
+	}
 	if len(urls) > 0 {
 		metadata["images"] = urls
 	}
-	text = cleanCQ(text, self)
-	if len(p.Message) > 0 && p.Message[0] == '[' {
-		text = strings.ReplaceAll(text, "&#91;", "[")
-	}
-	hints := event.ClassifyMessage(text, self, classifyName, direct)
+
 	if direct {
 		hints.AddresseeID = self
 	}
@@ -267,7 +284,7 @@ func (c *Channel) mapEvent(p oneBotEvent) (event.Event, bool, error) {
 		name = strings.TrimSpace(p.Sender.Nickname)
 	}
 	return event.Event{
-		ID: "qq:" + self + ":" + messageID, DedupeKey: "qq:" + self + ":" + messageID,
+		ID: prefix + messageID, DedupeKey: prefix + messageID,
 		Source: "onebot", Channel: event.ChannelQQ, ThreadID: threadID,
 		ReplyTo: reply, ActorID: userID, ActorName: name, Kind: event.KindMessage, Text: text,
 		AddresseeID: hints.AddresseeID, Scope: scope, Salience: hints.Salience, Tags: hints.Tags,
@@ -329,11 +346,14 @@ func (c *Channel) Send(ctx context.Context, act action.Action) (action.Receipt, 
 	if target == "" {
 		return action.Receipt{}, &deliveryError{Code: "input"}
 	}
-	text := stripFences(act.Text)
+	text := stripFences(sanitizeCQ(act.Text))
+	if strings.TrimSpace(text) == "" {
+		return action.Receipt{}, &deliveryError{Code: "input"}
+	}
 	body := map[string]any{"message": text, "auto_escape": true}
 	if ref := act.ReplyToEventID; ref != "" {
-		// 入站事件使用 qq:<自身账号>:<消息号>。兼容直接传平台消息号，拒绝跨账号引用。
-		id := strings.TrimPrefix(ref, "qq:"+c.selfID+":")
+		// 兼容旧键和平台消息号，拒绝跨账号或跨类型引用。
+		id := platformID(ref, c.selfID, kind == "private")
 		n, err := strconv.ParseInt(id, 10, 64)
 		if err != nil || n == 0 || strconv.FormatInt(n, 10) != id {
 			return action.Receipt{}, &deliveryError{Code: "input"}
