@@ -178,6 +178,11 @@ func (c *Channel) authorized(r *http.Request) bool {
 }
 
 type oneBotEvent struct {
+	NoticeType  string          `json:"notice_type"`
+	SubType     string          `json:"sub_type"`
+	OperatorID  any             `json:"operator_id"`
+	TargetID    any             `json:"target_id"`
+	Duration    json.RawMessage `json:"duration"`
 	PostType    string          `json:"post_type"`
 	MessageType string          `json:"message_type"`
 	SelfID      any             `json:"self_id"`
@@ -198,6 +203,9 @@ func (c *Channel) mapEvent(p oneBotEvent) (event.Event, bool, error) {
 }
 
 func (c *Channel) mapIncoming(ctx context.Context, p oneBotEvent) (event.Event, bool, error) {
+	if p.PostType == "notice" {
+		return c.mapNotice(p)
+	}
 	if p.PostType != "message" {
 		return event.Event{}, false, nil
 	}
@@ -251,6 +259,9 @@ func (c *Channel) mapIncoming(ctx context.Context, p oneBotEvent) (event.Event, 
 		}
 	}
 	direct := p.MessageType == "private" || atSelf
+	if atSelf && p.MessageType == "group" {
+		metadata["at_self"] = true
+	}
 	classifyName := c.selfName
 	if atOtherOnly && !atSelf {
 		classifyName = ""
@@ -351,7 +362,7 @@ func (c *Channel) Send(ctx context.Context, act action.Action) (action.Receipt, 
 		return action.Receipt{}, &deliveryError{Code: "input"}
 	}
 	body := map[string]any{"message": text, "auto_escape": true}
-	if ref := act.ReplyToEventID; ref != "" {
+	if ref := act.ReplyToEventID; ref != "" && !localPoke(ref, c.selfID, act.ThreadID) {
 		// 兼容旧键和平台消息号，拒绝跨账号或跨类型引用。
 		id := platformID(ref, c.selfID, kind == "private")
 		n, err := strconv.ParseInt(id, 10, 64)

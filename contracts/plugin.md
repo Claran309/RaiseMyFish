@@ -1,0 +1,21 @@
+# 插件宿主契约
+
+总开关默认关。宿主使用可信身份构造 Access，缺失或未知渠道、范围、角色一律拒绝。最长完整词命令匹配后鉴权，拒绝不回退。模型、自然触发与命令均经 Registry.Invoke 复验。输出只提供文本，B 对应 persona_wrap，投递仍走策略与账本。参数 Schema 描述 args 字符串。
+
+插件 ID 是存储隔离边界。KV 键由宿主按插件绑定，过期即不可见。原型按插件原子替换。禁用或重载同步撤下旧命令、定时任务和内存原型，取消旧上下文。定时任务只走宿主注入的回调，宿主负责可信目标和策略。说明技能仅载入无脚本正文。
+
+外部程序必须是本机可信代码。单行 UTF-8 JSON 请求和响应，私有工作目录 data，回调仅本机一次性 Bearer，权限由宿主锁定。环境裁剪与路径校验不构成操作系统沙箱，无法阻止恶意本机代码自行读盘或联网。禁止在插件配置中放凭据。
+
+## 装配与生命周期
+
+- 传入 `pluginhost.NewRegistry(Options)` 的 Config 来自 `[plugins]`。总开关开启时默认发现 plugins 目录中合法的已安装插件，逐项由 `[plugins.items.<id>]` 覆盖。permission 整组替换，能力只可收窄。require_at_in_group 最后应用。自定义值放在 config 子表。装配后不要修改传入的配置。
+- 宿主自动注册 calc、system_status。通过 Builtins 或 Register 扩展 Go 实现，未来 Wasm 适配器同样实现 Plugin。事件型 poke 设 EventOnly，仅从可信事件经 InvokeEvent 调用。说明技能默认 owner。侧车只暴露获准的非事件插件，Parameters 仅允许一个必填字符串 args。
+- Snapshot 返回深拷贝的同代 Manifests、Prototypes 和 Generation。路由缓存依 Generation 失效，清单的 tau_low 映射为 Threshold。重载先构建候选，再整体发布。清单校验失败返回错误并保留上一代，紧急撤权应先 Disable。启停覆盖仅保存在当前进程。Close 取消全部活动上下文。
+- KV 与 Prototypes 可共享 postgres.NewPluginStore(db) 或 inmem.NewPluginStore()。调用 CleanupExpired 清理已发现插件的过期键，包括禁用项。正负例按插件、种类和短语复用 1024 维向量，缺失项调用 Embed 批量补全，单插件同步限时 10 秒。错误经 OnError 上报，保留短语、正则、Hints 及可复用向量。回调必须遵守上下文，OnError 不可重入注册表写操作。
+- Schedules 使用本地时间五字段数字 cron（分、时、日、月、星期 0–6，支持星号、列表、范围、步长）或 `@every 1m`，最短一秒。须有 cron 能力及 OnSchedule(ctx,id,args)。宿主仅从可信配置读取成对的 schedule_channel 和 schedule_scope，缺省仅计数。配置后按 anyone、非 @ 调用 Invoke，丢弃输出。单任务串行，回调限时一分钟，取消后须退出，不得自行外发。
+
+## 外部协议
+
+清单见 plugins/dice/manifest.toml。入口使用相对路径，支持 Node、隔离模式 Python 和直接执行文件。默认 10 秒，heavy 才可用 timeout_seconds 延长至 60 秒。stdin 发送一行 JSON，如 `{"command":"/dice","args":"2d6","config":{"sides":6}}`。stdout 仅允许一行 `{"text":"结果"}`，总计至多 256 KiB。宿主不接收子进程指定的身份、输出模式或外发目标。
+
+有 kv 或 llm_proxy 能力时，请求额外携带 callback.url 和 callback.token。向该 URL 发一次 POST，Authorization 使用 Bearer 加空格和令牌。请求 op 可选 get、put、delete、llm。前三者提供 key，put 还需 value 和可选 RFC3339 expires_at。get 返回 found 和 value。llm 提供 prompt，返回 text。插件 ID 由宿主绑定，KV 为插件级命名空间，禁止将跨用户私密内容存入共享键。local_sys 与 http_allowlist 是能力声明，不提供任意系统调用或网络代理。

@@ -1,0 +1,28 @@
+id = "dice"
+description = "掷骰子或抽签"
+entry = "dice.cjs"
+category = "user_service"
+output_style = "persona_wrap"
+
+[permission]
+allowed_channels = ["qq","dm","live","comment"]
+allowed_scopes = ["private","group"]
+min_role = "anyone"
+capabilities = []
+require_at_in_group = true
+
+[[commands]]
+name = "/dice"
+aliases = ["/roll", "/掷骰子"]
+usage = "[NdM]"
+
+[[config]]
+name = "sides"
+type = "int"
+default = 6
+
+[prototypes]
+positive = ["帮我掷骰子", "来抽个签", "roll 2d6", "随机一个数"]
+negative = ["不要掷骰子", "骰子是什么", "抽签规则是什么"]
+regex = ['(?i)^(?:roll\s*)?\d{1,2}d\d{1,6}$', '^(?:请|帮我)?(?:掷骰子|抽签)$']
+hints = ["掷骰", "骰子", "抽签", "roll", "随机一个数"]

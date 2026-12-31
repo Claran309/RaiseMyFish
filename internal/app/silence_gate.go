@@ -236,6 +236,7 @@ func (a *App) startSilenceGate(ctx context.Context) error {
 		deps.source = currentConversationSource{modes: a.channelModes, Source: deps.source, direct: a.isDirectSilenceEventForApp, since: startAt.Truncate(time.Second), now: now}
 	}
 	gate, err := gatesilence.New(gatesilence.Options{
+		PluginTurn:       a.pluginTurn,
 		Direct:           a.isDirectSilenceEventForApp,
 		Fast:             a.Reasoner,
 		RecordUsage:      a.recordGateUsage,

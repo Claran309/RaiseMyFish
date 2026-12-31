@@ -68,6 +68,7 @@ func (r Response) EffectiveUsage() Usage {
 
 // ToolDefinition 是 OpenAI 兼容 native tool calling 的函数定义。
 type ToolDefinition struct {
+	Strict      bool
 	Name        string
 	Description string
 	Parameters  json.RawMessage

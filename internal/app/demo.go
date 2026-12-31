@@ -38,6 +38,7 @@ import (
 
 // DemoOptions 构造 fake channel + fake LLM + dry-run sender 的完整运行链。
 type DemoOptions struct {
+	Plugins             configv2.Plugins
 	Persona             persona.Pack
 	SelfID              string
 	SelfName            string
@@ -143,6 +144,7 @@ func NewDemo(ctx context.Context, opts DemoOptions) (*App, error) {
 		return nil, err
 	}
 	cfg := configv2.Default()
+	cfg.Plugins = opts.Plugins
 	cfg.LLM.Temperature = opts.ReplyTemperature
 	cfg.Identity = configv2.Identity{SelfID: opts.SelfID, SelfName: opts.SelfName, OwnerIDs: opts.OwnerIDs}
 	cfg.Attention.LiveDirectOnly = opts.LiveDirectOnly
@@ -312,7 +314,8 @@ func NewDemo(ctx context.Context, opts DemoOptions) (*App, error) {
 		return nil, err
 	}
 	pool, err := worker.New(ctx, worker.Deps{SelfState: backend.Self,
-		Audit: backend.Audit, Compactions: runtimeStore, Calibrator: new(corecontext.TokenCalibrator),
+		PluginTurn: pluginHook(cfg.Plugins.Enabled, &appRef),
+		Audit:      backend.Audit, Compactions: runtimeStore, Calibrator: new(corecontext.TokenCalibrator),
 		MaxPromptTokens: cfg.Context.MaxPromptTokens, Zone2MaxTokens: cfg.Context.Zone2MaxTokens, Zone3MaxTokens: cfg.Context.Zone3MaxTokens,
 		CompactionSoftWatermark: cfg.Context.CompactionSoftWatermark, CompactionTailTurns: cfg.Context.CompactionTailTurns,
 		ToolFastMaxSteps: cfg.Context.ToolFastMaxSteps, ToolStrongMaxSteps: cfg.Context.ToolStrongMaxSteps,
@@ -411,6 +414,10 @@ func NewDemo(ctx context.Context, opts DemoOptions) (*App, error) {
 	a.configureSilenceSubmit()
 	appRef.Store(a)
 	if err := a.initJobs(); err != nil {
+		return nil, err
+	}
+	if err := a.startPlugins(ctx, nil); err != nil {
+		_ = a.Close(ctx)
 		return nil, err
 	}
 	return a, nil

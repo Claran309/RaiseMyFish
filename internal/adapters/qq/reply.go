@@ -39,6 +39,10 @@ func (p oneBotEvent) messageText() string {
 	decoder := json.NewDecoder(bytes.NewReader(p.Message))
 	decoder.UseNumber()
 	if decoder.Decode(&parts) != nil || len(parts) == 0 {
+		if isArray(p.Message) {
+			// 结构段损坏时不能把原文回退成可授权的 CQ 指令。
+			return strings.ReplaceAll(p.RawMessage, "[", "&#91;")
+		}
 		return p.RawMessage
 	}
 	var b strings.Builder
