@@ -42,7 +42,7 @@ func (a *App) microEnabled() bool {
 // 仅接收入站成功的新事件。按线程合并，限制积压与单个线程的输入量。
 func (a *App) queueMicro(r event.AppendResult) {
 	e := r.Event
-	if !r.Inserted || !a.microEnabled() || !privateInbound(e) || len(e.Text) > 2048 || a.skipSpeaker(e.Channel, e.ActorID) {
+	if !r.Inserted || !a.microEnabled() || !microInbound(e) || len(e.Text) > 2048 || a.skipSpeaker(e.Channel, e.ActorID) {
 		return
 	}
 	now := a.Now()
@@ -133,7 +133,7 @@ func (a *App) extractMicroStage(ctx context.Context, events []event.Event) (stri
 	}
 	texts := make([]string, 0, len(events))
 	for _, e := range events {
-		if !privateInbound(e) || e.ActorID != last.ActorID || e.Channel != last.Channel || e.ThreadID != last.ThreadID {
+		if !microInbound(e) || e.ActorID != last.ActorID || e.Channel != last.Channel || e.ThreadID != last.ThreadID {
 			return "source_skipped", nil
 		}
 		texts = append(texts, e.Text)
@@ -292,4 +292,9 @@ func microQuote(text, quote string) string {
 		return ""
 	}
 	return source
+}
+
+// 群成员变动继续留在群场景，不能扩大私聊记忆写入范围。
+func microInbound(e event.Event) bool {
+	return !event.IsQQPoke(e) && !event.IsQQRecall(e) && privateInbound(e)
 }
