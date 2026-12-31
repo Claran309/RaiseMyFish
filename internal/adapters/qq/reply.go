@@ -32,6 +32,7 @@ func (p oneBotEvent) messageText() string {
 		Type string
 		Data struct {
 			Text, URL string
+			Data      json.RawMessage
 			ID, QQ    any
 		}
 	}
@@ -51,8 +52,17 @@ func (p oneBotEvent) messageText() string {
 		case "at":
 			b.WriteString("[CQ:at,qq=" + escape.Replace(idString(part.Data.QQ)) + "]")
 		case "image":
-			b.WriteString("[CQ:image,url=" + escape.Replace(part.Data.URL) + "]")
-		case "face", "forward":
+			b.WriteString("[CQ:image,url=" + escape.Replace(strings.ReplaceAll(part.Data.URL, "&amp;", "&")) + "]")
+		case "forward":
+			b.WriteString("[CQ:forward,id=" + escape.Replace(rawReplyID(part.Data.ID)) + "]")
+		case "json":
+			raw := string(part.Data.Data)
+			var value string
+			if json.Unmarshal(part.Data.Data, &value) == nil {
+				raw = value
+			}
+			b.WriteString("[CQ:json,data=" + escape.Replace(raw) + "]")
+		case "face":
 			b.WriteString("[CQ:" + part.Type + "]")
 		default:
 			b.WriteString("【非文本消息】")
@@ -71,7 +81,6 @@ func rawReplyID(id any) string {
 func cqReferences(text, self string) (string, []string) {
 	var reply string
 	var images []string
-	unescape := strings.NewReplacer("&#44;", ",", "&#91;", "[", "&#93;", "]", "&amp;", "&")
 	for _, code := range cqCode.FindAllString(text, -1) {
 		kind, args, _ := strings.Cut(code[4:len(code)-1], ",")
 		for _, part := range strings.Split(args, ",") {
@@ -83,7 +92,7 @@ func cqReferences(text, self string) (string, []string) {
 				break
 			}
 			if kind == "image" && key == "url" {
-				images = append(images, unescape.Replace(value))
+				images = append(images, cqUnescape.Replace(value))
 				break
 			}
 		}
@@ -159,11 +168,7 @@ func quoteSummary(raw string, limit int) string {
 // get_msg 仅接受能证明同群或同一私聊的响应。网络和协议异常均保留占位符。
 func (c *Channel) getReply(ctx context.Context, e event.Event) (event.Event, []string) {
 	empty := event.Event{}
-	base, err := url.Parse(c.endpoint)
-	if err != nil || base.Hostname() == "" || base.User != nil || base.RawQuery != "" || base.Fragment != "" || base.Scheme != "http" && base.Scheme != "https" {
-		return empty, nil
-	}
-	id := strings.TrimPrefix(e.ReplyTo, "qq:"+c.selfID+":")
+	id := platformID(e.ReplyTo, c.selfID, e.Private())
 	n, err := strconv.ParseInt(id, 10, 64)
 	if err != nil || n == 0 {
 		return empty, nil
@@ -172,27 +177,8 @@ func (c *Channel) getReply(ctx context.Context, e event.Event) (event.Event, []s
 	if err != nil {
 		return empty, nil
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint+"/get_msg", bytes.NewReader(body))
-	if err != nil {
-		return empty, nil
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if c.token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.token)
-	}
-	client := *c.client
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	resp, err := client.Do(req)
-	if err != nil {
-		return empty, nil
-	}
-	defer resp.Body.Close()
-	const limit = 256 << 10
-	if resp.StatusCode != http.StatusOK {
-		return empty, nil
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	if err != nil || len(data) > limit || !json.Valid(data) {
+	data := c.readAPI(ctx, "/get_msg", body)
+	if data == nil {
 		return empty, nil
 	}
 	var out struct {
@@ -222,7 +208,7 @@ func (c *Channel) getReply(ctx context.Context, e event.Event) (event.Event, []s
 	}
 	if e.Private() {
 		samePeer := actor == e.ActorID || actor == c.selfID && idString(d.Target) == e.ActorID
-		if d.MessageType != "private" || d.GroupID != nil || !samePeer {
+		if d.MessageType != "private" || (d.GroupID != nil && idString(d.GroupID) != "0") || !samePeer {
 			return empty, nil
 		}
 	} else if d.MessageType != "group" || "qq:group:"+idString(d.GroupID) != e.ThreadID {
@@ -233,9 +219,42 @@ func (c *Channel) getReply(ctx context.Context, e event.Event) (event.Event, []s
 		return empty, nil
 	}
 	_, images := cqReferences(text, c.selfID)
-	name := d.Sender.Card
+	name := strings.TrimSpace(d.Sender.Card)
 	if name == "" {
 		name = d.Sender.Nickname
 	}
-	return event.Event{ActorID: actor, ActorName: name, Text: cleanCQ(text, c.selfID)}, images
+	return event.Event{ActorID: actor, ActorName: name, Text: decodeText(cleanCQ(text, c.selfID))}, images
+}
+
+// 引用和合并转发共用只读请求边界，凭据只发往配置的基址。
+func (c *Channel) readAPI(ctx context.Context, path string, body []byte) []byte {
+	base, err := url.Parse(c.endpoint)
+	if c.client == nil || err != nil || base.Hostname() == "" || base.User != nil || base.RawQuery != "" || base.ForceQuery || strings.Contains(c.endpoint, "#") || base.Scheme != "http" && base.Scheme != "https" {
+		return nil
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint+path, bytes.NewReader(body))
+	if err != nil {
+		return nil
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	client := *c.client
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil
+	}
+	defer resp.Body.Close()
+	const limit = 256 << 10
+	if resp.StatusCode != http.StatusOK {
+		return nil
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil || len(data) > limit || !json.Valid(data) {
+		return nil
+	}
+
+	return data
 }

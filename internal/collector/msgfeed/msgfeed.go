@@ -82,6 +82,7 @@ type Message struct {
 	FromID   string
 	FromName string
 	Text     string
+	Pics     []string
 	At       time.Time
 	// NotifyID 是 msgfeed 通知本身的 ID。
 	NotifyID string
@@ -355,6 +356,9 @@ func (c *Collector) toEvent(m Message, self string) (event.Event, bool) {
 		"comment_type": m.BusinessID,
 		"oid":          oid,
 		"parent":       rpid,
+	}
+	if len(m.Pics) > 0 {
+		metaMap["pics"] = m.Pics
 	}
 	m.Context.add(metaMap)
 	if root != "" {
