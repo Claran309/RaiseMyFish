@@ -1,0 +1,317 @@
+package pluginhost
+
+import (
+	p "RaiseMyFish/internal/core/plugin"
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+)
+
+type entry struct {
+	m      p.Manifest
+	run    p.Runtime
+	config map[string]any
+	items  []p.Prototype
+	ctx    context.Context
+	cancel context.CancelFunc
+	jobs   []job
+}
+type Registry struct {
+	opts       Options
+	update     sync.Mutex
+	mu         sync.RWMutex
+	active     map[string]*entry
+	known      map[string]bool
+	override   map[string]bool
+	builtin    map[string]p.Plugin
+	generation uint64
+	closed     bool
+}
+
+var _ Host = (*Registry)(nil)
+
+func NewRegistry(o Options) (*Registry, error) {
+	if err := o.Config.Validate(); err != nil {
+		return nil, err
+	}
+	r := &Registry{opts: o, active: map[string]*entry{}, known: map[string]bool{}, override: map[string]bool{}, builtin: map[string]p.Plugin{}}
+	for _, b := range append([]p.Plugin{NewCalc(), NewSystemStatus()}, o.Builtins...) {
+		id := b.Manifest().ID
+		if !p.ValidID(id) || r.builtin[id] != nil {
+			return nil, errors.New("内置插件 ID 无效或重复")
+		}
+		r.builtin[id] = b
+	}
+	if err := r.ReloadAll(); err != nil {
+		r.Close()
+		return nil, err
+	}
+	return r, nil
+}
+func (r *Registry) Register(b p.Plugin) error {
+	r.update.Lock()
+	defer r.update.Unlock()
+	id := b.Manifest().ID
+	if r.closed || !p.ValidID(id) || r.builtin[id] != nil || r.known[id] {
+		return errors.New("无法注册插件")
+	}
+	r.builtin[id] = b
+	if r.opts.Config.Enabled {
+		if err := r.refresh(id); err != nil {
+			delete(r.builtin, id)
+			return err
+		}
+	}
+	return nil
+}
+func (r *Registry) Enable(id string) error  { return r.toggle(id, true) }
+func (r *Registry) Disable(id string) error { return r.toggle(id, false) }
+func (r *Registry) toggle(id string, on bool) error {
+	r.update.Lock()
+	defer r.update.Unlock()
+	if r.closed || !r.opts.Config.Enabled || !r.known[id] {
+		return errors.New("插件不可用")
+	}
+	if !on {
+		r.override[id] = false
+		r.remove(id)
+		return nil
+	}
+	prev, ok := r.override[id]
+	r.override[id] = true
+	if err := r.refresh(id); err != nil {
+		if ok {
+			r.override[id] = prev
+		} else {
+			delete(r.override, id)
+		}
+		return err
+	}
+	return nil
+}
+func (r *Registry) Reload(id string) error {
+	r.update.Lock()
+	defer r.update.Unlock()
+	if r.closed || !r.opts.Config.Enabled || !p.ValidID(id) {
+		return errors.New("插件不可用")
+	}
+	return r.refresh(id)
+}
+func (r *Registry) ReloadAll() error {
+	r.update.Lock()
+	defer r.update.Unlock()
+	if r.closed {
+		return errors.New("宿主已关闭")
+	}
+	if !r.opts.Config.Enabled {
+		return nil
+	}
+	return r.refresh("")
+}
+
+// 写操作串行构造候选项，整批校验后一次发布，读者只能看到完整代。
+func (r *Registry) refresh(only string) error {
+	sources, err := r.discover(only)
+	if err != nil {
+		return err
+	}
+	next := map[string]*entry{}
+	if only != "" {
+		next = maps.Clone(r.active)
+		delete(next, only)
+	}
+	for _, id := range slices.Sorted(maps.Keys(sources)) {
+		on := true
+		if ptr := r.opts.Config.Items[id].Enabled; ptr != nil {
+			on = *ptr
+		}
+		if v, ok := r.override[id]; ok {
+			on = v
+		}
+		if !on {
+			continue
+		}
+		b, err := sources[id]()
+		if err != nil {
+			return fmt.Errorf("加载 %s: %w", id, err)
+		}
+		e, err := r.prepare(id, b)
+		if err != nil {
+			return fmt.Errorf("校验 %s: %w", id, err)
+		}
+		next[id] = e
+	}
+	seen := map[string]bool{}
+	for _, e := range next {
+		for _, c := range e.m.Commands {
+			for _, name := range names(c) {
+				if seen[name] {
+					return fmt.Errorf("命令重复 %q", name)
+				}
+				seen[name] = true
+			}
+		}
+	}
+	for id := range sources {
+		if e := next[id]; e != nil {
+			r.populate(e)
+		}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if only == "" {
+		r.known = map[string]bool{}
+	}
+	for id := range sources {
+		r.known[id] = true
+	}
+	for id, e := range r.active {
+		if next[id] != e {
+			e.cancel()
+		}
+	}
+	r.active = next
+	r.generation++
+	for id := range sources {
+		if e := next[id]; e != nil {
+			e.ctx, e.cancel = context.WithCancel(context.Background())
+			for _, j := range e.jobs {
+				go j.start(e.ctx, id, r.opts.OnSchedule)
+			}
+		}
+	}
+	return nil
+}
+func (r *Registry) remove(id string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if e := r.active[id]; e != nil {
+		e.cancel()
+		delete(r.active, id)
+		r.generation++
+	}
+}
+func (r *Registry) Close() {
+	r.update.Lock()
+	defer r.update.Unlock()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return
+	}
+	r.closed = true
+	for _, e := range r.active {
+		e.cancel()
+	}
+	clear(r.active)
+	r.generation++
+}
+func (r *Registry) Snapshot() Snapshot {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	s := Snapshot{Generation: r.generation, Prototypes: map[string][]p.Prototype{}}
+	for _, id := range slices.Sorted(maps.Keys(r.active)) {
+		e := r.active[id]
+		s.Manifests = append(s.Manifests, cloneManifest(e.m))
+		rows := slices.Clone(e.items)
+		for i := range rows {
+			rows[i].Embedding = slices.Clone(rows[i].Embedding)
+		}
+		s.Prototypes[id] = rows
+	}
+	return s
+}
+func (r *Registry) Generation() uint64 { r.mu.RLock(); defer r.mu.RUnlock(); return r.generation }
+func (r *Registry) List() []p.Manifest { return r.Snapshot().Manifests }
+func (r *Registry) Help(a p.Access) string {
+	var lines []string
+	for _, m := range r.List() {
+		if m.Permission.Allows(a) {
+			for _, c := range m.Commands {
+				lines = append(lines, strings.TrimSpace(strings.Join(names(c), " | ")+" "+c.Usage+" "+m.Description))
+			}
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+func names(c p.CommandSpec) []string { return append([]string{c.Name}, c.Aliases...) }
+func (r *Registry) Match(a p.Access, text string) (Match, bool) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	words := strings.Fields(text)
+	var best Match
+	longest := 0
+	for id, e := range r.active {
+		for _, c := range e.m.Commands {
+			for _, name := range names(c) {
+				n := len(strings.Fields(name))
+				if n > longest && n <= len(words) && strings.Join(words[:n], " ") == name {
+					best = Match{id, c.Name, strings.Join(words[n:], " ")}
+					longest = n
+				}
+			}
+		}
+	}
+	if longest == 0 || !r.active[best.ID].m.Permission.Allows(a) {
+		return Match{}, false
+	}
+	return best, true
+}
+func (r *Registry) Invoke(ctx context.Context, id string, q p.Request) (p.Result, error) {
+	return r.invoke(ctx, id, q, false)
+}
+func (r *Registry) InvokeEvent(ctx context.Context, id string, q p.Request) (p.Result, error) {
+	return r.invoke(ctx, id, q, true)
+}
+func (r *Registry) invoke(ctx context.Context, id string, q p.Request, event bool) (p.Result, error) {
+	if err := ctx.Err(); err != nil {
+		return p.Result{}, err
+	}
+	r.mu.RLock()
+	e := r.active[id]
+	r.mu.RUnlock()
+	if e == nil || e.m.EventOnly != event || !e.m.Permission.Allows(q.Access) {
+		return p.Result{}, errors.New("拒绝插件调用")
+	}
+	if q.Command != "" && !slices.ContainsFunc(e.m.Commands, func(c p.CommandSpec) bool { return c.Name == q.Command }) {
+		return p.Result{}, errors.New("未知命令")
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout(e.m))
+	defer cancel()
+	stop := context.AfterFunc(e.ctx, cancel) //nolint:contextcheck // 执行继承调用方 ctx，另监听插件生命周期。
+	defer stop()
+	if err := e.ctx.Err(); err != nil {
+		return p.Result{}, err
+	}
+	q.Config = cloneConfig(e.config)
+	v, err := e.run.Invoke(ctx, q)
+	if err = errors.Join(err, ctx.Err(), e.ctx.Err()); err != nil {
+		return p.Result{}, err
+	}
+	v.OutputMode = e.m.OutputMode
+	return v, nil
+}
+func (r *Registry) CleanupExpired(ctx context.Context) (int64, error) {
+	if r.opts.KV == nil {
+		return 0, nil
+	}
+	r.mu.RLock()
+	ids := slices.Collect(maps.Keys(r.known))
+	r.mu.RUnlock()
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	var total int64
+	for _, id := range ids {
+		n, err := r.opts.KV.CleanupExpired(ctx, id)
+		if err != nil {
+			return total, err
+		}
+		total += n
+	}
+	return total, nil
+}
