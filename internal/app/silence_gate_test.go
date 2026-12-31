@@ -421,3 +421,40 @@ func TestQQGroupOrdinaryQuestionSilent(t *testing.T) {
 		})
 	}
 }
+
+func TestW1SerialBatch(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var calls atomic.Int32
+	var combined atomic.Bool
+	a, err := NewDemo(ctx, DemoOptions{SelfID: "bot", SelfName: "魔鱼", SilenceGate: &configv2.SilenceGate{Enabled: true, ShadowMode: true}, Script: func(r reasoner.Request) (reasoner.Response, error) {
+		if r.Purpose == "gate_fast" {
+			calls.Add(1)
+			combined.Store(strings.Contains(r.User, "今天放晴了") && strings.Contains(r.User, "适合去散步"))
+		}
+		return reasoner.Response{Text: `{"action":"SILENT","utility_score":0.1}`}, nil
+	}})
+	shadowCheck(t, err)
+	defer func() { cancel(); a.background.Wait(); _ = a.Close(context.WithoutCancel(ctx)) }()
+	shadowCheck(t, a.startSilenceGate(ctx))
+	for i, text := range []string{"今天放晴了", "适合去散步"} {
+		_, err := a.Ingest(ctx, event.Event{ID: []string{"evt-one", "evt-two"}[i], ActorID: []string{"peer-a", "peer-b"}[i], ThreadID: "qq:bot:group:test", Channel: event.ChannelQQ, Scope: event.ScopeRoom, Kind: event.KindMessage, Text: text})
+		shadowCheck(t, err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	seen := map[string]bool{}
+	for time.Now().Before(deadline) {
+		for _, v := range a.SilenceAuditRecords() {
+			if v.Action == "stay_silent" {
+				seen[v.ID] = true
+			}
+		}
+		if len(seen) == 2 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(seen) != 2 || calls.Load() != 1 || !combined.Load() {
+		t.Fatal(calls.Load(), combined.Load())
+	}
+}

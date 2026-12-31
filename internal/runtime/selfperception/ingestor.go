@@ -313,6 +313,10 @@ func (in *Ingestor) ProcessDelivery(ctx context.Context, d event.Delivery) (Inge
 	}
 
 	// 1. 强制经过 M3 Sanitized Projector 重新投影，彻底隔离 RawPayload / 脏字段。
+	// PG 持久化只保留瞬时值，重放投影前恢复配置时区。
+	if d.Event.Kind == event.KindSystemRestartRecovered {
+		d.Event.OccurredAt = d.Event.OccurredAt.In(in.loc)
+	}
 	e, err := d.Event.Normalize(now)
 	if err != nil {
 		return IngestOutcome{}, fmt.Errorf("自身感知事件投影失败: %w", err)

@@ -103,10 +103,11 @@ type database struct {
 	mu     sync.RWMutex
 	now    func() time.Time
 
-	seq            int64
-	events         []event.Event
-	eventsByID     map[string]event.Event
-	eventsByDedupe map[string]event.Event
+	seq             int64
+	events          []event.Event
+	nicknameDenials map[nicknameKey]bool
+	eventsByID      map[string]event.Event
+	eventsByDedupe  map[string]event.Event
 
 	threads map[string]scene.Thread
 	scenes  map[string]scene.Scene

@@ -1,6 +1,7 @@
 // Package webtools 提供 ReAct 只读工具的外部服务客户端（当前只有搜索）。
 //
-// 支持四种协议：
+// 支持五种协议：
+//   - bocha：POST 查询，优先使用摘要
 //   - generic：POST {"query": "..."} → {"results": [{"title","snippet","url"}]}（默认）
 //   - serper：POST {"q": "..."} + X-API-KEY → {"organic": [{"title","snippet","link"}]}
 //   - bing：GET ?q=... + Ocp-Apim-Subscription-Key → {"webPages": {"value": [...]}}
@@ -124,10 +125,13 @@ func NewHTTP(opts Options) (*HTTP, error) {
 	if protocol == "" {
 		protocol = "generic"
 	}
+	if protocol == "bocha" && raw == "" {
+		raw = "https://api.bochaai.com/v1/web-search"
+	}
 	switch protocol {
-	case "generic", "serper", "bing", "searxng":
+	case "bocha", "generic", "serper", "bing", "searxng":
 	default:
-		return nil, errors.New("搜索协议必须是 generic、serper、bing 或 searxng")
+		return nil, errors.New("搜索协议必须是 bocha、generic、serper、bing 或 searxng")
 	}
 	if len(opts.Fallbacks) > maxSearchFallbacks {
 		return nil, errors.New("搜索备用地址最多8个")
@@ -522,7 +526,11 @@ func (h *HTTP) newRequest(ctx context.Context, endpoint, query string) (*http.Re
 		}
 		return req, nil
 	default:
-		payload, err := json.Marshal(searchRequest{Query: query})
+		var body any = searchRequest{Query: query}
+		if h.protocol == "bocha" {
+			body = map[string]any{"query": query, "summary": true, "count": 5}
+		}
+		payload, err := json.Marshal(body)
 		if err != nil {
 			return nil, buildError(err)
 		}
@@ -542,6 +550,26 @@ func (h *HTTP) newRequest(ctx context.Context, endpoint, query string) (*http.Re
 // parseResults 按协议把响应归一成通用结果结构。
 func parseResults(protocol string, data []byte) (searchResponse, error) {
 	switch protocol {
+	case "bocha":
+		var p struct {
+			Code int
+			Data struct {
+				WebPages struct {
+					Value []struct{ Name, URL, Snippet, Summary string }
+				}
+			}
+		}
+		if json.Unmarshal(data, &p) != nil || p.Code != 200 {
+			return searchResponse{}, errors.New("博查响应无效")
+		}
+		var out searchResponse
+		for _, v := range p.Data.WebPages.Value {
+			if strings.TrimSpace(v.Summary) != "" {
+				v.Snippet = v.Summary
+			}
+			out.Results = append(out.Results, searchResult{Title: v.Name, URL: v.URL, Snippet: v.Snippet})
+		}
+		return out, nil
 	case "serper":
 		var payload struct {
 			Organic []struct {

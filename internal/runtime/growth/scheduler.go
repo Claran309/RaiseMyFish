@@ -39,7 +39,7 @@ func (s *Service) SubmitTrigger(ctx context.Context, trig c.GrowthTriggerEvent) 
 	return true, nil
 }
 
-// OnSessionSettled 显式接收会话结算信号，无需等待 6h 静默窗口即幂等入队 Phase 1 提取任务。
+// OnSessionSettled 显式接收会话结算信号，无需等待 1h 静默窗口即幂等入队 Phase 1 提取任务。
 func (s *Service) OnSessionSettled(ctx context.Context, trig c.GrowthTriggerEvent) (bool, error) {
 	trig.Source = c.GrowthTriggerSessionSettled
 	return s.SubmitTrigger(ctx, trig)

@@ -72,8 +72,8 @@ func TestM47Phase2DeterministicGateSkipsWithoutRetryOrDeadLetter(t *testing.T) {
 		}), nil, nil)
 
 		out, err := svc.RunPhase2Once(context.Background(), c.ConsolidationGlobalOwner, c.ConsolidationScopeGlobal)
-		if err != nil || !out.Committed || out.DeadLetter || out.WrittenLedger != 0 || out.SkippedProposals != 2 {
-			t.Fatalf("不足3天 L2 与不足30天 L1 应提案级正常跳过且不报错不死信，实际 out=%+v err=%v", out, err)
+		if err != nil || !out.Committed || out.DeadLetter || out.WrittenLedger != 1 || out.SkippedProposals != 1 {
+			t.Fatalf("L2 应通过，不足30天 L1 应提案级正常跳过且不报错不死信，实际 out=%+v err=%v", out, err)
 		}
 		lease := store.leases[leaseKey(c.ConsolidationGlobalOwner, c.ConsolidationScopeGlobal)]
 		if lease.Status != c.GrowthLeaseIdle || lease.ConsecutiveFailures != 0 {
@@ -84,8 +84,8 @@ func TestM47Phase2DeterministicGateSkipsWithoutRetryOrDeadLetter(t *testing.T) {
 		}
 
 		logs := recorded.All()
-		if len(logs) != 2 {
-			t.Fatalf("应输出 2 条结构化脱敏跳过日志，实际 %d: %+v", len(logs), logs)
+		if len(logs) != 1 {
+			t.Fatalf("应输出 1 条结构化脱敏跳过日志，实际 %d: %+v", len(logs), logs)
 		}
 		rawLog, _ := json.Marshal(logs)
 		for _, canary := range []string{"secret_canary_key", "私密正文CANARY", "私密特质CANARY", "person:viewer1"} {
@@ -93,12 +93,12 @@ func TestM47Phase2DeterministicGateSkipsWithoutRetryOrDeadLetter(t *testing.T) {
 				t.Fatalf("确定性门控日志不得包含正文、键名或 PII (%q): %s", canary, string(rawLog))
 			}
 		}
-		if !strings.Contains(string(rawLog), "l2_insufficient_days_or_sessions") || !strings.Contains(string(rawLog), "l1_insufficient_span_days") {
+		if !strings.Contains(string(rawLog), "l1_insufficient_span_days") {
 			t.Fatalf("结构化日志缺少固定确定性原因码: %s", string(rawLog))
 		}
 	})
 
-	t.Run("mixed_batch_commits_valid_item_while_deferring_immature_l2", func(t *testing.T) {
+	t.Run("mixed_batch_commits_l2_and_l5", func(t *testing.T) {
 		store := newGatedMemGrowthStore()
 		at := now.Add(-25 * time.Hour)
 		store.evidence["ep-mix-1"] = c.PersonaEvidence{
@@ -141,10 +141,10 @@ func TestM47Phase2DeterministicGateSkipsWithoutRetryOrDeadLetter(t *testing.T) {
 		}), nil, nil)
 
 		out, err := svc.RunPhase2Once(context.Background(), c.ConsolidationGlobalOwner, c.ConsolidationScopeGlobal)
-		if err != nil || !out.Committed || out.WrittenLedger != 1 || out.SkippedProposals != 1 {
-			t.Fatalf("混合批次应跳过不足3天 L2 并照常提交合法 L5，实际 out=%+v err=%v", out, err)
+		if err != nil || !out.Committed || out.WrittenLedger != 2 || out.SkippedProposals != 0 {
+			t.Fatalf("混合批次应提交 L2 并照常提交合法 L5，实际 out=%+v err=%v", out, err)
 		}
-		if len(store.ledger) != 1 || store.ledger[0].Layer != c.LayerL5State {
+		if len(store.ledger) != 2 || store.ledger[0].Layer != c.LayerL2Pref || store.ledger[1].Layer != c.LayerL5State {
 			t.Fatalf("混合批次落账内容异常: %+v", store.ledger)
 		}
 	})

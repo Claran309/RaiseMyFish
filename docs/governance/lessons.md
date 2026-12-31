@@ -53,4 +53,4 @@
 | **查询层硬隐私隔离 + 金丝雀红队回归** | `internal/core/event/`、`internal/adapters/postgres/`、`internal/app/narrative_privacy_test.go` | 用 SQL/Repository 过滤替代 Prompt 自觉隔离 |
 | **零侵入 `go test -overlay` 故障复现探针** | `docs/research/2026-12-05-cognitive-evidence.md` | 不污染源码即可固化并重跑并发/恢复反例 |
 | **独立运维组件（看门狗 / 有界日志 tail）** | `internal/watchdog/`、`internal/logview/` | 零外部依赖的跨平台进程探活与只读 JSONL 日志流查看 |
-| **通用角色卡与内容创作技能** | `skills/{csp,dice,foreverse-character-card-skills,white-rice}` | 独立于 Go 工程的人设创作工具包 |
+| **骰子示例技能** | `skills/dice` | 本地掷骰子 |

@@ -68,7 +68,7 @@ func (g *GrowthStore) PollGrowthTriggers(ctx context.Context, now time.Time, qui
 		}
 		quietCutoff := refNow.Add(-quietWindow)
 
-		// 1. 静默窗口到达（默认 >= 6h 无新消息）：
+		// 1. 静默窗口到达（默认 >= 1h 无新消息）：
 		// partition_latest 按分区全部活跃经历计算最新消息时间；在 LIMIT 前剔除已入队经历、复核私聊授权，
 		// 并顺带记录该分区当时已有的 0014 信号标记，避免旧信号在后续未静默消息到来时错误生效。
 		qRows, err := tx.Raw(`

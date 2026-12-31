@@ -256,3 +256,34 @@ func (g *dmSendGuard) sendBinding(ctx context.Context, sender action.Sender, act
 	}
 	return receipt, sendErr
 }
+
+// 只记本人明确否认，普通句子中的“不是我做的”等不作身份判断。
+func (a *App) recordNicknameDenial(ctx context.Context, e event.Event) error {
+	if e.Kind != event.KindMessage || e.Domain != "" && e.Domain != event.Conversation || e.Scope != event.ScopePublic && e.Scope != event.ScopeRoom || e.ActorID == "" || cc.IsOwnerActor(e.ActorID, a.Config.OwnerIDsFor(e.Channel)) {
+		return nil
+	}
+	if e.Channel != event.ChannelLive && e.Channel != event.ChannelComment && (e.Channel != event.ChannelQQ || !strings.Contains(e.ThreadID, ":group:")) {
+		return nil
+	}
+	name := strings.TrimSpace(e.ActorName)
+	if name == "" || len(name) > 256 {
+		return nil
+	}
+	repo, ok := a.Stores.Events.(interface {
+		DenyNamesake(context.Context, p.Account, string) error
+	})
+	if !ok {
+		return nil
+	}
+	text := strings.TrimPrefix(strings.TrimSpace(e.Text), "【@我】")
+	text = strings.TrimPrefix(text, "[CQ:at,qq="+a.channelSelfID(e.Channel)+"]")
+	for _, clause := range strings.FieldsFunc(text, func(r rune) bool { return strings.ContainsRune("，,。.!！；;、", r) }) {
+		switch strings.TrimSpace(clause) {
+		case "不是我", "认错人了", "你认错人了", "不是同一个人", "我们不是同一个人", "只是重名", "我只是重名", "只是同名":
+			ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			defer cancel()
+			return repo.DenyNamesake(ctx, p.Account{Channel: e.Channel, ExternalUserID: e.ActorID}, name)
+		}
+	}
+	return nil
+}

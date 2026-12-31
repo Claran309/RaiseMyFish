@@ -166,3 +166,22 @@ func TestGenerateRejectsOversizeResponse(t *testing.T) {
 		t.Fatalf("超限响应未拒绝，文本长度 %d，错误 %v", len(resp.Text), err)
 	}
 }
+
+func TestW1Backoff(t *testing.T) {
+	for _, status := range []int{429, 503} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(status); _, _ = w.Write([]byte("secret")) }))
+		client, err := NewOpenAI(OpenAIOptions{BaseURL: srv.URL, Model: "test"})
+		if err != nil {
+			srv.Close()
+			t.Fatal(err)
+		}
+		var waits []time.Duration
+		client.sleep = func(_ context.Context, d time.Duration) error { waits = append(waits, d); return nil }
+		out, err := client.Generate(t.Context(), reasoner.Request{})
+		srv.Close()
+		var failure *reasoner.Error
+		if !errors.As(err, &failure) || !failure.Retryable || strings.Contains(err.Error(), "secret") || out.Text != "" || len(waits) != 2 || waits[0] <= 0 || waits[1] <= waits[0] {
+			t.Fatal(out, err, waits)
+		}
+	}
+}

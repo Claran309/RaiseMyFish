@@ -287,3 +287,10 @@ func TestM35BatchMergeWindowsAndMaxWait(t *testing.T) {
 		t.Fatalf("粉丝汇总固定窗求和异常: ok=%v fb=%+v", ok, fb)
 	}
 }
+
+func TestW1Recovered(t *testing.T) {
+	_, s := projectSelfSummary(Event{Kind: KindSystemRestartRecovered, OccurredAt: time.Date(2026, 12, 31, 13, 45, 0, 0, time.UTC)})
+	if !strings.Contains(s, "2026-12-31 13:45") || strings.Contains(s, "刚刚") {
+		t.Fatal(s)
+	}
+}

@@ -37,13 +37,13 @@ func newTestRegistry(t *testing.T, root string, allow bool) *Registry {
 
 func TestRegistryLoadsManifestAndBody(t *testing.T) {
 	root := t.TempDir()
-	writeSkill(t, root, "white-rice", "", "# 白饭\n先接住具体内容。\n")
+	writeSkill(t, root, "fixture-note", "", "# 测试笔记\n先接住具体内容。\n")
 	reg := newTestRegistry(t, root, false)
 	items := reg.List()
-	if len(items) != 1 || items[0].Name != "white-rice" || items[0].HasScript {
+	if len(items) != 1 || items[0].Name != "fixture-note" || items[0].HasScript {
 		t.Fatalf("技能列表不符：%+v", items)
 	}
-	body, err := reg.Read("white-rice")
+	body, err := reg.Read("fixture-note")
 	if err != nil || !strings.Contains(body, "先接住具体内容") {
 		t.Fatalf("读取正文失败：%q err=%v", body, err)
 	}
@@ -163,7 +163,7 @@ func TestRepositorySkillSamples(t *testing.T) {
 	for _, item := range reg.List() {
 		names[item.Name] = true
 	}
-	if !names["white-rice"] || !names["dice"] || !names["foreverse-character-card-skills"] || !names["csp"] {
+	if !names["dice"] || len(names) != 1 {
 		t.Fatalf("仓库示例技能缺失：%+v", names)
 	}
 	if runtime.GOOS != "windows" {
