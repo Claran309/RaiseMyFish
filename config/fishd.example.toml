@@ -245,3 +245,26 @@ webhook_addr = "127.0.0.1:8088"
 context_snapshot_days = 30
 gate_decision_log_days = 14
 delivery_attempt_days = 30
+
+# 只加载可信本地代码。外部进程继承当前账户的系统权限。
+[plugins]
+enabled = false
+dir = "plugins"
+
+[plugins.items.dice]
+enabled = true
+output_style = "persona_wrap"
+require_at_in_group = true
+# 定时插件可同时指定 schedule_channel 和 schedule_scope。
+# schedule_channel = "qq"
+# schedule_scope = "group"
+
+[plugins.items.dice.config]
+sides = 6
+
+# 权限整组替换，能力必须是清单声明的子集。
+[plugins.items.system_status.permission]
+allowed_channels = ["qq", "dm"]
+allowed_scopes = ["private"]
+min_role = "owner"
+capabilities = ["local_sys"]

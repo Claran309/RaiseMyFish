@@ -30,6 +30,7 @@ type Skills struct {
 
 // Config 是新架构唯一配置入口。
 type Config struct {
+	Plugins        Plugins        `toml:"plugins"`
 	Retention      Retention      `toml:"retention"`
 	Skills         Skills         `toml:"skills"`
 	ShadowMemory   ShadowMemory   `toml:"shadow_memory"`
@@ -504,6 +505,9 @@ func validThinkingMode(mode string) bool {
 
 // Validate 做结构校验，不读取凭据。
 func (c Config) Validate() error {
+	if err := c.Plugins.Validate(); err != nil {
+		return err
+	}
 	for _, days := range []int{c.Retention.ContextSnapshotDays, c.Retention.GateDecisionDays, c.Retention.DeliveryAttemptDays} {
 		if days < 1 || days > 36500 {
 			return errors.New("retention 保留天数须为 1–36500 的整数")
