@@ -36,6 +36,72 @@ type revisionSink struct {
 	fail string
 }
 
+type scopedHistory struct {
+	quoteSink
+	rows   map[string]event.Event
+	thread string
+}
+
+func (s *scopedHistory) LookupQQReply(_ context.Context, e event.Event) (event.Event, error) {
+	if e.ThreadID != s.thread {
+		return event.Event{}, errors.New("越过当前线程查找旧键")
+	}
+	row, ok := s.rows[e.ReplyTo]
+	if !ok || row.ThreadID != e.ThreadID || row.Scope != e.Scope {
+		return event.Event{}, event.ErrNotFound
+	}
+	return row, nil
+}
+
+func TestLegacyCollisionBothOrders(t *testing.T) {
+	c := Channel{selfID: "42"}
+	for _, first := range []string{"private", "group"} {
+		t.Run(first, func(t *testing.T) {
+			s := &scopedHistory{rows: make(map[string]event.Event)}
+			incoming := func(kind string, id int, text string) event.Event {
+				p := richInput(text)
+				p.MessageType, p.MessageID = kind, id
+				e, ok, err := c.mapEvent(p)
+				if err != nil || !ok {
+					t.Fatal(err)
+				}
+				s.thread = e.ThreadID
+				if err := c.resolveReply(t.Context(), s, &e); err != nil {
+					t.Fatal(err)
+				}
+				return e
+			}
+			old := incoming(first, -7, first+"正文")
+			old.ID, old.DedupeKey = "qq:42:-7", "qq:42:-7"
+			s.rows[old.ID] = old
+			if first == "private" {
+				q := incoming("group", 8, "[CQ:reply,id=-7]问")
+				if q.ReplyTo == old.ID || strings.Contains(string(q.Payload), "private正文") {
+					t.Fatal("群引用指向旧私聊")
+				}
+			}
+			for range 2 {
+				for _, kind := range []string{"group", "private"} {
+					e := incoming(kind, -7, kind+"正文")
+					if (kind == first) != (e.ID == old.ID) || e.ID != e.DedupeKey {
+						t.Fatalf("键冲突 %s %s", kind, e.ID)
+					}
+					if _, ok := s.rows[e.ID]; !ok {
+						s.rows[e.ID] = e
+					}
+					q := incoming(kind, 8, "[CQ:reply,id=-7]问")
+					if q.ReplyTo != e.ID || !strings.Contains(string(q.Payload), kind+"正文") || platformID(q.ReplyTo, "42", q.Private()) != "-7" {
+						t.Fatal(kind, q.ReplyTo, string(q.Payload))
+					}
+				}
+			}
+			if len(s.rows) != 2 {
+				t.Fatal("重投重复入库")
+			}
+		})
+	}
+}
+
 func (s *revisionSink) LookupQQReply(ctx context.Context, e event.Event) (event.Event, error) {
 	if e.ReplyTo == s.fail {
 		return event.Event{}, errors.New("读取失败")

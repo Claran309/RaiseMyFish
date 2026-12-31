@@ -34,10 +34,13 @@ func sanitizeCQ(s string) string {
 
 func platformID(ref, self string, private bool) string {
 	id := strings.TrimPrefix(ref, "qq:"+self+":")
-	if private && id != ref {
+	if id == ref {
+		return id
+	}
+	if private {
 		return strings.TrimPrefix(id, "private:")
 	}
-	return id
+	return strings.TrimPrefix(id, "group:")
 }
 
 func isArray(raw json.RawMessage) bool { return bytes.HasPrefix(bytes.TrimSpace(raw), []byte("[")) }

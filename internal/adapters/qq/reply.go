@@ -129,8 +129,8 @@ func (c *Channel) resolveReply(parent context.Context, sink event.Ingestor, e *e
 	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
 	defer cancel()
 	reader, ok := sink.(replyLookup)
-	legacy := func(id string) string { return "qq:" + c.selfID + ":" + platformID(id, c.selfID, true) }
-	if ok && e.Private() {
+	legacy := func(id string) string { return "qq:" + c.selfID + ":" + platformID(id, c.selfID, e.Private()) }
+	if ok {
 		old, err := localMessage(ctx, reader, *e, legacy(e.ID))
 		if err == nil {
 			e.ID, e.DedupeKey = old.ID, old.ID
@@ -138,14 +138,14 @@ func (c *Channel) resolveReply(parent context.Context, sink event.Ingestor, e *e
 			return err
 		}
 	}
-	if e.ReplyTo == "" || e.ReplyTo == e.ID || e.Private() && legacy(e.ReplyTo) == e.ID {
+	if e.ReplyTo == "" || e.ReplyTo == e.ID || legacy(e.ReplyTo) == e.ID {
 		return nil
 	}
 	var orig event.Event
 	err := event.ErrNotFound
 	if ok {
 		orig, err = localMessage(ctx, reader, *e, e.ReplyTo)
-		if e.Private() && errors.Is(err, event.ErrNotFound) {
+		if errors.Is(err, event.ErrNotFound) {
 			orig, err = localMessage(ctx, reader, *e, legacy(e.ReplyTo))
 			if err == nil {
 				e.ReplyTo = orig.ID

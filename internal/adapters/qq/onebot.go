@@ -255,13 +255,11 @@ func (c *Channel) mapIncoming(ctx context.Context, p oneBotEvent) (event.Event, 
 	if atOtherOnly && !atSelf {
 		classifyName = ""
 	}
-	prefix := "qq:" + self + ":"
+	// 群聊和私聊都用独立键，旧无类型键仅在同会话查证后复用。
+	prefix := "qq:" + self + ":" + p.MessageType + ":"
 	reply, urls := cqReferences(text, self)
-	if p.MessageType == "private" {
-		prefix += "private:"
-		if reply != "" {
-			reply = prefix + strings.TrimPrefix(reply, "qq:"+self+":")
-		}
+	if reply != "" {
+		reply = prefix + strings.TrimPrefix(reply, "qq:"+self+":")
 	}
 	// 仅由外层正文与平台点名决定指向，分享摘要不参与分类。
 	hints := event.ClassifyMessage(decodeText(cleanCQ(text, self)), self, classifyName, direct)
@@ -354,7 +352,7 @@ func (c *Channel) Send(ctx context.Context, act action.Action) (action.Receipt, 
 	}
 	body := map[string]any{"message": text, "auto_escape": true}
 	if ref := act.ReplyToEventID; ref != "" {
-		// 私聊消息号增加独立命名空间。兼容直接传平台消息号，拒绝跨账号引用。
+		// 兼容旧键和平台消息号，拒绝跨账号或跨类型引用。
 		id := platformID(ref, c.selfID, kind == "private")
 		n, err := strconv.ParseInt(id, 10, 64)
 		if err != nil || n == 0 || strconv.FormatInt(n, 10) != id {
