@@ -14,12 +14,15 @@ import (
 )
 
 func isQQHelp(e event.Event, selfID string) bool {
+	return addressedCommand(e, selfID, "/help")
+}
+func addressedCommand(e event.Event, selfID, command string) bool {
 	text, mentioned := strings.CutPrefix(strings.TrimSpace(e.Text), "【@我】")
 	if !mentioned && selfID != "" {
 		text, mentioned = strings.CutPrefix(text, "[CQ:at,qq="+selfID+"]")
 	}
 	addressed := mentioned || selfID != "" && e.AddresseeID == selfID
-	return (e.Private() || addressed) && strings.EqualFold(strings.TrimSpace(text), "/help")
+	return (e.Private() || addressed) && strings.EqualFold(strings.TrimSpace(text), command)
 }
 
 type qqHelpCooldown struct {
@@ -97,7 +100,7 @@ func (a *App) qqHelpText() string {
 		features = append(features, "记忆查询")
 	}
 	lines := []string{"已启用通道：" + strings.Join(channels, "、")}
-	commands := []string{"/help 查看帮助"}
+	commands := []string{"/help 查看帮助", "/ping 查看在线状态"}
 	if _, ok := a.Stores.Experiences.(toolruntime.TemporalRuntime); ok && slices.Contains(m.Channels, "channel:qq") {
 		features = append(features, "定时提醒")
 		commands = append(commands, "提醒我 年-月-日 时:分 事项（北京时间）", "长期偏好 项目 内容", "硬约束 项目 内容", "更正硬约束 项目 内容")
@@ -111,7 +114,7 @@ func (a *App) qqHelpText() string {
 	return strings.Join(append(lines, commands...), "\n")
 }
 
-func (a *App) handleQQHelp(ctx context.Context, e event.Event) (event.AppendResult, error) {
+func (a *App) handleCommand(ctx context.Context, e event.Event, prefix, text string) (event.AppendResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	// 即使暂停、待审批或投递失败，场景日后补投影时也不能再把命令当作点名。
@@ -124,22 +127,26 @@ func (a *App) handleQQHelp(ctx context.Context, e event.Event) (event.AppendResu
 	}
 	e = res.Event
 	p := action.Proposal{
-		IdempotencyKey: "qqhelp:" + e.ID, Channel: e.Channel, ActorID: a.channelSelfID(e.Channel),
+		IdempotencyKey: prefix + e.ID, Channel: e.Channel, ActorID: a.channelSelfID(e.Channel),
 		ThreadID: e.ThreadID, AddresseeID: e.ActorID, ReplyToEventID: e.ID,
-		EvidenceEventIDs: []string{e.ID}, Text: a.qqHelpText(),
+		EvidenceEventIDs: []string{e.ID}, Text: text,
 	}
 	if a.channelModes != nil {
 		if err := a.channelModes.admitBeforeSend(ctx, action.Action{Proposal: p}, &e); err != nil {
 			return res, nil
 		}
 	}
-	if !a.reserveQQHelp(e.ThreadID) {
+	key := e.ThreadID
+	if prefix == "ping:" {
+		key = prefix + key
+	}
+	if !a.reserveQQHelp(key) {
 		return res, nil
 	}
 	act, err := a.Dispatcher.Submit(ctx, p)
 	// 明确失败可能只体现在动作状态中。待审批和结果未知仍需防刷。
 	accepted := act.Said() || err == nil && (act.Status == action.StatusWaitingApproval || act.Status == action.StatusUnknown)
-	a.finishQQHelp(e.ThreadID, e.Private(), accepted)
+	a.finishQQHelp(key, e.Private(), accepted)
 	if act.Said() {
 		return res, errors.Join(err, recordActionEvent(ctx, a.Room, a.Config.Identity.SelfName, act))
 	}

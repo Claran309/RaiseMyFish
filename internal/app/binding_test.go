@@ -320,3 +320,23 @@ func TestQQOwnerTrustOverride(t *testing.T) {
 		}
 	}
 }
+
+func TestW1NicknameDenial(t *testing.T) {
+	ctx := t.Context()
+	a, err := NewDemo(ctx, DemoOptions{SelfID: "bot"})
+	shadowCheck(t, err)
+	defer a.Close(ctx)
+	e := event.Event{ActorID: "peer", ActorName: "合成同名", Channel: event.ChannelQQ, Scope: event.ScopeRoom, Kind: event.KindMessage, ThreadID: "qq:bot:group:synthetic", Text: "不是我做的"}
+	_, err = a.Stores.Events.Append(ctx, event.Event{ActorID: "other", ActorName: e.ActorName, Channel: event.ChannelLive, Scope: event.ScopePublic, Kind: event.KindMessage, ThreadID: "live:fixture", Text: "不应展示"})
+	shadowCheck(t, err)
+	for _, text := range []string{"不是我做的", "【@我】你认错人了，只是重名！", "又见面了"} {
+		e.Text = text
+		res, err := a.Ingest(ctx, e)
+		shadowCheck(t, err)
+		snap, err := a.readSilenceSnapshot(ctx, event.Delivery{Event: res.Event})
+		shadowCheck(t, err)
+		if strings.Contains(snap.Context, "未验证为同一人") != (text == "不是我做的") || strings.Contains(snap.Context, "不应展示") {
+			t.Fatal(snap.Context)
+		}
+	}
+}

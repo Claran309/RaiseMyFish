@@ -190,7 +190,7 @@ func (ctx PersonaContext) checkEvidence(p PersonaLedgerEntry) error {
 	}
 	switch p.Layer {
 	case LayerL2Pref:
-		if len(days) < 3 && len(sessions) < 3 {
+		if len(days) < 1 {
 			return &PersonaGateDeferredError{Layer: LayerL2Pref, Reason: "l2_insufficient_days_or_sessions"}
 		}
 	case LayerL1Trait:

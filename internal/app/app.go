@@ -257,7 +257,14 @@ func (a *App) Ingest(ctx context.Context, e event.Event) (event.AppendResult, er
 		}
 
 		if e.Channel == event.ChannelQQ && isQQHelp(e, a.channelSelfID(e.Channel)) {
-			return a.handleQQHelp(ctx, e)
+			return a.handleCommand(ctx, e, "qqhelp:", a.qqHelpText())
+		}
+		if (e.Channel == event.ChannelQQ || e.Channel == event.ChannelDM && e.Private()) && addressedCommand(e, a.channelSelfID(e.Channel), "/ping") {
+			loc, err := selfperception.LoadLocation(a.Config.SelfPerception.TimeZone)
+			if err != nil {
+				return event.AppendResult{}, err
+			}
+			return a.handleCommand(ctx, e, "ping:", "在线 · "+a.Now().In(loc).Format("2006-01-02 15:04:05"))
 		}
 		// QQ 已由绑定入口解析，其余平台在首次生成上下文前建立稳定账号映射。
 		if e.ActorID != "" && (e.Channel == event.ChannelLive || e.Channel == event.ChannelDM || e.Channel == event.ChannelComment) {
@@ -265,6 +272,9 @@ func (a *App) Ingest(ctx context.Context, e event.Event) (event.AppendResult, er
 				return event.AppendResult{}, fmt.Errorf("解析入站账号：%w", err)
 			}
 		}
+	}
+	if err := a.recordNicknameDenial(ctx, e); err != nil {
+		return event.AppendResult{}, fmt.Errorf("记录同名排除：%w", err)
 	}
 	prepared, pendingRec := a.prepareInboundContinuity(ctx, e)
 	if pendingRec != nil && a.Stores.Continuity != nil && a.Stores.Events != nil {

@@ -734,9 +734,13 @@ func buildTools(deps toolDeps) []toolruntime.Tool {
 					return toolruntime.Output{}, err
 				}
 
+				started := time.Now()
 				text, err := deps.WebSearch.Search(ctx, params.Text["query"])
 				if err != nil {
 					return toolruntime.Output{}, err
+				}
+				if deps.Usage != nil && deps.Config != nil && strings.EqualFold(strings.TrimSpace(deps.Config.Tools.WebSearchProtocol), "bocha") {
+					_, _ = deps.Usage.Record(ctx, obs.LLMUsageRecord{Purpose: "web_search", Model: "bocha", OK: true, CreatedAt: started, LatencyMS: int(time.Since(started).Milliseconds())})
 				}
 				return toolruntime.Output{Summary: text, SourceID: "web_search", Verified: true}, nil
 			},

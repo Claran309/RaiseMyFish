@@ -158,7 +158,7 @@ func upgradeShadow(t *testing.T, ctx context.Context, db *gorm.DB) {
 	var oldTables string
 	check(t, db.Raw(`SELECT jsonb_agg(relname)::text FROM pg_class
  WHERE relnamespace=current_schema()::regnamespace AND relkind='r'`).Row().Scan(&oldTables))
-	// 0027 只允许在旧表上增加以下三个时间索引。原索引仍按完整定义和顺序比较。
+	// 0027 的三个时间索引和 0031 的公开昵称索引单独验证，原索引仍按完整定义和顺序比较。
 	snapshot := func(upgraded bool) string {
 		var result string
 		check(t, db.Raw(`WITH old AS (SELECT oid FROM pg_class WHERE relnamespace=current_schema()::regnamespace AND relkind='r' AND relname IN (SELECT jsonb_array_elements_text(?::jsonb)))
@@ -166,7 +166,7 @@ func upgradeShadow(t *testing.T, ctx context.Context, db *gorm.DB) {
  (SELECT jsonb_agg(to_jsonb(a) ORDER BY attrelid,attnum) FROM pg_attribute a WHERE attrelid IN (SELECT oid FROM old)),
  (SELECT jsonb_agg(pg_get_constraintdef(oid) ORDER BY oid) FROM pg_constraint WHERE conrelid IN (SELECT oid FROM old)),
  (SELECT jsonb_agg(pg_get_indexdef(indexrelid) ORDER BY indexrelid) FROM pg_index WHERE indrelid IN (SELECT oid FROM old)
-  AND NOT (? AND indexrelid IN (to_regclass('idx_context_expiry'),to_regclass('idx_attempt_expiry'),to_regclass('idx_action_warm')))),
+  AND NOT (? AND indexrelid IN (to_regclass('idx_context_expiry'),to_regclass('idx_attempt_expiry'),to_regclass('idx_action_warm'),to_regclass('event_log_public_nickname_idx')))),
  (SELECT jsonb_agg(e) FROM event_log e))::text`, oldTables, upgraded).Row().Scan(&result))
 		return result
 	}
@@ -189,6 +189,21 @@ WHERE i.indisvalid AND NOT i.indisunique AND i.indnatts=2
  AND split_part(pg_get_indexdef(i.indexrelid,2,true),' ',1)='id'`).Row().Scan(&matched))
 	if matched != 4 {
 		t.Fatalf("0027 时间索引不匹配，实际 %d", matched)
+	}
+	// 由同一版本 PG 规范化期望谓词，避免依赖 pg_get_expr 的空格和括号格式。
+	check(t, db.Exec(`CREATE TABLE nickname_index_fixture (LIKE event_log)`).Error)
+	check(t, db.Exec(`CREATE INDEX nickname_index_expected ON nickname_index_fixture(actor_name,channel)
+ WHERE scope='public' AND kind='message' AND actor_id<>'' AND octet_length(actor_name) BETWEEN 1 AND 256`).Error)
+	var valid bool
+	check(t, db.Raw(`SELECT i.indisvalid AND NOT i.indisunique AND i.indnatts=2
+ AND pg_get_indexdef(i.indexrelid,1,true)='actor_name'
+ AND pg_get_indexdef(i.indexrelid,2,true)='channel'
+ AND pg_get_expr(i.indpred,i.indrelid)=pg_get_expr(e.indpred,e.indrelid)
+ FROM pg_index i, pg_index e WHERE i.indrelid='event_log'::regclass
+ AND i.indexrelid='event_log_public_nickname_idx'::regclass
+ AND e.indexrelid='nickname_index_expected'::regclass`).Row().Scan(&valid))
+	if !valid {
+		t.Fatal("0031 公开昵称索引不匹配")
 	}
 	if before != snapshot(true) || versions != "1,2,3,4,5,6,7,8,9,10,11,12" {
 		t.Fatal("升级改变旧结构、数据或迁移顺序")

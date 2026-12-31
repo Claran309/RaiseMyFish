@@ -3,27 +3,14 @@ package dm
 import (
 	"context"
 	"encoding/json"
-	"net/url"
 	"strings"
+
+	"RaiseMyFish/internal/bili"
+	"RaiseMyFish/internal/core/reasoner"
 )
 
 func safeImages(raw []string) []string {
-	var out []string
-	for _, v := range raw {
-		v = strings.TrimSpace(v)
-		if len(v) > 2048 || strings.ContainsAny(v, " \\") {
-			continue
-		}
-		u, err := url.Parse(v)
-		if err != nil || u.Hostname() == "" || u.User != nil || u.Scheme != "https" && u.Scheme != "http" {
-			continue
-		}
-		out = append(out, v)
-		if len(out) == 4 {
-			break
-		}
-	}
-	return out
+	return reasoner.FilterImageURLs(raw)
 }
 
 func historyMedia(typ string) bool {
@@ -71,16 +58,33 @@ func describeMedia(typ, raw string) (string, []string) {
 		return raw, nil
 	case "2":
 		return "[图片]", images
+	case "3":
+		return "[语音消息]", nil
+	case "4":
+		return "[表情包]", nil
 	case "5":
 		return "[消息已撤回]", nil
-	case "6", "14":
+	case "6":
 		label = "[表情]"
 	case "7":
 		label = "[视频分享]"
-	case "10", "11", "12", "13":
+	case "10", "11":
 		label = "[动态分享]"
+	case "12":
+		label = "[专栏分享]"
+	case "13":
+		label = "[直播分享]"
+	case "14":
+		label = "[分享卡片]"
 	case "18", "19", "20", "21", "22", "23", "24", "25", "27", "50":
 		return "[系统提示]", nil
+	}
+	if !historyMedia(typ) && typ != "6" {
+		summary, covers := bili.ShareSummary(raw)
+		if typ == "14" && summary == "" {
+			return "[表情包]", images
+		}
+		return strings.TrimSpace(label + " " + summary), covers
 	}
 	detail := get("title", "name", "text", "content", "desc", "description")
 	if detail != "" {
@@ -160,7 +164,13 @@ func DecodeMedia(ctx context.Context, talkerID string, body []byte) []byte {
 				}
 				continue
 			}
-			raw, _ := m["content"].(string)
+			raw, ok := m["content"].(string)
+			if !ok {
+				if obj, valid := m["content"].(map[string]any); valid {
+					encoded, _ := json.Marshal(obj)
+					raw = string(encoded)
+				}
+			}
 			text, images := describeMedia(typ, raw)
 			batchPeer := peerID
 			if batchPeer == "" {

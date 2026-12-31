@@ -34,6 +34,7 @@ type KnowledgeProvider interface {
 
 // Deps 是 provider 装配依赖。
 type Deps struct {
+	Namesakes      Namesakes
 	Logger         *zap.Logger
 	QQNativeVision bool
 	CoreMemory     CoreMemorySource
@@ -231,6 +232,11 @@ func (p triggerProvider) Provide(ctx context.Context, req corecontext.Request) (
 		}
 		lines = append(lines, fmt.Sprintf("%d. %s（%s）：%s", i+1, resolve(trigger.ActorID, name).Speaker(req.OwnerIDs),
 			trigger.OccurredAt.In(loc).Format("01-02 15:04:05"), corecontext.SpeakerText(truncateRunes(trigger.Text, 200))))
+		if trigger.ActorID == req.Audience.ActorID && req.ThreadID == req.Audience.ThreadID {
+			if hint := NicknameHint(ctx, p.dep.Namesakes, p.dep.LessonIdentity, req.Audience, trigger.ActorName, req.OwnerIDs); hint != "" {
+				lines = append(lines, hint)
+			}
+		}
 		if line, ok := ctx.Value(qqReplyKey{req.ThreadID, trigger.EventID}).(string); ok {
 			lines = append(lines, line)
 		}

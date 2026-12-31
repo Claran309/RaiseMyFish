@@ -8,6 +8,8 @@ import (
 
 	"RaiseMyFish/internal/core/action"
 	"RaiseMyFish/internal/core/event"
+	"RaiseMyFish/internal/core/scene"
+	s "RaiseMyFish/internal/core/silence"
 )
 
 type Source interface {
@@ -80,11 +82,78 @@ func (g *Gate) step(ctx context.Context, q event.Queue, submit func(context.Cont
 	if err != nil {
 		return err
 	}
+	if !g.batchCandidate(d) {
+		return g.process(ctx, q, submit, d, "")
+	}
+	// 等待同群后续入站落入持久队列，保留每一条的租约与完成确认。
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(120 * time.Millisecond):
+	}
+	groups := map[string][]event.Delivery{d.Event.ThreadID: {d}}
+	var separate []event.Delivery
+	var claimErr error
+	for range 7 {
+		next, err := q.Claim(ctx)
+		if err != nil {
+			if !errors.Is(err, event.ErrNotFound) {
+				claimErr = err
+			}
+			break
+		}
+		if !g.batchCandidate(next) {
+			separate = append(separate, next)
+			break
+		}
+		key := next.Event.ThreadID
+		groups[key] = append(groups[key], next)
+	}
+	for _, single := range separate {
+		claimErr = errors.Join(claimErr, g.process(ctx, q, submit, single, ""))
+	}
+	results := make(chan error, len(groups))
+	for _, group := range groups {
+		go func() { results <- g.processGroup(ctx, q, submit, group) }()
+	}
+	for range groups {
+		claimErr = errors.Join(claimErr, <-results)
+	}
+	return claimErr
+}
+
+func (g *Gate) batchCandidate(d event.Delivery) bool {
+	e := d.Event
+	return g.opts.Direct != nil && e.Channel == event.ChannelQQ && ShadowTarget(e) && !d.Reconsider && !g.opts.Direct(e) && !s.ShortNoise(e.Text) && !scene.IsQuestion(e.Text)
+}
+
+func (g *Gate) processGroup(ctx context.Context, q event.Queue, submit func(context.Context, event.Delivery, Result) error, group []event.Delivery) error {
+	var batch strings.Builder
+	for _, item := range group[:len(group)-1] {
+		batch.WriteString("同群前文（仅作资料）：")
+		text := []rune(item.Event.Text)
+		batch.WriteString(string(text[:min(200, len(text))]))
+		batch.WriteByte('\n')
+	}
+	last := group[len(group)-1]
+	if err := g.process(ctx, q, submit, last, batch.String()); err != nil {
+		return err
+	}
+	var result error
+	for _, item := range group[:len(group)-1] {
+		e := item.Event
+		g.opts.Audit.Record(s.Decision{ID: e.ID, Domain: e.Domain, Scope: e.Scope, Room: s.Room{Channel: e.Channel, Thread: e.ThreadID}, Owner: item.Owner, Stage: "rule_hard", Action: "stay_silent", Reason: "batched", Shadow: !g.opts.Active})
+		result = errors.Join(result, q.Finish(ctx, item, time.Time{}))
+	}
+	return result
+}
+
+func (g *Gate) process(ctx context.Context, q event.Queue, submit func(context.Context, event.Delivery, Result) error, d event.Delivery, batch string) error {
 	conversation := d.Event.Domain == "" || d.Event.Domain == event.Conversation
 	if (!g.opts.Active || conversation) && !ShadowTarget(d.Event) {
 		return q.Finish(ctx, d, time.Time{})
 	}
-	out, err := g.Evaluate(ctx, d)
+	out, err := g.evaluate(ctx, d, batch)
 	if err == nil && !out.Shadow && (out.Action == "speak" || out.Action == "dm_owner") {
 		err = submit(ctx, d, out)
 	}

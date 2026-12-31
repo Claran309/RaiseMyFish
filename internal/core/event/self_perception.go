@@ -262,15 +262,16 @@ func channelPublicLabel(ch Channel) string {
 func projectSelfSummary(e Event) (Domain, string) {
 	switch e.Kind {
 	case KindSystemRestartRecovered:
+		stamp := e.OccurredAt.Format("2006-01-02 15:04")
 		if e.Delta >= 3600 {
 			hours := max(int64(1), (e.Delta+1800)/3600)
-			return System, fmt.Sprintf("刚刚离线重连了（约 %d 小时），现在已经恢复在线", hours)
+			return System, fmt.Sprintf("%s 恢复在线（离线约 %d 小时）", stamp, hours)
 		}
 		if e.Delta >= 60 {
 			mins := max(int64(1), (e.Delta+30)/60)
-			return System, fmt.Sprintf("刚刚短暂离线重连了（约 %d 分钟），现在已经恢复在线", mins)
+			return System, fmt.Sprintf("%s 恢复在线（离线约 %d 分钟）", stamp, mins)
 		}
-		return System, "刚刚短暂重启了一下，现在已经恢复在线"
+		return System, stamp + " 重启后恢复在线"
 
 	case KindSystemChannelDisconnected:
 		return System, channelPublicLabel(e.Channel) + "连接刚刚断开了，正在尝试重连"

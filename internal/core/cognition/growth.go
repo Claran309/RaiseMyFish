@@ -27,7 +27,7 @@ const ConsolidationScopePrivatePrefix = "private_dm:"
 
 // Phase 1/2 异步巩固引擎默认参数与硬性上限。
 const (
-	DefaultPhase1QuietWindow          = 6 * time.Hour
+	DefaultPhase1QuietWindow          = time.Hour
 	DefaultPhase1LeaseTTL             = 90 * time.Second
 	DefaultPhase2LeaseTTL             = 90 * time.Second
 	DefaultPhase2HeartbeatInterval    = 30 * time.Second

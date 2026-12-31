@@ -1,12 +1,19 @@
 package app
 
 import (
+	"RaiseMyFish/internal/adapters/inmem"
+	"RaiseMyFish/internal/config"
+	"RaiseMyFish/internal/core/event"
+	"RaiseMyFish/internal/core/person"
+	"RaiseMyFish/internal/obs"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	c "RaiseMyFish/internal/core/cognition"
 	sc "RaiseMyFish/internal/runtime/shadowcog"
@@ -55,5 +62,80 @@ func TestConsolidationCLI(t *testing.T) {
 	})
 	if code != 0 || strings.Contains(out, "canary") || !strings.Contains(out, `"success":7`) {
 		t.Fatal("巩固 CLI 未按白名单输出")
+	}
+}
+
+func TestW1MainConsolidation(t *testing.T) {
+	a := &App{Config: config.Default()}
+	a.Config.ShadowMemory.Enabled = true
+	a.Config.ShadowMemory.L2Enabled = true
+	a.Config.ShadowMemory.ConsolidationEnabled = true
+	a.Config.LLM.Enabled = true
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Model string }
+		if r.URL.Path != "/v1/chat/completions" || r.Header.Get("Authorization") != "Bearer fixture" || json.NewDecoder(r.Body).Decode(&req) != nil || req.Model != "main" {
+			t.Error("未复用主模型")
+		}
+		_, _ = w.Write([]byte(`{"model":"main","choices":[{"finish_reason":"stop","message":{"content":"成功"}}]}`))
+	}))
+	defer srv.Close()
+	a.Config.LLM.BaseURL = srv.URL + "/v1"
+	a.Config.LLM.Model = "main"
+	a.Config.LLM.APIKeyEnv = "TEST_W1_MODEL_KEY"
+	t.Setenv("TEST_W1_MODEL_KEY", "fixture")
+	client, err := a.consolidationClient()
+	shadowCheck(t, err)
+	if text, _, err := client.Answer(t.Context(), "离线测试"); err != nil || text != "成功" {
+		t.Fatal(text, err)
+	}
+	if err := a.startConsolidation(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestConsolidationPeakMeter(t *testing.T) {
+	ctx := t.Context()
+	db := inmem.New()
+	now := time.Date(2026, 12, 21, 1, 0, 0, 0, time.UTC)
+	a := &App{Config: config.Default(), Usage: &obs.UsageRecorder{Store: db.Usage}, Now: func() time.Time { return now }}
+	a.Config.ShadowMemory.Enabled = true
+	a.Config.ShadowMemory.L2Enabled = true
+	a.Config.ShadowMemory.ConsolidationEnabled = true
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"model":"fixture","usage":{"prompt_tokens":10,"completion_tokens":2,"prompt_cache_hit_tokens":4},"choices":[{"finish_reason":"stop","message":{"content":"{\"changes\":[]}"}}]}`))
+	}))
+	defer srv.Close()
+	a.Config.LLM.Enabled = true
+	a.Config.LLM.BaseURL = srv.URL
+	a.Config.LLM.Model = "fixture"
+	a.Config.LLM.APIKeyEnv = "TEST_CONSOLIDATION_KEY"
+	t.Setenv(a.Config.LLM.APIKeyEnv, "fixture")
+	cached := .5
+	a.Config.Billing.Prices = []config.ModelPrice{{Model: "fixture", InputPer1M: 3, CachedInputPer1M: &cached, OutputPer1M: 5, PeakMultiplier: 2}}
+	client, err := a.consolidationClient()
+	shadowCheck(t, err)
+	req := c.Request{RunID: "r", Trigger: c.ExperienceTrigger, Partition: c.Partition{Level: "l2", Access: person.Access{Scope: event.ScopePublic}}}
+	ev := c.Observation{ExperienceEvent: c.ExperienceEvent{Access: req.Access, ID: "a", SourceEventID: "a", SourceSeq: 1, Status: c.Active, EventAuthenticity: c.RecordedInbound, SourceType: c.UserClaim, ClaimVeracity: c.UnverifiedClaim, Body: "合成经历"}}
+	snap, err := c.BuildSnapshot(req, c.Limits{Count: 5, Page: 5, Tokens: 2048}, c.Cursor{}, []c.Observation{ev}, nil)
+	shadowCheck(t, err)
+	in := snap.Input()
+	if input, output := (consolidationMeter{app: a, catalog: pricingCatalogFromConfig(a.Config.Billing)}).reserveRates(); input != 6 || output != 10 {
+		t.Fatal("预算未采用配置上界", input, output)
+	}
+	for _, want := range []int64{60, 30} {
+		_, u, err := client.Propose(ctx, in)
+		shadowCheck(t, err)
+		if u.Cost != want || client.Estimate(in).Cost < u.Cost {
+			t.Errorf("结算 %d，期望 %d", u.Cost, want)
+		}
+		now = now.Add(3 * time.Hour)
+	}
+	in.Events = nil
+	_, _, err = client.Propose(ctx, in)
+	shadowCheck(t, err)
+	s, err := db.Usage.SummarizeUsage(ctx, obs.UsageQuery{})
+	shadowCheck(t, err)
+	if s.Total.Calls != 2 || s.ByPurpose["l2_reflect"].OKCalls != 2 || s.PeakByModel["fixture"].Calls != 1 || obs.EstimateCost(s, pricingCatalogFromConfig(a.Config.Billing)).TotalCost != .00009 {
+		t.Fatalf("巩固记账次数 %d，高峰 %d", s.Total.Calls, s.PeakByModel["fixture"].Calls)
 	}
 }

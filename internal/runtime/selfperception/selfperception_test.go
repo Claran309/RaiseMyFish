@@ -108,7 +108,7 @@ func TestSystemRestartRecoveryWriteFilterAndIdempotency(t *testing.T) {
 		t.Fatalf("长停机恢复应写入 cog_experience: %+v", outs)
 	}
 	exps, err = shadow.QueryExperiences(ctx, cognition.ExperienceQuery{Audience: person.Audience{}, Limit: 20})
-	if err != nil || len(exps) != 1 || !strings.Contains(exps[0].Body, "约 18 分钟") {
+	if err != nil || len(exps) != 1 || !strings.Contains(exps[0].Body, "约 18 分钟") || !strings.Contains(exps[0].Body, "2026-12-22 10:20") {
 		t.Fatalf("长停机经历正文异常: %+v err=%v", exps, err)
 	}
 

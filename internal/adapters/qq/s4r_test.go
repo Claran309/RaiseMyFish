@@ -74,9 +74,9 @@ func TestS4RReply(t *testing.T) {
 		hits                            int32
 	}{
 		{`"raw_message":"[CQ:reply,id=7]看看"`, "qq:42:7", "甲", "本地正文", "example.test/a", "", 0},
-		{`"message":[{"type":"reply","data":{"id":"-8"}},{"type":"text","data":{"text":"看看"}}]`, "qq:42:-8", "", "远端正文", "example.test/b", "42", 1},
-		{`"raw_message":"[CQ:reply,id=9]看看"`, "qq:42:9", "", "", "", "", 2},
-		{`"raw_message":"[CQ:reply,id=10]看看"`, "qq:42:10", "", "", "", "", 3},
+		{`"message":[{"type":"reply","data":{"id":"-8"}},{"type":"text","data":{"text":"看看"}}]`, "qq:42:group:-8", "", "远端正文", "example.test/b", "42", 1},
+		{`"raw_message":"[CQ:reply,id=9]看看"`, "qq:42:group:9", "", "", "", "", 2},
+		{`"raw_message":"[CQ:reply,id=10]看看"`, "qq:42:group:10", "", "", "", "", 3},
 		{`"raw_message":"[CQ:reply,id=7:8]看看"`, "", "", "", "", "", 3},
 	} {
 		sink.got = event.Event{}

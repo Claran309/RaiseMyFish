@@ -152,7 +152,7 @@ func TestPG17M47DeterministicGateNoDeadLetterAndMixedBatch(t *testing.T) {
 		}
 	}
 
-	// 1. 纯不足3天 L2_PREF 批次：正常跳过、作业 consolidated、租约 idle 且 consecutive_failures=0（不退避不死信）
+	// 1. 纯两天内 L2_PREF 批次：正常落账、作业 consolidated、租约 idle 且 consecutive_failures=0（不退避不死信）
 	sim0 := pg.WithSimNow(ctx, now)
 	if err := store.Growth.EnqueueExtractionJob(pg.WithSimNow(ctx, t1), c.GrowthExtractionJob{
 		ID: "job-m47-l2-2d", Scope: event.ScopePublic, WindowStart: t0, WindowEnd: t1,
@@ -178,8 +178,8 @@ func TestPG17M47DeterministicGateNoDeadLetterAndMixedBatch(t *testing.T) {
 			EvidenceEpisodeIDs: []string{"exp-m47-gate-1", "exp-m47-gate-2"}, Confidence: 0.6,
 		}},
 	)
-	if err != nil || res1.Written != 0 || len(res1.Skips) != 1 || res1.Skips[0].Reason != "l2_insufficient_days_or_sessions" {
-		t.Fatalf("不足3天 L2 应正常跳过返回结构化原因，实际 res=%+v err=%v", res1, err)
+	if err != nil || res1.Written != 1 || len(res1.Skips) != 0 {
+		t.Fatalf("两天内 L2 应正常落账，实际 res=%+v err=%v", res1, err)
 	}
 
 	var jobStatus, leaseStatus string
@@ -194,10 +194,10 @@ func TestPG17M47DeterministicGateNoDeadLetterAndMixedBatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	if jobStatus != string(c.GrowthJobConsolidated) || leaseStatus != string(c.GrowthLeaseIdle) || failures != 0 {
-		t.Fatalf("不足3天 L2 应保留累积为 consolidated 且不退避不死信: job=%s lease=%s failures=%d", jobStatus, leaseStatus, failures)
+		t.Fatalf("两天内 L2 应保留累积为 consolidated 且不退避不死信: job=%s lease=%s failures=%d", jobStatus, leaseStatus, failures)
 	}
 
-	// 2. 混合批次：不足3天 L2 + 不足30天 L1 + 合法 L3_RELATION -> 合法项照常落账
+	// 2. 混合批次：两天内 L2 + 不足30天 L1 + 合法 L3_RELATION -> 合法项照常落账
 	t2 := now.Add(7 * time.Hour)
 	sim2 := pg.WithSimNow(ctx, t2)
 	if err := shadow.RecordExperience(ctx, c.ExperienceEvent{
@@ -238,8 +238,8 @@ func TestPG17M47DeterministicGateNoDeadLetterAndMixedBatch(t *testing.T) {
 			},
 		},
 	)
-	if err != nil || res2.Written != 1 || len(res2.Skips) != 2 {
-		t.Fatalf("混合批次应跳过不足门控的 L2/L1 并落账合法 L3，实际 res=%+v err=%v", res2, err)
+	if err != nil || res2.Written != 2 || len(res2.Skips) != 1 || res2.Skips[0].Reason != "l1_insufficient_span_days" {
+		t.Fatalf("混合批次应跳过不足门控的 L1 并落账合法 L2/L3，实际 res=%+v err=%v", res2, err)
 	}
 }
 
@@ -475,10 +475,7 @@ func TestPG17M47ThreeSeparatePreferenceBatches(t *testing.T) {
 			return c.GrowthStepResult{Done: true, InputTokens: 1, OutputTokens: 1, Proposals: []c.GrowthCandidate{cand}}, nil
 		}), nil, nil)
 		out, err := svc.RunPhase2Once(pg.WithSimNow(ctx, now), p.OwnerID, c.ConsolidationScopeGlobal)
-		wantWritten := 0
-		if i == 2 {
-			wantWritten = 1
-		}
+		wantWritten := 1
 		if err != nil || !out.Committed || out.ConsumedJobs != 1 || out.WrittenLedger != wantWritten || out.SkippedProposals != 1-wantWritten {
 			t.Fatalf("第%d批 %+v %v", i, out, err)
 		}

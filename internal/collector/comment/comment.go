@@ -34,6 +34,7 @@ import (
 	"RaiseMyFish/internal/collector"
 	"RaiseMyFish/internal/collector/polling"
 	"RaiseMyFish/internal/conversation"
+	"RaiseMyFish/internal/core/reasoner"
 	"RaiseMyFish/internal/event"
 	"go.uber.org/zap"
 )
@@ -1137,6 +1138,7 @@ type apiReply struct {
 		UName string  `json:"uname"`
 	} `json:"member"`
 	Content struct {
+		bili.CommentMedia
 		Message string       `json:"message"`
 		Pics    []apiPicture `json:"pics"`
 	} `json:"content"`
@@ -1293,8 +1295,8 @@ func (c *Collector) normalizeReply(target Target, r apiReply, mode string, dedup
 	if mid == c.options.SelfID {
 		return event.Event{}, false, nil
 	}
-	pics := pictureURLs(r.Content.Pics)
-	text := r.Content.Message
+	text, extra := r.Content.Extract(r.Content.Message)
+	pics := reasoner.FilterImageURLs(append(pictureURLs(r.Content.Pics), extra...))
 	if strings.TrimSpace(text) == "" {
 		// 纯图片评论没有正文；给一个占位，保证事件正文与 ReAct 问题非空。
 		if len(pics) == 0 {

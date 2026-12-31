@@ -220,3 +220,62 @@ func TestQQHelpGuards(t *testing.T) {
 		t.Fatal(spy.last)
 	}
 }
+
+func TestW1Ping(t *testing.T) {
+	ctx := t.Context()
+	spy := &bindingSender{}
+	var calls atomic.Int32
+	a, err := NewDemo(ctx, DemoOptions{ActionSender: spy, AutoApproveDM: true, Script: func(reasoner.Request) (reasoner.Response, error) {
+		calls.Add(1)
+		return reasoner.Response{Text: "模型回复"}, nil
+	}})
+	shadowCheck(t, err)
+	defer func() { shadowCheck(t, a.Close(ctx)) }()
+	a.Config.Channels.QQ.Enabled = true
+	a.Config.Channels.Live.Enabled = false
+	a.Config.LLM.Enabled = false
+	a.Config.Tools.WebSearchURL = ""
+	now := time.Now().UTC()
+	e := event.Event{ID: "help-private", ActorID: "peer", Channel: event.ChannelQQ, ThreadID: "qq:bot:private:peer", Source: "onebot", Scope: event.ScopeUserPrivate, Kind: event.KindMessage, Text: " /PiNg ", OccurredAt: now, ReceivedAt: now}
+	e.AddresseeID = a.channelSelfID(e.Channel)
+
+	e.Salience = 1
+	res, err := a.Ingest(ctx, e)
+	shadowCheck(t, err)
+	act, err := a.Stores.Actions.GetByKey(ctx, "ping:"+e.ID)
+	shadowCheck(t, err)
+	if !act.Said() || act.Text != spy.last || !strings.Contains(act.Text, "在线") || res.Event.Salience != 0 || res.Event.AddresseeID != "" {
+		t.Fatal(act)
+	}
+	e.ID = "ping-repeat"
+	_, err = a.Ingest(ctx, e)
+	shadowCheck(t, err)
+	_, err = a.Tick(ctx)
+	shadowCheck(t, err)
+	if _, err := a.Stores.Actions.GetByKey(ctx, "ping:"+e.ID); calls.Load() != 0 || err == nil {
+		t.Fatal(calls.Load(), err)
+	}
+}
+
+func TestW1PingDM(t *testing.T) {
+	ctx := t.Context()
+	sender := dryrun.New()
+	var calls atomic.Int32
+	a, err := NewDemo(ctx, DemoOptions{SelfID: "bot", Sender: sender, AutoApproveDM: true, Script: func(reasoner.Request) (reasoner.Response, error) { calls.Add(1); return reasoner.Response{}, nil }})
+	shadowCheck(t, err)
+	defer a.Close(ctx)
+	now := time.Now()
+	e := eligibleDMEvent("ping-dm", "bot", "peer", "fixture", "/ping", now, now)
+	res, err := a.Ingest(ctx, e)
+	shadowCheck(t, err)
+	if res.Event.Salience != 0 || res.Event.AddresseeID != "" {
+		t.Fatal("命令仍会触发注意力")
+	}
+	act, err := a.Stores.Actions.GetByKey(ctx, "ping:"+e.ID)
+	shadowCheck(t, err)
+	_, err = a.Tick(ctx)
+	shadowCheck(t, err)
+	if !act.Said() || sender.Stats().Sent != 1 || calls.Load() != 0 {
+		t.Fatal(act.Status, sender.Stats(), calls.Load())
+	}
+}

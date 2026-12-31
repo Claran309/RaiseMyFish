@@ -7,9 +7,11 @@ import (
 	"time"
 
 	"RaiseMyFish/internal/adapters/inmem"
+	"RaiseMyFish/internal/config"
 	corecontext "RaiseMyFish/internal/core/context"
 	"RaiseMyFish/internal/core/event"
 	"RaiseMyFish/internal/core/perception"
+	"RaiseMyFish/internal/obs"
 	"RaiseMyFish/internal/runtime/toolruntime"
 )
 
@@ -109,5 +111,20 @@ func TestArtifactRegistration(t *testing.T) {
 	tools := buildTools(toolDeps{SpillStore: schemaStore{}})
 	if len(tools) != 1 || tools[0].Name != "artifact_read" || tools[0].Risk != "read" {
 		t.Fatal(tools)
+	}
+}
+
+func TestW1BochaUsage(t *testing.T) {
+	b := inmem.New()
+	cfg := config.Default()
+	cfg.Tools.WebSearchProtocol = "bocha"
+	cfg.Tools.WebSearchURL = "https://example.invalid"
+	tool := buildTools(toolDeps{Config: &cfg, Usage: &obs.UsageRecorder{Store: b.Usage}, WebSearch: queryEcho{}})[0]
+	if _, err := tool.Run(t.Context(), `{"query":"test"}`, toolruntime.Scope{}); err != nil {
+		t.Fatal(err)
+	}
+	s, err := b.Usage.SummarizeUsage(t.Context(), obs.UsageQuery{Purpose: "web_search"})
+	if err != nil || s.ByModel["bocha"].OKCalls != 1 || s.Total.UnknownUsageCalls != 0 {
+		t.Fatal(s, err)
 	}
 }

@@ -39,6 +39,7 @@ type MsgfeedItem struct {
 	UserName string
 	// Text 是回复/@ 的正文。
 	Text string
+	Pics []string
 	// Time 是消息时间（秒）。
 	Time int64
 }
@@ -82,12 +83,13 @@ func (c *Client) msgfeed(ctx context.Context, op, path, timeParam, lastID string
 				Nickname string          `json:"nickname"`
 			} `json:"user"`
 			Item struct {
-				Type          string          `json:"type"`
-				BusinessID    json.RawMessage `json:"business_id"`
-				SubjectID     json.RawMessage `json:"subject_id"`
-				SourceID      json.RawMessage `json:"source_id"`
-				RootID        json.RawMessage `json:"root_id"`
-				SourceContent string          `json:"source_content"`
+				Type       string          `json:"type"`
+				BusinessID json.RawMessage `json:"business_id"`
+				SubjectID  json.RawMessage `json:"subject_id"`
+				SourceID   json.RawMessage `json:"source_id"`
+				RootID     json.RawMessage `json:"root_id"`
+				CommentMedia
+				SourceContent string `json:"source_content"`
 			} `json:"item"`
 			ReplyTime int64 `json:"reply_time"`
 			AtTime    int64 `json:"at_time"`
@@ -114,6 +116,10 @@ func (c *Client) msgfeed(ctx context.Context, op, path, timeParam, lastID string
 		if at <= 0 {
 			at = raw.AtTime
 		}
+		text, pics := raw.Item.Extract(raw.Item.SourceContent)
+		if len(pics) > 0 && strings.TrimSpace(text) == "" {
+			text = "[图片]"
+		}
 		page.Items = append(page.Items, MsgfeedItem{
 			ID:         msgfeedID(raw.ID),
 			ItemType:   strings.TrimSpace(raw.Item.Type),
@@ -123,7 +129,8 @@ func (c *Client) msgfeed(ctx context.Context, op, path, timeParam, lastID string
 			RootID:     msgfeedID(raw.Item.RootID),
 			UserMID:    msgfeedID(raw.User.MID),
 			UserName:   strings.TrimSpace(raw.User.Nickname),
-			Text:       raw.Item.SourceContent,
+			Text:       text,
+			Pics:       pics,
 			Time:       at,
 		})
 	}

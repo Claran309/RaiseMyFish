@@ -3,6 +3,7 @@ package llm
 import (
 	c "RaiseMyFish/internal/core/cognition"
 	cc "RaiseMyFish/internal/core/context"
+	"RaiseMyFish/internal/core/reasoner"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -30,6 +31,18 @@ const suffix = "</untrusted_data>"
 const alias = "deepseek-flash"
 const version = "DeepSeek-V4.1-Flash-1214"
 
+// ReflectionCall 只在一次同步调用内收集供应商计量字段，不保留请求或回复正文。
+type ReflectionCall struct {
+	Sent      bool
+	RequestID string
+	Usage     reasoner.Usage
+}
+type reflectionCallKey struct{}
+
+func WithReflectionCall(ctx context.Context, call *ReflectionCall) context.Context {
+	return context.WithValue(ctx, reflectionCallKey{}, call)
+}
+
 type CallMeter interface {
 	Call(context.Context, string, c.Amount, func(context.Context) (c.Usage, error)) (c.Usage, error)
 }
@@ -52,11 +65,24 @@ type ModelRecord struct {
 	Change    string `json:"model_change"`
 }
 type ReflectionClient struct {
-	opts ReflectionOptions
-	api  *OpenAI
+	configured bool
+	opts       ReflectionOptions
+	api        *OpenAI
 }
 
 func NewReflection(o ReflectionOptions) (*ReflectionClient, error) {
+	return newReflection(o, false)
+}
+
+// NewMainReflection 仅使用已配置的主端点，实验入口仍严格绑定官方模型版本。
+func NewMainReflection(o ReflectionOptions) (*ReflectionClient, error) {
+	if strings.TrimSpace(o.Model) == "" || strings.TrimSpace(o.BaseURL) == "" || strings.TrimSpace(o.APIKey) == "" {
+		return nil, c.ErrRejected
+	}
+	return newReflection(o, true)
+}
+
+func newReflection(o ReflectionOptions, configured bool) (*ReflectionClient, error) {
 	if o.Model == "" {
 		o.Model = alias
 	}
@@ -69,10 +95,10 @@ func NewReflection(o ReflectionOptions) (*ReflectionClient, error) {
 	}
 	official := u.Scheme == "https" && u.Host == "api.deepseek.com"
 	local := u.Scheme == "http" && u.Hostname() == "127.0.0.1"
-	if official && (o.Meter == nil || o.Observe == nil) {
+	if !configured && official && (o.Meter == nil || o.Observe == nil) {
 		return nil, c.ErrRejected
 	}
-	if u.User != nil || u.RawQuery != "" || u.Fragment != "" || !official && !local || o.Model != alias && o.Model != version {
+	if u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Hostname() == "" || configured && u.Scheme != "https" && !local || !configured && (!official && !local || o.Model != alias && o.Model != version) {
 		return nil, c.ErrRejected
 	}
 	if o.Thinking == "" {
@@ -93,7 +119,7 @@ func NewReflection(o ReflectionOptions) (*ReflectionClient, error) {
 	if o.Timeout <= 0 {
 		o.Timeout = 25 * time.Second
 	}
-	if o.InputMicros <= 0 || o.OutputMicros <= 0 || max(o.InputMicros, o.OutputMicros) > 1_000_000 || o.ContextLimit > 10_000_000 || o.ContextLimit < 1 || o.MaxOutput < 1 || o.MaxOutput >= o.ContextLimit || o.SafetyMargin < 0 || o.RecallTokens < 0 || max(o.SafetyMargin, o.RecallTokens) > o.ContextLimit {
+	if min(o.InputMicros, o.OutputMicros) < 0 || (!configured || o.Meter == nil) && min(o.InputMicros, o.OutputMicros) == 0 || max(o.InputMicros, o.OutputMicros) > 1_000_000 || o.ContextLimit > 10_000_000 || o.ContextLimit < 1 || o.MaxOutput < 1 || o.MaxOutput >= o.ContextLimit || o.SafetyMargin < 0 || o.RecallTokens < 0 || max(o.SafetyMargin, o.RecallTokens) > o.ContextLimit {
 		return nil, c.ErrRejected
 	}
 	client := http.Client{Timeout: o.Timeout}
@@ -106,7 +132,7 @@ func NewReflection(o ReflectionOptions) (*ReflectionClient, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &ReflectionClient{o, api}, nil
+	return &ReflectionClient{opts: o, api: api, configured: configured}, nil
 }
 func (r *ReflectionClient) InputLimit(limit int) int {
 	o := r.opts
@@ -203,6 +229,13 @@ func (r *ReflectionClient) call(ctx context.Context, system string, data any, st
 	if o.APIKey != "" {
 		req.Header.Set("Authorization", "Bearer "+o.APIKey)
 	}
+	if err := ctx.Err(); err != nil {
+		return "", unknown, err
+	}
+	trace, _ := ctx.Value(reflectionCallKey{}).(*ReflectionCall)
+	if trace != nil {
+		trace.Sent = true
+	}
 	resp, err := r.api.client.Do(req)
 	if err != nil {
 		return "", unknown, errors.New("影子推理请求失败")
@@ -210,6 +243,16 @@ func (r *ReflectionClient) call(ctx context.Context, system string, data any, st
 	const size = 256 << 10
 	buf, readErr := io.ReadAll(io.LimitReader(resp.Body, size+1))
 	closeErr := resp.Body.Close()
+	if trace != nil {
+		var meta struct {
+			ID    string
+			Usage *chatUsage
+		}
+		if readErr == nil && len(buf) <= size && json.Unmarshal(buf, &meta) == nil {
+			trace.Usage, _, _ = extractChatUsage(meta.Usage)
+		}
+		trace.RequestID = extractRequestID(meta.ID, resp.Header)
+	}
 	if readErr != nil || closeErr != nil || resp.StatusCode != http.StatusOK {
 		return "", unknown, errors.New("影子推理响应失败")
 	}
@@ -220,34 +263,36 @@ func (r *ReflectionClient) call(ctx context.Context, system string, data any, st
 	if !strictJSON(buf, &out, false) {
 		return "", unknown, c.ErrRejected
 	}
-	rec := ModelRecord{Requested: o.Model, Provider: "deepseek", Thinking: o.Thinking, Prompt: "answer-v1", Date: time.Now().UTC().Format(time.DateOnly)}
-	if structured {
-		rec.Prompt = PromptVersion
-	}
-	switch {
-	case strings.EqualFold(out.Model, version):
-		rec.Change = "version"
-		rec.Version = version
-		rec.Observed = out.Model
-	case strings.EqualFold(out.Model, alias):
-		rec.Change = "dynamic_alias"
-		rec.Observed = out.Model
-	default:
-		rec.Change = "unexpected_model"
-		if regexp.MustCompile(`^DeepSeek-V[0-9]{1,2}\.[0-9]{1,2}-Flash-[0-9]{4}$`).MatchString(out.Model) {
-			rec.Change = "unexpected_version"
-			rec.Version = out.Model
-			rec.Observed = out.Model
+	if !r.configured {
+		rec := ModelRecord{Requested: o.Model, Provider: "deepseek", Thinking: o.Thinking, Prompt: "answer-v1", Date: time.Now().UTC().Format(time.DateOnly)}
+		if structured {
+			rec.Prompt = PromptVersion
 		}
-	}
-	if out.Provider != "" && !strings.EqualFold(out.Provider, "deepseek") {
-		rec.Provider = "unexpected"
-	}
-	if o.Observe != nil {
-		o.Observe(rec)
-	}
-	if rec.Provider != "deepseek" || strings.HasPrefix(rec.Change, "unexpected") || o.Model == version && rec.Version == "" {
-		return "", unknown, c.ErrRejected
+		switch {
+		case strings.EqualFold(out.Model, version):
+			rec.Change = "version"
+			rec.Version = version
+			rec.Observed = out.Model
+		case strings.EqualFold(out.Model, alias):
+			rec.Change = "dynamic_alias"
+			rec.Observed = out.Model
+		default:
+			rec.Change = "unexpected_model"
+			if regexp.MustCompile(`^DeepSeek-V[0-9]{1,2}\.[0-9]{1,2}-Flash-[0-9]{4}$`).MatchString(out.Model) {
+				rec.Change = "unexpected_version"
+				rec.Version = out.Model
+				rec.Observed = out.Model
+			}
+		}
+		if out.Provider != "" && !strings.EqualFold(out.Provider, "deepseek") {
+			rec.Provider = "unexpected"
+		}
+		if o.Observe != nil {
+			o.Observe(rec)
+		}
+		if rec.Provider != "deepseek" || strings.HasPrefix(rec.Change, "unexpected") || o.Model == version && rec.Version == "" {
+			return "", unknown, c.ErrRejected
+		}
 	}
 	u := c.Usage{Prompt: out.Usage.Prompt, Completion: out.Usage.Completion}
 	if !u.Valid() || u.Prompt+u.Completion == 0 || u.Prompt+u.Completion > 10_000_000 {
