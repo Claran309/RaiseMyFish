@@ -125,8 +125,15 @@ func (s *share) walk(v any, depth int, jump bool) {
 			s.walk(obj[key], depth+1, true)
 		}
 		for _, key := range []string{"image", "cover", "pic", "img_url", "thumb", "cover_url", "image_url", "cover_pic"} {
-			if val, ok := obj[key].(string); ok {
+			switch val := obj[key].(type) {
+			case string:
 				s.images = append(s.images, val)
+			case []any:
+				for _, item := range val {
+					if image, ok := item.(string); ok {
+						s.images = append(s.images, image)
+					}
+				}
 			}
 		}
 		for _, key := range []string{"data", "card", "archive", "video", "dynamic", "article", "live", "item", "detail", "content", "extra", "rich_text_nodes"} {

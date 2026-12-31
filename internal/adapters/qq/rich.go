@@ -15,6 +15,7 @@ import (
 )
 
 var (
+	shareURL     = regexp.MustCompile(`(?i)https?://\S+`)
 	malformedCQ  = regexp.MustCompile(`(?i)\[\s*(?:CQ\s*:\s*[\w-]+\s*(?:,[^\]\r\n]*)?|face\s*:\s*\d+\s*)\]`)
 	qqHost       = regexp.MustCompile(`(?i)https?://multimedia\.nt\.qq\.com\.cn(?::\d+)?[/?][^\s<>"\[\]]*`)
 	forwardID    = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,128}$`)
@@ -124,6 +125,28 @@ func (c *Channel) richText(parent context.Context, text string, images []string)
 	return s, reasoner.FilterImageURLs(x.images)
 }
 
+// 静默判断会再读正文。引用中的称呼加引号，避免被当成当前发言人的呼叫。
+func (x *expansion) quoted(s string) string {
+	name := strings.TrimSpace(x.c.selfName)
+	quote := func(part string) string {
+		part = strings.ReplaceAll(part, "[CQ:at,", "［CQ:at,")
+		if name != "" {
+			part = strings.ReplaceAll(part, name, "「"+name+"」")
+		}
+		return part
+	}
+	// 链接必须原样传给后续解析器。
+	var b strings.Builder
+	pos := 0
+	for _, loc := range shareURL.FindAllStringIndex(s, -1) {
+		b.WriteString(quote(s[pos:loc[0]]))
+		b.WriteString(s[loc[0]:loc[1]])
+		pos = loc[1]
+	}
+	b.WriteString(quote(s[pos:]))
+	return b.String()
+}
+
 // 仅解析原始段，嵌套正文不能伪造外层的引用或点名。
 func (x *expansion) render(text string, depth int) string {
 	var b strings.Builder
@@ -135,9 +158,17 @@ func (x *expansion) render(text string, depth int) string {
 		kind, args, _ := strings.Cut(code[4:len(code)-1], ",")
 		switch kind {
 		case "json":
-			b.WriteString(cardSummary(parameter(args, "data")))
+			v := cardSummary(parameter(args, "data"))
+			if depth == 0 {
+				v = x.quoted(v)
+			}
+			b.WriteString(v)
 		case "forward":
-			b.WriteString(x.forward(parameter(args, "id"), depth))
+			v := x.forward(parameter(args, "id"), depth)
+			if depth == 0 {
+				v = x.quoted(v)
+			}
+			b.WriteString(v)
 		default:
 			b.WriteString(cleanCQ(code, x.c.selfID))
 		}

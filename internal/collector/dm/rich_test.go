@@ -18,3 +18,10 @@ func TestRichShares(t *testing.T) {
 		}
 	}
 }
+
+func TestRevisionArrayCover(t *testing.T) {
+	_, imgs := describeMedia("7", `{"cover":["https://example.test/a","file:///bad","https://example.test/a","https://example.test/b"],"url":"https://example.test/link","other":["https://example.test/c"]}`)
+	if strings.Join(imgs, ",") != "https://example.test/a,https://example.test/b" {
+		t.Fatal(imgs)
+	}
+}

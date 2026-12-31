@@ -104,7 +104,10 @@ func (c *Channel) Start(ctx context.Context, sink event.Ingestor) error {
 			return
 		}
 		if keep {
-			c.resolveReply(r.Context(), sink, &next)
+			if err := c.resolveReply(r.Context(), sink, &next); err != nil {
+				http.Error(w, "lookup failed", http.StatusServiceUnavailable)
+				return
+			}
 			if _, err := sink.Ingest(r.Context(), next); err != nil {
 				http.Error(w, "ingest failed", http.StatusServiceUnavailable)
 				return
@@ -260,6 +263,8 @@ func (c *Channel) mapIncoming(ctx context.Context, p oneBotEvent) (event.Event, 
 			reply = prefix + strings.TrimPrefix(reply, "qq:"+self+":")
 		}
 	}
+	// 仅由外层正文与平台点名决定指向，分享摘要不参与分类。
+	hints := event.ClassifyMessage(decodeText(cleanCQ(text, self)), self, classifyName, direct)
 	text, urls = c.richText(ctx, text, urls)
 	if utf8.RuneCountInString(text) > 4000 {
 		return event.Event{}, false, errors.New("QQ 消息正文超限")
@@ -267,7 +272,7 @@ func (c *Channel) mapIncoming(ctx context.Context, p oneBotEvent) (event.Event, 
 	if len(urls) > 0 {
 		metadata["images"] = urls
 	}
-	hints := event.ClassifyMessage(text, self, classifyName, direct)
+
 	if direct {
 		hints.AddresseeID = self
 	}
@@ -344,6 +349,9 @@ func (c *Channel) Send(ctx context.Context, act action.Action) (action.Receipt, 
 		return action.Receipt{}, &deliveryError{Code: "input"}
 	}
 	text := stripFences(sanitizeCQ(act.Text))
+	if strings.TrimSpace(text) == "" {
+		return action.Receipt{}, &deliveryError{Code: "input"}
+	}
 	body := map[string]any{"message": text, "auto_escape": true}
 	if ref := act.ReplyToEventID; ref != "" {
 		// 私聊消息号增加独立命名空间。兼容直接传平台消息号，拒绝跨账号引用。

@@ -52,7 +52,7 @@ func (p oneBotEvent) messageText() string {
 		case "at":
 			b.WriteString("[CQ:at,qq=" + escape.Replace(idString(part.Data.QQ)) + "]")
 		case "image":
-			b.WriteString("[CQ:image,url=" + escape.Replace(strings.ReplaceAll(part.Data.URL, "&amp;", "&")) + "]")
+			b.WriteString("[CQ:image,url=" + escape.Replace(imageURL(part.Data.URL)) + "]")
 		case "forward":
 			b.WriteString("[CQ:forward,id=" + escape.Replace(rawReplyID(part.Data.ID)) + "]")
 		case "json":
@@ -69,6 +69,14 @@ func (p oneBotEvent) messageText() string {
 		}
 	}
 	return b.String()
+}
+
+func imageURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err == nil && strings.EqualFold(u.Hostname(), "multimedia.nt.qq.com.cn") {
+		return strings.ReplaceAll(raw, "&amp;", "&")
+	}
+	return raw
 }
 
 func rawReplyID(id any) string {
@@ -104,23 +112,49 @@ type replyLookup interface {
 	LookupQQReply(context.Context, event.Event) (event.Event, error)
 }
 
-func (c *Channel) resolveReply(parent context.Context, sink event.Ingestor, e *event.Event) {
-	if e.ReplyTo == "" || e.ReplyTo == e.ID {
-		return
+// 探测旧键时只改副本。即使存储返回同号消息，也须证明是同一会话。
+func localMessage(ctx context.Context, reader replyLookup, e event.Event, id string) (event.Event, error) {
+	e.ReplyTo = id
+	orig, err := reader.LookupQQReply(ctx, e)
+	if err != nil {
+		return event.Event{}, err
 	}
+	if orig.ID != id || orig.ThreadID != e.ThreadID || orig.Scope != e.Scope || orig.Channel != e.Channel || orig.Kind != event.KindMessage || e.Private() && orig.ActorID != e.ActorID {
+		return event.Event{}, event.ErrNotFound
+	}
+	return orig, nil
+}
+
+func (c *Channel) resolveReply(parent context.Context, sink event.Ingestor, e *event.Event) error {
 	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
 	defer cancel()
+	reader, ok := sink.(replyLookup)
+	legacy := func(id string) string { return "qq:" + c.selfID + ":" + platformID(id, c.selfID, true) }
+	if ok && e.Private() {
+		old, err := localMessage(ctx, reader, *e, legacy(e.ID))
+		if err == nil {
+			e.ID, e.DedupeKey = old.ID, old.ID
+		} else if !errors.Is(err, event.ErrNotFound) {
+			return err
+		}
+	}
+	if e.ReplyTo == "" || e.ReplyTo == e.ID || e.Private() && legacy(e.ReplyTo) == e.ID {
+		return nil
+	}
 	var orig event.Event
 	err := event.ErrNotFound
-	if reader, ok := sink.(replyLookup); ok {
-		orig, err = reader.LookupQQReply(ctx, *e)
+	if ok {
+		orig, err = localMessage(ctx, reader, *e, e.ReplyTo)
+		if e.Private() && errors.Is(err, event.ErrNotFound) {
+			orig, err = localMessage(ctx, reader, *e, legacy(e.ReplyTo))
+			if err == nil {
+				e.ReplyTo = orig.ID
+			}
+		}
 	}
 	var images []string
 	switch {
 	case err == nil:
-		if orig.ID != e.ReplyTo || orig.ThreadID != e.ThreadID || orig.Scope != e.Scope || orig.Channel != e.Channel || orig.Kind != event.KindMessage || e.Private() && orig.ActorID != e.ActorID {
-			return
-		}
 		var m struct{ Images []string }
 		if json.Unmarshal(orig.Payload, &m) == nil {
 			images = reasoner.FilterImageURLs(m.Images)
@@ -128,14 +162,14 @@ func (c *Channel) resolveReply(parent context.Context, sink event.Ingestor, e *e
 	case errors.Is(err, event.ErrNotFound):
 		orig, images = c.getReply(ctx, *e)
 	default:
-		return
+		return err
 	}
 	if orig.ActorID == "" {
-		return
+		return nil
 	}
 	var meta map[string]any
 	if json.Unmarshal(e.Payload, &meta) != nil || meta == nil {
-		return
+		return nil
 	}
 	meta["reply_to_id"] = orig.ActorID
 	meta["reply_to_name"] = quoteSummary(orig.ActorName, 24)
@@ -151,6 +185,7 @@ func (c *Channel) resolveReply(parent context.Context, sink event.Ingestor, e *e
 	if data, err := json.Marshal(meta); err == nil {
 		e.Payload = data
 	}
+	return nil
 }
 
 var quotePrivate = regexp.MustCompile(`(?i)https?://\S+|[0-9]{5,}|[\w.+-]+@[\w.-]+`)
