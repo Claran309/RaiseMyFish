@@ -3,6 +3,7 @@ package llm
 import (
 	c "RaiseMyFish/internal/core/cognition"
 	cc "RaiseMyFish/internal/core/context"
+	"RaiseMyFish/internal/core/reasoner"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -29,6 +30,18 @@ const prefix = "<untrusted_data>"
 const suffix = "</untrusted_data>"
 const alias = "deepseek-flash"
 const version = "DeepSeek-V4.1-Flash-1214"
+
+// ReflectionCall 只在一次同步调用内收集供应商计量字段，不保留请求或回复正文。
+type ReflectionCall struct {
+	Sent      bool
+	RequestID string
+	Usage     reasoner.Usage
+}
+type reflectionCallKey struct{}
+
+func WithReflectionCall(ctx context.Context, call *ReflectionCall) context.Context {
+	return context.WithValue(ctx, reflectionCallKey{}, call)
+}
 
 type CallMeter interface {
 	Call(context.Context, string, c.Amount, func(context.Context) (c.Usage, error)) (c.Usage, error)
@@ -106,7 +119,7 @@ func newReflection(o ReflectionOptions, configured bool) (*ReflectionClient, err
 	if o.Timeout <= 0 {
 		o.Timeout = 25 * time.Second
 	}
-	if o.InputMicros <= 0 || o.OutputMicros <= 0 || max(o.InputMicros, o.OutputMicros) > 1_000_000 || o.ContextLimit > 10_000_000 || o.ContextLimit < 1 || o.MaxOutput < 1 || o.MaxOutput >= o.ContextLimit || o.SafetyMargin < 0 || o.RecallTokens < 0 || max(o.SafetyMargin, o.RecallTokens) > o.ContextLimit {
+	if min(o.InputMicros, o.OutputMicros) < 0 || (!configured || o.Meter == nil) && min(o.InputMicros, o.OutputMicros) == 0 || max(o.InputMicros, o.OutputMicros) > 1_000_000 || o.ContextLimit > 10_000_000 || o.ContextLimit < 1 || o.MaxOutput < 1 || o.MaxOutput >= o.ContextLimit || o.SafetyMargin < 0 || o.RecallTokens < 0 || max(o.SafetyMargin, o.RecallTokens) > o.ContextLimit {
 		return nil, c.ErrRejected
 	}
 	client := http.Client{Timeout: o.Timeout}
@@ -216,6 +229,13 @@ func (r *ReflectionClient) call(ctx context.Context, system string, data any, st
 	if o.APIKey != "" {
 		req.Header.Set("Authorization", "Bearer "+o.APIKey)
 	}
+	if err := ctx.Err(); err != nil {
+		return "", unknown, err
+	}
+	trace, _ := ctx.Value(reflectionCallKey{}).(*ReflectionCall)
+	if trace != nil {
+		trace.Sent = true
+	}
 	resp, err := r.api.client.Do(req)
 	if err != nil {
 		return "", unknown, errors.New("影子推理请求失败")
@@ -223,6 +243,16 @@ func (r *ReflectionClient) call(ctx context.Context, system string, data any, st
 	const size = 256 << 10
 	buf, readErr := io.ReadAll(io.LimitReader(resp.Body, size+1))
 	closeErr := resp.Body.Close()
+	if trace != nil {
+		var meta struct {
+			ID    string
+			Usage *chatUsage
+		}
+		if readErr == nil && len(buf) <= size && json.Unmarshal(buf, &meta) == nil {
+			trace.Usage, _, _ = extractChatUsage(meta.Usage)
+		}
+		trace.RequestID = extractRequestID(meta.ID, resp.Header)
+	}
 	if readErr != nil || closeErr != nil || resp.StatusCode != http.StatusOK {
 		return "", unknown, errors.New("影子推理响应失败")
 	}
