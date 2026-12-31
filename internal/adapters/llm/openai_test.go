@@ -40,9 +40,9 @@ func TestOpenAICompatibleClient(t *testing.T) {
 func TestOpenAINativeToolCalling(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
-			Tools []any `json:"tools"`
+			Tools []toolSpec `json:"tools"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body.Tools) != 1 {
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body.Tools) != 1 || !body.Tools[0].Function.Strict {
 			t.Errorf("原生工具定义缺失：%v %+v", err, body)
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -55,7 +55,7 @@ func TestOpenAINativeToolCalling(t *testing.T) {
 	}
 	resp, err := client.GenerateTools(context.Background(), reasoner.ToolRequest{
 		System: "s", Context: "c", Question: "q",
-		Tools: []reasoner.ToolDefinition{{Name: "memory_search", Description: "查记忆", Parameters: json.RawMessage(`{"type":"object"}`)}},
+		Tools: []reasoner.ToolDefinition{{Strict: true, Name: "memory_search", Description: "查记忆", Parameters: json.RawMessage(`{"type":"object"}`)}},
 	})
 	if err != nil {
 		t.Fatal(err)

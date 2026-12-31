@@ -36,6 +36,11 @@ type Registry struct {
 var _ Host = (*Registry)(nil)
 
 func NewRegistry(o Options) (*Registry, error) {
+	return NewRegistryContext(context.Background(), o)
+}
+
+// NewRegistryContext 让首次原型同步遵循应用启动期限。发布后由热停和 Close 管理运行期。
+func NewRegistryContext(ctx context.Context, o Options) (*Registry, error) {
 	if err := o.Config.Validate(); err != nil {
 		return nil, err
 	}
@@ -47,7 +52,7 @@ func NewRegistry(o Options) (*Registry, error) {
 		}
 		r.builtin[id] = b
 	}
-	if err := r.ReloadAll(); err != nil {
+	if err := r.reloadAll(ctx); err != nil {
 		r.Close()
 		return nil, err
 	}
@@ -62,7 +67,7 @@ func (r *Registry) Register(b p.Plugin) error {
 	}
 	r.builtin[id] = b
 	if r.opts.Config.Enabled {
-		if err := r.refresh(id); err != nil {
+		if err := r.refresh(context.Background(), id); err != nil {
 			delete(r.builtin, id)
 			return err
 		}
@@ -84,7 +89,7 @@ func (r *Registry) toggle(id string, on bool) error {
 	}
 	prev, ok := r.override[id]
 	r.override[id] = true
-	if err := r.refresh(id); err != nil {
+	if err := r.refresh(context.Background(), id); err != nil {
 		if ok {
 			r.override[id] = prev
 		} else {
@@ -100,9 +105,12 @@ func (r *Registry) Reload(id string) error {
 	if r.closed || !r.opts.Config.Enabled || !p.ValidID(id) {
 		return errors.New("插件不可用")
 	}
-	return r.refresh(id)
+	return r.refresh(context.Background(), id)
 }
 func (r *Registry) ReloadAll() error {
+	return r.reloadAll(context.Background())
+}
+func (r *Registry) reloadAll(ctx context.Context) error {
 	r.update.Lock()
 	defer r.update.Unlock()
 	if r.closed {
@@ -111,11 +119,11 @@ func (r *Registry) ReloadAll() error {
 	if !r.opts.Config.Enabled {
 		return nil
 	}
-	return r.refresh("")
+	return r.refresh(ctx, "")
 }
 
 // 写操作串行构造候选项，整批校验后一次发布，读者只能看到完整代。
-func (r *Registry) refresh(only string) error {
+func (r *Registry) refresh(ctx context.Context, only string) error {
 	sources, err := r.discover(only)
 	if err != nil {
 		return err
@@ -159,7 +167,10 @@ func (r *Registry) refresh(only string) error {
 	}
 	for id := range sources {
 		if e := next[id]; e != nil {
-			r.populate(e)
+			r.populate(ctx, e)
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 		}
 	}
 	r.mu.Lock()
@@ -179,9 +190,10 @@ func (r *Registry) refresh(only string) error {
 	r.generation++
 	for id := range sources {
 		if e := next[id]; e != nil {
-			e.ctx, e.cancel = context.WithCancel(context.Background())
+			runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+			e.ctx, e.cancel = runCtx, cancel
 			for _, j := range e.jobs {
-				go j.start(e.ctx, id, r.opts.OnSchedule)
+				go j.start(runCtx, id, r.opts.OnSchedule)
 			}
 		}
 	}

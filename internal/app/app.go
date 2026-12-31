@@ -44,7 +44,8 @@ import (
 
 // Stores 是 app 组装所需的持久化端口集合。
 type Stores struct {
-	Retention interface {
+	PluginStore pluginStore
+	Retention   interface {
 		CleanupBatch(context.Context, time.Time, time.Time, time.Time, int) (int, error)
 	}
 	Artifacts         corecontext.ArtifactStore
@@ -75,6 +76,7 @@ type Stores struct {
 
 // App 是模块化单体的运行装配。
 type App struct {
+	plugins                *pluginBridge
 	startupActions         []action.Action
 	warmAckTimeout         time.Duration
 	micro                  microQueue
@@ -248,6 +250,9 @@ func (a *App) LookupQQReply(ctx context.Context, e event.Event) (event.Event, er
 // 对私信/评论入站，严格按「事件落库 → 登记回复处理账本 → 投递场景与注意力」顺序执行，
 // 确保账本写入阻塞或失败时，事件不会提前暴露给注意力/生成/发送，进程恢复重采后可无缝接续。
 func (a *App) Ingest(ctx context.Context, e event.Event) (event.AppendResult, error) {
+	if handled, res, err := a.preparePluginEvent(ctx, &e); handled {
+		return res, err
+	}
 	if e.Kind == event.KindMessage {
 		if a.isSelfAccount(e.ActorID) || e.Channel == event.ChannelQQ && strings.HasPrefix(strings.TrimSpace(e.ActorID), "system:") {
 			return event.AppendResult{}, nil
@@ -257,7 +262,7 @@ func (a *App) Ingest(ctx context.Context, e event.Event) (event.AppendResult, er
 		}
 
 		if e.Channel == event.ChannelQQ && isQQHelp(e, a.channelSelfID(e.Channel)) {
-			return a.handleCommand(ctx, e, "qqhelp:", a.qqHelpText())
+			return a.handleCommand(ctx, e, "qqhelp:", a.qqHelpText(e))
 		}
 		if (e.Channel == event.ChannelQQ || e.Channel == event.ChannelDM && e.Private()) && addressedCommand(e, a.channelSelfID(e.Channel), "/ping") {
 			loc, err := selfperception.LoadLocation(a.Config.SelfPerception.TimeZone)

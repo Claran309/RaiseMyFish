@@ -79,7 +79,7 @@ func (a *App) finishQQHelp(thread string, private, success bool) {
 	a.qqHelpThreads[thread] = qqHelpCooldown{start: a.Now(), delay: delay}
 }
 
-func (a *App) qqHelpText() string {
+func (a *App) qqHelpText(source ...event.Event) string {
 	m := a.buildCapabilityManifest()
 	var channels, features []string
 	names := map[string]string{"channel:qq": "QQ", "channel:live": "B站直播", "channel:comment": "B站评论", "channel:dm": "B站私信"}
@@ -110,6 +110,9 @@ func (a *App) qqHelpText() string {
 	}
 	if len(features) > 0 {
 		lines = append(lines, "可用能力："+strings.Join(features, "、"))
+	}
+	if a.plugins != nil && len(source) > 0 {
+		commands = append(commands, a.pluginHelp(source[0])...)
 	}
 	return strings.Join(append(lines, commands...), "\n")
 }

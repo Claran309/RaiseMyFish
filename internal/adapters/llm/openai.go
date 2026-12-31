@@ -176,6 +176,7 @@ type toolSpec struct {
 		Name        string          `json:"name"`
 		Description string          `json:"description"`
 		Parameters  json.RawMessage `json:"parameters"`
+		Strict      bool            `json:"strict,omitempty"`
 	} `json:"function"`
 }
 
@@ -301,6 +302,7 @@ func (c *OpenAI) GenerateTools(ctx context.Context, req reasoner.ToolRequest) (r
 		spec.Function.Name = definition.Name
 		spec.Function.Description = definition.Description
 		spec.Function.Parameters = params
+		spec.Function.Strict = definition.Strict
 		tools = append(tools, spec)
 	}
 	messages := nativeMessages(req)

@@ -78,7 +78,8 @@ func New(ctx context.Context, cfg configv2.Config) (*App, error) {
 	}
 	runtimeStore := postgres.NewRuntimeStore(store.DB)
 	return newWithStores(ctx, cfg, Stores{Retention: store,
-		Artifacts: runtimeStore, Compactions: runtimeStore,
+		PluginStore: postgres.NewPluginStore(store.DB),
+		Artifacts:   runtimeStore, Compactions: runtimeStore,
 		Events: store.Events, Scenes: store.Scenes, Self: store.Self, Memory: store.Memory,
 		Actions: store.Actions, Attention: store.Attention, Contexts: store.Contexts,
 		Injections: store.Injections,
@@ -516,7 +517,8 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 	}
 	messageImages = messageVision(nativeVision, messageImages)
 	pool, err := worker.New(ctx, worker.Deps{SelfState: stores.Self, SkillsCatalog: catalog, StrongCalibrator: strongCalibrator,
-		Audit: stores.Audit, Compactions: stores.Compactions, Calibrator: calibrator, SummaryModel: model,
+		PluginTurn: pluginHook(cfg.Plugins.Enabled, &appRef),
+		Audit:      stores.Audit, Compactions: stores.Compactions, Calibrator: calibrator, SummaryModel: model,
 		MaxPromptTokens: cfg.Context.MaxPromptTokens, Zone2MaxTokens: cfg.Context.Zone2MaxTokens, Zone3MaxTokens: cfg.Context.Zone3MaxTokens,
 		CompactionSoftWatermark: cfg.Context.CompactionSoftWatermark, CompactionTailTurns: cfg.Context.CompactionTailTurns,
 		ToolFastMaxSteps: cfg.Context.ToolFastMaxSteps, ToolStrongMaxSteps: cfg.Context.ToolStrongMaxSteps,
@@ -662,6 +664,9 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 		return nil, err
 	}
 	cleanupChannels = false
+	if err := a.startPlugins(ctx, registry); err != nil {
+		return nil, errors.Join(err, a.Close(ctx))
+	}
 	return a, nil
 }
 

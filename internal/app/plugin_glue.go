@@ -1,0 +1,315 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"html"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"RaiseMyFish/internal/adapters/inmem"
+	cc "RaiseMyFish/internal/core/context"
+	"RaiseMyFish/internal/core/event"
+	p "RaiseMyFish/internal/core/plugin"
+	h "RaiseMyFish/internal/runtime/pluginhost"
+	r "RaiseMyFish/internal/runtime/pluginrouter"
+	"RaiseMyFish/internal/skills"
+)
+
+type pluginStore interface {
+	p.KVStore
+	p.PrototypeStore
+}
+
+type pluginBridge struct {
+	host       *h.Registry
+	manifests  []p.Manifest
+	cooldown   *PokeCooldown
+	mu         sync.Mutex
+	generation uint64
+	router     *r.Router
+	counters   sync.Map
+}
+
+func pluginHook(enabled bool, ref *atomic.Pointer[App]) func(context.Context, event.Event, event.Audience) (string, string) {
+	if !enabled {
+		return nil
+	}
+	return func(ctx context.Context, e event.Event, aud event.Audience) (string, string) {
+		return ref.Load().pluginTurn(ctx, e, aud)
+	}
+}
+
+// PluginHost 仅供进程内授权控制面管理，不向普通聊天公开管理命令。
+func (a *App) PluginHost() h.Host {
+	if a.plugins == nil {
+		return nil
+	}
+	return a.plugins.host
+}
+func (a *App) PluginMetrics() map[string]int64 {
+	out := map[string]int64{}
+	if a.plugins != nil {
+		a.plugins.counters.Range(func(k, v any) bool { out[k.(string)] = v.(*atomic.Int64).Load(); return true })
+	}
+	return out
+}
+func (b *pluginBridge) count(k string) {
+	c, _ := b.counters.LoadOrStore(k, new(atomic.Int64))
+	c.(*atomic.Int64).Add(1)
+}
+func (a *App) startPlugins(ctx context.Context, sk *skills.Registry) error {
+	if !a.Config.Plugins.Enabled {
+		return nil
+	}
+	store := a.Stores.PluginStore
+	if store == nil {
+		store = inmem.NewPluginStore()
+	}
+	b := &pluginBridge{cooldown: NewPokeCooldown()}
+	opts := h.Options{Config: a.Config.Plugins, KV: store, Prototypes: store, LLM: pluginModel{a}, Skills: sk, Builtins: []p.Plugin{pokePlugin{}}, OnError: func(error) { b.count("host_error") }}
+	if a.Embedder != nil {
+		opts.Embed = a.Embedder.Embed
+	}
+	ready := make(chan struct{})
+	opts.OnSchedule = func(ctx context.Context, id, args string) {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ready:
+		}
+		cfg := a.Config.Plugins.Items[id]
+		if cfg.ScheduleChannel == "" || cfg.ScheduleScope == "" {
+			b.count("schedule_unbound")
+			return
+		}
+		// 调度器没有用户或主人身份，不代发聊天消息。
+		access := p.Access{Channel: cfg.ScheduleChannel, Scope: cfg.ScheduleScope, Role: "anyone"}
+		if _, err := b.host.Invoke(ctx, id, p.Request{Access: access, Args: args}); err != nil {
+			b.count("schedule_error")
+			return
+		}
+		b.count("schedule_succeeded")
+	}
+	host, err := h.NewRegistryContext(ctx, opts)
+	if err != nil {
+		return fmt.Errorf("装配插件宿主: %w", err)
+	}
+	b.host = host
+	a.plugins = b
+	close(ready)
+	a.closers = append(a.closers, func() error { host.Close(); return nil })
+	return nil
+}
+
+type pokePlugin struct{}
+
+func (pokePlugin) Manifest() p.Manifest {
+	return p.Manifest{ID: "poke", EventOnly: true, Description: "戳一戳", Category: p.UserService, OutputMode: p.PersonaWrap, Permission: p.PermissionSpec{AllowedChannels: []string{"qq"}, AllowedScopes: []string{"private", "group"}, MinRole: "anyone"}}
+}
+func (pokePlugin) Invoke(_ context.Context, q p.Request) (p.Result, error) {
+	where := "群聊"
+	if q.Access.Scope == "private" {
+		where = "私聊"
+	}
+	return p.Result{Text: "当前用户在" + where + "里戳了戳你。"}, nil
+}
+
+func (a *App) pluginAccess(e event.Event) p.Access {
+	x := p.Access{Channel: string(e.Channel), Scope: "group", Role: "anyone"}
+	if e.Private() {
+		x.Scope = "private"
+	}
+	if cc.IsOwnerActor(e.ActorID, a.Config.OwnerIDsFor(e.Channel)) {
+		x.Role = "owner"
+	}
+	if e.Channel == event.ChannelQQ {
+		var meta struct {
+			At bool `json:"at_self"`
+		}
+		x.At = e.Source == "onebot" && json.Unmarshal(e.Payload, &meta) == nil && meta.At
+	} else {
+		x.At = e.AddresseeID != "" && e.AddresseeID == a.channelSelfID(e.Channel)
+	}
+	return x
+}
+func commandText(e event.Event) string {
+	return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(e.Text), "【@我】"))
+}
+
+func (a *App) pluginHelp(e event.Event) []string {
+	access := a.pluginAccess(e)
+	if help := a.plugins.host.Help(access); help != "" {
+		return []string{help}
+	}
+	return nil
+}
+
+// 只将已获授权的显式命令提升为直呼。身份仍以适配器元数据为准。
+func (a *App) preparePluginEvent(ctx context.Context, e *event.Event) (bool, event.AppendResult, error) {
+	if event.IsQQPoke(*e) {
+		if a.plugins != nil && e.AddresseeID == a.channelSelfID(e.Channel) {
+			for _, m := range a.plugins.host.List() {
+				if m.ID == "poke" && m.Permission.Allows(a.pluginAccess(*e)) {
+					if _, ok := a.plugins.cooldown.Handle(*e, a.Now()); ok {
+						return false, event.AppendResult{}, nil
+					}
+					break
+				}
+			}
+		}
+		// 禁用或冷却只记短期事实，重放时也不能再次产生点名。
+		e.Kind = event.KindPresence
+		e.AddresseeID = ""
+		e.Salience = 0
+		e.Tags = []string{"qq_notice", "qq_poke"}
+		res, err := a.Stores.Events.Append(ctx, *e)
+		return true, res, err
+	}
+	if a.plugins != nil && e.Kind == event.KindMessage && e.ActorID != "" && e.Channel == event.ChannelQQ && !e.Private() && e.AddresseeID == "" {
+		if _, ok := a.plugins.host.Match(a.pluginAccess(*e), commandText(*e)); ok {
+			e.AddresseeID = a.channelSelfID(e.Channel)
+			e.Salience = 1
+			e.Tags = append(e.Tags, "direct")
+		}
+	}
+	return false, event.AppendResult{}, nil
+}
+
+func (b *pluginBridge) engine() (*r.Router, []p.Manifest, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.router != nil && b.generation == b.host.Generation() {
+		return b.router, b.manifests, nil
+	}
+	s := b.host.Snapshot()
+	var ds []r.Descriptor
+	for _, m := range s.Manifests {
+		if m.EventOnly {
+			continue
+		}
+		d := r.Descriptor{Name: m.ID, Mode: string(m.OutputMode), Description: m.Description, Schema: m.Parameters, Threshold: m.Threshold, Examples: m.Prototypes.Positive, Hints: m.Prototypes.Hints, Patterns: m.Prototypes.Regex}
+		for _, row := range s.Prototypes[m.ID] {
+			switch row.Kind {
+			case "pos":
+				d.Positive = append(d.Positive, row.Embedding)
+			case "neg":
+				d.Negative = append(d.Negative, row.Embedding)
+			}
+		}
+		ds = append(ds, d)
+	}
+	engine, err := r.New(ds)
+	if err == nil {
+		b.router, b.generation, b.manifests = engine, s.Generation, s.Manifests
+	}
+	return engine, s.Manifests, err
+}
+
+func (a *App) pluginTurn(ctx context.Context, e event.Event, aud event.Audience) (string, string) {
+	if a == nil || a.plugins == nil || e.Kind != event.KindMessage || e.ActorID == "" || e.ActorID != aud.ActorID || e.ThreadID != aud.ThreadID || e.Channel != aud.Channel || e.Private() != aud.Private || a.isSelfActor(e.Channel, e.ActorID) {
+		return "", ""
+	}
+	b := a.plugins
+	access := a.pluginAccess(e)
+	if event.IsQQPoke(e) {
+		b.count("plugin_invoked")
+		v, err := b.host.InvokeEvent(ctx, "poke", p.Request{Access: access})
+		if err != nil {
+			return "", ""
+		}
+		b.count("plugin_succeeded")
+		return "", `<plugin-fact plugin="poke">` + html.EscapeString(v.Text) + "</plugin-fact>"
+	}
+	text := commandText(e)
+	in := r.Input{Text: text, Mentioned: access.At || e.AddresseeID != "" && e.AddresseeID == a.channelSelfID(e.Channel)}
+	var command string
+	if strings.HasPrefix(text, "/") {
+		match, ok := b.host.Match(access, text)
+		if !ok {
+			return "", ""
+		}
+		command = match.Command
+		raw, _ := json.Marshal(map[string]string{"args": match.Args})
+		in.Command = &r.Call{Name: match.ID, Arguments: raw}
+	}
+	engine, manifests, err := b.engine()
+	if err != nil {
+		b.count("host_error")
+		return "", ""
+	}
+	ports := r.Ports{Count: b.count, Allowed: func(id string) bool {
+		for _, m := range manifests {
+			if id == m.ID && !m.EventOnly {
+				return m.Permission.Allows(access)
+			}
+		}
+		return false
+	}, Validate: func(c r.Call) string {
+		var obj struct {
+			Args *string `json:"args"`
+		}
+		if json.Unmarshal(c.Arguments, &obj) != nil || obj.Args == nil || len(*obj.Args) > 4096 {
+			return "args 必须为不超过 4096 字节的字符串"
+		}
+		if c.Name == "calc" && strings.TrimSpace(*obj.Args) == "" {
+			return "args 需要完整算式"
+		}
+		return ""
+	}, Invoke: func(ctx context.Context, c r.Call) (string, error) {
+		var obj struct {
+			Args string `json:"args"`
+		}
+		if err := json.Unmarshal(c.Arguments, &obj); err != nil {
+			return "", err
+		}
+		v, err := b.host.Invoke(ctx, c.Name, p.Request{Access: access, Command: command, Args: obj.Args})
+		if err != nil {
+			return "", err
+		}
+		for _, m := range manifests {
+			if m.ID == c.Name && m.OutputMode == v.OutputMode {
+				return v.Text, nil
+			}
+		}
+		return "", errors.New("插件已重载")
+	}}
+	if a.LLMEnabled {
+		ports.Sidecar = pluginModel{a}
+		if in.Command == nil && e.Seq > 1 && a.Stores.Events != nil && (!aud.Private || aud.PrivateVerified) {
+			historyCtx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+			events, err := a.Stores.Events.List(historyCtx, event.Query{HistoryAudience: &aud, AfterSeq: max(0, e.Seq-129), ThroughSeq: e.Seq - 1, Limit: 128})
+			cancel()
+			if err == nil {
+				for _, v := range events[max(0, len(events)-3):] {
+					in.Recent = append(in.Recent, v.Text)
+					if cmd, ok := b.host.Match(access, commandText(v)); ok && (cmd.ID == "calc" || cmd.ID == "dice") {
+						in.Slots = cmd.ID + " " + cmd.Args
+					}
+				}
+			}
+		}
+		if a.Embedder != nil {
+			ports.Embed = func(ctx context.Context, s string) ([]float32, error) {
+				vecs, err := a.Embedder.Embed(ctx, []string{s})
+				if err != nil || len(vecs) != 1 {
+					return nil, err
+				}
+				return vecs[0], nil
+			}
+		}
+	}
+	out, err := engine.Route(ctx, in, ports)
+	if err != nil {
+		b.count("route_error")
+		if in.Command != nil {
+			return "这次插件没能执行，请检查参数后再试。", ""
+		}
+		return "", ""
+	}
+	return out.Direct, out.Fact
+}

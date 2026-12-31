@@ -177,13 +177,13 @@ func (r *Registry) prepare(id string, b p.Plugin) (*entry, error) {
 	}
 	return e, p.ValidatePrototypes(id, e.items)
 }
-func (r *Registry) populate(e *entry) {
-	if err := r.syncItems(e); err != nil && r.opts.OnError != nil {
+func (r *Registry) populate(ctx context.Context, e *entry) {
+	if err := r.syncItems(ctx, e); err != nil && r.opts.OnError != nil {
 		r.opts.OnError(fmt.Errorf("插件 %s 原型降级: %w", e.m.ID, err))
 	}
 }
-func (r *Registry) syncItems(e *entry) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+func (r *Registry) syncItems(parent context.Context, e *entry) error {
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
 	store, id := r.opts.Prototypes, e.m.ID
 	cached := map[string][]float32{}
