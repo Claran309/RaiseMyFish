@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"math"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -515,4 +516,20 @@ func capaWeightedScore(v Score, ctx CAPAContext) (weighted, threshold float64) {
 		}
 		return weighted, threshold
 	}
+}
+
+var noiseMarkup = regexp.MustCompile(`(?i)\[CQ:[^\]]*\]|https?://\S+`)
+
+// ShortNoise 仅供已确认非直呼的公开消息使用。
+func ShortNoise(text string) bool {
+	n := 0
+	word := false
+	for _, r := range noiseMarkup.ReplaceAllString(text, "") {
+		if unicode.IsSpace(r) || r == '\ufe0f' || r == '\u200d' {
+			continue
+		}
+		n++
+		word = word || unicode.IsLetter(r) || unicode.IsNumber(r)
+	}
+	return n <= 2 || n <= 6 && !word
 }

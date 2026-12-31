@@ -265,20 +265,20 @@ func TestCanonicalizeScopeValidateLedgerAndTriggerBridge(t *testing.T) {
 	if _, ready, err := BuildJobFromTrigger(now, DefaultPhase1QuietWindow, GrowthTriggerEvent{
 		Source:         GrowthTriggerQuietWindow,
 		Scope:          event.ScopePublic,
-		LastActivityAt: now.Add(-5 * time.Hour),
-		RawPayload:     "还未静默满 6h",
+		LastActivityAt: now.Add(-59 * time.Minute),
+		RawPayload:     "还未静默满 1h",
 	}); err != nil || ready {
-		t.Fatalf("静默不足 6h 不应入队: ready=%v err=%v", ready, err)
+		t.Fatalf("静默不足 1h 不应入队: ready=%v err=%v", ready, err)
 	}
 	job1, ready, err := BuildJobFromTrigger(now, DefaultPhase1QuietWindow, GrowthTriggerEvent{
 		Source:         GrowthTriggerQuietWindow,
 		SignalKey:      "sig-1",
 		Scope:          event.ScopePublic,
-		LastActivityAt: now.Add(-6 * time.Hour),
-		RawPayload:     "静默已满 6h",
+		LastActivityAt: now.Add(-time.Hour),
+		RawPayload:     "静默已满 1h",
 	})
 	if err != nil || !ready || job1.ConsolidationScope != ConsolidationScopeGlobal {
-		t.Fatalf("静默满 6h 应生成 global_self 作业: job=%+v ready=%v err=%v", job1, ready, err)
+		t.Fatalf("静默满 1h 应生成 global_self 作业: job=%+v ready=%v err=%v", job1, ready, err)
 	}
 	if _, _, err := BuildJobFromTrigger(now, DefaultPhase1QuietWindow, GrowthTriggerEvent{
 		Source:     GrowthTriggerSessionSettled,

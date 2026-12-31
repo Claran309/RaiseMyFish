@@ -1,6 +1,7 @@
 package config
 
 import (
+	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -76,5 +77,26 @@ func TestExampleTomlLoadsCleanly(t *testing.T) {
 	}
 	if cfg.Growth.Enabled {
 		t.Fatal("fishd.example.toml 中 growth.enabled 必须默认为 false")
+	}
+}
+
+func TestW1Defaults(t *testing.T) {
+	cfg := Default()
+	if cfg.Growth.Phase1QuietSeconds != 3600 {
+		t.Error(cfg.Growth.Phase1QuietSeconds)
+	}
+	if !cfg.Action.AutoApproveComment {
+		t.Error("评论未默认自动审批")
+	}
+}
+
+func TestW1ExplicitApproval(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "fixture.toml")
+	if err := os.WriteFile(file, []byte("config_version=2\n[action]\nauto_approve_comment=false\n[tools]\nweb_search_protocol=\"bocha\"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(file)
+	if err != nil || cfg.Action.AutoApproveComment || cfg.Tools.WebSearchURL != "https://api.bochaai.com/v1/web-search" {
+		t.Fatal(err)
 	}
 }

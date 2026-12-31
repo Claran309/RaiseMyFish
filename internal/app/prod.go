@@ -51,7 +51,7 @@ import (
 
 // New 从 v2 配置装配生产运行实例。
 func New(ctx context.Context, cfg configv2.Config) (*App, error) {
-	if err := checkConsolidation(cfg.ShadowMemory); err != nil {
+	if err := checkConsolidation(cfg); err != nil {
 		return nil, err
 	}
 	dsn, err := cfg.DSN()
@@ -374,7 +374,9 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 	nativeVision := qqVisionEnabled(cfg.LLM.Enabled, cfg.Channels.QQ)
 	workerLogger := zap.New(zapcore.NewCore(zapcore.NewJSONEncoder(zap.NewProductionEncoderConfig()),
 		zapcore.Lock(os.Stderr), zap.WarnLevel))
+	namesakes, _ := stores.Events.(contextproviders.Namesakes)
 	providers := contextproviders.All(contextproviders.Deps{
+		Namesakes:      namesakes,
 		Logger:         workerLogger,
 		QQNativeVision: nativeVision,
 		CoreMemory:     coreSource, Temporal: source, Lessons: lessonSource, LessonIdentity: source,

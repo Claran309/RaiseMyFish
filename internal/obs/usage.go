@@ -67,10 +67,11 @@ type UsageBucket struct {
 
 // UsageSummary 是持久化用量汇总快照。
 type UsageSummary struct {
-	Total      UsageBucket            `json:"total"`
-	ByCategory map[string]UsageBucket `json:"by_category"`
-	ByPurpose  map[string]UsageBucket `json:"by_purpose"`
-	ByModel    map[string]UsageBucket `json:"by_model"`
+	PeakByModel map[string]UsageBucket `json:"-"`
+	Total       UsageBucket            `json:"total"`
+	ByCategory  map[string]UsageBucket `json:"by_category"`
+	ByPurpose   map[string]UsageBucket `json:"by_purpose"`
+	ByModel     map[string]UsageBucket `json:"by_model"`
 }
 
 // UsageStore 是 llm_usage 账本的持久化端口。
@@ -290,9 +291,12 @@ func NormalizeUsageRecord(rec LLMUsageRecord, now time.Time) LLMUsageRecord {
 	rec.PromptKnown = rec.PromptTokens != nil
 	rec.CompletionKnown = rec.CompletionTokens != nil
 	rec.CachedKnown = rec.CachedPromptTokens != nil
-	if IsPromptOnlyPurpose(rec.Purpose) {
+	switch {
+	case rec.Purpose == "web_search":
+		rec.UsageKnown = rec.OK
+	case IsPromptOnlyPurpose(rec.Purpose):
 		rec.UsageKnown = rec.PromptKnown
-	} else {
+	default:
 		rec.UsageKnown = rec.PromptKnown && rec.CompletionKnown
 	}
 	return rec
@@ -359,9 +363,10 @@ func (b *UsageBucket) AddRecord(rec LLMUsageRecord) {
 // NewUsageSummary 构造带空 map 的汇总结果，避免 JSON 序列化为 null。
 func NewUsageSummary() UsageSummary {
 	return UsageSummary{
-		ByCategory: map[string]UsageBucket{},
-		ByPurpose:  map[string]UsageBucket{},
-		ByModel:    map[string]UsageBucket{},
+		ByCategory:  map[string]UsageBucket{},
+		ByPurpose:   map[string]UsageBucket{},
+		PeakByModel: map[string]UsageBucket{},
+		ByModel:     map[string]UsageBucket{},
 	}
 }
 

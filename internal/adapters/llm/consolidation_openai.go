@@ -52,11 +52,24 @@ type ModelRecord struct {
 	Change    string `json:"model_change"`
 }
 type ReflectionClient struct {
-	opts ReflectionOptions
-	api  *OpenAI
+	configured bool
+	opts       ReflectionOptions
+	api        *OpenAI
 }
 
 func NewReflection(o ReflectionOptions) (*ReflectionClient, error) {
+	return newReflection(o, false)
+}
+
+// NewMainReflection 仅使用已配置的主端点，实验入口仍严格绑定官方模型版本。
+func NewMainReflection(o ReflectionOptions) (*ReflectionClient, error) {
+	if strings.TrimSpace(o.Model) == "" || strings.TrimSpace(o.BaseURL) == "" || strings.TrimSpace(o.APIKey) == "" {
+		return nil, c.ErrRejected
+	}
+	return newReflection(o, true)
+}
+
+func newReflection(o ReflectionOptions, configured bool) (*ReflectionClient, error) {
 	if o.Model == "" {
 		o.Model = alias
 	}
@@ -69,10 +82,10 @@ func NewReflection(o ReflectionOptions) (*ReflectionClient, error) {
 	}
 	official := u.Scheme == "https" && u.Host == "api.deepseek.com"
 	local := u.Scheme == "http" && u.Hostname() == "127.0.0.1"
-	if official && (o.Meter == nil || o.Observe == nil) {
+	if !configured && official && (o.Meter == nil || o.Observe == nil) {
 		return nil, c.ErrRejected
 	}
-	if u.User != nil || u.RawQuery != "" || u.Fragment != "" || !official && !local || o.Model != alias && o.Model != version {
+	if u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Hostname() == "" || configured && u.Scheme != "https" && !local || !configured && (!official && !local || o.Model != alias && o.Model != version) {
 		return nil, c.ErrRejected
 	}
 	if o.Thinking == "" {
@@ -106,7 +119,7 @@ func NewReflection(o ReflectionOptions) (*ReflectionClient, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &ReflectionClient{o, api}, nil
+	return &ReflectionClient{opts: o, api: api, configured: configured}, nil
 }
 func (r *ReflectionClient) InputLimit(limit int) int {
 	o := r.opts
@@ -220,34 +233,36 @@ func (r *ReflectionClient) call(ctx context.Context, system string, data any, st
 	if !strictJSON(buf, &out, false) {
 		return "", unknown, c.ErrRejected
 	}
-	rec := ModelRecord{Requested: o.Model, Provider: "deepseek", Thinking: o.Thinking, Prompt: "answer-v1", Date: time.Now().UTC().Format(time.DateOnly)}
-	if structured {
-		rec.Prompt = PromptVersion
-	}
-	switch {
-	case strings.EqualFold(out.Model, version):
-		rec.Change = "version"
-		rec.Version = version
-		rec.Observed = out.Model
-	case strings.EqualFold(out.Model, alias):
-		rec.Change = "dynamic_alias"
-		rec.Observed = out.Model
-	default:
-		rec.Change = "unexpected_model"
-		if regexp.MustCompile(`^DeepSeek-V[0-9]{1,2}\.[0-9]{1,2}-Flash-[0-9]{4}$`).MatchString(out.Model) {
-			rec.Change = "unexpected_version"
-			rec.Version = out.Model
-			rec.Observed = out.Model
+	if !r.configured {
+		rec := ModelRecord{Requested: o.Model, Provider: "deepseek", Thinking: o.Thinking, Prompt: "answer-v1", Date: time.Now().UTC().Format(time.DateOnly)}
+		if structured {
+			rec.Prompt = PromptVersion
 		}
-	}
-	if out.Provider != "" && !strings.EqualFold(out.Provider, "deepseek") {
-		rec.Provider = "unexpected"
-	}
-	if o.Observe != nil {
-		o.Observe(rec)
-	}
-	if rec.Provider != "deepseek" || strings.HasPrefix(rec.Change, "unexpected") || o.Model == version && rec.Version == "" {
-		return "", unknown, c.ErrRejected
+		switch {
+		case strings.EqualFold(out.Model, version):
+			rec.Change = "version"
+			rec.Version = version
+			rec.Observed = out.Model
+		case strings.EqualFold(out.Model, alias):
+			rec.Change = "dynamic_alias"
+			rec.Observed = out.Model
+		default:
+			rec.Change = "unexpected_model"
+			if regexp.MustCompile(`^DeepSeek-V[0-9]{1,2}\.[0-9]{1,2}-Flash-[0-9]{4}$`).MatchString(out.Model) {
+				rec.Change = "unexpected_version"
+				rec.Version = out.Model
+				rec.Observed = out.Model
+			}
+		}
+		if out.Provider != "" && !strings.EqualFold(out.Provider, "deepseek") {
+			rec.Provider = "unexpected"
+		}
+		if o.Observe != nil {
+			o.Observe(rec)
+		}
+		if rec.Provider != "deepseek" || strings.HasPrefix(rec.Change, "unexpected") || o.Model == version && rec.Version == "" {
+			return "", unknown, c.ErrRejected
+		}
 	}
 	u := c.Usage{Prompt: out.Usage.Prompt, Completion: out.Usage.Completion}
 	if !u.Valid() || u.Prompt+u.Completion == 0 || u.Prompt+u.Completion > 10_000_000 {

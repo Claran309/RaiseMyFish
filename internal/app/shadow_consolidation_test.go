@@ -1,6 +1,8 @@
 package app
 
 import (
+	"RaiseMyFish/internal/config"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -55,5 +57,33 @@ func TestConsolidationCLI(t *testing.T) {
 	})
 	if code != 0 || strings.Contains(out, "canary") || !strings.Contains(out, `"success":7`) {
 		t.Fatal("巩固 CLI 未按白名单输出")
+	}
+}
+
+func TestW1MainConsolidation(t *testing.T) {
+	a := &App{Config: config.Default()}
+	a.Config.ShadowMemory.Enabled = true
+	a.Config.ShadowMemory.L2Enabled = true
+	a.Config.ShadowMemory.ConsolidationEnabled = true
+	a.Config.LLM.Enabled = true
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Model string }
+		if r.URL.Path != "/v1/chat/completions" || r.Header.Get("Authorization") != "Bearer fixture" || json.NewDecoder(r.Body).Decode(&req) != nil || req.Model != "main" {
+			t.Error("未复用主模型")
+		}
+		_, _ = w.Write([]byte(`{"model":"main","choices":[{"finish_reason":"stop","message":{"content":"成功"}}]}`))
+	}))
+	defer srv.Close()
+	a.Config.LLM.BaseURL = srv.URL + "/v1"
+	a.Config.LLM.Model = "main"
+	a.Config.LLM.APIKeyEnv = "TEST_W1_MODEL_KEY"
+	t.Setenv("TEST_W1_MODEL_KEY", "fixture")
+	client, err := consolidationClient(a.Config)
+	shadowCheck(t, err)
+	if text, _, err := client.Answer(t.Context(), "离线测试"); err != nil || text != "成功" {
+		t.Fatal(text, err)
+	}
+	if err := a.startConsolidation(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -5,11 +5,14 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"time"
 )
 
 // ModelPrice 定义单个模型的本地估算单价（每百万 token）。
 // CachedInputPer1M 为 nil 时，缓存命中输入按 InputPer1M 计算（无缓存折扣差价）。
 type ModelPrice struct {
+	PeakMultiplier   float64  `json:"peak_multiplier"`
+	PerCall          float64  `json:"per_call"`
 	Model            string   `json:"model"`
 	InputPer1M       float64  `json:"input_per_1m"`
 	CachedInputPer1M *float64 `json:"cached_input_per_1m,omitempty"`
@@ -152,7 +155,7 @@ func EstimateCost(summary UsageSummary, catalog PricingCatalog) CostEstimate {
 			CompletionTokens:         bucket.CompletionTokens,
 		}
 		if ok {
-			if bucket.PromptKnownCalls > 0 || bucket.CachedKnownCalls > 0 || bucket.CompletionKnownCalls > 0 {
+			if price.PerCall > 0 && bucket.OKCalls > 0 || bucket.PromptKnownCalls > 0 || bucket.CachedKnownCalls > 0 || bucket.CompletionKnownCalls > 0 {
 				hasKnownPricedUsage = true
 			}
 			cachedRate := price.InputPer1M
@@ -162,12 +165,21 @@ func EstimateCost(summary UsageSummary, catalog PricingCatalog) CostEstimate {
 			lowRate := math.Min(price.InputPer1M, cachedRate)
 			highRate := math.Max(price.InputPer1M, cachedRate)
 
-			uncachedKnownCost := float64(bucket.UncachedPromptTokens) / 1_000_000.0 * price.InputPer1M
-			cachedKnownCost := float64(bucket.CachedPromptTokens) / 1_000_000.0 * cachedRate
-			minUnknownCacheCost := float64(bucket.CacheUnknownPromptTokens) / 1_000_000.0 * lowRate
-			maxUnknownCacheCost := float64(bucket.CacheUnknownPromptTokens) / 1_000_000.0 * highRate
-			outputCost := float64(bucket.CompletionTokens) / 1_000_000.0 * price.OutputPer1M
+			// 原始用量保留整数，仅按本次查询内的高峰子集补差价。
+			peak := summary.PeakByModel[model]
+			weighted := func(total, high int64) float64 {
+				if price.PeakMultiplier == 0 {
+					return float64(total)
+				}
+				return float64(total-high) + float64(high)*price.PeakMultiplier
+			}
+			uncachedKnownCost := weighted(bucket.UncachedPromptTokens, peak.UncachedPromptTokens) / 1_000_000.0 * price.InputPer1M
+			cachedKnownCost := weighted(bucket.CachedPromptTokens, peak.CachedPromptTokens) / 1_000_000.0 * cachedRate
+			minUnknownCacheCost := weighted(bucket.CacheUnknownPromptTokens, peak.CacheUnknownPromptTokens) / 1_000_000.0 * lowRate
+			maxUnknownCacheCost := weighted(bucket.CacheUnknownPromptTokens, peak.CacheUnknownPromptTokens) / 1_000_000.0 * highRate
+			outputCost := weighted(bucket.CompletionTokens, peak.CompletionTokens) / 1_000_000.0 * price.OutputPer1M
 
+			uncachedKnownCost += float64(bucket.OKCalls) * price.PerCall
 			item.InputCost = roundCost(uncachedKnownCost + maxUnknownCacheCost)
 			item.CachedInputCost = roundCost(cachedKnownCost)
 			item.OutputCost = roundCost(outputCost)
@@ -232,4 +244,11 @@ func roundCost(v float64) float64 {
 		return 0
 	}
 	return math.Round(v*1e6) / 1e6
+}
+
+// BeijingPeak 与持久化聚合统一使用北京时间，左闭右开。
+func BeijingPeak(at time.Time) bool {
+	local := at.UTC().Add(8 * time.Hour)
+	h := local.Hour()
+	return local.Weekday() != time.Saturday && local.Weekday() != time.Sunday && (h >= 9 && h < 12 || h >= 14 && h < 18)
 }

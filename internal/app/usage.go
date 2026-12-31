@@ -22,7 +22,7 @@ func pricingCatalogFromConfig(cfg configv2.Billing) obs.PricingCatalog {
 	}
 	prices := make([]obs.ModelPrice, 0, len(cfg.Prices))
 	for _, p := range cfg.Prices {
-		item := obs.ModelPrice{
+		item := obs.ModelPrice{PeakMultiplier: p.PeakMultiplier, PerCall: p.PerCall,
 			Model:       strings.TrimSpace(p.Model),
 			InputPer1M:  p.InputPer1M,
 			OutputPer1M: p.OutputPer1M,

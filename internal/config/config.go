@@ -152,6 +152,8 @@ type Billing struct {
 
 // ModelPrice 定义单个模型的每百万 token 单价。
 type ModelPrice struct {
+	PeakMultiplier   float64  `toml:"peak_multiplier"`
+	PerCall          float64  `toml:"per_call"`
 	Model            string   `toml:"model"`
 	InputPer1M       float64  `toml:"input_per_1m"`
 	CachedInputPer1M *float64 `toml:"cached_input_per_1m"`
@@ -320,7 +322,7 @@ func Default() Config {
 		Attention: Attention{MaxPerTick: 8, OverloadQueue: 128, FastDeadlineMS: 2000, DeepDeadlineMS: 30000},
 		Worker:    Worker{Count: 4, Queue: 256, FastMaxRunes: 40, DeepMaxRunes: 500},
 		Context:   Context{MaxPromptTokens: 32768, CompactionSoftWatermark: 28000, CompactionTailTurns: 14, Zone2MaxTokens: 16000, Zone3MaxTokens: 3200, ToolFastMaxSteps: 2, ToolStrongMaxSteps: 4},
-		Action:    Action{DryRun: true, AutoApproveLive: true},
+		Action:    Action{DryRun: true, AutoApproveLive: true, AutoApproveComment: true},
 		LLM: LLM{BaseURL: "https://api.openai.com/v1", Model: "gpt-4o-mini", APIKeyEnv: "FISH_LLM_KEY",
 			TimeoutSeconds: 60, MaxTokens: 300, PrivateMaxTokens: 1024, StructuredThinking: "auto", Temperature: 0.8},
 		Billing: Billing{Currency: "CNY"},
@@ -371,6 +373,9 @@ func Load(path string) (Config, error) {
 		}
 	}
 	applyEnv(&cfg)
+	if strings.EqualFold(strings.TrimSpace(cfg.Tools.WebSearchProtocol), "bocha") && strings.TrimSpace(cfg.Tools.WebSearchURL) == "" {
+		cfg.Tools.WebSearchURL = "https://api.bochaai.com/v1/web-search"
+	}
 	cfg.ShadowMemory.Enabled = cfg.EffectiveShadowMemoryEnabled()
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
@@ -596,7 +601,7 @@ func (c Config) Validate() error {
 			return fmt.Errorf("billing.prices.model 重复：%s", price.Model)
 		}
 		seenModels[model] = struct{}{}
-		if !validPriceNumber(price.InputPer1M) || !validPriceNumber(price.OutputPer1M) {
+		if !validPriceNumber(price.PeakMultiplier) || !validPriceNumber(price.PerCall) || !validPriceNumber(price.InputPer1M) || !validPriceNumber(price.OutputPer1M) {
 			return fmt.Errorf("billing.prices(%s) 单价必须为非负有限数", price.Model)
 		}
 		if price.CachedInputPer1M != nil && !validPriceNumber(*price.CachedInputPer1M) {
@@ -623,9 +628,9 @@ func (c Config) Validate() error {
 	}
 	if c.Tools.WebSearchURL != "" {
 		switch strings.ToLower(strings.TrimSpace(c.Tools.WebSearchProtocol)) {
-		case "generic", "serper", "bing", "searxng":
+		case "generic", "serper", "bing", "searxng", "bocha":
 		default:
-			return errors.New("tools.web_search_protocol 必须是 generic/serper/bing/searxng")
+			return errors.New("tools.web_search_protocol 必须是 generic/serper/bing/searxng/bocha")
 		}
 		if c.Tools.WebSearchTimeoutSeconds <= 0 {
 			return errors.New("tools.web_search_timeout_seconds 必须为正")

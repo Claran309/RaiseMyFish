@@ -586,3 +586,54 @@ func TestGateRoomBounds(t *testing.T) {
 	g.checkDirect(s.Room{Thread: "new"}, "u")
 	check(1)
 }
+
+func TestW1Short(t *testing.T) {
+	for _, text := range []string{"嗯嗯", "[CQ:face,id=2] ? https://example.org", "😂😂😂"} {
+		g, d, f, strong, _ := fixture(t)
+		d.Event.Text = text
+		out, err := g.Evaluate(t.Context(), d)
+		if err != nil || out.Reason != "short_noise" || len(f.calls)+len(strong.calls) != 0 {
+			t.Error(text, out, err)
+		}
+	}
+}
+
+func TestW1ShortDirect(t *testing.T) {
+	g, d, fast, strong, _ := fixture(t)
+	d.Event.Text = "？"
+	d.Event.AddresseeID = "bot"
+	d.Event.ActorID = "peer"
+	d.Event.ReceivedAt = g.now()
+	g.opts.Read = func(context.Context, event.Delivery) (Snapshot, error) { return Snapshot{Seq: 1, Direct: true}, nil }
+	out, err := g.Evaluate(t.Context(), d)
+	if err != nil || out.Action != "speak" || len(fast.calls) != 0 || len(strong.calls) != 1 {
+		t.Fatal(out, err)
+	}
+}
+
+func TestW1SharedSlots(t *testing.T) {
+	g, _, _, _, _ := fixture(t)
+	var running, peak atomic.Int32
+	release := make(chan struct{})
+	m := &funcModel{fn: func(context.Context, reasoner.Request) (reasoner.Response, error) {
+		n := running.Add(1)
+		defer running.Add(-1)
+		for old := peak.Load(); n > old && !peak.CompareAndSwap(old, n); old = peak.Load() {
+		}
+		<-release
+		return reasoner.Response{}, nil
+	}}
+	var wg sync.WaitGroup
+	for range 12 {
+		wg.Go(func() { _, _ = g.generate(t.Context(), m, Snapshot{}, "", "gate_fast", "fixture", 10) })
+	}
+	deadline := time.Now().Add(time.Second)
+	for peak.Load() < 4 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	close(release)
+	wg.Wait()
+	if peak.Load() != 4 {
+		t.Fatal(peak.Load())
+	}
+}

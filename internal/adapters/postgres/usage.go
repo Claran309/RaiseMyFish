@@ -47,6 +47,7 @@ func (s *UsageStore) RecordUsage(ctx context.Context, rec obs.LLMUsageRecord) (b
 func (s *UsageStore) SummarizeUsage(ctx context.Context, q obs.UsageQuery) (obs.UsageSummary, error) {
 	where, args := usageWhere(q)
 	var rows []struct {
+		Peak                     bool
 		Purpose                  string
 		Model                    string
 		Calls                    int64
@@ -65,6 +66,7 @@ func (s *UsageStore) SummarizeUsage(ctx context.Context, q obs.UsageQuery) (obs.
 		CompletionTokens         int64
 	}
 	sql := `SELECT
+ (EXTRACT(ISODOW FROM created_at AT TIME ZONE 'Asia/Shanghai')<=5 AND EXTRACT(HOUR FROM created_at AT TIME ZONE 'Asia/Shanghai') IN (9,10,11,14,15,16,17)) AS peak,
 		purpose,
 		model,
 		COUNT(*) AS calls,
@@ -81,7 +83,7 @@ func (s *UsageStore) SummarizeUsage(ctx context.Context, q obs.UsageQuery) (obs.
 		COALESCE(SUM(CASE WHEN prompt_tokens_known AND cached_known THEN GREATEST(0, prompt_tokens - cached_prompt_tokens) ELSE 0 END), 0) AS uncached_prompt_tokens,
 		COALESCE(SUM(CASE WHEN prompt_tokens_known AND NOT cached_known THEN prompt_tokens ELSE 0 END), 0) AS cache_unknown_prompt_tokens,
 		COALESCE(SUM(CASE WHEN completion_tokens_known THEN completion_tokens ELSE 0 END), 0) AS completion_tokens
-	FROM llm_usage` + where + ` GROUP BY purpose, model`
+	FROM llm_usage` + where + ` GROUP BY purpose, model, peak`
 	if err := s.db.WithContext(ctx).Raw(sql, args...).Scan(&rows).Error; err != nil {
 		return obs.UsageSummary{}, err
 	}
@@ -125,6 +127,11 @@ func (s *UsageStore) SummarizeUsage(ctx context.Context, q obs.UsageQuery) (obs.
 		modelBucket.Key = model
 		mergeUsageBucket(&modelBucket, delta)
 		summary.ByModel[model] = modelBucket
+		if row.Peak {
+			peak := summary.PeakByModel[model]
+			mergeUsageBucket(&peak, delta)
+			summary.PeakByModel[model] = peak
+		}
 	}
 	return summary, nil
 }

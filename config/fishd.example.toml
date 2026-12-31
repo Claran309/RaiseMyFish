@@ -52,7 +52,7 @@ tool_strong_max_steps = 4
 [action]
 dry_run = true
 auto_approve_live = true
-auto_approve_comment = false
+auto_approve_comment = true # 显式 false 保留人工审批
 auto_approve_dm = false
 
 [silence_gate]
@@ -61,6 +61,8 @@ shadow_mode = true # 默认影子模式：完整执行折叠、门控与 gate_de
 
 [shadow_memory]
 enabled = false # 开启成长后自动启用经历投影
+l2_enabled = false
+consolidation_enabled = false # 同时开启影子记忆与 L2 时，复用 [llm] 主模型和密钥
 worker_concurrency = 1
 batch_size = 50
 query_timeout_ms = 3000
@@ -91,7 +93,7 @@ max_run_output_tokens = 8000 # 单轮输出硬上限 <= 8000
 phase1_max_tokens = 2048 # Phase 1 默认输出预算（>=2048，硬上限 <= 8000）
 phase2_max_tokens = 4096 # Phase 2 默认单步输出预算（>=4096，硬上限 <= 8000）
 phase2_max_steps = 3 # Phase 2 推理步数硬上限 <= 3
-phase1_quiet_seconds = 21600
+phase1_quiet_seconds = 3600
 foreground_queue_threshold = 0 # 0 表示按 worker.queue/4 自动判定前台高负载让路
 
 [policy]
@@ -112,11 +114,29 @@ temperature = 0.8
 [billing]
 currency = "CNY"
 # 按实际供应商报价配置，仅用于面板估算金额（实际扣费以供应商账单为准）：
-# [[billing.prices]]
-# model = "gpt-4o-mini"
-# input_per_1m = 1.08
-# cached_input_per_1m = 0.54
-# output_per_1m = 4.32
+# 北京时间周一至周五 09:00–12:00、14:00–18:00 按高峰倍率计价，其余按基础价。
+# DeepSeek 输入 / 缓存输入 / 输出（元/M），空闲 1.00 / 0.02 / 4.00，高峰 2.00 / 0.04 / 8.00。
+[[billing.prices]]
+model = "deepseek-chat"
+input_per_1m = 1.00
+cached_input_per_1m = 0.02
+output_per_1m = 4.00
+peak_multiplier = 2
+
+[[billing.prices]]
+model = "deepseek-flash"
+input_per_1m = 1.00
+cached_input_per_1m = 0.02
+output_per_1m = 4.00
+peak_multiplier = 2
+
+[[billing.prices]]
+model = "embedding-3"
+input_per_1m = 0.50 # 智谱，元/M
+
+[[billing.prices]]
+model = "bocha"
+per_call = 0.036 # 博查 web_search，元/次
 
 [skills]
 enabled = false
@@ -179,7 +199,7 @@ dsn_env = "FISH_LEGACY_DSN"
 
 [tools]
 web_search_url = ""
-web_search_protocol = "generic"
+web_search_protocol = "generic" # 博查填 "bocha"，URL 留空使用 https://api.bochaai.com/v1/web-search
 web_search_key_env = "FISH_WEB_SEARCH_KEY"
 web_search_timeout_seconds = 10
 

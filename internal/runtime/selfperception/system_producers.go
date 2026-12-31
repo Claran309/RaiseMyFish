@@ -57,6 +57,10 @@ func (m *HeartbeatMonitor) CheckRestart(ctx context.Context) (int64, error) {
 				"recovered_at":          now.Format(time.RFC3339),
 				"downtime_seconds":      downtimeSec,
 			})
+			loc, err := LoadLocation(m.opts.TimeZone)
+			if err != nil {
+				return 0, err
+			}
 			ev := event.Event{
 				Domain:      event.System,
 				Kind:        event.KindSystemRestartRecovered,
@@ -68,7 +72,7 @@ func (m *HeartbeatMonitor) CheckRestart(ctx context.Context) (int64, error) {
 				DedupeKey:   fmt.Sprintf("sys:restart:%d", prev.ObservedAt.UTC().Unix()),
 				CoalesceKey: "sys:restart",
 				RawPayload:  raw,
-				OccurredAt:  now,
+				OccurredAt:  now.In(loc),
 				ReceivedAt:  now,
 			}
 			if _, _, pubErr := m.pub.Publish(ctx, ev); pubErr != nil {

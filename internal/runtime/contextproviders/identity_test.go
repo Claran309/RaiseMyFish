@@ -84,3 +84,38 @@ func TestOwnerByCanonicalPerson(t *testing.T) {
 		t.Fatal(d.Text, err)
 	}
 }
+
+func TestW1PublicNicknameHint(t *testing.T) {
+	db := inmem.New()
+	ctx := t.Context()
+	a := person.Account{Channel: event.ChannelQQ, ExternalUserID: "fixture-peer"}
+	ident, err := db.Shadow().ResolveOrCreate(ctx, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := "合成同名"
+	_, err = db.EventLog.Append(ctx, event.Event{ActorID: "boss", ActorName: name, Channel: event.ChannelComment, ThreadID: "comment:fixture", Text: "不可传递正文", Scope: event.ScopePublic})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := cc.Request{ThreadID: "qq:bot:group:test", OwnerIDs: []string{"boss"}, Audience: event.Audience{Channel: a.Channel, ActorID: a.ExternalUserID, ThreadID: "qq:bot:group:test"}, Opportunity: &cc.Opportunity{AddresseeID: a.ExternalUserID, Triggers: []cc.Trigger{{ActorID: a.ExternalUserID, ActorName: name, Text: "你好"}}}}
+	p := triggerProvider{dep: Deps{Namesakes: db.EventLog, LessonIdentity: db.Shadow()}}
+	check := func(want bool) {
+		t.Helper()
+		out, err := p.Provide(ctx, req)
+		if err != nil || strings.Contains(out.Text, "可能为同名熟人线索，未验证为同一人") != want || strings.Contains(out.Text, "不可传递正文") || strings.Contains(out.Text, "角色=主人") {
+			t.Fatal(out.Text, err)
+		}
+	}
+	check(true)
+	req.Audience.Private = true
+	check(false)
+	req.Audience.Private = false
+	if err := db.EventLog.DenyNamesake(ctx, a, name); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+	if v, _, err := db.Shadow().LookupIdentity(ctx, a); err != nil || v != ident || v.PersonID == person.OwnerID {
+		t.Fatal(v, err)
+	}
+}

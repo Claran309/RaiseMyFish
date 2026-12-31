@@ -65,6 +65,11 @@ func (s *UsageStore) SummarizeUsage(ctx context.Context, q obs.UsageQuery) (obs.
 		mb.Key = model
 		mb.AddRecord(rec)
 		summary.ByModel[model] = mb
+		if obs.BeijingPeak(rec.CreatedAt) {
+			peak := summary.PeakByModel[model]
+			peak.AddRecord(rec)
+			summary.PeakByModel[model] = peak
+		}
 	}
 	return summary, nil
 }

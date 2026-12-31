@@ -12,12 +12,14 @@ import (
 	"RaiseMyFish/internal/adapters/postgres"
 	"RaiseMyFish/internal/core/action"
 	"RaiseMyFish/internal/core/attention"
+	"RaiseMyFish/internal/core/cognition"
 	corecontext "RaiseMyFish/internal/core/context"
 	"RaiseMyFish/internal/core/event"
 	"RaiseMyFish/internal/core/reasoner"
 	"RaiseMyFish/internal/core/scene"
 	coresilence "RaiseMyFish/internal/core/silence"
 	"RaiseMyFish/internal/obs"
+	"RaiseMyFish/internal/runtime/contextproviders"
 	gatesilence "RaiseMyFish/internal/runtime/silence"
 	"RaiseMyFish/internal/runtime/toolruntime"
 )
@@ -234,6 +236,7 @@ func (a *App) startSilenceGate(ctx context.Context) error {
 		deps.source = currentConversationSource{modes: a.channelModes, Source: deps.source, direct: a.isDirectSilenceEventForApp, since: startAt.Truncate(time.Second), now: now}
 	}
 	gate, err := gatesilence.New(gatesilence.Options{
+		Direct:           a.isDirectSilenceEventForApp,
 		Fast:             a.Reasoner,
 		RecordUsage:      a.recordGateUsage,
 		Strong:           strong,
@@ -723,6 +726,13 @@ func (a *App) readSilenceSnapshot(ctx context.Context, d event.Delivery) (gatesi
 	}
 	if len(lines) > 6 {
 		lines = lines[len(lines)-6:]
+	}
+	if gatesilence.ShadowTarget(e) {
+		repo, _ := a.Stores.Events.(contextproviders.Namesakes)
+		ids, _ := a.Stores.Experiences.(cognition.IdentityReader)
+		if hint := contextproviders.NicknameHint(ctx, repo, ids, event.Audience{Channel: e.Channel, ThreadID: e.ThreadID, ActorID: e.ActorID}, e.ActorName, a.Config.OwnerIDsFor(e.Channel)); hint != "" {
+			lines = append(lines, hint)
+		}
 	}
 	snap.Context = strings.Join(lines, "\n")
 	for i := len(sc.RecentActions) - 1; i >= 0 && len(snap.RecentSelf) < 5; i-- {

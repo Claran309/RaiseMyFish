@@ -17,7 +17,7 @@ import (
 	"RaiseMyFish/internal/runtime/growth"
 )
 
-// 场景 4（§6.2.4）：180 天单晚情绪波动拦截（同日单会话禁止写 L2_PREF/L1_TRAIT，仅允许 L5_STATE；跨 3 日偏好可正常固化）。
+// 场景 4（§6.2.4）：180 天单晚情绪波动拦截（同日单会话允许 L2_PREF/L5_STATE，仍禁止写 L1_TRAIT；跨 3 日偏好可正常固化）。
 func TestPG17GrowthSimSingleNightMoodBlocked180d(t *testing.T) {
 	h := newSimHarness(t)
 	ctx := t.Context()
@@ -51,7 +51,7 @@ func TestPG17GrowthSimSingleNightMoodBlocked180d(t *testing.T) {
 	}
 
 	// Day 2（+26h）：单晚情绪混合批次同时提交 L2_PREF、L1_TRAIT 与 L5_STATE ->
-	// L2_PREF 与 L1_TRAIT 命中正常确定性成熟度门控提案级跳过（不退避、不死信），合法 L5_STATE 照常落账。
+	// L1_TRAIT 命中正常确定性成熟度门控提案级跳过（不退避、不死信），合法 L2_PREF 和 L5_STATE 照常落账。
 	day2 := nightEnd.Add(26 * time.Hour)
 	svcNight := growth.NewService(growth.Config{
 		WorkerID: "sim4-night-mixed",
@@ -69,8 +69,8 @@ func TestPG17GrowthSimSingleNightMoodBlocked180d(t *testing.T) {
 		}, nil
 	}), nil, nil)
 	outNight, err := svcNight.RunPhase2Once(pg.WithSimNow(ctx, day2), p.OwnerID, c.ConsolidationScopeGlobal)
-	if err != nil || !outNight.Committed || outNight.DeadLetter || outNight.WrittenLedger != 1 || outNight.SkippedProposals != 2 {
-		t.Fatalf("单晚情绪应跳过 L2/L1 并正常落账 L5_STATE（不退避不死信），实际 out=%+v err=%v", outNight, err)
+	if err != nil || !outNight.Committed || outNight.DeadLetter || outNight.WrittenLedger != 2 || outNight.SkippedProposals != 1 {
+		t.Fatalf("单晚情绪应跳过 L1 并正常落账 L2/L5_STATE（不退避不死信），实际 out=%+v err=%v", outNight, err)
 	}
 	var leaseStatus string
 	var leaseFailures int
@@ -114,12 +114,12 @@ func TestPG17GrowthSimSingleNightMoodBlocked180d(t *testing.T) {
 		t.Fatalf("跨 3 日稳定偏好写入 L2_PREF 应成功: out=%+v err=%v", outTea, err)
 	}
 
-	var badTraitCount, badPrefCount, stateCount, teaPrefCount int
+	var badTraitCount, nightPrefCount, stateCount, teaPrefCount int
 	if err := pg.WithGrowthTx(ctx180, h.store.DB, &day180, func(tx *gorm.DB) error {
 		if err := tx.Raw(`SELECT count(*) FROM persona_ledger WHERE layer = 'L1_TRAIT'`).Row().Scan(&badTraitCount); err != nil {
 			return err
 		}
-		if err := tx.Raw(`SELECT count(*) FROM persona_ledger WHERE layer = 'L2_PREF' AND canonical_key = 'prefhatemovies'`).Row().Scan(&badPrefCount); err != nil {
+		if err := tx.Raw(`SELECT count(*) FROM persona_ledger WHERE layer = 'L2_PREF' AND canonical_key = 'prefhatemovies'`).Row().Scan(&nightPrefCount); err != nil {
 			return err
 		}
 		if err := tx.Raw(`SELECT count(*) FROM persona_ledger WHERE layer = 'L5_STATE' AND canonical_key = 'statenightmood' AND status = 'active'`).Row().Scan(&stateCount); err != nil {
@@ -129,8 +129,8 @@ func TestPG17GrowthSimSingleNightMoodBlocked180d(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if badTraitCount != 0 || badPrefCount != 0 || stateCount != 1 || teaPrefCount != 1 {
-		t.Fatalf("Day 180 Trait-vs-State 结果异常: L1=%d badL2=%d L5=%d teaL2=%d", badTraitCount, badPrefCount, stateCount, teaPrefCount)
+	if badTraitCount != 0 || nightPrefCount != 1 || stateCount != 1 || teaPrefCount != 1 {
+		t.Fatalf("Day 180 Trait-vs-State 结果异常: L1=%d nightL2=%d L5=%d teaL2=%d", badTraitCount, nightPrefCount, stateCount, teaPrefCount)
 	}
 }
 

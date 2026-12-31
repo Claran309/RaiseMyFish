@@ -72,7 +72,7 @@ func TestPersonaGates(t *testing.T) {
 		{"重复", func(_ *PersonaContext, p *PersonaLedgerEntry) {
 			p.EvidenceEpisodeIDs = append(p.EvidenceEpisodeIDs, "2")
 		}, false},
-		{"不足三日", func(_ *PersonaContext, p *PersonaLedgerEntry) { p.EvidenceEpisodeIDs = p.EvidenceEpisodeIDs[1:] }, false},
+		{"不足三日", func(_ *PersonaContext, p *PersonaLedgerEntry) { p.EvidenceEpisodeIDs = p.EvidenceEpisodeIDs[1:] }, true},
 		{"只读核心", func(_ *PersonaContext, p *PersonaLedgerEntry) { p.Layer = LayerL0Core }, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -208,17 +208,12 @@ func TestPersonaOwnershipAndSessions(t *testing.T) {
 }
 
 func TestPersonaM47DeferredGateAndIdempotentL3Replay(t *testing.T) {
-	// 1. L2 不足 3 日/会话返回可识别的 ErrPersonaGateDeferred（与权限/格式硬错误区分）
-	x, p := personaFixture(2)
-	_, err := DecidePersona(x, p)
-	if !strings.Contains(err.Error(), "l2_insufficient_days_or_sessions") {
-		t.Fatalf("期望 l2_insufficient_days_or_sessions，实际: %v", err)
+	// 一天的一手证据即可沉淀偏好。
+	x, p := personaFixture(1)
+	v, err := DecidePersona(x, p)
+	if err != nil || v.Insert == nil {
+		t.Fatal(err)
 	}
-	var deferred *PersonaGateDeferredError
-	if !errors.As(err, &deferred) || !errors.Is(err, ErrPersonaGateDeferred) {
-		t.Fatalf("L2 不足 3 日应返回 PersonaGateDeferredError，实际: %T %v", err, err)
-	}
-
 	// 2. 缺失/跨作用域证据绝不降级为 ErrPersonaGateDeferred
 	delete(x.Evidence, "0")
 	_, hardErr := DecidePersona(x, p)

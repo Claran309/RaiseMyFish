@@ -61,6 +61,7 @@ type Result struct {
 	Trace                []toolruntime.Evidence
 }
 type Options struct {
+	Direct       func(event.Event) bool
 	Fast, Strong reasoner.Reasoner
 	// 每次实际模型调用都回报用量，包括超时或失败。
 	RecordUsage func(context.Context, string, string, reasoner.Response, error, time.Duration)
@@ -82,6 +83,7 @@ type Options struct {
 	Active bool
 }
 type Gate struct {
+	slots chan struct{}
 	opts  Options
 	mu    sync.Mutex
 	rooms map[s.Room]*state
@@ -109,7 +111,7 @@ func New(o Options) (*Gate, error) {
 	if now == nil {
 		now = time.Now
 	}
-	return &Gate{opts: o, now: now, rooms: make(map[s.Room]*state)}, nil
+	return &Gate{slots: make(chan struct{}, 4), opts: o, now: now, rooms: make(map[s.Room]*state)}, nil
 }
 
 var errRoomsBusy = errors.New("沉默门控房间缓存已满")
@@ -289,6 +291,12 @@ func (g *Gate) generate(ctx context.Context, m reasoner.Reasoner, x Snapshot, ta
 	}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
+	select {
+	case g.slots <- struct{}{}:
+		defer func() { <-g.slots }()
+	case <-ctx.Done():
+		return reasoner.Response{}, ctx.Err()
+	}
 	start := time.Now()
 	resp, err := m.Generate(ctx, reasoner.Request{System: x.System, User: x.Context + "\n" + tail, Purpose: purpose, Temperature: g.opts.ReplyTemperature, MaxTokens: maxTokens})
 	if g.opts.RecordUsage != nil {
@@ -329,6 +337,9 @@ func directActorKey(d event.Delivery) string {
 }
 
 func (g *Gate) Evaluate(ctx context.Context, d event.Delivery) (Result, error) {
+	return g.evaluate(ctx, d, "")
+}
+func (g *Gate) evaluate(ctx context.Context, d event.Delivery, batch string) (Result, error) {
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	e, err := d.Event.Normalize(g.now())
@@ -377,6 +388,7 @@ func (g *Gate) Evaluate(ctx context.Context, d event.Delivery) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
+
 	if g.opts.Active && e.Channel == event.ChannelQQ && e.Domain == event.Conversation && !private && !x.Direct && scene.IsQuestion(e.Text) {
 		return stop("qq_group_unaddressed")
 	}
@@ -415,6 +427,9 @@ func (g *Gate) Evaluate(ctx context.Context, d event.Delivery) (Result, error) {
 				return stop(reason)
 			}
 			roomBudget = b
+			if ShadowTarget(e) && s.ShortNoise(e.Text) {
+				return stop("short_noise")
+			}
 			if wait := s.Yield(e, false); wait > 0 {
 				if delay := e.ReceivedAt.Add(wait).Sub(g.now()); delay > 0 {
 					timer := time.NewTimer(min(wait, delay))
@@ -449,7 +464,7 @@ func (g *Gate) Evaluate(ctx context.Context, d event.Delivery) (Result, error) {
 	task := "回应这条明确发给你的消息，自然贴合当前语境，不添加未经确认的事实"
 	if !private && !x.Direct {
 		stage = "fast_score"
-		raw, err := g.generate(ctx, g.opts.Fast, x, tail+"\n"+fastTask, "gate_fast", snapshotID, gateMaxTokens)
+		raw, err := g.generate(ctx, g.opts.Fast, x, batch+tail+"\n"+fastTask, "gate_fast", snapshotID, gateMaxTokens)
 		if err != nil {
 			return stop("fast_unavailable")
 		}
