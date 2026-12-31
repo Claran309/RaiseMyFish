@@ -226,6 +226,11 @@ func (a *App) pluginTurn(ctx context.Context, e event.Event, aud event.Audience)
 		return "", `<plugin-fact plugin="poke">` + html.EscapeString(v.Text) + "</plugin-fact>"
 	}
 	text := commandText(e)
+	if e.Channel == event.ChannelLive && e.AddresseeID == a.channelSelfID(e.Channel) && e.AddresseeID != "" {
+		if name := strings.TrimSpace(a.Config.Identity.SelfName); name != "" {
+			text = strings.TrimSpace(strings.TrimPrefix(text, "@"+name))
+		}
+	}
 	in := r.Input{Text: text, Mentioned: access.At || e.AddresseeID != "" && e.AddresseeID == a.channelSelfID(e.Channel)}
 	var command string
 	if strings.HasPrefix(text, "/") {

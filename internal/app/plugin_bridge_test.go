@@ -120,6 +120,59 @@ func TestPluginDirectLedger(t *testing.T) {
 	}
 }
 
+func TestPluginLiveDirect(t *testing.T) {
+	ctx := t.Context()
+	auto := true
+	model := new(pluginFixture)
+	a, err := NewDemo(ctx, DemoOptions{SelfName: "肥鱼", AutoApproveLive: &auto, Reasoner: model,
+		Plugins: config.Plugins{Enabled: true, Dir: t.TempDir(), Items: map[string]config.PluginOptions{"calc": {OutputStyle: plugin.Direct}}}})
+	shadowCheck(t, err)
+	defer func() { shadowCheck(t, a.Close(ctx)) }()
+	e := ingestLiveDanmaku(t, ctx, a, "live:fixture", "live-calc", "peer", "甲", "@肥鱼 /calc 2+3", time.Now())
+	_, err = a.Tick(ctx)
+	shadowCheck(t, err)
+	act, err := a.Stores.Actions.GetByKey(ctx, "reply:"+e.ThreadID+":"+e.ID)
+	shadowCheck(t, err)
+	if !act.Said() || act.Text != "5" || model.calls.Load() != 0 {
+		t.Fatal(act.Text, model.calls.Load(), a.PluginMetrics())
+	}
+}
+
+func TestPluginFinalEvidence(t *testing.T) {
+	ctx := t.Context()
+	now := time.Now()
+	backend := newTestBackend(now)
+	var calls atomic.Int32
+	a, err := NewDemo(ctx, DemoOptions{Backend: backend, AutoApproveDM: true,
+		Plugins: config.Plugins{Enabled: true, Dir: t.TempDir()},
+		Script: func(q reasoner.Request) (reasoner.Response, error) {
+			if q.Purpose == "tool_react" && calls.Add(1) == 1 {
+				return reasoner.Response{Text: `{"action":"viewer_profile","args":"peer"}`}, nil
+			}
+			return reasoner.Response{Text: `{"action":"final","final":"答案是五。"}`}, nil
+		}})
+	shadowCheck(t, err)
+	defer func() { shadowCheck(t, a.Close(ctx)) }()
+	const thread = "dm:plugin"
+	ingest(t, ctx, a, event.MarkDMInboundEligible(event.Event{ID: "dm-calc", ThreadID: thread, Channel: event.ChannelDM,
+		ActorID: "peer", ActorName: "甲", AddresseeID: "peer", Kind: event.KindMessage, Text: "/calc 2+3", Scope: event.ScopeUserPrivate, OccurredAt: now}, "fish", "peer", "dm-calc"))
+	shadowCheck(t, a.Room.Wait(ctx, thread))
+	_, err = a.Tick(ctx)
+	shadowCheck(t, err)
+	snaps, err := backend.Contexts.ListSnapshots(ctx, thread, 10)
+	shadowCheck(t, err)
+	for _, s := range snaps {
+		if !strings.HasSuffix(s.ID, "-final") {
+			continue
+		}
+		if len(s.ToolEvidence) != 2 || !strings.Contains(s.Rendered, `<plugin-fact plugin="calc">5</plugin-fact>`) {
+			t.Fatalf("重编译后证据不完整: %+v", s.ToolEvidence)
+		}
+		return
+	}
+	t.Fatalf("未生成工具快照: %d 次工具请求, %v", calls.Load(), a.PluginMetrics())
+}
+
 func TestPluginPoke(t *testing.T) {
 	ctx := t.Context()
 	a, err := NewDemo(ctx, DemoOptions{Plugins: config.Plugins{Enabled: true, Dir: t.TempDir()}})
