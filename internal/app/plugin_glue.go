@@ -27,6 +27,7 @@ type pluginStore interface {
 
 type pluginBridge struct {
 	host       *h.Registry
+	runCtx     context.Context
 	manifests  []p.Manifest
 	cooldown   *PokeCooldown
 	mu         sync.Mutex
@@ -35,11 +36,11 @@ type pluginBridge struct {
 	counters   sync.Map
 }
 
-func pluginHook(enabled bool, ref *atomic.Pointer[App]) func(context.Context, event.Event, event.Audience) (string, string) {
+func pluginHook(enabled bool, ref *atomic.Pointer[App]) func(context.Context, event.Event, event.Audience) (string, string, bool) {
 	if !enabled {
 		return nil
 	}
-	return func(ctx context.Context, e event.Event, aud event.Audience) (string, string) {
+	return func(ctx context.Context, e event.Event, aud event.Audience) (string, string, bool) {
 		return ref.Load().pluginTurn(ctx, e, aud)
 	}
 }
@@ -72,6 +73,11 @@ func (a *App) startPlugins(ctx context.Context, sk *skills.Registry) error {
 	}
 	b := &pluginBridge{cooldown: NewPokeCooldown()}
 	opts := h.Options{Config: a.Config.Plugins, KV: store, Prototypes: store, LLM: pluginModel{a}, Skills: sk, Builtins: []p.Plugin{pokePlugin{}}, OnError: func(error) { b.count("host_error") }}
+	if err := h.AddDigestPlugins(&opts, a.Stores.Events, func(ctx context.Context, thread, key, fact string) error {
+		return a.publishPlugin(ctx, "daily_group_summary", thread, "", key, fact)
+	}); err != nil {
+		return fmt.Errorf("装配群摘要: %w", err)
+	}
 	if a.Embedder != nil {
 		opts.Embed = a.Embedder.Embed
 	}
@@ -81,6 +87,15 @@ func (a *App) startPlugins(ctx context.Context, sk *skills.Registry) error {
 		case <-ctx.Done():
 			return
 		case <-ready:
+		}
+		switch id {
+		case "daily_group_summary", "weather", "bili_sub":
+			if err := a.runSubscription(ctx, id); err != nil {
+				b.count("schedule_error")
+			} else {
+				b.count("schedule_succeeded")
+			}
+			return
 		}
 		cfg := a.Config.Plugins.Items[id]
 		if cfg.ScheduleChannel == "" || cfg.ScheduleScope == "" {
@@ -149,7 +164,7 @@ func (a *App) pluginHelp(e event.Event) []string {
 	return nil
 }
 
-// 只将已获授权的显式命令提升为直呼。身份仍以适配器元数据为准。
+// 只将已获授权的显式命令或被动链接提升为直呼。身份仍以适配器元数据为准。
 func (a *App) preparePluginEvent(ctx context.Context, e *event.Event) (bool, event.AppendResult, error) {
 	if event.IsQQPoke(*e) {
 		if a.plugins != nil && e.AddresseeID == a.channelSelfID(e.Channel) {
@@ -171,7 +186,12 @@ func (a *App) preparePluginEvent(ctx context.Context, e *event.Event) (bool, eve
 		return true, res, err
 	}
 	if a.plugins != nil && e.Kind == event.KindMessage && e.ActorID != "" && e.Channel == event.ChannelQQ && !e.Private() && e.AddresseeID == "" {
-		if _, ok := a.plugins.host.Match(a.pluginAccess(*e), commandText(*e)); ok {
+		access, text := a.pluginAccess(*e), commandText(*e)
+		_, ok := a.plugins.host.Match(access, text)
+		if !ok && !strings.HasPrefix(text, "/") {
+			_, ok = a.plugins.host.PassiveLink(access, text)
+		}
+		if ok {
 			e.AddresseeID = a.channelSelfID(e.Channel)
 			e.Salience = 1
 			e.Tags = append(e.Tags, "direct")
@@ -189,7 +209,7 @@ func (b *pluginBridge) engine() (*r.Router, []p.Manifest, error) {
 	s := b.host.Snapshot()
 	var ds []r.Descriptor
 	for _, m := range s.Manifests {
-		if m.EventOnly {
+		if m.EventOnly || m.ID == "daily_group_summary" {
 			continue
 		}
 		d := r.Descriptor{Name: m.ID, Mode: string(m.OutputMode), Description: m.Description, Schema: m.Parameters, Threshold: m.Threshold, Examples: m.Prototypes.Positive, Hints: m.Prototypes.Hints, Patterns: m.Prototypes.Regex}
@@ -210,20 +230,22 @@ func (b *pluginBridge) engine() (*r.Router, []p.Manifest, error) {
 	return engine, s.Manifests, err
 }
 
-func (a *App) pluginTurn(ctx context.Context, e event.Event, aud event.Audience) (string, string) {
+func (a *App) pluginTurn(ctx context.Context, e event.Event, aud event.Audience) (string, string, bool) {
 	if a == nil || a.plugins == nil || e.Kind != event.KindMessage || e.ActorID == "" || e.ActorID != aud.ActorID || e.ThreadID != aud.ThreadID || e.Channel != aud.Channel || e.Private() != aud.Private || a.isSelfActor(e.Channel, e.ActorID) {
-		return "", ""
+		return "", "", false
 	}
 	b := a.plugins
 	access := a.pluginAccess(e)
+	ctx = h.WithConversation(ctx, e.ThreadID, e.ActorID)
+	ctx = h.WithDigestEvent(ctx, e)
 	if event.IsQQPoke(e) {
 		b.count("plugin_invoked")
 		v, err := b.host.InvokeEvent(ctx, "poke", p.Request{Access: access})
 		if err != nil {
-			return "", ""
+			return "", "", false
 		}
 		b.count("plugin_succeeded")
-		return "", `<plugin-fact plugin="poke">` + html.EscapeString(v.Text) + "</plugin-fact>"
+		return "", `<plugin-fact plugin="poke">` + html.EscapeString(v.Text) + "</plugin-fact>", false
 	}
 	text := commandText(e)
 	if e.Channel == event.ChannelLive && e.AddresseeID == a.channelSelfID(e.Channel) && e.AddresseeID != "" {
@@ -236,18 +258,24 @@ func (a *App) pluginTurn(ctx context.Context, e event.Event, aud event.Audience)
 	if strings.HasPrefix(text, "/") {
 		match, ok := b.host.Match(access, text)
 		if !ok {
-			return "", ""
+			return "", "", false
 		}
 		command = match.Command
 		raw, _ := json.Marshal(map[string]string{"args": match.Args})
 		in.Command = &r.Call{Name: match.ID, Arguments: raw}
+	} else if target, ok := b.host.PassiveLink(access, text); ok && e.Channel != event.ChannelLive {
+		raw, _ := json.Marshal(map[string]string{"args": target})
+		in.Command = &r.Call{Name: "link_parser", Arguments: raw}
 	}
 	engine, manifests, err := b.engine()
 	if err != nil {
 		b.count("host_error")
-		return "", ""
+		return "", "", false
 	}
 	ports := r.Ports{Count: b.count, Allowed: func(id string) bool {
+		if id == "link_parser" && e.Channel == event.ChannelLive {
+			return false
+		}
 		for _, m := range manifests {
 			if id == m.ID && !m.EventOnly {
 				return m.Permission.Allows(access)
@@ -309,12 +337,16 @@ func (a *App) pluginTurn(ctx context.Context, e event.Event, aud event.Audience)
 		}
 	}
 	out, err := engine.Route(ctx, in, ports)
+	if errors.Is(err, h.ErrLinkCooldown) {
+		b.count("link_cooldown")
+		return "", "", true
+	}
 	if err != nil {
 		b.count("route_error")
 		if in.Command != nil {
-			return "这次插件没能执行，请检查参数后再试。", ""
+			return "这次插件没能执行，请检查参数后再试。", "", false
 		}
-		return "", ""
+		return "", "", false
 	}
-	return out.Direct, out.Fact
+	return out.Direct, out.Fact, false
 }

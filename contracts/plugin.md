@@ -19,3 +19,10 @@
 清单见 plugins/dice/manifest.toml。入口使用相对路径，支持 Node、隔离模式 Python 和直接执行文件。默认 10 秒，heavy 才可用 timeout_seconds 延长至 60 秒。stdin 发送一行 JSON，如 `{"command":"/dice","args":"2d6","config":{"sides":6}}`。stdout 仅允许一行 `{"text":"结果"}`，总计至多 256 KiB。宿主不接收子进程指定的身份、输出模式或外发目标。
 
 有 kv 或 llm_proxy 能力时，请求额外携带 callback.url 和 callback.token。向该 URL 发一次 POST，Authorization 使用 Bearer 加空格和令牌。请求 op 可选 get、put、delete、llm。前三者提供 key，put 还需 value 和可选 RFC3339 expires_at。get 返回 found 和 value。llm 提供 prompt，返回 text。插件 ID 由宿主绑定，KV 为插件级命名空间，禁止将跨用户私密内容存入共享键。local_sys 与 http_allowlist 是能力声明，不提供任意系统调用或网络代理。
+
+## 会话插件与主动投递（Batch 3B）
+
+- 通过 WithConversation 和 WithDigestEvent 注入宿主核验的线程与发言事件。子进程和侧车参数均无权指定消息接收人。link_parser 仅在 QQ、私信、评论可用，同会话相同链接十分钟内静默，私信和评论的入站记录保留未发出的原因。直播通道拒绝解析。
+- /digest [N] 只读取当前 QQ 群可见消息。daily_group_summary 仅由宿主定时触发，groups 白名单为空时不调度。日报按配置时区判断自然日，默认北京时间 23 点，少于十条不发布。
+- weather、bili_sub 和 daily_group_summary 使用专用调度回调，独立于通用 schedule_channel 和 schedule_scope。仅在 App.Run 已启动且允许 QQ 自动回复时执行。订阅目标来自 QQ 群或同账号私聊，日报目标来自群白名单。主动播报由主模型润色并按 plugin_push 记账，走策略、审批与动作账本。按插件、发送账号、目标线程与业务键去重，仅收到确认回执才推进投递水位。待审批、结果未知或失败不由插件重发。
+- 复用 0032 存储。联网插件仅适用于可信本机代码，部署前须确认允许向对应公开服务发送链接、城市或订阅标识。离线评测使用确定性向量和模拟侧车，不能代表线上模型准确率。

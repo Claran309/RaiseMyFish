@@ -66,12 +66,12 @@ func TestPluginBridge(t *testing.T) {
 	if help := a.qqHelpText(e); !strings.Contains(help, "/calc") || strings.Contains(help, "/status") {
 		t.Fatal(help)
 	}
-	direct, fact := a.pluginTurn(ctx, e, aud)
+	direct, fact, _ := a.pluginTurn(ctx, e, aud)
 	if direct != "" || !strings.Contains(fact, `<plugin-fact plugin="calc">`) || !strings.Contains(fact, "5") || model.calls.Load() != 0 {
 		t.Fatal(direct, fact)
 	}
 	e.Text = "请帮我计算一下 3+4 等于多少"
-	_, fact = a.pluginTurn(ctx, e, aud)
+	_, fact, _ = a.pluginTurn(ctx, e, aud)
 	if !model.strict.Load() || !strings.Contains(fact, "7") || model.calls.Load() != 1 {
 		t.Fatal(fact, a.PluginMetrics())
 	}
@@ -89,11 +89,11 @@ func TestPluginBridge(t *testing.T) {
 		t.Fatal("禁用后残留帮助")
 	}
 	e.Text = "/calc 2+3"
-	if d, f := a.pluginTurn(ctx, e, aud); d != "" || f != "" || model.calls.Load() != 2 {
+	if d, f, _ := a.pluginTurn(ctx, e, aud); d != "" || f != "" || model.calls.Load() != 2 {
 		t.Fatal("禁用后仍执行")
 	}
 	shadowCheck(t, a.PluginHost().Enable("calc"))
-	if _, f := a.pluginTurn(ctx, e, aud); f == "" {
+	if _, f, _ := a.pluginTurn(ctx, e, aud); f == "" {
 		t.Fatal("恢复失败")
 	}
 }
@@ -183,7 +183,7 @@ func TestPluginPoke(t *testing.T) {
 	if handled, _, _ := a.preparePluginEvent(ctx, &e); handled {
 		t.Fatal("首次戳被拦截")
 	}
-	_, fact := a.pluginTurn(ctx, e, event.Audience{Channel: e.Channel, ThreadID: e.ThreadID, ActorID: e.ActorID})
+	_, fact, _ := a.pluginTurn(ctx, e, event.Audience{Channel: e.Channel, ThreadID: e.ThreadID, ActorID: e.ActorID})
 	if !strings.Contains(fact, `plugin="poke"`) {
 		t.Fatal(fact)
 	}

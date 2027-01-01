@@ -553,6 +553,10 @@ func (a *App) Run(ctx context.Context, tick time.Duration) error {
 		a.startChannelSupervisor(ch, rev)
 	}
 	a.startWatchLoop(runCtx)
+	if a.plugins != nil {
+		a.plugins.setRunContext(runCtx)
+		defer a.plugins.setRunContext(nil)
+	}
 	a.startedOnce.Do(func() {
 		if a.startedDone != nil {
 			close(a.startedDone)

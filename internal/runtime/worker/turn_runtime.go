@@ -23,6 +23,7 @@ import (
 type turnDraft struct {
 	text, selfID, snapshotID string
 	roomReply                bool
+	silent                   bool
 }
 
 func (p *Pool) attempt(ctx context.Context, j job, code string) {
@@ -101,7 +102,10 @@ func (p *Pool) runTurn(ctx context.Context, j job, start time.Time, boundSource 
 	if fn := p.deps.PluginTurn; fn != nil && j.opportunity.Kind != attention.KindLiveRoom && matchesPluginAudience(boundSource, audience) {
 		aud := audience
 		aud.PrivateVerified = aud.Private && qqHistoryAllowed(ctx, p.deps.Temporal, req)
-		direct, fact := fn(ctx, *boundSource, aud)
+		direct, fact, silent := fn(ctx, *boundSource, aud)
+		if silent {
+			return turnDraft{silent: true}, true
+		}
 		if direct != "" {
 			return turnDraft{text: direct, selfID: selfID}, true
 		}
@@ -376,7 +380,7 @@ func (p *Pool) runTurn(ctx context.Context, j job, start time.Time, boundSource 
 		p.attempt(ctx, j, "commitment_guard")
 	}
 	text = audit.Guard(text)
-	return turnDraft{text, selfID, snapshot.ID, roomReply}, true
+	return turnDraft{text: text, selfID: selfID, snapshotID: snapshot.ID, roomReply: roomReply}, true
 }
 
 // OpenAI 已在每次实际请求完成时回调，其他推理端口按本次用量校准一次。
