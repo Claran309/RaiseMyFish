@@ -3,9 +3,13 @@ package pluginhost
 import (
 	p "RaiseMyFish/internal/core/plugin"
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -22,6 +26,8 @@ type entry struct {
 	jobs   []job
 }
 type Registry struct {
+	stateLocks map[string]chan struct{}
+	links      sync.Map
 	opts       Options
 	update     sync.Mutex
 	mu         sync.RWMutex
@@ -45,6 +51,7 @@ func NewRegistryContext(ctx context.Context, o Options) (*Registry, error) {
 		return nil, err
 	}
 	r := &Registry{opts: o, active: map[string]*entry{}, known: map[string]bool{}, override: map[string]bool{}, builtin: map[string]p.Plugin{}}
+	r.stateLocks = map[string]chan struct{}{"weather": make(chan struct{}, 1), "bili_sub": make(chan struct{}, 1)}
 	for _, b := range append([]p.Plugin{NewCalc(), NewSystemStatus()}, o.Builtins...) {
 		id := b.Manifest().ID
 		if !p.ValidID(id) || r.builtin[id] != nil {
@@ -301,7 +308,7 @@ func (r *Registry) invoke(ctx context.Context, id string, q p.Request, event boo
 		return p.Result{}, err
 	}
 	q.Config = cloneConfig(e.config)
-	v, err := e.run.Invoke(ctx, q)
+	v, err := r.dispatch(ctx, e, q)
 	if err = errors.Join(err, ctx.Err(), e.ctx.Err()); err != nil {
 		return p.Result{}, err
 	}
@@ -326,4 +333,83 @@ func (r *Registry) CleanupExpired(ctx context.Context) (int64, error) {
 		total += n
 	}
 	return total, nil
+}
+
+// PassiveLink 与显式调用共享目标提取及权限，冷却在 Invoke 内原子判定。
+func (r *Registry) PassiveLink(a p.Access, text string) (string, bool) {
+	r.mu.RLock()
+	e := r.active["link_parser"]
+	r.mu.RUnlock()
+	if e == nil || e.config["passive_auto"] != true || !e.m.Permission.Allows(a) || !hasCaps(e, "http_allowlist", "kv") {
+		return "", false
+	}
+	target := linkTarget(text)
+	return target, target != ""
+}
+
+func linkTarget(text string) string {
+	// 遇到括号或引号立即截断，避免把后面的会话内容带入请求。仅为 IPv6 主机保留方括号。
+	re := regexp.MustCompile("(?i:https?://)(?:\\[[0-9a-fA-F:.]+\\])?[^\\s<>\"'，。！？；、：\\p{Ps}\\p{Pe}\\p{Pi}\\p{Pf}]*|\\b(?:BV[A-Za-z0-9]{10}|av[1-9][0-9]{0,19})\\b")
+	target := strings.TrimRight(re.FindString(text), ".,!?;:")
+	if strings.HasPrefix(target, "BV") || strings.HasPrefix(target, "av") {
+		return target
+	}
+	u, err := url.Parse(target)
+	if err != nil || u.Hostname() == "" || u.User != nil {
+		return ""
+	}
+	u.Host = strings.ToLower(u.Host)
+	u.Fragment = ""
+	return u.String()
+}
+func hasCaps(e *entry, names ...string) bool {
+	for _, name := range names {
+		if !slices.Contains(e.m.Permission.Capabilities, name) {
+			return false
+		}
+	}
+	return true
+}
+
+func (r *Registry) dispatch(ctx context.Context, e *entry, q p.Request) (p.Result, error) {
+	id := e.m.ID
+	if childKV(id) {
+		return e.run.Invoke(ctx, q)
+	}
+	c, _ := ctx.Value(conversationKey{}).(conversation)
+	if id != "link_parser" {
+		return r.subscriptionCommand(ctx, e, q, c)
+	}
+	if !hasCaps(e, "http_allowlist", "kv") || r.opts.KV == nil || c.ThreadID == "" || c.ActorID == "" || q.Access.Channel == "live" {
+		return p.Result{}, errors.New("缺少可信会话或解析权限")
+	}
+	q.Args = linkTarget(q.Args)
+	if q.Args == "" {
+		return p.Result{Text: "请提供公开网页链接或 BV 号"}, nil
+	}
+	canonical := q.Args
+	if strings.HasPrefix(canonical, "BV") || strings.HasPrefix(canonical, "av") {
+		canonical = "https://www.bilibili.com/video/" + canonical
+	}
+	key := subscriptionHash(q.Access.Channel, q.Access.Scope, c.ThreadID, canonical)
+	if _, busy := r.links.LoadOrStore(key, true); busy {
+		return p.Result{}, ErrLinkCooldown
+	}
+	defer r.links.Delete(key)
+	if _, seen, err := r.opts.KV.Get(ctx, id, key); err != nil {
+		return p.Result{}, err
+	} else if seen {
+		return p.Result{}, ErrLinkCooldown
+	}
+	result, err := e.run.Invoke(ctx, q)
+	if err != nil {
+		return p.Result{}, err
+	}
+	until := time.Now().Add(10 * time.Minute)
+	return result, r.opts.KV.Put(ctx, id, key, []byte("true"), &until)
+}
+
+func subscriptionHash(parts ...string) string {
+	b, _ := json.Marshal(parts)
+	return fmt.Sprintf("%x", sha256.Sum256(b))
 }

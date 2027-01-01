@@ -6,7 +6,22 @@ import (
 	"RaiseMyFish/internal/core/plugin"
 	"RaiseMyFish/internal/skills"
 	"context"
+	"errors"
 )
+
+// WithConversation 只接收宿主从入站事件取得的可信标识。
+func WithConversation(ctx context.Context, threadID, actorID string) context.Context {
+	return context.WithValue(ctx, conversationKey{}, conversation{threadID, actorID})
+}
+
+type conversationKey struct{}
+type conversation struct{ ThreadID, ActorID string }
+
+// Push 的目标由宿主保存。相同 Key 的投递由外层账本幂等处理。
+type Push struct{ Channel, ThreadID, ActorID, Key, Fact string }
+
+// ErrLinkCooldown 表示当前会话已解析此链接，调用方应静默消费。
+var ErrLinkCooldown = errors.New("链接冷却中")
 
 type Options struct {
 	Embed      func(context.Context, []string) ([][]float32, error)
