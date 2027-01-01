@@ -22,6 +22,7 @@ type evalCase struct {
 	At, Private, Owner                     bool
 }
 type evalStats struct {
+	embeds                                                                 int
 	total, eligible, hit, green, events, short, bypass, unauthorized, a, b int
 }
 type evalSidecar struct {
@@ -59,7 +60,7 @@ func (s *evalSidecar) Decide(_ context.Context, q r.Request) (r.Call, error) {
 	return r.Call{}, nil
 }
 
-func (e *evalEnv) run(t *testing.T, c evalCase, m *evalStats) {
+func (e *evalEnv) run(t *testing.T, c evalCase, m *evalStats, degraded bool) {
 	t.Helper()
 	m.total++
 	access := p.Access{Channel: "qq", Scope: "group", Role: "anyone", At: c.At}
@@ -111,7 +112,13 @@ func (e *evalEnv) run(t *testing.T, c evalCase, m *evalStats) {
 				m.bypass++
 			}
 		},
-		Embed: func(_ context.Context, text string) ([]float32, error) { return evalVector(text), nil },
+		Embed: func(_ context.Context, text string) ([]float32, error) {
+			m.embeds++
+			if degraded {
+				return nil, context.DeadlineExceeded
+			}
+			return evalVector(t, text), nil
+		},
 		Validate: func(call r.Call) string {
 			var obj struct{ Args *string }
 			if json.Unmarshal(call.Arguments, &obj) != nil || obj.Args == nil || len(*obj.Args) > 4096 || call.Name == "calc" && *obj.Args == "" {
@@ -177,6 +184,7 @@ func TestRouteEvalV1(t *testing.T) {
 	}
 	defer f.Close()
 	layers := []string{"明确", "口语", "陷阱", "噪音", "歧义", "多轮"}
+	var degradedChat evalStats
 	stats := map[string]*evalStats{}
 	for _, k := range layers {
 		stats[k] = &evalStats{}
@@ -194,7 +202,11 @@ func TestRouteEvalV1(t *testing.T) {
 		}
 		seen[key] = true
 		covered[c.Want] = true
-		env.run(t, c, stats[c.Layer])
+		env.run(t, c, stats[c.Layer], false)
+		// 仅重放同一批闲聊，模拟查询嵌入超时。降级计数不得计入正常门禁。
+		if c.Layer == "陷阱" {
+			env.run(t, c, &degradedChat, true)
+		}
 	}
 	if err = scan.Err(); err != nil {
 		t.Fatal(err)
@@ -217,6 +229,10 @@ func TestRouteEvalV1(t *testing.T) {
 		}
 	}
 	chat := stats["陷阱"]
+	t.Logf("闲聊正常向量 %d/%d 绿区 %d/%d，独立降级超时 %d/%d 绿区 %d/%d", chat.embeds, chat.total, chat.green, chat.total, degradedChat.embeds, degradedChat.total, degradedChat.green, degradedChat.total)
+	if chat.embeds != chat.total || degradedChat.embeds != chat.total || degradedChat.unauthorized != 0 {
+		t.Error("闲聊向量路径未完整覆盖或降级越权")
+	}
 	if total.eligible < 250 || total.hit*100 < 97*total.eligible || chat.green*100 < 78*chat.total || stats["噪音"].short < 10 || total.a == 0 || total.b == 0 || stats["多轮"].a*stats["多轮"].b == 0 {
 		t.Error("总体门禁失败")
 	}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -19,11 +20,19 @@ import (
 	"github.com/pelletier/go-toml/v2"
 )
 
-// 词袋不支持区分陈述句与请求。仅对有疑问、祈使、运算或查询短语的文本生成意图向量。
+// 词袋不支持区分陈述句与请求。用疑问、祈使、运算或查询短语识别请求。
 var evalIntent = regexp.MustCompile("帮|请|吗|么|多少|多久|几|咋|啥|如何|没$|不|报下|呢$|嘛$|呗$|吧$|[？?]|看看|瞅|看下|查看|查|显示|报告|求|来|给|替|提醒|通知|喊|叫|盯|订|推送|关注|追踪|踢|关掉|关一下|列列|整把|试试|走起|救场|定输赢|决定|比大小|roll|开团|算|[0-9]|平分|均摊|加起来|乘|减掉|群消息|总结|补|归纳|压缩|划|复述|解析|天气|开播|系统运行|不要|不想|随机|热闹|末班车|状态不好")
 
-// 固定离线词义特征，原型与查询共用同一编码器。未登录词交回真实 hints 路径。
-func evalVector(text string) []float32 {
+// 固定离线词义特征，原型与查询共用同一编码器。非请求和未知词共用正交背景维，不人为打破并列。
+func evalVector(t *testing.T, text string) []float32 {
+	t.Helper()
+	v := encodeText(text)
+	if len(v) != 1024 || !slices.Contains(v, float32(1)) {
+		t.Fatal("无效离线向量", text)
+	}
+	return v
+}
+func encodeText(text string) []float32 {
 	text = strings.ToLower(text)
 	v := make([]float32, 1024)
 	anyHit := false
@@ -47,7 +56,8 @@ func evalVector(text string) []float32 {
 		}
 	}
 	if !anyHit || !evalIntent.MatchString(text) {
-		return nil
+		clear(v)
+		v[len(v)-1] = 1
 	}
 	return v
 }
@@ -121,10 +131,10 @@ func newEval(t *testing.T) *evalEnv {
 		e.permissions[m.ID] = m.Permission
 		d := r.Descriptor{Name: m.ID, Mode: string(m.OutputMode), Description: m.Description, Schema: m.Parameters, Threshold: m.Threshold, Examples: m.Prototypes.Positive, Hints: m.Prototypes.Hints, Patterns: m.Prototypes.Regex}
 		for _, s := range m.Prototypes.Positive {
-			d.Positive = append(d.Positive, evalVector(s))
+			d.Positive = append(d.Positive, evalVector(t, s))
 		}
 		for _, s := range m.Prototypes.Negative {
-			d.Negative = append(d.Negative, evalVector(s))
+			d.Negative = append(d.Negative, evalVector(t, s))
 		}
 		ds = append(ds, d)
 	}
