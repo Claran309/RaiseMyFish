@@ -21,20 +21,28 @@ import (
 func (b *pluginBridge) setRunContext(ctx context.Context) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.runCtx = ctx
+	b.onStop = func(cancel func()) func() bool {
+		if ctx.Err() != nil {
+			return nil
+		}
+		return context.AfterFunc(ctx, cancel)
+	}
 }
 
 func (a *App) runSubscription(parent context.Context, id string) error {
 	b := a.plugins
 	b.mu.Lock()
-	run := b.runCtx
+	onStop := b.onStop
 	b.mu.Unlock()
-	if run == nil || run.Err() != nil || !a.canPushQQ() {
+	if onStop == nil || !a.canPushQQ() {
 		return nil
 	}
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	stop := context.AfterFunc(run, cancel)
+	stop := onStop(cancel)
+	if stop == nil {
+		return nil
+	}
 	defer stop()
 	if id == "daily_group_summary" {
 		return h.RunDailySummary(ctx, b.host, a.Now())

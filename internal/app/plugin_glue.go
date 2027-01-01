@@ -27,7 +27,7 @@ type pluginStore interface {
 
 type pluginBridge struct {
 	host       *h.Registry
-	runCtx     context.Context
+	onStop     func(func()) func() bool
 	manifests  []p.Manifest
 	cooldown   *PokeCooldown
 	mu         sync.Mutex
