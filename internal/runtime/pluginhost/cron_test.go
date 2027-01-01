@@ -95,6 +95,20 @@ func TestSubscriptionState(t *testing.T) {
 	if len(pushes) != 5 || pushes[0].Key != pushes[1].Key || pushes[2].Fact != "新动态" {
 		t.Fatal(pushes)
 	}
+	state = `{"live":true,"session":"next","liveFact":"再次开播"}`
+	r.Close()
+	r = start()
+	poll("bili_sub")
+	poll("bili_sub")
+	if len(pushes) != 6 || pushes[5].Fact != "再次开播" || pushes[5].Key == pushes[1].Key {
+		t.Fatalf("跨重启换场应仅新增一次推送，实际累计 %d", len(pushes))
+	}
+	call("bili_sub", "unsub 1")
+	call("bili_sub", "sub 1")
+	poll("bili_sub")
+	if len(pushes) != 6 {
+		t.Fatal("订阅时不得推送当前场次")
+	}
 	call("weather", "unsub")
 	if call("weather", "") != "" {
 		t.Fatal("退订失败")
@@ -102,6 +116,13 @@ func TestSubscriptionState(t *testing.T) {
 }
 
 func TestLinkBoundaries(t *testing.T) {
+	for _, pair := range []string{"（）", "()", "[]", "{}", "《》", "「」", "“”", "‘’", "【】"} {
+		brackets := []rune(pair)
+		const want = "https://example.org/a?q=1&x=2"
+		if got := linkTarget(string(brackets[0]) + want + string(brackets[1]) + "这是我的私人备注"); got != want {
+			t.Errorf("%s 包裹的链接越界", pair)
+		}
+	}
 	perm := &p.PermissionSpec{AllowedChannels: []string{"qq", "live"}, AllowedScopes: []string{"group"}, MinRole: "anyone", Capabilities: []string{"kv", "http_allowlist"}}
 	opts := Options{Config: config.Plugins{Enabled: true, Dir: "../../../plugins", Items: map[string]config.PluginOptions{"link_parser": {Permission: perm}}}, KV: inmem.NewPluginStore()}
 	r, err := NewRegistry(opts)

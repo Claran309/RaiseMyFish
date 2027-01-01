@@ -348,8 +348,9 @@ func (r *Registry) PassiveLink(a p.Access, text string) (string, bool) {
 }
 
 func linkTarget(text string) string {
-	re := regexp.MustCompile("(?i:https?://)[^\\s<>\"'，。！？；、【】]+|\\b(?:BV[A-Za-z0-9]{10}|av[1-9][0-9]{0,19})\\b")
-	target := strings.TrimRight(re.FindString(text), ".,!?;:)]}）】》」”")
+	// 遇到括号或引号立即截断，避免把后面的会话内容带入请求。仅为 IPv6 主机保留方括号。
+	re := regexp.MustCompile("(?i:https?://)(?:\\[[0-9a-fA-F:.]+\\])?[^\\s<>\"'，。！？；、：\\p{Ps}\\p{Pe}\\p{Pi}\\p{Pf}]*|\\b(?:BV[A-Za-z0-9]{10}|av[1-9][0-9]{0,19})\\b")
+	target := strings.TrimRight(re.FindString(text), ".,!?;:")
 	if strings.HasPrefix(target, "BV") || strings.HasPrefix(target, "av") {
 		return target
 	}

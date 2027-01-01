@@ -370,7 +370,8 @@ func (r *Registry) advance(ctx context.Context, e *entry, nonce string, v observ
 			return err
 		}
 	}
-	if *v.Live && !s.Live {
+	// 停机或轮询间隔可能跨过下播，场次变化本身也代表一次新开播。
+	if *v.Live && (!s.Live || s.Session != v.Session) {
 		s.Live = true
 		if s.Session != v.Session {
 			s.Session = v.Session
