@@ -1,0 +1,36 @@
+id = "weather"
+description = "天气查询和会话订阅"
+entry = "weather.cjs"
+category = "user_service"
+output_style = "persona_wrap"
+
+[permission]
+allowed_channels = ["qq","dm","comment"]
+allowed_scopes = ["private","group"]
+min_role = "anyone"
+capabilities = ["kv","http_allowlist","cron"]
+require_at_in_group = true
+
+[[commands]]
+name = "/weather"
+usage = "城市 | sub 城市 | unsub [城市] | list"
+
+[[schedules]]
+cron = "@every 15m"
+args = "poll"
+
+[[config]]
+name = "default_city"
+type = "string"
+default = ""
+
+[[config]]
+name = "morning_hour"
+type = "int"
+default = 8
+
+[prototypes]
+positive = ["北京天气","明天会下雨吗"]
+negative = ["不查天气","天气预报准吗"]
+hints = ["天气","气温","下雨"]
+regex = ['^(?:请)?(?:查询)?[\p{Han}]{1,12}天气(?:如何|怎么样)?[？?]?$']

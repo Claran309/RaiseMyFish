@@ -1,0 +1,31 @@
+id = "bili_sub"
+description = "订阅开播与新动态"
+entry = "bili_sub.cjs"
+category = "user_service"
+output_style = "persona_wrap"
+
+[permission]
+allowed_channels = ["qq"]
+allowed_scopes = ["private","group"]
+min_role = "owner"
+capabilities = ["kv","http_allowlist","cron"]
+require_at_in_group = true
+
+[[commands]]
+name = "/bili"
+usage = "sub UID或room:房间号 | unsub 目标 | list"
+
+[[schedules]]
+cron = "@every 2m"
+args = "poll"
+
+[[config]]
+name = "include_dynamic"
+type = "bool"
+default = true
+
+[prototypes]
+positive = ["订阅开播","查看B站订阅"]
+negative = ["什么是动态","不要订阅"]
+hints = ["开播","订阅","动态"]
+regex = ['^查看B站订阅$']
