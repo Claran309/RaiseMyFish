@@ -71,7 +71,7 @@ func qqPushTarget(self, thread, actor string) bool {
 	return len(parts) == 3 && parts[1] == "group" || len(parts) == 4 && parts[1] == self && parts[2] == "private" && parts[3] == actor
 }
 
-// 已有动作的审批、重试和未知回执由动作账本独占处理。未确认送达时不推进订阅水位。
+// 审批、重试和未知回执由账本独占。明确拒绝或终止只消费当前业务键，不记送达。
 func (a *App) publishPlugin(ctx context.Context, id, thread, actor, key, fact string) error {
 	self := a.channelSelfID(event.ChannelQQ)
 	if !qqPushTarget(self, thread, actor) || strings.TrimSpace(key) == "" || strings.TrimSpace(fact) == "" || len(fact) > 16384 || !a.canPushQQ() {
@@ -80,7 +80,7 @@ func (a *App) publishPlugin(ctx context.Context, id, thread, actor, key, fact st
 	idem := fmt.Sprintf("plugin:%s:%x", id, sha256.Sum256([]byte(self+"\x00"+thread+"\x00"+key)))
 	old, err := a.Stores.Actions.GetByKey(ctx, idem)
 	if err == nil {
-		if old.Said() {
+		if old.Said() || old.Status == action.StatusRejected || old.Status == action.StatusDead {
 			return nil
 		}
 		return errors.New("插件推送尚未确认送达")
@@ -107,6 +107,9 @@ func (a *App) publishPlugin(ctx context.Context, id, thread, actor, key, fact st
 	act, err := a.Dispatcher.Submit(ctx, proposal)
 	if act.Said() {
 		return errors.Join(err, recordActionEvent(ctx, a.Room, a.Config.Identity.SelfName, act))
+	}
+	if act.Status == action.StatusRejected || act.Status == action.StatusDead {
+		return err
 	}
 	return errors.Join(err, errors.New("插件推送未确认送达"))
 }

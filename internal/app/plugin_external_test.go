@@ -8,9 +8,24 @@ import (
 	"time"
 
 	"RaiseMyFish/internal/config"
+	"RaiseMyFish/internal/core/action"
 	"RaiseMyFish/internal/core/event"
 	"RaiseMyFish/internal/obs"
 )
+
+func TestSubscriptionAccount(t *testing.T) {
+	g := &dmSendGuard{qqSelfID: "22"}
+	act := action.Action{Proposal: action.Proposal{Channel: event.ChannelQQ, IdempotencyKey: "plugin:weather:key", ActorID: "11", ThreadID: "qq:11:private:7", AddresseeID: "7"}}
+	if g.prepareAndAdmit(t.Context(), act) == nil {
+		t.Fatal("旧账号动作获准投递")
+	}
+	act.ActorID = "22"
+	if g.prepareAndAdmit(t.Context(), act) == nil {
+		t.Fatal("旧账号线程获准投递")
+	}
+	act.ThreadID = "qq:22:private:7"
+	shadowCheck(t, g.prepareAndAdmit(t.Context(), act))
+}
 
 func TestSubscriptionLedger(t *testing.T) {
 	ctx := t.Context()
@@ -37,6 +52,19 @@ func TestSubscriptionLedger(t *testing.T) {
 		shadowCheck(t, err)
 		if usage.ByPurpose["plugin_push"].Calls != 1 {
 			t.Fatal(usage)
+		}
+		if !auto {
+			waiting, err := a.Stores.Actions.(action.Lister).ListActions(ctx, action.StatusWaitingApproval, 10)
+			shadowCheck(t, err)
+			if len(waiting) != 1 {
+				t.Fatal(len(waiting))
+			}
+			_, err = a.Dispatcher.Reject(ctx, waiting[0].ID, "拒绝本条")
+			shadowCheck(t, err)
+			shadowCheck(t, a.publishPlugin(ctx, "weather", "qq:group:123", "7", "abc", "合成早报"))
+			if a.publishPlugin(ctx, "weather", "qq:group:123", "7", "def", "合成预警") == nil || m.calls.Load() != 2 {
+				t.Fatal("拒绝项不应重调，后续业务键应独立待批")
+			}
 		}
 		shadowCheck(t, a.Close(ctx))
 	}
