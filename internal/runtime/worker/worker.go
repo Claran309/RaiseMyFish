@@ -26,7 +26,7 @@ import (
 // Deps 是 worker pool 依赖。
 type Deps struct {
 	// 只在已认领的当前受众事件上执行。直出仍由 submitDraft 提交动作提案。
-	PluginTurn func(context.Context, event.Event, event.Audience) (direct, fact string)
+	PluginTurn func(context.Context, event.Event, event.Audience) (direct, fact string, silent bool)
 	// OnBillingError 在装配时注入，同一池内串行通知，回调应快速返回。
 	OnBillingError          func(statusCode int, err error)
 	OwnerIDsFor             func(event.Channel) []string

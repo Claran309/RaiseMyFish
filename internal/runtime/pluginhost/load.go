@@ -128,6 +128,12 @@ func (r *Registry) prepare(id string, b p.Plugin) (*entry, error) {
 	if o.RequireAtInGroup != nil {
 		m.Permission.RequireAtInGroup = *o.RequireAtInGroup
 	}
+	if id == "link_parser" {
+		m.Permission.AllowedChannels = slices.DeleteFunc(m.Permission.AllowedChannels, func(ch string) bool { return ch == "live" })
+		if !m.Permission.Valid() {
+			return nil, errors.New("解析插件禁止直播渠道")
+		}
+	}
 	if o.OutputStyle != "" {
 		m.OutputMode = o.OutputStyle
 	}
@@ -160,6 +166,9 @@ func (r *Registry) prepare(id string, b p.Plugin) (*entry, error) {
 	}
 	e := &entry{m: m, run: b, config: cfg}
 	for _, spec := range m.Schedules {
+		if (id == "weather" || id == "bili_sub") && (r.opts.OnSchedule == nil || !slices.Contains(m.Permission.Capabilities, "cron")) {
+			continue
+		}
 		if !slices.Contains(m.Permission.Capabilities, "cron") || r.opts.OnSchedule == nil {
 			return nil, errors.New("未授权定时任务或未装配回调")
 		}

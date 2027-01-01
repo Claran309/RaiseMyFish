@@ -29,7 +29,7 @@ type operation struct {
 
 func (s *SubprocessRuntime) callback(parent context.Context) (*callbackInfo, func(), error) {
 	caps := s.m.Permission.Capabilities
-	if !slices.Contains(caps, "kv") && !slices.Contains(caps, "llm_proxy") {
+	if !childKV(s.m.ID) && !slices.Contains(caps, "llm_proxy") || !slices.Contains(caps, "kv") && !slices.Contains(caps, "llm_proxy") {
 		return nil, func() {}, nil
 	}
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -79,7 +79,7 @@ func (s *SubprocessRuntime) perform(ctx context.Context, o operation) (any, erro
 		text, err := s.llm.Complete(ctx, id, o.Prompt)
 		return map[string]string{"text": text}, err
 	}
-	if s.kv != nil && slices.Contains(caps, "kv") {
+	if childKV(id) && s.kv != nil && slices.Contains(caps, "kv") {
 		switch o.Op {
 		case "get":
 			v, ok, err := s.kv.Get(ctx, id, o.Key)
@@ -92,3 +92,6 @@ func (s *SubprocessRuntime) perform(ctx context.Context, o operation) (any, erro
 	}
 	return nil, errors.New("操作未授权")
 }
+
+// 会话索引、水位和冷却键专属于宿主。
+func childKV(id string) bool { return id != "link_parser" && id != "weather" && id != "bili_sub" }

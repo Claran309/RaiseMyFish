@@ -225,7 +225,8 @@ func (r *Router) rank(ctx context.Context, in Input, ports Ports) []*plugin {
 		}
 		return 0
 	})
-	closePair := len(ranked) > 1 && ranked[0].score-ranked[1].score < .05
+	// 仅对有正向支持的两个候选判歧义。无关背景向量的零分并列不应触发侧车。
+	closePair := len(ranked) > 1 && ranked[1].score > 0 && ranked[0].score-ranked[1].score < .05
 	if len(ranked) == 0 || !matched && !closePair && !explicit {
 		return nil
 	}

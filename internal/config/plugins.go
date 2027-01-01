@@ -22,6 +22,20 @@ type PluginOptions struct {
 
 func (c Plugins) Validate() error {
 	for id, o := range c.Items {
+		if id == "link_parser" && o.ScheduleChannel == "live" {
+			return fmt.Errorf("解析插件禁止直播定时目标")
+		}
+		if id == "weather" {
+			if v, ok := o.Config["morning_hour"]; ok {
+				n, valid := v.(int64)
+				if i, isInt := v.(int); isInt {
+					n, valid = int64(i), true
+				}
+				if !valid || n < 0 || n > 23 {
+					return fmt.Errorf("晨报小时应为 0 到 23")
+				}
+			}
+		}
 		if o.ScheduleChannel != "" || o.ScheduleScope != "" {
 			target := plugin.PermissionSpec{AllowedChannels: []string{o.ScheduleChannel}, AllowedScopes: []string{o.ScheduleScope}, MinRole: "anyone"}
 			if !target.Valid() {

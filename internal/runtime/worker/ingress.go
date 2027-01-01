@@ -130,6 +130,15 @@ func (p *Pool) process(ctx context.Context, j job) {
 	}
 	_ = p.deps.Attention.MarkOpportunity(ctx, j.opportunity.ID, attention.StatusClaimed)
 	draft, ok := p.runTurn(ctx, j, start, boundSource)
+	if ok && draft.silent {
+		_ = p.deps.Attention.MarkOpportunity(ctx, j.opportunity.ID, attention.StatusCompleted, "link_cooldown")
+		if claimedEventID != "" && p.deps.ReleaseInboundReply != nil {
+			// 没有平台回执，禁止标记已回复或自动重发。
+			p.deps.ReleaseInboundReply(ctx, claimedEventID, "needs_review", "link_cooldown", "同会话链接在冷却期内，未发送", p.deps.Now().UTC())
+			claimSettled = true
+		}
+		return
+	}
 	if ok {
 		p.submitDraft(ctx, j, draft, claimedEventID, &claimSettled)
 	}

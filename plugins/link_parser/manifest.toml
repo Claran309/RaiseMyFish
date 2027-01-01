@@ -1,0 +1,28 @@
+id = "link_parser"
+description = "解析公开链接或 BV 号"
+entry = "link_parser.cjs"
+category = "model_assist"
+output_style = "persona_wrap"
+heavy = true
+timeout_seconds = 30
+[permission]
+allowed_channels = ["qq","dm","comment"]
+allowed_scopes = ["private","group"]
+min_role = "anyone"
+capabilities = ["kv","http_allowlist","llm_proxy"]
+require_at_in_group = false
+
+[[commands]]
+name = "/parse"
+usage = "URL 或 BV"
+
+[[config]]
+name = "passive_auto"
+type = "bool"
+default = true
+
+[prototypes]
+positive = ["解析这个链接","帮我看看视频内容"]
+negative = ["不要解析链接","什么是链接"]
+hints = ["解析","链接","BV"]
+regex = ['^(?:请)?解析(?:一下)?\s*(?:https?://|BV)']

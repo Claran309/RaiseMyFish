@@ -262,9 +262,28 @@ require_at_in_group = true
 [plugins.items.dice.config]
 sides = 6
 
+# 解析仅限 QQ、私信和评论。关闭自动解析仍可使用 /parse。
+[plugins.items.link_parser.config]
+passive_auto = true
+
+# 订阅仅投递至发起订阅的 QQ 会话。晨报按目标城市当地时间。
+[plugins.items.weather.config]
+default_city = ""
+morning_hour = 8
+
+# 纯数字表示 UID，直播间使用 room:数字。变更订阅始终要求主人身份。
+[plugins.items.bili_sub.config]
+include_dynamic = true
+
 # 权限整组替换，能力必须是清单声明的子集。
 [plugins.items.system_status.permission]
 allowed_channels = ["qq", "dm"]
 allowed_scopes = ["private"]
 min_role = "owner"
 capabilities = ["local_sys"]
+
+# QQ 每日群总结参考。启用前请替换合成群号，按指定时区解释 cron。
+# [plugins.items.daily_group_summary.config]
+# groups = ["qq:group:123"]
+# timezone = "Asia/Shanghai"
+# cron = "0 22 * * *"
