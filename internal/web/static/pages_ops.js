@@ -680,7 +680,30 @@
 
   // ==================== 12. 账号与通道 ====================
   Pages.accounts = function mountAccounts(root) {
-    root.innerHTML = '<div id="ac-body"></div>';
+    root.innerHTML = '<div id="ac-body"></div><section class="card"><h3>插件控制（仅本次运行）</h3>' +
+      '<input id="plugin-id" placeholder="插件 ID"><button class="btn" data-plugin="enable">启用</button>' +
+      '<button class="btn" data-plugin="disable">停用</button><button class="btn" data-plugin="reload">重载</button>' +
+      '<button class="btn" data-plugin="">刷新</button><p id="plugin-state"></p></section>';
+    async function plugins(op) {
+      const state = root.querySelector("#plugin-state");
+      const id = root.querySelector("#plugin-id").value.trim();
+      if (op && !/^[a-z][a-z0-9_-]{0,63}$/.test(id)) {
+        state.textContent = "请输入有效的插件 ID";
+        return;
+      }
+      try {
+        const data = await UI.api("/api/plugins" + (op ? "/" + id + "/" + op : ""), op ? { method: "POST" } : {});
+        const link = data.link;
+        state.textContent = "第 " + data.generation + " 代，已启用 " + data.active.join("、") +
+          (link ? "。最近链接 #" + link.seq + " " + link.stage + " " + link.elapsed_ms + " ms" : "");
+      } catch {
+        state.textContent = "插件控制不可用，请检查主人鉴权、插件开关和 ID。";
+      }
+    }
+    root.querySelectorAll("[data-plugin]").forEach((button) => {
+      button.onclick = () => plugins(button.dataset.plugin);
+    });
+    plugins("");
 
     const channelBadge = (st) => {
       if (st === "active") return UI.badge("通道已连接", "ok");

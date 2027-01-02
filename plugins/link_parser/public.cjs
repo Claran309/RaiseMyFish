@@ -21,11 +21,15 @@ function isPublic(ip) {
   if (net.isIPv4(ip)) return !blocked.check(ip)
   return net.isIPv6(ip) && !ip.includes('%') && global6.check(ip,'ipv6') && !blocked.check(ip,'ipv6')
 }
+function failure(stage) { return Object.assign(Error(stage),{stage}) }
 async function pinned(url, resolve=dns.lookup) {
-  if (!['https:','http:'].includes(url.protocol) || url.username || url.password) throw Error('无效协议或身份')
+  if (!['https:','http:'].includes(url.protocol) || url.username || url.password) throw failure('policy')
   const host = url.hostname.replace(/^\[|\]$/g,'')
-  const rows = net.isIP(host) ? [{address:host}] : await resolve(host,{all:true,verbatim:true})
-  if (!rows.length || rows.some(row=>!isPublic(row.address))) throw Error('禁止非公网地址')
+  let rows
+  try { rows = net.isIP(host) ? [{address:host}] : await resolve(host,{all:true,verbatim:true}) }
+  catch { throw failure('dns') }
+  if (!rows.length) throw failure('dns')
+  if (rows.some(row=>!isPublic(row.address))) throw failure('policy')
   const ip = rows[0].address
   // 保留原始 Host、TLS SNI 和证书检查，禁用连接池及自动二次解析。
   return {agent:false,autoSelectFamily:false,family:net.isIP(ip),lookup:(_host,_opts,done)=>done(null,ip,net.isIP(ip))}
@@ -34,30 +38,33 @@ async function bounded(res,budget) {
   const chunks = []
   for await (const part of res) {
     budget.left -= part.length
-    if (budget.left<0) throw Error('响应过大')
+    if (budget.left<0) throw failure('size')
     chunks.push(part)
   }
   return Buffer.concat(chunks).toString('utf8')
 }
-function publicClient() {
+function publicClient(resolveHost=dns.lookup,request=(url,options,done)=>(url.protocol==='https:'?https:http).get(url,options,done)) {
   const signal = AbortSignal.timeout(8000)
   const budget = {left:512*1024}
   return async (url,short=false)=>{
-    const options = await pinned(url)
-    signal.throwIfAborted()
-    const transport = url.protocol==='https:'?https:http
+    const options = await pinned(url,resolveHost)
+    if (signal.aborted) throw failure('timeout')
     const res = await new Promise((resolve,reject)=>{
-      transport.get(url,{...options,signal,headers:{'User-Agent':'RaiseMyFish/1.0','Accept-Encoding':'identity'}},resolve)
-        .once('error',reject)
+      request(url,{...options,signal,headers:{'User-Agent':'RaiseMyFish/1.0','Accept-Encoding':'identity'}},resolve)
+        .once('error',()=>reject(failure(signal.aborted?'timeout':'connect')))
     })
     try {
       if (short && [301,302,303,307,308].includes(res.statusCode) && res.headers.location)
         return new URL(res.headers.location,url)
-      if (short || res.statusCode!==200 || Number(res.headers['content-length'])>budget.left ||
-          !/^(?:text\/(?:html|plain)|application\/(?:json|xhtml\+xml))(?:;|$)/i.test(res.headers['content-type']||''))
-        throw Error('拒绝跳转或不支持的响应')
+      if (res.statusCode!==200) throw failure('http_'+Math.floor(res.statusCode/100)+'xx')
+      if (short) throw failure('parse')
+      if (Number(res.headers['content-length'])>budget.left) throw failure('size')
+      if (!/^(?:text\/(?:html|plain)|application\/(?:json|xhtml\+xml))(?:;|$)/i.test(res.headers['content-type']||''))
+        throw failure('media')
       return await bounded(res,budget)
+    } catch (err) {
+      throw err.stage ? err : failure(signal.aborted?'timeout':'connect')
     } finally { res.destroy() }
   }
 }
-module.exports = {pinned,publicClient,bounded,isPublic}
+module.exports = {failure,pinned,publicClient,bounded,isPublic}

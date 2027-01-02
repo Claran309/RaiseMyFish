@@ -106,6 +106,23 @@ func (r *Registry) toggle(id string, on bool) error {
 	}
 	return nil
 }
+
+// Control 只允许操作已发现插件，避免通过控制面新增入口。
+func (r *Registry) Control(id, op string) error {
+	switch op {
+	case "enable":
+		return r.Enable(id)
+	case "disable":
+		return r.Disable(id)
+	case "reload":
+		r.update.Lock()
+		defer r.update.Unlock()
+		if !r.closed && r.opts.Config.Enabled && r.known[id] {
+			return r.refresh(context.Background(), id)
+		}
+	}
+	return errors.New("插件控制不可用")
+}
 func (r *Registry) Reload(id string) error {
 	r.update.Lock()
 	defer r.update.Unlock()
@@ -260,6 +277,16 @@ func (r *Registry) Help(a p.Access) string {
 }
 func names(c p.CommandSpec) []string { return append([]string{c.Name}, c.Aliases...) }
 func (r *Registry) Match(a p.Access, text string) (Match, bool) {
+	match, ok, _ := r.command(a, text)
+	return match, ok
+}
+
+// CommandHint 只提示调用方式，不暴露受限插件的清单或参数。
+func (r *Registry) CommandHint(a p.Access, text string) string {
+	_, _, hint := r.command(a, text)
+	return hint
+}
+func (r *Registry) command(a p.Access, text string) (Match, bool, string) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	words := strings.Fields(text)
@@ -276,10 +303,20 @@ func (r *Registry) Match(a p.Access, text string) (Match, bool) {
 			}
 		}
 	}
-	if longest == 0 || !r.active[best.ID].m.Permission.Allows(a) {
-		return Match{}, false
+	if longest == 0 {
+		return Match{}, false, ""
 	}
-	return best, true
+	perm := r.active[best.ID].m.Permission
+	if !perm.Allows(a) {
+		if !a.At {
+			a.At = true
+			if perm.Allows(a) {
+				return Match{}, false, "请用群聊的 @ 功能选中我，再发送命令。"
+			}
+		}
+		return Match{}, false, "当前会话或身份无权执行该命令。"
+	}
+	return best, true, ""
 }
 func (r *Registry) Invoke(ctx context.Context, id string, q p.Request) (p.Result, error) {
 	return r.invoke(ctx, id, q, false)
@@ -397,7 +434,7 @@ func (r *Registry) dispatch(ctx context.Context, e *entry, q p.Request) (p.Resul
 	}
 	defer r.links.Delete(key)
 	if _, seen, err := r.opts.KV.Get(ctx, id, key); err != nil {
-		return p.Result{}, err
+		return p.Result{}, LinkFailure("kv_read")
 	} else if seen {
 		return p.Result{}, ErrLinkCooldown
 	}
@@ -406,7 +443,10 @@ func (r *Registry) dispatch(ctx context.Context, e *entry, q p.Request) (p.Resul
 		return p.Result{}, err
 	}
 	until := time.Now().Add(10 * time.Minute)
-	return result, r.opts.KV.Put(ctx, id, key, []byte("true"), &until)
+	if err := r.opts.KV.Put(ctx, id, key, []byte("true"), &until); err != nil {
+		return p.Result{}, LinkFailure("kv_write")
+	}
+	return result, nil
 }
 
 func subscriptionHash(parts ...string) string {
