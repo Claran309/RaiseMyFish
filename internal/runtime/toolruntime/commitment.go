@@ -222,6 +222,15 @@ func AuditTurnReply(text, turn string, trace []Evidence, trigger string) Commitm
 	later := containsAffirmativeAction(flat, "以后喊你") || containsAffirmativeAction(flat, "以后叫你") || containsAffirmativeAction(flat, "以后提醒你")
 	ack := later || containsAffirmativeAction(flat, "记上了") || containsAffirmativeAction(flat, "记下了") || containsAffirmativeAction(flat, "记着了") || containsAffirmativeAction(flat, "记好了")
 	audit.UnverifiedReminder = !hasReminder && (claimsUnverifiedToolCommitment(flat) || reminderRequest && ack)
+	// 当前工具只提供创建回执，不能据此确认取消。
+	if reminderRequest || containsIntent(flat, "提醒", "闹钟", "待办") {
+		for _, phrase := range []string{"已取消", "已经取消", "取消了", "取消好", "帮你取消了", "已撤销", "已删除", "删掉了"} {
+			if containsAffirmativeAction(flat, phrase) {
+				audit.UnverifiedReminder = true
+				break
+			}
+		}
+	}
 	if !hasStateReceipt {
 		for _, phrase := range []string{"记上了", "记着了", "已经记下了", "已经记下", "已记下了", "已记下", "记下了", "帮你记好了", "记好了", "已经保存", "已保存", "存好了", "写入记忆", "记到小本本"} {
 			if containsAffirmativeAction(flat, phrase) {
