@@ -7,6 +7,7 @@ import (
 	"RaiseMyFish/internal/collector/msgfeed"
 	"RaiseMyFish/internal/core/channel"
 	"RaiseMyFish/internal/core/event"
+	oldevent "RaiseMyFish/internal/event"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -246,5 +247,51 @@ func testDualComments(t *testing.T, gap bool) {
 	var meta map[string]any
 	if json.Unmarshal(sink.events[0].Payload, &meta) != nil || meta["parent"] != "4" || meta["topic_title"] != "主题甲" || meta["post_baseline"] != "true" || meta["has_gap"] == "true" {
 		t.Fatal(meta)
+	}
+}
+
+func TestFreezeCommentMedia(t *testing.T) {
+	for _, feed := range []string{"at", "reply"} {
+		for _, tc := range []struct {
+			text, pics string
+			want       int
+		}{{"", "[\"https://example.test/a\"]", 1}, {"图文", `[{"img_src":"https://example.test/a"}]`, 1}, {"无图", "[]", 0}, {"父帖图", `["http://example.test/b"]`, 0}} {
+			t.Run(feed+tc.text, func(t *testing.T) {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					switch r.URL.Path {
+					case "/x/web-interface/nav":
+						fmt.Fprint(w, `{"code":0,"data":{"isLogin":true,"mid":1}}`)
+					case "/x/msgfeed/" + feed:
+						fmt.Fprintf(w, `{"code":0,"data":{"last_view_at":100,"cursor":{"is_end":true},"items":[{"id":55,"user":{"mid":2},"at_time":110,"reply_time":110,"item":{"type":"reply","subject_id":9,"source_id":4,"root_id":3,"business_id":1,"source_content":%q,"pictures":%s,"cover":"https://example.test/parent"}}]}}`, tc.text, tc.pics)
+					default:
+						fmt.Fprint(w, `{"code":0,"data":{"cursor":{"is_end":true},"items":[]}}`)
+					}
+				}))
+				defer srv.Close()
+				t.Setenv("TEST_MEDIA", "SESSDATA=test; bili_jct=test")
+				store := inmem.New().Continuity
+				if err := (&MsgfeedCursorStoreAdapter{Store: store}).Save("1", msgfeed.Cursor{Initialized: true, ReplyTime: 100, AtTime: 100}); err != nil {
+					t.Fatal(err)
+				}
+				ch, err := NewComment(CommentOptions{SelfID: "1", CookieEnv: "TEST_MEDIA", APIRoot: srv.URL, Continuity: store, IdentityID: "fish"}, zap.NewNop())
+				if err != nil {
+					t.Fatal(err)
+				}
+				sink := &commentSink{}
+				if err := ch.collector.Poll(t.Context(), func(ctx context.Context, old oldevent.Event) error {
+					_, err := sink.Ingest(ctx, mapCommentEvent(old, "1", ""))
+					return err
+				}); err != nil || len(sink.events) != 1 {
+					t.Fatal(err, len(sink.events))
+				}
+				var meta struct {
+					Pics []string
+					Feed string
+				}
+				if json.Unmarshal(sink.events[0].Payload, &meta) != nil || meta.Feed != feed || len(meta.Pics) != tc.want || tc.want == 1 && meta.Pics[0] != "https://example.test/a" {
+					t.Error(meta)
+				}
+			})
+		}
 	}
 }

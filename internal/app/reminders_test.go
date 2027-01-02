@@ -150,7 +150,7 @@ func checkNaturalReminder(t *testing.T, revoke bool) {
 	}
 	now := time.Now().Add(-time.Hour)
 	w := newRuntimeWriter(app.Stores, "fish", func() time.Time { return now })
-	e := event.Event{ID: "source", Channel: event.ChannelQQ, ThreadID: "qq:fish:private:peer", ActorID: "peer", Source: "onebot", Kind: event.KindMessage, Scope: event.ScopeUserPrivate, Text: "一分钟后提醒我喝水", OccurredAt: now}
+	e := event.Event{ID: "source", Channel: event.ChannelQQ, ThreadID: "qq:fish:private:peer", ActorID: "peer", ActorName: "小小", Source: "onebot", Kind: event.KindMessage, Scope: event.ScopeUserPrivate, Text: "一分钟后提醒我喝水", OccurredAt: now}
 	if _, err := b.EventLog.Append(ctx, e); err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +173,7 @@ func checkNaturalReminder(t *testing.T, revoke bool) {
 			t.Fatalf("否定提醒未拒绝 %q: %v", text, err)
 		}
 	}
-	if _, err := w.UpsertCommitment(ctx, s, toolruntime.CommitmentInput{Kind: "reminder", ActionSummary: "喝水", DueAt: now.Add(time.Minute)}); err != nil {
+	if _, err := w.UpsertCommitment(ctx, s, toolruntime.CommitmentInput{Kind: "reminder", ActionSummary: "小小小小喝水", DueAt: now.Add(time.Minute)}); err != nil {
 		t.Fatal(err)
 	}
 	batch, err := shadow.ClaimReminders(ctx, 1)

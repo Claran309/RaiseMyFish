@@ -168,7 +168,7 @@ func TestS4RGroupVision(t *testing.T) {
 		age           time.Duration
 		quoted, want  bool
 	}{
-		{"a", "qq:group:g", 59, false, true}, {"other", "qq:group:g", 120, true, true}, {"a", "qq:group:g", 61, false, false}, {"other", "qq:group:g", 1, false, false}, {"a", "qq:group:x", 1, false, false},
+		{"a", "qq:group:g", 60, false, true}, {"a", "qq:group:g", 117, false, false}, {"a", "qq:group:g", 7, false, false}, {"a", "qq:group:g", 6, false, true}, {"a", "qq:group:g", 59, false, true}, {"other", "qq:group:g", 120, true, true}, {"a", "qq:group:g", 61, false, false}, {"other", "qq:group:g", 1, false, false}, {"a", "qq:group:x", 1, false, false},
 	} {
 		f := &visionFixture{}
 		compiler, err := c.NewCompiler([]c.Provider{f}, nil, 4000, nil)
@@ -180,8 +180,20 @@ func TestS4RGroupVision(t *testing.T) {
 		now := time.Now()
 		at := now.Add(-tc.age * time.Second)
 		prev := event.Event{ID: "qq:self:1", Kind: event.KindMessage, Channel: event.ChannelQQ, ActorID: tc.actor, ThreadID: tc.thread, Scope: event.ScopeRoom, Text: "【图片】", OccurredAt: at, ReceivedAt: at, Payload: []byte(`{"images":["https://example.test/img"]}`)}
+		if tc.quoted {
+			prev.Text = "【合并转发】正文"
+		}
 		if _, err := db.EventLog.Append(t.Context(), prev); err != nil {
 			t.Fatal(err)
+		}
+		if tc.age == 7 {
+			interjection := prev
+			interjection.ID = "other"
+			interjection.Text = "插话"
+			interjection.Payload = nil
+			if _, err := db.EventLog.Append(t.Context(), interjection); err != nil {
+				t.Fatal(err)
+			}
 		}
 		src := event.Event{ID: "qq:self:2", Kind: event.KindMessage, Channel: event.ChannelQQ, ActorID: "a", ThreadID: "qq:group:g", Scope: event.ScopeRoom, AddresseeID: "self", OccurredAt: now, ReceivedAt: now, Text: "【@我】看看"}
 		if tc.quoted {
