@@ -38,6 +38,12 @@ func ExtractEvent(e event.Event, _ []string, selfIDs ...string) []ExtractionCand
 		return nil
 	}
 	text := strings.TrimSpace(e.Text)
+	if e.Channel == event.ChannelQQ {
+		text = strings.TrimSpace(strings.ReplaceAll(text, "【引用回复】", ""))
+		if text == "" {
+			return nil
+		}
+	}
 	if utf8.RuneCountInString(text) > 1000 || symbolOnly(text) || repeatedPunctuation(text) {
 		return nil
 	}

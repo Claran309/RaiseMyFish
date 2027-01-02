@@ -29,22 +29,25 @@ type Options struct {
 	WebhookAddr string
 	SelfID      string
 	SelfName    string
+	// AllowThread 非空时，先核验本机账号和线程，再访问引用、转发或投递。
+	AllowThread func(string) bool
 	Timeout     time.Duration
 }
 
 // Channel 实现 OneBot 11 通道。
 type Channel struct {
-	endpoint string
-	token    string
-	addr     string
-	selfID   string
-	selfName string
-	client   *http.Client
-	server   *http.Server
-	mu       sync.RWMutex
-	running  bool
-	lastErr  string
-	closed   bool
+	endpoint    string
+	token       string
+	addr        string
+	selfID      string
+	selfName    string
+	allowThread func(string) bool
+	client      *http.Client
+	server      *http.Server
+	mu          sync.RWMutex
+	running     bool
+	lastErr     string
+	closed      bool
 }
 
 // New 构造 OneBot 通道。
@@ -70,7 +73,7 @@ func New(opts Options) (*Channel, error) {
 	}
 	return &Channel{
 		endpoint: endpoint, token: token, addr: addr, selfID: selfID, selfName: strings.TrimSpace(opts.SelfName),
-		client: &http.Client{Timeout: opts.Timeout},
+		allowThread: opts.AllowThread, client: &http.Client{Timeout: opts.Timeout},
 	}, nil
 }
 
@@ -210,7 +213,7 @@ func (c *Channel) mapIncoming(ctx context.Context, p oneBotEvent) (event.Event, 
 		return event.Event{}, false, nil
 	}
 	self := idString(p.SelfID)
-	if self == "" {
+	if self == "" && c.allowThread == nil {
 		self = c.selfID
 	}
 	if self != c.selfID {
@@ -245,6 +248,11 @@ func (c *Channel) mapIncoming(ctx context.Context, p oneBotEvent) (event.Event, 
 	}
 	if p.MessageType != "private" && p.MessageType != "group" {
 		return event.Event{}, false, nil
+	}
+	if c.allowThread != nil {
+		if p.MessageType == "private" && p.GroupID != nil && groupID != "0" || !c.allowThread(threadID) {
+			return event.Event{}, false, nil
+		}
 	}
 	atTargets := event.ParseQQAtTargets(text)
 	atSelf := false
@@ -352,6 +360,9 @@ func idString(value any) string {
 func (c *Channel) Send(ctx context.Context, act action.Action) (action.Receipt, error) {
 	if c == nil || c.isClosed() {
 		return action.Receipt{}, &deliveryError{Code: "disabled", Cause: channel.ErrDisabled}
+	}
+	if c.allowThread != nil && !c.allowThread(act.ThreadID) {
+		return action.Receipt{}, &deliveryError{Code: "input"}
 	}
 	kind, target := qqTarget(act)
 	if target == "" {

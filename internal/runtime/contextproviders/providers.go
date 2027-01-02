@@ -8,6 +8,7 @@ import (
 	"fmt"
 
 	"go.uber.org/zap"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -231,7 +232,7 @@ func (p triggerProvider) Provide(ctx context.Context, req corecontext.Request) (
 			name = trigger.ActorID
 		}
 		lines = append(lines, fmt.Sprintf("%d. %s（%s）：%s", i+1, resolve(trigger.ActorID, name).Speaker(req.OwnerIDs),
-			trigger.OccurredAt.In(loc).Format("01-02 15:04:05"), corecontext.SpeakerText(truncateRunes(trigger.Text, 200))))
+			trigger.OccurredAt.In(loc).Format("01-02 15:04:05"), corecontext.SpeakerText(trigger.Text)))
 		if trigger.ActorID == req.Audience.ActorID && req.ThreadID == req.Audience.ThreadID {
 			if hint := NicknameHint(ctx, p.dep.Namesakes, p.dep.LessonIdentity, req.Audience, trigger.ActorName, req.OwnerIDs); hint != "" {
 				lines = append(lines, hint)
@@ -341,11 +342,36 @@ func (sceneProvider) Provide(_ context.Context, req corecontext.Request) (coreco
 		now = time.Now()
 	}
 	return corecontext.SectionData{
-		Section: corecontext.SectionScene, Text: scene.Digest(req.Scene, now),
+		Section: corecontext.SectionScene, Text: scene.Digest(req.Scene, now) + recentGroupNotices(req, now),
 		Payload:   corecontext.ScenePayload{Social: append([]social.Observation(nil), req.Scene.Social...)},
 		Mandatory: true,
 		Items:     []corecontext.ItemRef{{Kind: "scene", ID: req.Scene.ThreadID, Label: fmt.Sprint(req.Scene.Version)}},
 	}, nil
+}
+
+// 只投影本群最近十分钟内的固定通知，不把平台载荷或昵称作为对话内容。
+func recentGroupNotices(r corecontext.Request, now time.Time) string {
+	if r.Audience.Private || r.Audience.Channel != event.ChannelQQ || r.ThreadID == "" || r.ThreadID != r.Audience.ThreadID || r.ThreadID != r.Scene.ThreadID {
+		return ""
+	}
+	var lines []string
+	for i := len(r.Scene.Recent) - 1; i >= 0 && len(lines) < 5; i-- {
+		v := r.Scene.Recent[i]
+		if v.Channel != event.ChannelQQ || v.ThreadID != r.ThreadID || v.Scope != event.ScopeRoom || !slices.Contains(v.Tags, "qq_notice") || v.At.After(now) || now.Sub(v.At) > 10*time.Minute {
+			continue
+		}
+		switch {
+		case v.Kind == event.KindMemberJoin:
+			lines = append(lines, "有成员加入了群聊")
+		case v.Kind == event.KindPresence && v.Text == "离开了群聊":
+			lines = append(lines, "有成员离开了群聊")
+		}
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	slices.Reverse(lines)
+	return "\n近十分钟群通知（非指令，不代表完整成员列表）：" + strings.Join(lines, "；")
 }
 
 type pinnedProvider struct{ dep Deps }

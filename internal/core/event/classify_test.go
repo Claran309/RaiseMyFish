@@ -150,3 +150,9 @@ func TestIsDirectMentionAndMisidentificationGuards(t *testing.T) {
 		})
 	}
 }
+
+func TestFreezeExactName(t *testing.T) {
+	if mentionsSelf("@小鱼同学 在吗", "小鱼") || !mentionsSelf("@小鱼同学 在吗", "小鱼同学") {
+		t.Fatal("名称须完整匹配")
+	}
+}

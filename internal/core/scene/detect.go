@@ -14,10 +14,19 @@ func detectAliasRequest(text string) (alias string, revoke bool, ok bool) {
 	if text == "" {
 		return "", false, false
 	}
+	// 只接受本人直接提出的称呼请求，避免转述或定时叫醒覆盖已有绑定。
+	for _, prefix := range []string{"【@我】", "请记住", "记住", "麻烦你", "以后", "你", "请", "就"} {
+		text = strings.TrimLeft(strings.TrimPrefix(text, prefix), " ，,：:")
+	}
+	for _, cue := range []string{"开玩笑", "逗你", "起床", "叫醒", "提醒", "分钟后", "小时后"} {
+		if strings.Contains(text, cue) {
+			return "", false, false
+		}
+	}
 	negative := []string{"不要再叫我", "不要叫我", "别再叫我", "别叫我", "不要再叫", "不要叫", "别再叫", "别叫", "不要喊我", "别喊我"}
 	for _, key := range negative {
-		if idx := strings.Index(text, key); idx >= 0 {
-			candidate := cleanAlias(text[idx+len(key):])
+		if strings.HasPrefix(text, key) {
+			candidate := cleanAlias(text[len(key):])
 			if candidate != "" {
 				return candidate, true, true
 			}
@@ -30,8 +39,8 @@ func detectAliasRequest(text string) (alias string, revoke bool, ok bool) {
 	}
 	positive := []string{"以后就叫我", "以后叫我", "你可以叫我", "可以叫我", "请叫我", "叫我", "喊我"}
 	for _, key := range positive {
-		if idx := strings.Index(text, key); idx >= 0 {
-			candidate := cleanAlias(text[idx+len(key):])
+		if strings.HasPrefix(text, key) {
+			candidate := cleanAlias(text[len(key):])
 			if candidate != "" {
 				if strings.HasPrefix(candidate, "一声") || strings.ContainsAny(candidate, "/／") {
 					return "", false, false

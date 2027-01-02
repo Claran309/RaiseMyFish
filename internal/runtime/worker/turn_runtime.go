@@ -380,6 +380,9 @@ func (p *Pool) runTurn(ctx context.Context, j job, start time.Time, boundSource 
 		p.attempt(ctx, j, "commitment_guard")
 	}
 	text = audit.Guard(text)
+	if !isPrivateChat && j.opportunity.Channel == event.ChannelQQ && audit.ProxyPhrase == "" && (audit.UnverifiedReminder || audit.MemoryClaim) {
+		text = "群里不能写入个人记事或提醒，请私聊我。"
+	}
 	return turnDraft{text: text, selfID: selfID, snapshotID: snapshot.ID, roomReply: roomReply}, true
 }
 
