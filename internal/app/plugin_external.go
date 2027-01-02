@@ -74,6 +74,9 @@ func qqPushTarget(self, thread, actor string) bool {
 // 审批、重试和未知回执由账本独占。明确拒绝或终止只消费当前业务键，不记送达。
 func (a *App) publishPlugin(ctx context.Context, id, thread, actor, key, fact string) error {
 	self := a.channelSelfID(event.ChannelQQ)
+	if !a.Config.Channels.QQ.AllowsTestThread(thread) {
+		return errors.New("插件目标不在陪测范围")
+	}
 	if !qqPushTarget(self, thread, actor) || strings.TrimSpace(key) == "" || strings.TrimSpace(fact) == "" || len(fact) > 16384 || !a.canPushQQ() {
 		return errors.New("插件推送目标或内容不可用")
 	}

@@ -174,9 +174,11 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 	})
 	checkLiveProactiveOpp := makeLiveProactiveOpportunityCheck(&roomRef)
 	var sender action.Sender
+	testAllowed := testScope(cfg.Channels.QQ, strings.TrimSpace(cfg.Channels.QQ.SelfID))
 	if cfg.Action.DryRun {
 		guard := newDMSendGuard(dryrun.New(), stores.Events, stores.Actions, expectedDMSelfID, now)
 		guard.ownerIDsFor = cfg.OwnerIDsFor
+		guard.testAllowed = testAllowed
 		guard.qqSelfID = strings.TrimSpace(cfg.Channels.QQ.SelfID)
 		guard.allowGlobal = allowGlobal
 		guard.experiences = stores.Experiences
@@ -193,6 +195,7 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 		}
 		router := newChannelRouterWithLedger(channels, stores.Events, stores.Actions, expectedDMSelfID, now)
 		router.guard.ownerIDsFor = cfg.OwnerIDsFor
+		router.guard.testAllowed = testAllowed
 		router.guard.qqSelfID = strings.TrimSpace(cfg.Channels.QQ.SelfID)
 		router.guard.allowGlobal = allowGlobal
 		router.guard.experiences = stores.Experiences
@@ -206,7 +209,7 @@ func newWithStores(ctx context.Context, cfg configv2.Config, stores Stores, clos
 	actionPolicy.AutoApproveComment = cfg.Action.AutoApproveComment
 	actionPolicy.AutoApproveDM = cfg.Action.AutoApproveDM
 	actionPolicy.BlockedWords = append([]string(nil), cfg.Policy.BlockedWords...)
-	dispatcher, err := action.NewDispatcher(stores.Actions, sender, actionPolicy, now)
+	dispatcher, err := action.NewDispatcher(stores.Actions, sender, scopedPolicy{actionPolicy, testAllowed}, now)
 	if err != nil {
 		_ = closer()
 		return nil, err

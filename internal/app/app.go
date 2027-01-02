@@ -250,6 +250,9 @@ func (a *App) LookupQQReply(ctx context.Context, e event.Event) (event.Event, er
 // 对私信/评论入站，严格按「事件落库 → 登记回复处理账本 → 投递场景与注意力」顺序执行，
 // 确保账本写入阻塞或失败时，事件不会提前暴露给注意力/生成/发送，进程恢复重采后可无缝接续。
 func (a *App) Ingest(ctx context.Context, e event.Event) (event.AppendResult, error) {
+	if e.Channel == event.ChannelQQ && !a.Config.Channels.QQ.AllowsTestThread(e.ThreadID) {
+		return event.AppendResult{}, nil
+	}
 	if handled, res, err := a.preparePluginEvent(ctx, &e); handled {
 		return res, err
 	}

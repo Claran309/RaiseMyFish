@@ -115,7 +115,8 @@ try {
   $pgPort = $candidatePort
   $foundFree = $false
   for ($i = 0; $i -lt 100; $i++) {
-    $tryPort = $portRangeStart + (($portOffset + $i) % $portRangeSpan)
+    # Spread bounded probes across the range to avoid contiguous Windows port exclusions.
+    $tryPort = $portRangeStart + (($portOffset + 137 * $i) % $portRangeSpan)
     if (-not (Test-PortInUse $tryPort)) {
       $pgPort = $tryPort
       $foundFree = $true
