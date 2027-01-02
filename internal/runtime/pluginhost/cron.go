@@ -311,6 +311,9 @@ func (r *Registry) PollSubscriptions(parent context.Context, id string, publish 
 		if err := errors.Join(ctx.Err(), e.ctx.Err()); err != nil {
 			return err
 		}
+		if allowed := r.opts.AllowScheduledThread; allowed != nil && !allowed(s.ThreadID) {
+			continue
+		}
 		if s.Channel != "qq" || s.ThreadID == "" || s.ActorID == "" || s.Nonce == "" || !slices.Contains(e.m.Permission.AllowedChannels, s.Channel) || !slices.Contains(e.m.Permission.AllowedScopes, s.Scope) {
 			continue
 		}

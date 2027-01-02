@@ -73,7 +73,7 @@ func (a *App) startPlugins(ctx context.Context, sk *skills.Registry) error {
 		store = inmem.NewPluginStore()
 	}
 	b := &pluginBridge{cooldown: NewPokeCooldown()}
-	opts := h.Options{Config: a.Config.Plugins, KV: store, Prototypes: store, LLM: pluginModel{a}, Skills: sk, Builtins: []p.Plugin{pokePlugin{}}, OnError: func(error) { b.count("host_error") }}
+	opts := h.Options{Config: a.Config.Plugins, KV: store, Prototypes: store, LLM: pluginModel{a}, Skills: sk, Builtins: []p.Plugin{pokePlugin{}}, OnError: func(error) { b.count("host_error") }, AllowScheduledThread: a.Config.Channels.QQ.AllowsTestThread}
 	if err := h.AddDigestPlugins(&opts, a.Stores.Events, func(ctx context.Context, thread, key, fact string) error {
 		return a.publishPlugin(ctx, "daily_group_summary", thread, "", key, fact)
 	}); err != nil {
@@ -235,7 +235,7 @@ func (b *pluginBridge) engine() (*r.Router, []p.Manifest, error) {
 }
 
 func (a *App) pluginTurn(ctx context.Context, e event.Event, aud event.Audience) (string, string, bool) {
-	if a == nil || a.plugins == nil || e.Kind != event.KindMessage || e.ActorID == "" || e.ActorID != aud.ActorID || e.ThreadID != aud.ThreadID || e.Channel != aud.Channel || e.Private() != aud.Private || a.isSelfActor(e.Channel, e.ActorID) {
+	if a == nil || a.plugins == nil || e.Kind != event.KindMessage || e.ActorID == "" || e.ActorID != aud.ActorID || e.ThreadID != aud.ThreadID || e.Channel != aud.Channel || e.Private() != aud.Private || a.isSelfActor(e.Channel, e.ActorID) || e.Channel == event.ChannelQQ && !a.Config.Channels.QQ.AllowsTestThread(e.ThreadID) {
 		return "", "", false
 	}
 	b := a.plugins

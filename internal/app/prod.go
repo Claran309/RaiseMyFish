@@ -823,10 +823,14 @@ func buildChannels(cfg configv2.Config, continuity channel.ContinuityStore, onSe
 		out = append(out, ch)
 	}
 	if cfg.Channels.QQ.Enabled {
+		var allowThread func(string) bool
+		if cfg.Channels.QQ.TestThreads != nil {
+			allowThread = cfg.Channels.QQ.AllowsTestThread
+		}
 		ch, err := adapterqq.New(adapterqq.Options{
 			Endpoint: cfg.Channels.QQ.Endpoint, TokenEnv: cfg.Channels.QQ.TokenEnv,
 			WebhookAddr: cfg.Channels.QQ.WebhookAddr, SelfID: cfg.Channels.QQ.SelfID,
-			SelfName: cfg.Identity.SelfName,
+			SelfName: cfg.Identity.SelfName, AllowThread: allowThread,
 		})
 		if err != nil {
 			closeChannels(out)

@@ -2,6 +2,9 @@ package app
 
 import (
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -96,5 +99,59 @@ func TestQQTestScope(t *testing.T) {
 	}
 	if s.Stats().Attempts != 2 {
 		t.Fatal(s.Stats())
+	}
+}
+
+func TestQQBuildChannelsAndPluginTurnScope(t *testing.T) {
+	ctx := t.Context()
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"ok","retcode":0,"data":{"message_id":1}}`))
+	}))
+	defer srv.Close()
+
+	cfg := config.Default()
+	cfg.Channels.QQ.Enabled = true
+	cfg.Channels.QQ.Endpoint = srv.URL
+	cfg.Channels.QQ.SelfID = "42"
+	cfg.Channels.QQ.TestThreads = []string{"qq:group:10"}
+	channels, err := buildChannels(cfg, nil, nil)
+	shadowCheck(t, err)
+	defer closeChannels(channels)
+	if len(channels) != 1 {
+		t.Fatalf("期望装配 1 个 QQ 通道，得到 %d", len(channels))
+	}
+	if _, err := channels[0].Send(ctx, action.Action{
+		Proposal: action.Proposal{
+			ID: "out-of-scope", Channel: event.ChannelQQ, ActorID: "42", ThreadID: "qq:group:99", Text: "范围外禁发",
+		},
+	}); err == nil {
+		t.Fatal("buildChannels 未将 TestThreads 接入 QQ 适配器出口拦截")
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("范围外目标触发了真实 OneBot HTTP 调用: %d", calls.Load())
+	}
+
+	s := dryrun.New()
+	a, err := NewDemo(ctx, DemoOptions{
+		SelfID:        "42",
+		QQTestThreads: []string{"qq:group:10"},
+		Plugins:       config.Plugins{Enabled: true, Dir: "../../plugins"},
+		Sender:        s,
+		AutoApproveDM: true,
+	})
+	shadowCheck(t, err)
+	defer func() { shadowCheck(t, a.Close(ctx)) }()
+	e := event.Event{
+		ID: "out-link", Source: "onebot", Channel: event.ChannelQQ,
+		ActorID: "11", ThreadID: "qq:group:99", Kind: event.KindMessage,
+		Text: "https://example.invalid/demo", OccurredAt: time.Now(),
+	}
+	aud := event.Audience{Channel: event.ChannelQQ, ActorID: "11", ThreadID: "qq:group:99"}
+	direct, fact, skip := a.pluginTurn(ctx, e, aud)
+	if direct != "" || fact != "" || skip {
+		t.Fatalf("范围外被动链接不应触发插件执行: direct=%q fact=%q skip=%v", direct, fact, skip)
 	}
 }

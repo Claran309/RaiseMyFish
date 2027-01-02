@@ -33,6 +33,8 @@ type Options struct {
 	Skills     *skills.Registry
 	Builtins   []plugin.Plugin
 	OnSchedule func(ctx context.Context, id, args string)
+	// AllowScheduledThread 在读取群历史或轮询上游前限制定时目标。
+	AllowScheduledThread func(string) bool
 }
 type Match struct{ ID, Command, Args string }
 type Snapshot struct {
