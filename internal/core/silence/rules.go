@@ -522,6 +522,9 @@ var noiseMarkup = regexp.MustCompile(`(?i)\[CQ:[^\]]*\]|https?://\S+`)
 
 // ShortNoise 仅供已确认非直呼的公开消息使用。
 func ShortNoise(text string) bool {
+	if strings.TrimSpace(text) == "666" {
+		return true
+	}
 	n := 0
 	word := false
 	for _, r := range noiseMarkup.ReplaceAllString(text, "") {

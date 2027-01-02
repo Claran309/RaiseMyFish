@@ -727,7 +727,7 @@ func buildTools(deps toolDeps) []toolruntime.Tool {
 	}
 	if deps.WebSearch != nil {
 		tools = append(tools, toolruntime.Tool{
-			Name: "web_search", Parameters: webArgs.Parameters(), Description: "只读联网搜索",
+			Name: "web_search", Parameters: webArgs.Parameters(), Description: "只读联网搜索。只有本轮成功结果可作为本轮查证。引用旧结果须标明历史来源、当时日期或时间未知，提示可能已过时。",
 			Risk: "read", Run: func(ctx context.Context, args string, _ toolruntime.Scope) (toolruntime.Output, error) {
 				params, err := webArgs.Parse(args)
 				if err != nil {
@@ -736,13 +736,21 @@ func buildTools(deps toolDeps) []toolruntime.Tool {
 
 				started := time.Now()
 				text, err := deps.WebSearch.Search(ctx, params.Text["query"])
+				code, success, verified := webtools.SearchOutcome(text, err)
+				if deps.Usage != nil && code != "unconfigured" {
+					model := "generic"
+					if deps.Config != nil && deps.Config.Tools.WebSearchProtocol != "" {
+						model = strings.ToLower(strings.TrimSpace(deps.Config.Tools.WebSearchProtocol))
+					}
+					_, _ = deps.Usage.Record(ctx, obs.LLMUsageRecord{Purpose: "web_search", Model: model, OK: success, ErrorCode: code, CreatedAt: started, LatencyMS: int(time.Since(started).Milliseconds())})
+				}
 				if err != nil {
-					return toolruntime.Output{}, err
+					return toolruntime.Output{}, errors.New("本轮搜索未成功，不得声称已查证。若引用历史结果，注明来源和时间，提示可能已过时。")
 				}
-				if deps.Usage != nil && deps.Config != nil && strings.EqualFold(strings.TrimSpace(deps.Config.Tools.WebSearchProtocol), "bocha") {
-					_, _ = deps.Usage.Record(ctx, obs.LLMUsageRecord{Purpose: "web_search", Model: "bocha", OK: true, CreatedAt: started, LatencyMS: int(time.Since(started).Milliseconds())})
+				if code == "empty_response" {
+					text = "本轮搜索未取得有效响应，不能作为查证依据。"
 				}
-				return toolruntime.Output{Summary: text, SourceID: "web_search", Verified: true}, nil
+				return toolruntime.Output{Summary: text, SourceID: "web_search", Verified: verified, Empty: !verified}, nil
 			},
 		})
 	}

@@ -30,3 +30,28 @@ test('单跳、视频和长文一次摘要',async()=>{
   assert.equal(text,'T｜'+'摘'.repeat(300))
   assert.match(await parse('https://github.com/a/b/pull/1',async()=>JSON.stringify({merged:true})),/merged/)
 })
+
+test('阶段和策略',async()=>{
+ await assert.rejects(pinned(new URL('https://example.org'),async()=>{throw Error('private')}),{stage:'dns'})
+ await assert.rejects(pinned(new URL('http://127.0.0.1')),{stage:'policy'})
+ await assert.rejects(parse('http://github.com:9000/a/b',async()=>{assert.fail('禁止连接')}),{stage:'policy'})
+})
+
+test('跳转到内网零连接，区分状态、媒体与大小',async()=>{
+ const {publicClient}=require('./public.cjs')
+ const {EventEmitter}=require('node:events')
+ let calls=0
+ const get=(statusCode,headers)=>publicClient(async()=>[{address:'8.8.8.8'}],(url,opts,done)=>{
+   calls++
+   done({statusCode,headers,destroy(){}})
+   return new EventEmitter()
+ })
+ await assert.rejects(parse('https://b23.tv/test',get(302,{location:'http://127.0.0.1'})),{stage:'policy'})
+ assert.equal(calls,1)
+ const url=new URL('https://example.org/')
+ await assert.rejects(get(403,{})(url),{stage:'http_4xx'})
+ await assert.rejects(get(200,{'content-type':'image/png'})(url),{stage:'media'})
+ await assert.rejects(get(200,{'content-length':600000})(url),{stage:'size'})
+ await assert.rejects(get(200,{})(new URL('https://[::1]/')),{stage:'policy'})
+ assert.equal(calls,4)
+})

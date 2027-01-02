@@ -3,12 +3,15 @@ package silence
 import (
 	"context"
 	"errors"
+	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"RaiseMyFish/internal/core/action"
 	"RaiseMyFish/internal/core/event"
+	s "RaiseMyFish/internal/core/silence"
 )
 
 type shadowQueue struct {
@@ -74,6 +77,90 @@ func TestBusyQueueBackoff(t *testing.T) {
 		q := &busyQueue{}
 		if err := (&Gate{}).Run(ctx, q, nil); !errors.Is(err, context.DeadlineExceeded) || q.calls > 5 {
 			t.Fatal(err, q.calls)
+		}
+	})
+}
+
+type batchQueue struct {
+	event.Queue
+	pending []event.Delivery
+	start   time.Time
+	mu      sync.Mutex
+	done    map[string]int
+}
+
+func (q *batchQueue) Claim(context.Context) (event.Delivery, error) {
+	if len(q.pending) == 0 || time.Now().Before(q.pending[0].Event.ReceivedAt) {
+		return event.Delivery{}, event.ErrNotFound
+	}
+	d := q.pending[0]
+	q.pending = q.pending[1:]
+	return d, nil
+}
+func (q *batchQueue) Finish(_ context.Context, d event.Delivery, _ time.Time) error {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.done[d.Owner]++
+	return nil
+}
+func TestFreezeBatch(t *testing.T) {
+	for _, text := range []string{"求帮助", "123", "别走啊"} {
+		if s.ShortNoise(text) {
+			t.Fatal(text)
+		}
+	}
+	synctest.Test(t, func(t *testing.T) {
+		g, d, fast, strong, audit := fixture(t)
+		g.opts.Direct = func(e event.Event) bool { return e.AddresseeID != "" }
+		g.opts.Read = func(_ context.Context, d event.Delivery) (Snapshot, error) {
+			return Snapshot{Seq: 1, PeerSeq: 1, Direct: g.opts.Direct(d.Event)}, nil
+		}
+		q := &batchQueue{start: time.Now(), done: map[string]int{}}
+		for i, group := range []string{"a", "a", "b", "b", "c", "d"} {
+			x := d
+			x.Event.Channel = event.ChannelQQ
+			x.Event.ThreadID = "qq:group:" + group
+			x.Owner = string(rune('a' + i))
+			x.Event.ID = x.Owner
+			x.Event.Text = "群消息" + x.Owner
+			x.Event.ReceivedAt = q.start.Add(time.Duration(i) * time.Millisecond)
+			if i == 4 {
+				x.Event.AddresseeID = "bot"
+				x.Event.ActorID = "peer"
+			}
+			if i == 5 {
+				x.Event.ReceivedAt = q.start.Add(time.Second)
+			}
+			q.pending = append(q.pending, x)
+		}
+		if err := g.step(t.Context(), q, nil); err != nil {
+			t.Fatal(err)
+		}
+		if len(q.pending) != 1 || len(q.done) != 5 || len(fast.calls) != 2 || len(strong.calls) != 3 {
+			t.Fatal(len(q.pending), q.done, len(fast.calls), len(strong.calls))
+		}
+		for _, call := range fast.calls {
+			if strings.Count(call.User, "群消息") != 2 || strings.Contains(call.User, "群消息a") != strings.Contains(call.User, "群消息b") {
+				t.Fatal("跨群或遗漏")
+			}
+		}
+		n := 0
+		for _, row := range audit.items() {
+			if row.Reason == "batched" {
+				n++
+			}
+		}
+		if n != 2 {
+			t.Fatal(n)
+		}
+		time.Sleep(time.Second)
+		if err := g.step(t.Context(), q, nil); err != nil || len(fast.calls) != 3 || len(strong.calls) != 4 || len(q.done) != 6 {
+			t.Fatal(err, q.done, len(fast.calls), len(strong.calls))
+		}
+		for _, v := range q.done {
+			if v != 1 {
+				t.Fatal("重复完成")
+			}
 		}
 	})
 }

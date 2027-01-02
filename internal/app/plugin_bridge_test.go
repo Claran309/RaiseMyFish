@@ -193,3 +193,44 @@ func TestPluginPoke(t *testing.T) {
 		t.Fatal(handled, res, err)
 	}
 }
+
+func TestFreezeGroupCommands(t *testing.T) {
+	m := new(pluginFixture)
+	a, err := NewDemo(t.Context(), DemoOptions{Reasoner: m, LLMEnabled: true, Plugins: config.Plugins{Enabled: true, Dir: "../../plugins"}})
+	shadowCheck(t, err)
+	defer func() { shadowCheck(t, a.Close(t.Context())) }()
+	e := event.Event{Source: "onebot", Channel: event.ChannelQQ, ThreadID: "qq:group:fixture", Kind: event.KindMessage, Scope: event.ScopeRoom, ActorID: "peer", Seq: 1}
+	aud := event.Audience{ThreadID: e.ThreadID, Channel: e.Channel, ActorID: e.ActorID}
+	for _, text := range []string{"@助手 /dice 1d6", "【@我】 /dice 1d6", "/dice 1d6", "@他人 /dice 1d6", "@助手 /digest 20"} {
+		e.Text = text
+		d, f, _ := a.pluginTurn(t.Context(), e, aud)
+		if !strings.Contains(d, "@") || f != "" || m.calls.Load() != 0 || a.PluginMetrics()["plugin_invoked"] != 0 {
+			t.Errorf("文本命令 %s: %q %q", text, d, f)
+		}
+	}
+	e.Text = "【@他人】 /dice 1d6"
+	if d, f, _ := a.pluginTurn(t.Context(), e, aud); d != "" || f != "" || m.calls.Load() != 0 {
+		t.Fatal("他人点名被接管")
+	}
+	e.Payload = []byte(`{"at_self":true}`)
+	e.Text = "【@我】 /system_status"
+	if d, f, _ := a.pluginTurn(t.Context(), e, aud); !strings.Contains(d, "无权") || f != "" || m.calls.Load() != 0 {
+		t.Fatal("身份权限", d, f)
+	}
+	for text, want := range map[string]string{"【@我】 /dice 1d6": "1d6", "【@我】 /digest 20": "0条"} {
+		e.Text = text
+		_, f, _ := a.pluginTurn(t.Context(), e, aud)
+		if !strings.Contains(f, want) || m.calls.Load() != 0 {
+			t.Errorf("%s %q", text, f)
+		}
+	}
+	for _, id := range []string{"calc", "system_status", "dice", "link_parser", "weather", "bili_sub", "thread_digest", "daily_group_summary", "poke"} {
+		for _, op := range []string{"disable", "enable", "reload"} {
+			shadowCheck(t, a.plugins.host.Control(id, op))
+		}
+	}
+	e.Text = "【@我】 /calc"
+	if d, _, _ := a.pluginTurn(t.Context(), e, aud); !strings.Contains(d, "算式") {
+		t.Error(d)
+	}
+}

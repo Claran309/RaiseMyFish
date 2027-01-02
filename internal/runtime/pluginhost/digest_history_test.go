@@ -94,6 +94,12 @@ func TestDigestWindows(t *testing.T) {
 			t.Fatalf("%+v %v %v", tc, res, err)
 		}
 	}
+	e.Text = "离线半小时错过了什么"
+	spy.prompt = ""
+	res, err := r.Invoke(WithDigestEvent(t.Context(), e), "thread_digest", p.Request{Access: p.Access{Channel: "qq", Scope: "group", Role: "anyone"}, Args: "30"})
+	if err != nil || !strings.Contains(res.Text, "按条数") || spy.prompt != "" {
+		t.Error(res, err)
+	}
 }
 func TestDigestDailyRetry(t *testing.T) {
 	log := inmem.New().EventLog

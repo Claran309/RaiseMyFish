@@ -343,6 +343,7 @@ type StepUsage struct {
 
 // Result 是工具循环输出；即使降级也保留 Evidence。
 type Result struct {
+	searchFailed       bool
 	Text               string
 	TextTruncated      bool
 	Evidence           []Evidence
@@ -716,6 +717,9 @@ func (l *Loop) runNative(ctx context.Context, req Request, native reasoner.ToolR
 			if toolErr != nil {
 				emptyOrErr = true
 				content = toolFailureText(toolErr)
+				if strings.TrimSpace(call.Name) == "web_search" {
+					result.searchFailed = true
+				}
 			} else {
 				emptyOrErr = output.Empty
 				if !output.Empty {
@@ -1016,6 +1020,9 @@ func (l *Loop) generateReply(ctx context.Context, req Request, result Result) Re
 		base = "tool_fallback"
 	}
 	task := fallbackTaskPrompt(req, result.Evidence)
+	if result.searchFailed {
+		task += "\n本轮搜索失败，该次请求未核验任何新资料。引用历史信息必须注明来源和时效，不得冒充本轮搜索结果。"
+	}
 	purpose := stepPurpose(base, req.Tier)
 	modelReq := reasoner.Request{
 		DisableThinking: req.Tier == TierFast,

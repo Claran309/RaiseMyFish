@@ -97,13 +97,45 @@ func TestPassiveLinkBridge(t *testing.T) {
 	if !strings.Contains(fact, "合成摘要") || silent {
 		t.Fatal(fact, silent)
 	}
+	script, err := os.ReadFile("../../plugins/link_parser/link_parser.cjs")
+	shadowCheck(t, err)
+	fixtureRoot, err := os.OpenRoot(root)
+	shadowCheck(t, err)
+	shadowCheck(t, fixtureRoot.WriteFile("link_parser.cjs", script, 0600))
+	shadowCheck(t, fixtureRoot.Close())
+	shadowCheck(t, os.WriteFile(filepath.Join(root, "public.cjs"), []byte(`exports.publicClient=()=>async u=>{
+ if(u.pathname==='/failure')throw Object.assign(Error('private'),{stage:'dns'})
+ return '<title>合成长文</title>'+'正文'.repeat(400)
+ }`), 0600))
+	e.Text = "https://example.org/failure"
+	for range 2 {
+		if d, f, silent := a.pluginTurn(ctx, e, aud); !strings.Contains(d, "地址") || silent || f != "" {
+			t.Error(d, f, silent)
+		}
+	}
 	e.Text = "/parse https://example.org/sample#again"
 	if direct, fact, silent := a.pluginTurn(ctx, e, aud); !silent || direct != "" || fact != "" {
 		t.Fatal(direct, fact, silent)
 	}
+	if a.plugins.lastLink.Load().Stage != "dns" {
+		t.Fatal("错误阶段丢失")
+	}
+	e.Text = "https://example.org/long"
+	_, fact, _ = a.pluginTurn(ctx, e, aud)
+	usage, err := a.Stores.Usage.SummarizeUsage(ctx, obs.UsageQuery{})
+	shadowCheck(t, err)
+	if !strings.Contains(fact, "合成长文") || usage.ByPurpose["plugin_proxy"].Calls != 1 {
+		t.Fatal("长文代理", fact)
+	}
+	gen := a.plugins.host.Generation()
+	shadowCheck(t, os.WriteFile(filepath.Join(root, "manifest.toml"), []byte("invalid"), 0600))
+	if a.plugins.host.Control("link_parser", "reload") == nil || a.plugins.host.Generation() != gen {
+		t.Fatal("重载失败应保留旧代")
+	}
+	e.Text = "/parse https://example.org/sample#again"
 	e.Channel = event.ChannelLive
 	aud.Channel = e.Channel
-	if direct, fact, silent := a.pluginTurn(ctx, e, aud); silent || direct != "" || fact != "" || m.calls.Load() != 0 {
+	if direct, fact, silent := a.pluginTurn(ctx, e, aud); silent || direct != "" || fact != "" || m.calls.Load() != 1 {
 		t.Fatal("直播间不得调解析器")
 	}
 }

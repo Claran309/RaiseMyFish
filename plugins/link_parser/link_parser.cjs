@@ -1,5 +1,5 @@
 'use strict'
-const {publicClient} = require('./public.cjs')
+const {publicClient,failure} = require('./public.cjs')
 const clean = text => String(text ?? '').replace(/<[^<>]*>/g,' ')
   .replace(/&(amp|lt|gt|quot|apos|nbsp|#\d{1,7}|#x[\da-f]{1,6});/gi,(_,x)=>{
     if (x.startsWith('#')) {
@@ -89,10 +89,12 @@ async function bili(url,get) {
   return webpage(await get(url))
 }
 async function parse(args,get,summarize) {
-  let url=new URL(/^(BV[\da-zA-Z]{10}|av\d+)$/.test(args)?'https://www.bilibili.com/video/'+args:args)
+  let url
+  try { url=new URL(/^(BV[\da-zA-Z]{10}|av\d+)$/.test(args)?'https://www.bilibili.com/video/'+args:args) } catch { throw failure('args') }
+  if (!['http:','https:'].includes(url.protocol)||url.username||url.password||url.port) throw failure('policy')
   if (url.hostname==='b23.tv') {
     url=await get(url,true)
-    if (url.protocol!=='https:' || !biliHost(url.hostname) || url.username || url.password || url.port) throw Error('短链目标无效')
+    if (url.protocol!=='https:' || !biliHost(url.hostname) || url.username || url.password || url.port) throw failure('policy')
   }
   if (biliHost(url.hostname)) return bili(url,get)
   if (url.hostname==='github.com') return github(url,get)
@@ -102,14 +104,19 @@ module.exports={parse,metadata}
 if (require.main===module) {
   const {args,callback}=JSON.parse(require('node:fs').readFileSync(0,'utf8'))
   // 连同 DNS 在内，公网抓取整次最多八秒。宿主回调另受插件总超时约束。
-  const timer=setTimeout(()=>process.exit(1),8000)
+  const timer=setTimeout(()=>process.stdout.write('{"stage":"timeout"}\n',()=>process.exit(0)),8000)
+  let stage
   const summarize=callback && (async prompt=>{
     clearTimeout(timer)
-    const res=await fetch(callback.url,{method:'POST',redirect:'error',signal:AbortSignal.timeout(18000),
-      headers:{Authorization:'Bearer '+callback.token,'Content-Type':'application/json'},body:JSON.stringify({op:'llm',prompt})})
-    if (!res.ok) throw Error('摘要不可用')
-    return (await res.json()).text
+    try {
+      const res=await fetch(callback.url,{method:'POST',redirect:'error',signal:AbortSignal.timeout(18000),
+        headers:{Authorization:'Bearer '+callback.token,'Content-Type':'application/json'},body:JSON.stringify({op:'llm',prompt})})
+      if (!res.ok) throw Error('摘要不可用')
+      const text=(await res.json()).text
+      if (!text) throw failure('callback')
+      return text
+    } catch { stage='callback'; throw failure(stage) }
   })
-  parse(args,publicClient(),summarize).then(text=>console.log(JSON.stringify({text})))
-    .catch(()=>{process.exitCode=1}).finally(()=>clearTimeout(timer))
+  parse(args,publicClient(),summarize).then(text=>console.log(JSON.stringify(text?{text,stage}:{stage:'parse'})))
+    .catch(err=>console.log(JSON.stringify({stage:err.stage||'parse'}))).finally(()=>clearTimeout(timer))
 }
