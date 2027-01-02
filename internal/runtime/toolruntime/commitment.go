@@ -187,6 +187,7 @@ type CommitmentAudit struct {
 	MemoryClaim        bool
 	ProxyPhrase        string
 	UnverifiedReminder bool
+	cancelReminderOnly bool
 }
 
 // AuditCommitmentReply 只采信本轮执行器写入的内部回执。
@@ -221,12 +222,19 @@ func AuditTurnReply(text, turn string, trace []Evidence, trigger string) Commitm
 	memoryRequest := containsIntent(trigger, "记上", "记事", "记个", "记一笔", "记住", "记着", "记下", "记一下", "记好", "放进记忆", "加入记忆", "存入记忆", "写入记忆", "更新记忆", "请记忆", "保存", "长期偏好", "硬约束")
 	later := containsAffirmativeAction(flat, "以后喊你") || containsAffirmativeAction(flat, "以后叫你") || containsAffirmativeAction(flat, "以后提醒你")
 	ack := later || containsAffirmativeAction(flat, "记上了") || containsAffirmativeAction(flat, "记下了") || containsAffirmativeAction(flat, "记着了") || containsAffirmativeAction(flat, "记好了")
-	audit.UnverifiedReminder = !hasReminder && (claimsUnverifiedToolCommitment(flat) || reminderRequest && ack)
+	createUnverified := !hasReminder && (claimsUnverifiedToolCommitment(flat) || reminderRequest && ack)
+	audit.UnverifiedReminder = createUnverified
 	// 当前工具只提供创建回执，不能据此确认取消。
 	if reminderRequest || containsIntent(flat, "提醒", "闹钟", "待办") {
-		for _, phrase := range []string{"已取消", "已经取消", "取消了", "取消好", "帮你取消了", "已撤销", "已删除", "删掉了"} {
+		for _, phrase := range []string{
+			"已取消", "已经取消", "取消了", "取消好", "取消掉",
+			"已帮你取消", "已经帮你取消", "帮你取消", "给你取消",
+			"已撤销", "已经撤销", "撤销了", "帮你撤销", "给你撤销",
+			"已删除", "已经删除", "删除了", "删掉了", "删了", "帮你删", "给你删",
+		} {
 			if containsAffirmativeAction(flat, phrase) {
 				audit.UnverifiedReminder = true
+				audit.cancelReminderOnly = !createUnverified
 				break
 			}
 		}
@@ -293,6 +301,9 @@ func (audit CommitmentAudit) Guard(text string) string {
 		return "我不能替别人作出承诺。"
 	}
 	if audit.UnverifiedReminder {
+		if audit.cancelReminderOnly {
+			return "当前未能确认取消提醒。"
+		}
 		return "这次没有确认创建提醒，请先明确时间和具体动作。"
 	}
 	if audit.MemoryClaim {

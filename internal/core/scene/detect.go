@@ -10,7 +10,7 @@ import (
 	"RaiseMyFish/internal/core/self"
 )
 
-var aliasTimeSuffix = regexp.MustCompile(`[，,。；;\s].*(?:明早|明晚|明天|今晚|后天|[零一二两三四五六七八九十0-9]+[点时]|[0-9]{1,2}[:：][0-9]{2})`)
+var aliasTimeCue = regexp.MustCompile(`明早|明晚|明天|今晚|后天|过会儿|一会儿|待会儿|秒后|[零一二两三四五六七八九十0-9]+[点时]|[0-9]{1,2}[:：][0-9]{2}`)
 
 func detectAliasRequest(text string) (alias string, revoke bool, ok bool) {
 	text = strings.TrimSpace(text)
@@ -18,8 +18,18 @@ func detectAliasRequest(text string) (alias string, revoke bool, ok bool) {
 		return "", false, false
 	}
 	// 只接受本人直接提出的称呼请求，避免转述或定时叫醒覆盖已有绑定。
-	for _, prefix := range []string{"【@我】", "请记住", "记住", "麻烦你", "以后", "你", "请", "就"} {
-		text = strings.TrimLeft(strings.TrimPrefix(text, prefix), " ，,：:")
+	prefixes := []string{"【@我】", "请记住", "记住", "麻烦你", "以后", "你", "请", "就"}
+	for range 16 {
+		changed := false
+		for _, prefix := range prefixes {
+			if strings.HasPrefix(text, prefix) {
+				text = strings.TrimLeft(strings.TrimPrefix(text, prefix), " ，,：:")
+				changed = true
+			}
+		}
+		if !changed {
+			break
+		}
 	}
 	for _, cue := range []string{"开玩笑", "逗你", "起床", "叫醒", "提醒", "分钟后", "小时后"} {
 		if strings.Contains(text, cue) {
@@ -29,7 +39,7 @@ func detectAliasRequest(text string) (alias string, revoke bool, ok bool) {
 	negative := []string{"不要再叫我", "不要叫我", "别再叫我", "别叫我", "不要再叫", "不要叫", "别再叫", "别叫", "不要喊我", "别喊我"}
 	for _, key := range negative {
 		if strings.HasPrefix(text, key) {
-			if aliasTimeSuffix.MatchString(text) {
+			if aliasTimeCue.MatchString(text) {
 				return "", false, false
 			}
 			candidate := cleanAlias(text[len(key):])
@@ -45,7 +55,7 @@ func detectAliasRequest(text string) (alias string, revoke bool, ok bool) {
 	}
 	positive := []string{"以后就叫我", "以后叫我", "你可以叫我", "可以叫我", "请叫我", "叫我", "喊我"}
 	for _, key := range positive {
-		if aliasTimeSuffix.MatchString(text) {
+		if aliasTimeCue.MatchString(text) {
 			return "", false, false
 		}
 		if strings.HasPrefix(text, key) {
