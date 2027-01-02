@@ -588,7 +588,7 @@ func TestGateRoomBounds(t *testing.T) {
 }
 
 func TestW1Short(t *testing.T) {
-	for _, text := range []string{"嗯嗯", "[CQ:face,id=2] ? https://example.org", "😂😂😂"} {
+	for _, text := range []string{"666", "嗯嗯", "[CQ:face,id=2] ? https://example.org", "😂😂😂"} {
 		g, d, f, strong, _ := fixture(t)
 		d.Event.Text = text
 		out, err := g.Evaluate(t.Context(), d)
@@ -599,18 +599,20 @@ func TestW1Short(t *testing.T) {
 }
 
 func TestW1ShortDirect(t *testing.T) {
-	g, d, fast, strong, _ := fixture(t)
-	d.Event.Text = "？"
-	d.Event.AddresseeID = "bot"
-	d.Event.ActorID = "peer"
-	d.Event.ReceivedAt = g.now()
-	g.opts.Read = func(context.Context, event.Delivery) (Snapshot, error) { return Snapshot{Seq: 1, Direct: true}, nil }
-	out, err := g.Evaluate(t.Context(), d)
-	if err != nil || out.Action != "speak" || len(fast.calls) != 0 || len(strong.calls) != 1 {
-		t.Fatal(out, err)
+	for _, text := range []string{"？", "666"} {
+		g, d, fast, strong, _ := fixture(t)
+		d.Event.Text = text
+		d.Event.AddresseeID = "bot"
+		d.Event.ActorID = "peer"
+		d.Event.ReceivedAt = g.now()
+		g.opts.Read = func(context.Context, event.Delivery) (Snapshot, error) { return Snapshot{Seq: 1, Direct: true}, nil }
+		out, err := g.Evaluate(t.Context(), d)
+		if err != nil || out.Action != "speak" || len(fast.calls) != 0 || len(strong.calls) != 1 {
+			t.Fatal(out, err)
+		}
 	}
-}
 
+}
 func TestW1SharedSlots(t *testing.T) {
 	g, _, _, _, _ := fixture(t)
 	var running, peak atomic.Int32

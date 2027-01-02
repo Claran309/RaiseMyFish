@@ -16,6 +16,7 @@ import (
 	"RaiseMyFish/internal/core/channel"
 	"RaiseMyFish/internal/core/cognition"
 	"RaiseMyFish/internal/core/event"
+	"RaiseMyFish/internal/core/plugin"
 	"RaiseMyFish/internal/runtime/shadowcog"
 )
 
@@ -53,7 +54,7 @@ func CtlMain(args []string, version string) int {
 		}
 	}
 	if len(clean) == 0 || clean[0] == "help" || clean[0] == "--help" {
-		fmt.Println("用法: fishctl [--url url] [--token token] status|shadow status|shadow consolidation|ask|pause|resume|approve|reject|explain|accounts|channel-mode <live|dm|comment|qq> [off|collect_only|auto_reply]|growth|growth-approve|growth-reject")
+		fmt.Println("用法: fishctl [--url url] [--token token] status|plugin list|plugin enable|disable|reload <id>|shadow status|shadow consolidation|ask|pause|resume|approve|reject|explain|accounts|channel-mode <live|dm|comment|qq> [off|collect_only|auto_reply]|growth|growth-approve|growth-reject")
 		return 0
 	}
 	if clean[0] == "version" || clean[0] == "--version" {
@@ -81,6 +82,18 @@ func CtlMain(args []string, version string) int {
 	var method, path string
 	var body any
 	switch clean[0] {
+	case "plugin":
+		if strings.TrimSpace(token) == "" {
+			fmt.Fprintln(os.Stderr, "fishctl: 插件控制需要主人鉴权")
+			return 2
+		}
+		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		method, path = http.MethodGet, "/api/plugins"
+		if len(clean) == 3 && plugin.ValidID(clean[2]) && (clean[1] == "enable" || clean[1] == "disable" || clean[1] == "reload") {
+			method, path = http.MethodPost, path+"/"+clean[2]+"/"+clean[1]
+		} else if len(clean) != 2 || clean[1] != "list" {
+			return 2
+		}
 	case "shadow":
 		if len(clean) != 2 || (clean[1] != "status" && clean[1] != "consolidation") || strings.TrimSpace(token) == "" {
 			fmt.Fprintln(os.Stderr, "fishctl: shadow 需要主人鉴权")

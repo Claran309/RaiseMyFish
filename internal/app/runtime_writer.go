@@ -152,6 +152,15 @@ func (w *runtimeWriter) UpsertCommitment(ctx context.Context, s tr.WriteSubject,
 		return "", err
 	}
 	src := c.ExperienceEvent{ID: e.ID, SourceEventID: e.ID, SourceSeq: e.Seq, OccurredAt: e.OccurredAt, Original: u.Account, PersonID: u.PersonID, BindingVersion: v.Version, Access: person.Access{Scope: event.ScopeUserPrivate, OwnerPersonID: u.PersonID}, Status: c.Active, Body: e.Text, ClaimVeracity: c.UnverifiedClaim, EventAuthenticity: c.RecordedInbound, SourceType: c.UserClaim}
+	// 仅纠正模型额外重复添加收件人称呼的情形，动作必须逐字来自本人请求。
+	if name := strings.TrimSpace(e.ActorName); in.Kind == "reminder" && name != "" && !strings.Contains(e.Text, name) {
+		if rest, ok := strings.CutPrefix(in.ActionSummary, name+name); ok {
+			rest = strings.TrimLeft(rest, " ，,：:")
+			if rest != "" && strings.HasSuffix(strings.TrimSpace(e.Text), rest) {
+				in.ActionSummary = rest
+			}
+		}
+	}
 	q := c.CommitmentInput{Origin: c.OriginOf(src), Final: true, Debtor: "agent", Creditor: "user", ActionSummary: in.ActionSummary, CapabilityTag: in.Kind, DueAt: in.DueAt, IdempotencyKey: writeKey("commitment", s.OpportunityID, in.ActionSummary, in.Kind, in.DueAt.UTC().String())}
 	if in.Kind == "reminder" {
 		switch {

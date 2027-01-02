@@ -83,3 +83,18 @@ func TestCtlResponseLimit(t *testing.T) {
 		}
 	}
 }
+
+func TestFreezeCtl(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/plugins/dice/disable" || r.Method != "POST" || r.Header.Get("Authorization") != "Bearer fixture" && r.Header.Get("X-Operator-Token") != "fixture" {
+			t.Error("请求未鉴权或路径错误")
+		}
+		_, _ = w.Write([]byte("{}"))
+	}))
+	defer srv.Close()
+	file := filepath.Join(t.TempDir(), "test.toml")
+	shadowCheck(t, os.WriteFile(file, []byte("config_version = 2\n"), 0600))
+	if CtlMain([]string{"--config", file, "--url", srv.URL, "--token", "fixture", "plugin", "disable", "dice"}, "test") != 0 {
+		t.Fatal("插件控制失败")
+	}
+}

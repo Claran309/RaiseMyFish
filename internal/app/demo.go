@@ -38,6 +38,7 @@ import (
 
 // DemoOptions 构造 fake channel + fake LLM + dry-run sender 的完整运行链。
 type DemoOptions struct {
+	QQTestThreads       []string
 	Plugins             configv2.Plugins
 	Persona             persona.Pack
 	SelfID              string
@@ -145,6 +146,7 @@ func NewDemo(ctx context.Context, opts DemoOptions) (*App, error) {
 	}
 	cfg := configv2.Default()
 	cfg.Plugins = opts.Plugins
+	cfg.Channels.QQ.TestThreads = opts.QQTestThreads
 	cfg.LLM.Temperature = opts.ReplyTemperature
 	cfg.Identity = configv2.Identity{SelfID: opts.SelfID, SelfName: opts.SelfName, OwnerIDs: opts.OwnerIDs}
 	cfg.Attention.LiveDirectOnly = opts.LiveDirectOnly
@@ -186,6 +188,7 @@ func NewDemo(ctx context.Context, opts DemoOptions) (*App, error) {
 	sendGuard := newDMSendGuard(sender, backend.EventLog, backend.Actions, opts.SelfID, opts.Now)
 	sendGuard.ownerIDsFor = cfg.OwnerIDsFor
 	sendGuard.qqSelfID = opts.SelfID
+	sendGuard.testAllowed = testScope(cfg.Channels.QQ, opts.SelfID)
 	sendGuard.allowGlobal = allowGlobal
 	sendGuard.experiences = backend.Shadow()
 	sendGuard.channelModes = channelModes
@@ -194,7 +197,7 @@ func NewDemo(ctx context.Context, opts DemoOptions) (*App, error) {
 	sendGuard.verifyRemoteDM = inboundVerifier(opts.Channels, event.ChannelDM)
 	sendGuard.verifyRemoteComment = inboundVerifier(opts.Channels, event.ChannelComment)
 	guardedSender := action.Sender(sendGuard)
-	dispatcher, err := action.NewDispatcher(backend.Actions, guardedSender, actionPolicy, opts.Now)
+	dispatcher, err := action.NewDispatcher(backend.Actions, guardedSender, scopedPolicy{actionPolicy, sendGuard.testAllowed}, opts.Now)
 	if err != nil {
 		return nil, err
 	}

@@ -60,6 +60,7 @@ func (r *channelRouter) Send(ctx context.Context, act action.Action) (action.Rec
 }
 
 type dmSendGuard struct {
+	testAllowed         func(action.Action) bool
 	ownerIDs            []string
 	ownerIDsFor         func(event.Channel) []string
 	qqSelfID            string
@@ -199,6 +200,9 @@ func makeLiveProactiveOpportunityCheck(roomRef *atomic.Pointer[room.Manager]) fu
 // prepareAndAdmit 依次完成：快速无 I/O 前置校验 → 来源与防重查库 → 紧贴发送器入口的零 I/O 最终准入复核。
 // 确保在查库期间若触发通道关闭、切换仅采集、重开刷新水位或全局暂停，必在真正进入平台发送器前拦下。
 func (g *dmSendGuard) prepareAndAdmit(ctx context.Context, act action.Action) error {
+	if g.testAllowed != nil && !g.testAllowed(act) {
+		return &action.Error{Code: "test_scope", Permanent: true}
+	}
 	// 审批和恢复可能跨账号重启，发送时重新核对动作主体和目标。
 	if strings.HasPrefix(act.IdempotencyKey, "plugin:") && (act.Channel != event.ChannelQQ || act.ActorID != g.qqSelfID || !qqPushTarget(g.qqSelfID, act.ThreadID, act.AddresseeID)) {
 		return &action.Error{Code: "plugin_target_invalid", Permanent: true}

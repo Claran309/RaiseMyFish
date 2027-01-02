@@ -724,7 +724,7 @@ try {
       $started = $false
       $maxPortAttempts = 25
       for ($attempt = 0; $attempt -lt $maxPortAttempts; $attempt++) {
-        $tryPort = $portRangeStart + (($baseOffset + $attempt) % $portRangeSpan)
+        $tryPort = $portRangeStart + (($baseOffset + 137 * $attempt) % $portRangeSpan)
         if (Test-PortInUse $tryPort) { continue }
 
         if ($selectedBackend -eq "docker") {

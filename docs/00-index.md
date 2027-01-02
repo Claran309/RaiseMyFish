@@ -28,7 +28,7 @@
 | [06-memory.md](06-memory.md) | 记忆权威层级、混合检索、遗忘与 V4.0 `l2-v3` 冻结 / PG17 主动检索演进口径 | `Approved / Active` |
 | [presence.md](presence.md) | 在场区间、自我状态、关系、承诺与事实检测 | `Approved / Active` |
 | [operator.md](operator.md) | 主人控制面 API/CLI、审批与审计 | `Approved / Active` |
-| [config.md](config.md) | 配置 v2 与环境变量说明 | `Approved / Active` |
+| [config.md](config.md) | 配置 v2、环境变量与 QQ 陪测会话范围 | `Approved / Active` |
 | [runbook.md](runbook.md) | 启动、监控、故障与恢复手册 | `Approved / Active` |
 | [testing.md](testing.md) | V2 验收场景清单与测试门禁 | `Approved / Active` |
 | [01-vision.md](01-vision.md) | 产品愿景、范围与单机约束 | `Long-term Active` |

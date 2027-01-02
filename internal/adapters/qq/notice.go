@@ -85,6 +85,9 @@ func (c *Channel) mapNotice(p oneBotEvent) (event.Event, bool, error) {
 	default:
 		return drop, false, nil
 	}
+	if c.allowThread != nil && (p.MessageType == "private" && group != "" && group != "0" || !c.allowThread(e.ThreadID)) {
+		return drop, false, nil
+	}
 	payload, err := json.Marshal(n)
 	if err != nil {
 		return drop, false, fmt.Errorf("编码 QQ 通知: %w", err)

@@ -348,7 +348,7 @@ func (h *HTTP) attemptAt(ctx context.Context, endpoint, query string) (searchRes
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		// 不回显响应正文，避免把查询内容或服务内部信息带进日志。
 		retryable := resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= http.StatusInternalServerError
-		return searchResponse{}, retryable, fmt.Errorf("搜索服务返回状态码%d", resp.StatusCode)
+		return searchResponse{}, retryable, HTTPStatusError(resp.StatusCode)
 	}
 	parsed, err := parseResults(h.protocol, data)
 	if err != nil {
@@ -559,7 +559,13 @@ func parseResults(protocol string, data []byte) (searchResponse, error) {
 				}
 			}
 		}
-		if json.Unmarshal(data, &p) != nil || p.Code != 200 {
+		if json.Unmarshal(data, &p) != nil {
+			return searchResponse{}, errors.New("博查响应无效")
+		}
+		if p.Code == 401 || p.Code == 403 {
+			return searchResponse{}, HTTPStatusError(p.Code)
+		}
+		if p.Code != 200 {
 			return searchResponse{}, errors.New("博查响应无效")
 		}
 		var out searchResponse
@@ -855,3 +861,40 @@ type safeError struct {
 
 func (e *safeError) Error() string { return e.message }
 func (e *safeError) Unwrap() error { return e.cause }
+
+// HTTPStatusError 只保留上游状态码，不携带请求或响应正文。
+type HTTPStatusError int
+
+func (e HTTPStatusError) Error() string { return fmt.Sprintf("搜索服务返回状态码%d", int(e)) }
+
+// SearchOutcome 区分有效响应与可用证据。成功但无匹配仍是一次有效请求。
+func SearchOutcome(text string, err error) (code string, success, verified bool) {
+	if err != nil {
+		var status HTTPStatusError
+		switch {
+		case errors.Is(err, context.DeadlineExceeded):
+			code = "timeout"
+		case errors.Is(err, context.Canceled):
+			code = "canceled"
+		case errors.As(err, &status):
+			if status == 401 || status == 403 {
+				code = "auth"
+			} else {
+				code = "http"
+			}
+		default:
+			code = "failed"
+		}
+		return code, false, false
+	}
+	switch strings.TrimSpace(text) {
+	case "":
+		return "empty_response", false, false
+	case searchStatusUnconfigured:
+		return "unconfigured", false, false
+	case searchStatusNoResult:
+		return "no_results", true, false
+	default:
+		return "", true, true
+	}
+}

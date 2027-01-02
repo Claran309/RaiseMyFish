@@ -34,6 +34,7 @@ type pluginBridge struct {
 	generation uint64
 	router     *r.Router
 	counters   sync.Map
+	lastLink   atomic.Pointer[linkDiagnostic]
 }
 
 func pluginHook(enabled bool, ref *atomic.Pointer[App]) func(context.Context, event.Event, event.Audience) (string, string, bool) {
@@ -72,7 +73,7 @@ func (a *App) startPlugins(ctx context.Context, sk *skills.Registry) error {
 		store = inmem.NewPluginStore()
 	}
 	b := &pluginBridge{cooldown: NewPokeCooldown()}
-	opts := h.Options{Config: a.Config.Plugins, KV: store, Prototypes: store, LLM: pluginModel{a}, Skills: sk, Builtins: []p.Plugin{pokePlugin{}}, OnError: func(error) { b.count("host_error") }}
+	opts := h.Options{Config: a.Config.Plugins, KV: store, Prototypes: store, LLM: pluginModel{a}, Skills: sk, Builtins: []p.Plugin{pokePlugin{}}, OnError: func(error) { b.count("host_error") }, AllowScheduledThread: a.Config.Channels.QQ.AllowsTestThread}
 	if err := h.AddDigestPlugins(&opts, a.Stores.Events, func(ctx context.Context, thread, key, fact string) error {
 		return a.publishPlugin(ctx, "daily_group_summary", thread, "", key, fact)
 	}); err != nil {
@@ -116,6 +117,9 @@ func (a *App) startPlugins(ctx context.Context, sk *skills.Registry) error {
 	}
 	b.host = host
 	a.plugins = b
+	if a.Web != nil {
+		a.Web.MountPlugins(b.status, host.Control)
+	}
 	close(ready)
 	a.closers = append(a.closers, func() error { host.Close(); return nil })
 	return nil
@@ -231,7 +235,7 @@ func (b *pluginBridge) engine() (*r.Router, []p.Manifest, error) {
 }
 
 func (a *App) pluginTurn(ctx context.Context, e event.Event, aud event.Audience) (string, string, bool) {
-	if a == nil || a.plugins == nil || e.Kind != event.KindMessage || e.ActorID == "" || e.ActorID != aud.ActorID || e.ThreadID != aud.ThreadID || e.Channel != aud.Channel || e.Private() != aud.Private || a.isSelfActor(e.Channel, e.ActorID) {
+	if a == nil || a.plugins == nil || e.Kind != event.KindMessage || e.ActorID == "" || e.ActorID != aud.ActorID || e.ThreadID != aud.ThreadID || e.Channel != aud.Channel || e.Private() != aud.Private || a.isSelfActor(e.Channel, e.ActorID) || e.Channel == event.ChannelQQ && !a.Config.Channels.QQ.AllowsTestThread(e.ThreadID) {
 		return "", "", false
 	}
 	b := a.plugins
@@ -255,10 +259,31 @@ func (a *App) pluginTurn(ctx context.Context, e event.Event, aud event.Audience)
 	}
 	in := r.Input{Text: text, Mentioned: access.At || e.AddresseeID != "" && e.AddresseeID == a.channelSelfID(e.Channel)}
 	var command string
+	if e.Channel == event.ChannelQQ && !e.Private() && !access.At {
+		for _, prefix := range []string{"【@他人】", "【@全体成员】"} {
+			if rest, ok := strings.CutPrefix(text, prefix); ok && strings.HasPrefix(strings.TrimSpace(rest), "/") {
+				return "", "", false
+			}
+		}
+	}
+	if e.Channel == event.ChannelQQ && !e.Private() && strings.HasPrefix(text, "@") {
+		if words := strings.Fields(text); len(words) > 1 && strings.HasPrefix(words[1], "/") {
+			candidate := strings.Join(words[1:], " ")
+			if _, ok := b.host.Match(access, candidate); ok || b.host.CommandHint(access, candidate) != "" {
+				return "请用群聊的 @ 功能选中我，再发送命令。", "", false
+			}
+		}
+	}
 	if strings.HasPrefix(text, "/") {
 		match, ok := b.host.Match(access, text)
 		if !ok {
+			if e.Channel == event.ChannelQQ && !e.Private() {
+				return b.host.CommandHint(access, text), "", false
+			}
 			return "", "", false
+		}
+		if match.ID == "calc" && match.Args == "" {
+			return "请在 /calc 后输入完整算式。", "", false
 		}
 		command = match.Command
 		raw, _ := json.Marshal(map[string]string{"args": match.Args})
@@ -300,7 +325,19 @@ func (a *App) pluginTurn(ctx context.Context, e event.Event, aud event.Audience)
 		if err := json.Unmarshal(c.Arguments, &obj); err != nil {
 			return "", err
 		}
+		started := time.Now()
+		fallback := false
+		if c.Name == "link_parser" {
+			ctx = h.WithLinkFallback(ctx, func() { fallback = true })
+		}
 		v, err := b.host.Invoke(ctx, c.Name, p.Request{Access: access, Command: command, Args: obj.Args})
+		if c.Name == "link_parser" && !errors.Is(err, h.ErrLinkCooldown) {
+			stage := linkStage(err)
+			if fallback && err == nil {
+				stage = "callback"
+			}
+			b.lastLink.Store(&linkDiagnostic{Seq: e.Seq, Stage: stage, ElapsedMS: time.Since(started).Milliseconds()})
+		}
 		if err != nil {
 			return "", err
 		}
@@ -344,9 +381,61 @@ func (a *App) pluginTurn(ctx context.Context, e event.Event, aud event.Audience)
 	if err != nil {
 		b.count("route_error")
 		if in.Command != nil {
-			return "这次插件没能执行，请检查参数后再试。", "", false
+			if in.Command.Name == "link_parser" {
+				return linkHint(linkStage(err)), "", false
+			}
+			return "这次插件未能完成，请稍后再试。", "", false
 		}
 		return "", "", false
 	}
 	return out.Direct, out.Fact, false
+}
+
+type linkDiagnostic struct {
+	Seq       int64  `json:"seq"`
+	Stage     string `json:"stage"`
+	ElapsedMS int64  `json:"elapsed_ms"`
+}
+
+func (b *pluginBridge) status() any {
+	s := b.host.Snapshot()
+	ids := make([]string, 0, len(s.Manifests))
+	for _, m := range s.Manifests {
+		ids = append(ids, m.ID)
+	}
+	return map[string]any{"active": ids, "generation": s.Generation, "link": b.lastLink.Load()}
+}
+func linkStage(err error) string {
+	if err == nil {
+		return "success"
+	}
+	var stage h.LinkFailure
+	if errors.As(err, &stage) {
+		return string(stage)
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "timeout"
+	}
+	if errors.Is(err, context.Canceled) {
+		return "canceled"
+	}
+	return "runtime"
+}
+func linkHint(stage string) string {
+	switch stage {
+	case "args":
+		return "请提供公开网页链接或 BV 号。"
+	case "policy":
+		return "该链接不符合公开地址访问规则。"
+	case "dns":
+		return "暂时无法解析网站地址。"
+	case "timeout":
+		return "读取链接超时了。"
+	case "media", "size":
+		return "页面格式或大小超出支持范围。"
+	case "parse":
+		return "没有提取到可用的页面信息。"
+	default:
+		return "这次没能完成链接解析，请稍后再试。"
+	}
 }

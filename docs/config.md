@@ -174,7 +174,8 @@ web_search_timeout_seconds = 10
 - `[channels.live]`：room_id、self_id、cookie env、Node 脚本路径、发送脚本路径。
 - `[channels.comment]`：self_id、cookie env、轮询间隔、游标文件、API root。
 - `[channels.dm]`：self_id、cookie env、轮询间隔、游标文件。
-- `[channels.qq]`：OneBot endpoint、token env、webhook addr、self_id。
+- `[channels.qq]` 配置 OneBot endpoint、token env、webhook addr、self_id。
+- 隔离陪测时显式设置 `[channels.qq].test_threads`。省略沿用正常模式，空数组关闭所有动作外发，非空只允许当前账号在列出的 QQ 会话收发，其他通道动作也拒绝。群用 `qq:group:<群号>`，私聊用 `qq:<self_id>:private:<对端号>`，使用完整十进制标识。此开关不授予主人权限，也不替代日报白名单。启动前核对账号、会话、订阅与日报范围，关闭无关采集，先用 dry-run 验证。旧的未确认动作只能核验。
 
 `action.dry_run=true` 时通道仍可采集，但发送使用 dry-run sender，不触达平台。
 

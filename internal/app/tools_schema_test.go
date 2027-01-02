@@ -128,3 +128,24 @@ func TestW1BochaUsage(t *testing.T) {
 		t.Fatal(s, err)
 	}
 }
+
+type failedSearch struct{ err error }
+
+func (f failedSearch) Search(context.Context, string) (string, error) { return "", f.err }
+func TestFreezeSearch(t *testing.T) {
+	b := inmem.New()
+	cfg := config.Default()
+	cfg.Tools.WebSearchProtocol = "bocha"
+	cfg.Tools.WebSearchURL = "https://example.invalid"
+	for _, failure := range []error{context.DeadlineExceeded, context.Canceled, nil} {
+		tool := buildTools(toolDeps{Config: &cfg, Usage: &obs.UsageRecorder{Store: b.Usage}, WebSearch: failedSearch{failure}})[0]
+		out, err := tool.Run(t.Context(), `{"query":"test"}`, toolruntime.Scope{})
+		if out.Verified || (err == nil) != (failure == nil) {
+			t.Error(out, err)
+		}
+	}
+	s, err := b.Usage.SummarizeUsage(t.Context(), obs.UsageQuery{Purpose: "web_search"})
+	if err != nil || s.Total.Calls != 3 || s.Total.OKCalls != 0 {
+		t.Error(s.Total, err)
+	}
+}

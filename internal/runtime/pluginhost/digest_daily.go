@@ -75,6 +75,9 @@ func AddDigestPlugins(o *Options, events digestReader, publish func(context.Cont
 			return errors.New("日报群白名单无效")
 		}
 	}
+	if o.AllowScheduledThread != nil {
+		groups = slices.DeleteFunc(slices.Clone(groups), func(group string) bool { return !o.AllowScheduledThread(group) })
+	}
 	if len(groups) > 0 {
 		dm.Schedules = []p.ScheduleSpec{{Cron: "* * * * *"}}
 	}

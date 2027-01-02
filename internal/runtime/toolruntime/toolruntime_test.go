@@ -551,6 +551,37 @@ func (s *scriptedNative) GenerateTools(_ context.Context, _ reasoner.ToolRequest
 	return s.toolFn(s.toolCalls)
 }
 
+type failedSearch struct {
+	prompt string
+	count  int
+}
+
+func (m *failedSearch) GenerateTools(context.Context, reasoner.ToolRequest) (reasoner.ToolResponse, error) {
+	m.count++
+	return reasoner.ToolResponse{Calls: []reasoner.ToolCall{{ID: "search", Name: "web_search", Arguments: `{"query":"fixture"}`}}}, nil
+}
+func (m *failedSearch) Generate(_ context.Context, q reasoner.Request) (reasoner.Response, error) {
+	m.prompt = q.User
+	return reasoner.Response{Text: "本轮未核验"}, nil
+}
+func TestSearchFallbackEvidence(t *testing.T) {
+	r, err := toolruntime.NewRegistry(toolruntime.Tool{Name: "web_search", Risk: "read", Run: func(context.Context, string, toolruntime.Scope) (toolruntime.Output, error) {
+		return toolruntime.Output{}, errors.New("fixture-private")
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := new(failedSearch)
+	l, err := toolruntime.New(m, r, 4, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := l.Run(t.Context(), toolruntime.Request{Question: "查一下天气"})
+	if !res.Degraded || m.count < 2 || !strings.Contains(m.prompt, "本轮搜索失败") || !strings.Contains(m.prompt, "历史") || strings.Contains(m.prompt, "fixture-private") {
+		t.Fatal(m.count, m.prompt)
+	}
+}
+
 func TestNativeMidLoopFailureDoesNotRestartJSON(t *testing.T) {
 	var toolExecCount int
 	registry, err := toolruntime.NewRegistry(toolruntime.Tool{

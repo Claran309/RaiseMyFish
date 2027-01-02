@@ -75,6 +75,9 @@ func (s *SubprocessRuntime) Invoke(parent context.Context, q p.Request) (p.Resul
 	}
 	cb, stop, err := s.callback(ctx)
 	if err != nil {
+		if s.m.ID == "link_parser" {
+			return p.Result{}, LinkFailure("callback")
+		}
 		return p.Result{}, err
 	}
 	defer stop()
@@ -111,9 +114,41 @@ func (s *SubprocessRuntime) Invoke(parent context.Context, q p.Request) (p.Resul
 		return p.Result{}, errors.Join(ctx.Err(), errors.New("子进程执行失败"))
 	}
 	raw := bytes.TrimSuffix(bytes.TrimSuffix(buf.Bytes(), []byte("\n")), []byte("\r"))
-	var v p.Result
-	if !utf8.Valid(raw) || bytes.ContainsAny(raw, "\r\n") || json.Unmarshal(raw, &v) != nil || strings.TrimSpace(v.Text) == "" {
+	var v struct {
+		p.Result
+		Stage string `json:"stage"`
+	}
+	if !utf8.Valid(raw) || bytes.ContainsAny(raw, "\r\n") || json.Unmarshal(raw, &v) != nil {
 		return p.Result{}, errors.New("插件响应无效")
 	}
-	return v, nil
+	if s.m.ID == "link_parser" && v.Stage != "" {
+		switch v.Stage {
+		case "callback":
+			if strings.TrimSpace(v.Text) != "" {
+				if notify, ok := ctx.Value(linkWarningKey{}).(func()); ok {
+					notify()
+				}
+				return v.Result, nil
+			}
+		case "args", "policy", "dns", "connect", "timeout", "http_2xx", "http_3xx", "http_4xx", "http_5xx", "media", "size", "parse":
+		default:
+			return p.Result{}, LinkFailure("protocol")
+		}
+		return p.Result{}, LinkFailure(v.Stage)
+	}
+	if strings.TrimSpace(v.Text) == "" {
+		return p.Result{}, errors.New("插件响应无效")
+	}
+	return v.Result, nil
+}
+
+// LinkFailure 只承载白名单阶段，不携带地址、响应或子进程输出。
+type LinkFailure string
+
+func (e LinkFailure) Error() string { return string(e) }
+
+type linkWarningKey struct{}
+
+func WithLinkFallback(ctx context.Context, notify func()) context.Context {
+	return context.WithValue(ctx, linkWarningKey{}, notify)
 }

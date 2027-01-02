@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -273,6 +275,7 @@ type BiliDM struct {
 }
 
 type QQ struct {
+	TestThreads         []string `toml:"test_threads"`
 	OwnerIDs            []string `toml:"owner_ids"`
 	TrustedOwnerRooms   []string `toml:"trusted_owner_rooms"`
 	NativeVisionEnabled *bool    `toml:"native_vision_enabled"`
@@ -281,6 +284,16 @@ type QQ struct {
 	Endpoint            string   `toml:"endpoint"`
 	TokenEnv            string   `toml:"token_env"`
 	WebhookAddr         string   `toml:"webhook_addr"`
+}
+
+// AllowsTestThread 省略测试范围时维持正常模式，显式空列表拒绝全部。
+func (q QQ) AllowsTestThread(thread string) bool {
+	return q.TestThreads == nil || slices.Contains(q.TestThreads, thread)
+}
+
+func validQQNumber(s string) bool {
+	n, err := strconv.ParseUint(s, 10, 64)
+	return err == nil && n != 0 && strconv.FormatUint(n, 10) == s
 }
 
 // OwnerIDsFor 未配置时沿用全局列表，显式空数组关闭该通道的主人身份。
@@ -518,6 +531,15 @@ func (c Config) Validate() error {
 	}
 	if n := c.Memory.MicroExtractDebounceSeconds; n < 30 || n > 60 {
 		return fmt.Errorf("memory.micro_extract_debounce_seconds 应为 30–60")
+	}
+	for _, thread := range c.Channels.QQ.TestThreads {
+		self := c.Channels.QQ.SelfID
+		group, g := strings.CutPrefix(thread, "qq:group:")
+		peer, p := strings.CutPrefix(thread, "qq:"+self+":private:")
+		validThread := g && validQQNumber(group) || p && validQQNumber(peer) && peer != self
+		if !validQQNumber(self) || !validThread {
+			return errors.New("QQ 测试范围须为规范群线程或本账号私聊线程")
+		}
 	}
 	for _, room := range c.Channels.QQ.TrustedOwnerRooms {
 		if !strings.HasPrefix(room, "qq:group:") || strings.TrimSpace(strings.TrimPrefix(room, "qq:group:")) == "" {

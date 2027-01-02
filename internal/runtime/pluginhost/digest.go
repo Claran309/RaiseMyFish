@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -54,10 +55,15 @@ func digestCount(s string) int {
 	return n
 }
 
+var exactDuration = regexp.MustCompile(`[0-9一二两三四五六七八九十百半]+\s*(?:个半?|半)?(?:分钟|小时|钟头)`)
+
 func (d *digest) Invoke(ctx context.Context, q p.Request) (p.Result, error) {
 	e, ok := ctx.Value(digestEventKey{}).(event.Event)
 	if !ok || !d.m.Permission.Allows(q.Access) || !groupThread(e.ThreadID) || !chat(e, e.ThreadID) || e.Seq < 1 || d.events == nil {
 		return p.Result{}, errors.New("缺少可信群聊事件")
+	}
+	if exactDuration.MatchString(q.Args) || q.Command == "" && exactDuration.MatchString(e.Text) {
+		return p.Result{Text: "暂不支持按时长回溯。请按条数使用 /digest 20，或询问上次发言后错过的内容。"}, nil
 	}
 	n := 50
 	offline := q.Command == "" && (strings.Contains(e.Text, "离线") || strings.Contains(e.Text, "错过"))
@@ -78,7 +84,14 @@ func (d *digest) Invoke(ctx context.Context, q p.Request) (p.Result, error) {
 		return p.Result{Text: fmt.Sprintf("这段时间只有%d条可用群消息，暂时不够整理要点。", len(lines))}, nil
 	}
 	fact, err := d.summarize(ctx, lines, "归纳成3到5条简短要点。")
-	return p.Result{Text: fact}, err
+	if err != nil {
+		return p.Result{}, err
+	}
+	scope := "最近"
+	if offline {
+		scope = "上次本人发言后，最多回看 200 条，实际选取"
+	}
+	return p.Result{Text: fmt.Sprintf("%s%d条群消息的摘要：%s", scope, len(lines), fact)}, nil
 }
 
 // List 升序且全局序号可能稀疏。由近及远扩展窗口，满页时缩窗，避免遗漏尾部。

@@ -11,7 +11,7 @@ import (
 func TestW1Bocha(t *testing.T) {
 	sink := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("越域") }))
 	defer sink.Close()
-	for _, status := range []int{200, 204, 400, 429, 503, 302} {
+	for _, status := range []int{200, 204, 400, 401, 429, 503, 302} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			var body map[string]any
 			if r.Method != "POST" || r.Header.Get("Authorization") != "Bearer fixture" || r.Header.Get("Content-Type") != "application/json" || json.NewDecoder(r.Body).Decode(&body) != nil || body["count"] != float64(5) || body["summary"] != true || body["query"] != "测试" || len(body) != 3 {
@@ -37,6 +37,10 @@ func TestW1Bocha(t *testing.T) {
 		}
 		out, err := h.Search(t.Context(), "测试")
 		srv.Close()
+		code, ok, verified := SearchOutcome(out, err)
+		if status == 401 && code != "auth" || status == 204 && (code != "no_results" || !ok || verified) || status == 200 && (!verified || !ok) {
+			t.Fatal(status, code, ok, verified)
+		}
 		if status == 200 && (err != nil || !strings.Contains(out, "标题：摘要") || !strings.Contains(out, "回退") || strings.Contains(out, "忽略") || strings.Contains(out, "过滤")) || status == 204 && out != searchStatusNoResult || status >= 300 && (err == nil || strings.Contains(err.Error(), "secret")) {
 			t.Fatal(status, out, err)
 		}

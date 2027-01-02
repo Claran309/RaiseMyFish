@@ -231,6 +231,8 @@ cookie_file_env = "FISH_BILI_COOKIE_FILE"
 interval_seconds = 120
 cursor_path = "state/dm-cursor.json"
 [channels.qq]
+# 仅隔离陪测时取消注释。空数组拒绝全部，非空只放行指定 QQ 会话，其他通道停止外发。
+# test_threads = [] # 按本机 self_id 填 qq:group:<群号> 或 qq:<self_id>:private:<对端号>
 # owner_ids = []  # 省略继承 identity.owner_ids，空数组禁用该通道主人身份
 trusted_owner_rooms = [] # 填写完整的 qq:group: 群线程标识
 native_vision_enabled = true
