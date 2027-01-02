@@ -34,8 +34,8 @@ func checkFreezeRecall(t *testing.T, s interface {
 	cp.CoreMemorySource
 	SetCrossChannelMode(string)
 }) {
-	now := time.Now().UTC().Truncate(time.Microsecond)
-	ctx := pg.WithSimNow(t.Context(), now)
+	ingestAt := time.Now().UTC().Truncate(time.Microsecond)
+	ctx := t.Context()
 	must := func(err error) {
 		t.Helper()
 		if err != nil {
@@ -57,7 +57,7 @@ func checkFreezeRecall(t *testing.T, s interface {
 		if personID == "" {
 			personID = v.PersonID
 		}
-		_, err = s.Bind(ctx, p.Change{Account: a, Version: v.Version, Operator: p.OwnerID, At: now, Reason: "合成绑定"}, personID, ch == event.ChannelDM)
+		_, err = s.Bind(ctx, p.Change{Account: a, Version: v.Version, Operator: p.OwnerID, At: ingestAt, Reason: "合成绑定"}, personID, ch == event.ChannelDM)
 		must(err)
 		_, err = s.ResolveOrCreate(ctx, p.Account{Channel: ch, ExternalUserID: stranger})
 		must(err)
@@ -65,12 +65,15 @@ func checkFreezeRecall(t *testing.T, s interface {
 	ownerAcc := p.Account{Channel: event.ChannelDM, ExternalUserID: ownerActor}
 	ownerIdent, err := s.ResolveOrCreate(ctx, ownerAcc)
 	must(err)
-	_, err = s.Bind(ctx, p.Change{Account: ownerAcc, Version: ownerIdent.Version, Operator: p.OwnerID, At: now, Reason: "主人合成绑定"}, p.OwnerID, true)
+	_, err = s.Bind(ctx, p.Change{Account: ownerAcc, Version: ownerIdent.Version, Operator: p.OwnerID, At: ingestAt, Reason: "主人合成绑定"}, p.OwnerID, true)
 	must(err)
-	_, err = s.IngestExperience(ctx, c.ExperienceIngestInput{ID: "flower", SourceEventID: "seed", SourceSeq: 1, Original: p.Account{Channel: event.ChannelDM, ExternalUserID: actor}, OccurredAt: now.Add(-time.Minute), Access: p.Access{Scope: event.ScopeUserPrivate, OwnerPersonID: personID}, IngestSource: c.IngestInboundEvent, Body: fact})
+	_, err = s.IngestExperience(ctx, c.ExperienceIngestInput{ID: "flower", SourceEventID: "seed", SourceSeq: 1, Original: p.Account{Channel: event.ChannelDM, ExternalUserID: actor}, OccurredAt: ingestAt.Add(-time.Minute), Access: p.Access{Scope: event.ScopeUserPrivate, OwnerPersonID: personID}, IngestSource: c.IngestInboundEvent, Body: fact})
 	must(err)
-	_, err = s.IngestExperience(ctx, c.ExperienceIngestInput{ID: "sys-secret", SourceEventID: "seed-sys", SourceSeq: 2, Original: ownerAcc, OccurredAt: now.Add(-time.Minute), Access: p.Access{Scope: event.ScopeSystem, OwnerPersonID: p.OwnerID}, IngestSource: c.IngestInboundEvent, Body: sysFact})
+	_, err = s.IngestExperience(ctx, c.ExperienceIngestInput{ID: "sys-secret", SourceEventID: "seed-sys", SourceSeq: 2, Original: ownerAcc, OccurredAt: ingestAt.Add(-time.Minute), Access: p.Access{Scope: event.ScopeSystem, OwnerPersonID: p.OwnerID}, IngestSource: c.IngestInboundEvent, Body: sysFact})
 	must(err)
+	// PG cog_experience.valid_from 默认取数据库写入时刻 now()；模拟查询时刻须晚于写入时刻以避免时钟抖动。
+	now := time.Now().UTC().Add(time.Minute).Truncate(time.Microsecond)
+	ctx = pg.WithSimNow(t.Context(), now)
 	hasFact := func(snap cc.Snapshot, needle string) bool {
 		msgs, _ := snap.PromptPlan.BuildMessages("", "")
 		for _, msg := range msgs {
